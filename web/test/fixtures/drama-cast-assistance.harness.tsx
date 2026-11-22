@@ -60,7 +60,7 @@ mock.module("@/components/ui/product/app-modal", () => ({
 }));
 mock.module("@/components/assets/asset-library-picker-modal", () => ({
     AssetLibraryPickerModal: ({ open, onConfirm }: { open: boolean; onConfirm: (ids: string[], items: unknown[]) => void }) =>
-        open ? <button onClick={() => onConfirm(["image"], [{ asset: { kind: "image", data: { storageKey: "resource:chosen-image" } } }])}>选择真实图片</button> : null,
+        open ? <button onClick={() => onConfirm(["image"], [{ id: "image", asset: { kind: "image", data: { storageKey: "resource:chosen-image" } } }])}>选择真实图片</button> : null,
 }));
 mock.module("@/components/model-picker", () => ({ ModelPicker: () => <span>平台音频模型</span> }));
 mock.module("@/pages/projects/drama-model-picker", () => ({ DramaModelPicker: () => <span>平台文字模型</span> }));

@@ -72,6 +72,7 @@ type OfficialAssetDetail struct {
 	Status          model.OfficialAssetStatus `json:"status"`
 	SortOrder       int                       `json:"sortOrder"`
 	CoverStorageKey string                    `json:"coverStorageKey"`
+	MimeType        string                    `json:"mimeType,omitempty"`
 	Width           int                       `json:"width"`
 	Height          int                       `json:"height"`
 	DurationMs      int64                     `json:"durationMs"`
@@ -181,6 +182,7 @@ func officialAssetDetail(asset model.OfficialAsset, resource *model.Resource, im
 		PublishedAt: asset.PublishedAt, UpdatedAt: asset.UpdatedAt, Imported: imported,
 	}
 	if resource != nil {
+		detail.MimeType = resource.MimeType
 		detail.Width, detail.Height, detail.DurationMs, detail.Size = resource.Width, resource.Height, resource.DurationMs, resource.Size
 	}
 	return detail, nil

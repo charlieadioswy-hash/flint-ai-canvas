@@ -450,7 +450,7 @@ export function AssetLibraryPickerModal({
                 setImportedPickerItems((current) => [...current.filter((entry) => entry.officialAsset?.id !== item.id), pickerItem]);
                 setImportedOfficialIds((current) => new Set(current).add(item.id));
                 setSelected((current) => new Set(multiple ? [...current, pickerItem.id] : [pickerItem.id]));
-                message.success("已选择官方素材，将直接引用到画布");
+                message.success("已选择官方素材");
                 return;
             }
             const result = await importOfficialAssetToProject(item.id, projectId);
@@ -991,7 +991,7 @@ function OfficialPickerCard({ item, importing, onImport, projectId }: { item: Of
             </div>
             <div className="flex gap-2 px-3 pb-3">
                 <Button type="primary" size="small" loading={importing} onClick={onImport}>
-                    {projectId ? "加入当前项目" : "加入素材库"}
+                    {projectId ? "加入当前项目" : "选择素材"}
                 </Button>
             </div>
         </AssetLibraryCard>

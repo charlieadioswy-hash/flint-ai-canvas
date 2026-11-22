@@ -45,6 +45,7 @@ export type OfficialAsset = {
     sortOrder: number;
     /** 只给 `resource:` 存储键，不给签名地址；封面用 CachedResourceImage 按此键换取。 */
     coverStorageKey: string;
+    mimeType?: string;
     width: number;
     height: number;
     /** 图片为 0；视频为毫秒时长。 */

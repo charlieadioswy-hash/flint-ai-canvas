@@ -9,6 +9,7 @@ import { getImageBlob, uploadImage } from "@/services/image-storage";
 import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 
 import { CAST_KIND_LABEL } from "../drama-shared";
+import { savedDramaPickerImage } from "./drama-picker-image";
 
 const CATEGORY_LABELS: Record<string, string> = { all: "全部素材", ...ASSET_CATEGORY_LABELS };
 
@@ -24,6 +25,7 @@ function pickableReason(asset: Asset, character: boolean) {
  * 上传没有真正落到服务端时报错，不把本机缓存当成已保存。
  */
 async function pickedImageResourceId(item: AssetLibraryPickerItem) {
+    if (item.officialAsset) return savedDramaPickerImage(item);
     if (item.external) {
         const url = item.external.item.fileUrl;
         if (item.external.item.kind !== "image" || !url) throw new Error(`“${item.title}”不是可读取的图片`);

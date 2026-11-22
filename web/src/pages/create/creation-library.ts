@@ -1,4 +1,6 @@
 import { translate } from "@/i18n";
+import { resourceFileUrl, resourceStorageKey } from "@/services/api/resources";
+import { saveOfficialImageForUser } from "@/services/official-image";
 import type { AssetLibraryPickerItem } from "@/components/assets/asset-library-picker-modal";
 import type { CreationMode } from "@/lib/creation-mode";
 import type { CreationReferenceLimits } from "./creation-references";
@@ -15,19 +17,42 @@ export function creationLibraryDisabledReason(mode: CreationMode, kind: string |
     return kind === "video" ? translate("create.library.videoModelNoVideo") : kind === "audio" ? translate("create.library.videoModelNoAudio") : translate("create.library.videoModelNoImage");
 }
 
-export function creationLibrarySelectionToAttachments(ids: string[], items: AssetLibraryPickerItem[], mode: CreationMode, videoLimits?: CreationReferenceLimits): CreationAttachment[] {
+export async function creationLibrarySelectionToAttachments(ids: string[], items: AssetLibraryPickerItem[], mode: CreationMode, videoLimits?: CreationReferenceLimits): Promise<CreationAttachment[]> {
     const itemsById = new Map(items.map((item) => [item.id, item]));
-    return ids.map((id) => {
+    const selected = ids.map((id) => {
         const item = itemsById.get(id);
         if (!item) throw new Error(translate("create.library.selectionMissing"));
-        const kind = item.external?.item.kind || item.asset?.kind;
+        const official = item.officialAsset;
+        const kind = official?.mediaType === "image" ? "image" : item.external?.item.kind || item.asset?.kind;
         const disabledReason = item.disabledReason || creationLibraryDisabledReason(mode, kind, videoLimits);
         if (disabledReason) throw new Error(translate("create.library.itemDisabled", { title: item.title, reason: disabledReason }));
-        if (item.external) return creationAttachmentFromExternalAsset(item.external);
-        const asset = item.asset;
-        if (asset?.kind === "image") return creationAttachmentFromAsset(asset);
-        if (asset?.kind === "video") return creationAttachmentFromVideoAsset(asset);
-        if (asset?.kind === "audio") return creationAttachmentFromAudioAsset(asset);
-        throw new Error(translate("create.library.selectionMissing"));
+        return item;
     });
+    return Promise.all(
+        selected.map(async (item) => {
+            const official = item.officialAsset;
+            if (official?.mediaType === "image") {
+                const resource = await saveOfficialImageForUser(official);
+                const url = resourceFileUrl(resource.id);
+                return {
+                    id: item.id,
+                    name: item.title,
+                    type: resource.mimeType || official.mimeType || "image/png",
+                    storageKey: resourceStorageKey(resource.id),
+                    url,
+                    dataUrl: url,
+                    previewUrl: url,
+                    width: official.width,
+                    height: official.height,
+                    bytes: official.size,
+                };
+            }
+            if (item.external) return creationAttachmentFromExternalAsset(item.external);
+            const asset = item.asset;
+            if (asset?.kind === "image") return creationAttachmentFromAsset(asset);
+            if (asset?.kind === "video") return creationAttachmentFromVideoAsset(asset);
+            if (asset?.kind === "audio") return creationAttachmentFromAudioAsset(asset);
+            throw new Error(translate("create.library.selectionMissing"));
+        }),
+    );
 }

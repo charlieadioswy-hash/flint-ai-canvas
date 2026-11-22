@@ -223,6 +223,8 @@ LoRA 任务字段为 `metadata.providerOptions["liblib-image"].additionalNetwork
 
 用户浏览和详情使用 `/api/official-assets`，画布通过 `/api/official-assets/:id/reference` 获取引用；管理员管理使用 `/api/admin/official-assets`，发布、下架为对应资源的 PATCH 操作。推荐提交、详情和审核由官方素材推荐路由提供，保留登录及管理员鉴权。角色引用不自动创建个人素材副本。
 
+个人创作和短剧首次选用官方图片时，会将原图保存到当前账号的个人存储。同一账号重复选用同一张原图会复用个人资源 ID。创作历史和视频参考图都引用该 ID。列表和详情中的 `mimeType` 来自原始文件。
+
 ## 系统更新来源
 
 以下接口仅管理员可用，使用登录 Cookie 和统一业务信封，由 Backend 通过已认证 Unix Socket 调用宿主机 Host Updater。

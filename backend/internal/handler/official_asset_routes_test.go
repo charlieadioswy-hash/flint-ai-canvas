@@ -225,6 +225,7 @@ func TestOfficialAssetsUserVisibility(t *testing.T) {
 		Items []struct {
 			ID        string `json:"id"`
 			MediaType string `json:"mediaType"`
+			MimeType  string `json:"mimeType"`
 			Status    string `json:"status"`
 		} `json:"items"`
 		Total int64 `json:"total"`
@@ -236,6 +237,9 @@ func TestOfficialAssetsUserVisibility(t *testing.T) {
 		t.Fatalf("list total: want 2 published only, got %d", page.Total)
 	}
 	for _, item := range page.Items {
+		if item.MediaType == "image" && item.MimeType != "image/png" {
+			t.Fatalf("official image MIME type = %q", item.MimeType)
+		}
 		if item.Status != string(model.OfficialAssetStatusPublished) {
 			t.Fatalf("list item %s: want published only, got status %q", item.ID, item.Status)
 		}

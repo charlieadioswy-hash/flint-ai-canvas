@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Checkbox, Input, Select } from "antd";
 
 import { AssetLibraryPickerModal } from "@/components/assets/asset-library-picker-modal";
+import { savedDramaPickerImage } from "./studio/drama-picker-image";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { dramaChoiceKey } from "@/lib/drama/model-choice";
@@ -508,11 +509,12 @@ function StoryboardSession({ projectId, shots, referenceResourceIds = [], title 
                 title="选择故事板参考图"
                 onClose={() => setPicker(false)}
                 remoteItemDisabledReason={(asset) => (asset.kind === "image" && resourceIdFromStorageKey(asset.data.storageKey) ? undefined : "请选择已保存的图片")}
-                onConfirm={(_ids, items) => {
-                    const asset = items?.[0]?.asset;
-                    const id = asset?.kind === "image" ? resourceIdFromStorageKey(asset.data.storageKey) : "";
-                    if (!id || !config) throw new Error("请选择已保存的图片");
-                    if (!disabled) setConfig({ ...config, referenceResourceIds: [...new Set([...config.referenceResourceIds, id])], operation: "image_to_image" });
+                onConfirm={async (ids, items) => {
+                    if (disabled || !config) return;
+                    const ticket = scope.capture();
+                    const id = await savedDramaPickerImage(items?.find((entry) => entry.id === ids[0]));
+                    if (!scope.isCurrent(ticket)) return;
+                    setConfig({ ...config, referenceResourceIds: [...new Set([...config.referenceResourceIds, id])], operation: "image_to_image" });
                     setPicker(false);
                 }}
             />

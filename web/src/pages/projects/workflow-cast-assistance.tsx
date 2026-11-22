@@ -4,6 +4,7 @@ import { Button, Input, Select } from "antd";
 import { ImagePlus, Mic, Sparkles } from "lucide-react";
 
 import { AssetLibraryPickerModal } from "@/components/assets/asset-library-picker-modal";
+import { savedDramaPickerImage } from "./studio/drama-picker-image";
 import { ModelPicker } from "@/components/model-picker";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { createClientUUID } from "@/lib/client-id";
@@ -310,11 +311,11 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
                     multiple={false}
                     remoteItemDisabledReason={(asset) => (asset.kind === "image" && resourceIdFromStorageKey(asset.data.storageKey) ? undefined : "请选择已保存的图片")}
                     onClose={() => setPickerOpen(false)}
-                    onConfirm={(_ids, items) => {
+                    onConfirm={async (ids, items) => {
                         if (disabled) return;
-                        const asset = items?.[0]?.asset;
-                        const id = asset?.kind === "image" ? resourceIdFromStorageKey(asset.data.storageKey) : "";
-                        if (!id) return;
+                        const ticket = operation.capture();
+                        const id = await savedDramaPickerImage(items?.find((entry) => entry.id === ids[0]));
+                        if (!operation.isCurrent(ticket)) return;
                         patch({ sourceResourceId: id });
                         setPickerOpen(false);
                     }}

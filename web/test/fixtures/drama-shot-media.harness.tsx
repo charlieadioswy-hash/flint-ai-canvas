@@ -144,7 +144,7 @@ mock.module("@/components/assets/asset-library-picker-modal", () => ({
     AssetLibraryPickerModal: ({ open, title, onConfirm, onClose }: { open: boolean; title: string; onConfirm: (ids: string[], items: unknown[]) => void; onClose: () => void }) =>
         open ? (
             <section role="dialog" aria-label={title}>
-                <button onClick={() => onConfirm(["chosen"], [{ title: libraryImage.name, asset: { kind: "image", data: { storageKey: `resource:${libraryImage.id}` } } }])}>选择库中图片</button>
+                <button onClick={() => onConfirm(["chosen"], [{ id: "other" }, { id: "chosen", title: libraryImage.name, asset: { kind: "image", data: { storageKey: `resource:${libraryImage.id}` } } }])}>选择库中图片</button>
                 <button onClick={onClose}>取消选择</button>
             </section>
         ) : null,

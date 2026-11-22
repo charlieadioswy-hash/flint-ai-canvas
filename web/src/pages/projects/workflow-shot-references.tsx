@@ -4,6 +4,7 @@ import { Button, Input, Tooltip } from "antd";
 import { ArrowLeft, ArrowLeftRight, Crop, Download, ImagePlus, LoaderCircle, Plus, Replace, X } from "lucide-react";
 
 import { AssetLibraryPickerModal } from "@/components/assets/asset-library-picker-modal";
+import { savedDramaPickerImage } from "./studio/drama-picker-image";
 import { ImageCropDialog, type ImageCropRect } from "@/components/image-crop-dialog";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { cropDataUrl } from "@/lib/canvas/canvas-image-data";
@@ -374,11 +375,12 @@ export function WorkflowShotReferences({ projectId, userId, kind, config, disabl
                 title={library?.role === "first" ? "选择首帧" : library?.role === "last" ? "选择尾帧" : "选择参考图"}
                 onClose={() => setLibrary(undefined)}
                 remoteItemDisabledReason={(asset) => (asset.kind === "image" && resourceIdFromStorageKey(asset.data.storageKey) ? undefined : "请选择已保存的图片")}
-                onConfirm={(_ids, items) => {
-                    const item = items?.[0];
-                    const asset = item?.asset;
-                    const id = asset?.kind === "image" ? resourceIdFromStorageKey(asset.data.storageKey) : "";
-                    if (!id || !library) throw new Error("图片还没有保存到服务器");
+                onConfirm={async (ids, items) => {
+                    if (!library) return;
+                    const ticket = scope.capture();
+                    const item = items?.find((entry) => entry.id === ids[0]);
+                    const id = await savedDramaPickerImage(item);
+                    if (!scope.isCurrent(ticket)) return;
                     choose(library, { id, name: item?.title || "素材库图片" });
                 }}
             />
