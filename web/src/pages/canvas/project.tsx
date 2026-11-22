@@ -308,7 +308,7 @@ function CanvasViewportPage() {
     const [projectLoaded, setProjectLoaded] = useState(false);
     const imageModeration = useCanvasImageModeration({ projectId, projectLoaded, nodes, nodesRef, setNodes });
     const model3d = useCanvasModel3D({ projectId, projectLoaded, nodes, nodesRef, connectionsRef, setNodes });
-    const selectedModel3DNode = selectedNodeIds.size === 1 ? nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Model3D) : undefined;
+    const selectedModel3DNode = !workspaceTeamId && selectedNodeIds.size === 1 ? nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Model3D) : undefined;
     const [model3dPanelOpen, setModel3DPanelOpen] = useState(true);
     useEffect(() => {
         setModel3DPanelOpen(true);
@@ -1711,7 +1711,7 @@ function CanvasViewportPage() {
             updateNode: updateNodeFromContent,
             updateMediaNode: updateMediaNodeFromContent,
             openArtCritique,
-            openImageModeration: imageModeration.open,
+            openImageModeration: workspaceTeamId ? undefined : imageModeration.open,
             addPanoramaCaptureNode,
             extractLayerMaterials,
             openMediaVersions: (node: CanvasNodeData) => setMediaVersionNodeId(node.id),
@@ -3144,7 +3144,7 @@ function CanvasViewportPage() {
                                                 onFileDragOver={handleFileDragOver}
                                             >
                                                 <CanvasNodeActionContext.Provider value={canvasNodeActions}>
-                                                    <CanvasModel3DContext.Provider value={model3dContext}>
+                                                    <CanvasModel3DContext.Provider value={workspaceTeamId ? null : model3dContext}>
                                                         <CanvasNodeGraphContext.Provider value={nodeGraphContext}>
                                                             <CanvasProjectWorldLayers
                                                                 connectionApproach={connectionApproach}

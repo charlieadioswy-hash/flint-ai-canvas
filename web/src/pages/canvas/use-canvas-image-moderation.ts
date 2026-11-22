@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { workspaceTeamId } from "@/lib/workspace-routes";
 
 import { currentImageModerationReport, imageModerationSourceIdentity, isImageModerationPending } from "@/lib/canvas/image-moderation";
 import { createImageModerationCheck, getImageModerationAvailability, getImageModerationCheck, getLatestImageModerationCheck, type ModerationReport } from "@/services/api/image-moderation";
@@ -18,7 +19,7 @@ type Input = {
 type Operation = { controller: AbortController; identity: string; context: string; kind: "restore" | "create" | "poll" };
 
 export function useCanvasImageModeration({ projectId, projectLoaded, nodes, nodesRef, setNodes }: Input) {
-    const userId = useUserStore((state) => state.user?.id || "");
+    const userId = useUserStore((state) => (workspaceTeamId ? "" : state.user?.id || ""));
     const context = `${userId}:${projectId}`;
     const contextRef = useRef(context);
     contextRef.current = context;

@@ -8,22 +8,28 @@ import (
 
 // ConsumptionLedgerRow 是消费日报需要的账本行；Capability 与 DisplayModel 来自关联订单。
 type ConsumptionLedgerRow struct {
-	Type               model.CreditLedgerType
-	AmountMicrocredits int64
-	Model              string
-	Scene              string
-	Capability         string
-	BillingOrderID     string
-	CreatedAt          time.Time
+	Type                      model.CreditLedgerType
+	AmountMicrocredits        int64
+	ReservedDeltaMicrocredits int64
+	Model                     string
+	Scene                     string
+	Capability                string
+	BillingOrderID            string
+	CreatedAt                 time.Time
 }
 
 // ConsumptionLedger 读取用户 [from, to) 内的消费与退回流水。
 func (r *Repository) ConsumptionLedger(userID string, from, to time.Time) ([]ConsumptionLedgerRow, error) {
 	rows := []ConsumptionLedgerRow{}
 	err := r.db.Table("credit_ledger_entries AS l").
-		Select("l.type, l.amount_microcredits, l.model, l.scene, COALESCE(o.capability, '') AS capability, l.billing_order_id, l.created_at").
+		Select("l.type, l.amount_microcredits, COALESCE(l.reserved_delta_microcredits, 0) AS reserved_delta_microcredits, l.model, l.scene, COALESCE(o.capability, '') AS capability, l.billing_order_id, l.created_at").
 		Joins("LEFT JOIN billing_orders o ON o.id = l.billing_order_id").
 		Where("l.account_id = ? AND l.type IN ? AND l.created_at >= ? AND l.created_at < ?", model.PersonalCreditAccountID(userID), []model.CreditLedgerType{model.CreditLedgerConsume, model.CreditLedgerRefund}, from.UTC(), to.UTC()).
+		// 这些历史流水释放预授权差额，实际消费已完整记录在 consume 中。
+		Where("NOT (l.type = ? AND COALESCE(l.note, '') IN ?)", model.CreditLedgerRefund, []string{
+			"Token 预授权差额退回", "音频实际时长短于预授权，差额退回", "视频实际时长短于预授权，差额退回",
+			"图片实际费用低于预留，差额退回", "电商出图未成功页面退回", "备用供应线路价格调整",
+		}).
 		Order("l.created_at").
 		Scan(&rows).Error
 	return rows, err

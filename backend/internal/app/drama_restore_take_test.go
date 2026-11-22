@@ -75,6 +75,25 @@ func TestRestoreDramaSegmentTakeSwitchesCurrentWithoutDuplicatingTakes(t *testin
 	if err := svc.repo.CreateDramaTake(historyTake); err != nil {
 		t.Fatal(err)
 	}
+	duplicate := &model.DramaTake{ID: "same-resource-newer-take", ProjectID: project, OwnerID: segment.ID, Kind: "video", ResourceID: currentResourceID}
+	if err := svc.repo.CreateDramaTake(duplicate); err != nil {
+		t.Fatal(err)
+	}
+	revision := segment.Revision
+	for _, id := range []string{duplicate.ID, currentTakeID} {
+		result, err := svc.RestoreDramaSegmentTake("usr-drama", project, episodeID, segment.Index, RestoreDramaSegmentTakeRequest{TakeID: id, ExpectedRevision: &revision})
+		if err != nil || result["restored"] != true {
+			t.Fatalf("restore same resource take %s: %v %v", id, result, err)
+		}
+		current, err := svc.repo.DramaSegment(project, segment.ID)
+		if err != nil || current.Revision != revision+1 || current.VideoTakeID != id || current.VideoResourceID != currentResourceID {
+			t.Fatalf("selected version: %+v %v", current, err)
+		}
+		revision = current.Revision
+	}
+	if _, err := svc.RestoreDramaSegmentTake("usr-drama", project, episodeID, segment.Index, RestoreDramaSegmentTakeRequest{TakeID: duplicate.ID, ExpectedRevision: &segment.Revision}); err == nil {
+		t.Fatal("an older restore must not overwrite the selected take")
+	}
 
 	listed, err = svc.DramaTakes("usr-drama", project, segment.ID, "video")
 	if err != nil {
@@ -93,6 +112,11 @@ func TestRestoreDramaSegmentTakeSwitchesCurrentWithoutDuplicatingTakes(t *testin
 	}
 	if listed["currentResourceId"] != currentResourceID {
 		t.Fatalf("current resource before restore: %v", listed["currentResourceId"])
+	}
+	for _, take := range takes {
+		if take.Current != (take.ID == currentTakeID) {
+			t.Fatalf("wrong current version for the same resource: %+v", take)
+		}
 	}
 
 	// 错用户、错归属、已是当前：都不得改写入。
@@ -121,7 +145,7 @@ func TestRestoreDramaSegmentTakeSwitchesCurrentWithoutDuplicatingTakes(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	if afterNoop.VideoResourceID != currentResourceID || afterNoop.Revision != segment.Revision {
+	if afterNoop.VideoResourceID != currentResourceID || afterNoop.Revision != revision {
 		t.Fatalf("no-op must not rewrite the segment: %+v", afterNoop)
 	}
 
@@ -170,8 +194,8 @@ func TestRestoreDramaSegmentTakeSwitchesCurrentWithoutDuplicatingTakes(t *testin
 	if err := fake.db.Model(&model.DramaTake{}).Where("owner_id = ? AND kind = ?", segment.ID, "video").Count(&afterTakes).Error; err != nil {
 		t.Fatal(err)
 	}
-	// history take was added before restore; restore itself must not insert another row.
-	if afterTakes != beforeTakes+1 {
+	// Both history entries were added before restore; restore must not insert another row.
+	if afterTakes != beforeTakes+2 {
 		t.Fatalf("restore must not duplicate takes: before=%d after=%d", beforeTakes, afterTakes)
 	}
 

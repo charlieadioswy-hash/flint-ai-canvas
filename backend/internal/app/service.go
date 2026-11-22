@@ -163,6 +163,7 @@ type TaskListOptions struct {
 	ProjectID     string
 	ActiveOnly    bool
 	WorkbenchKind string
+	TeamActorID   string
 }
 
 func New(repo *repository.Repository, dataDir string) *Service {
@@ -229,6 +230,7 @@ func (s *Service) StartWorker() {
 	s.startInspirationFeedWorker()
 	s.startConsumptionReportWorker()
 	s.startFeishuFeedbackWorker()
+	s.startCloudAgentRunDirectoryCleanup()
 	go s.syncAgentSessionLimit()
 	s.runWorkerLoop(func(ctx context.Context) {
 		ticker := time.NewTicker(3 * time.Second)
@@ -297,7 +299,19 @@ func (s *Service) TasksWithOptions(userID string, options TaskListOptions) ([]Ta
 	if err != nil {
 		return nil, err
 	}
-	orders, err := s.repo.BillingOrdersByTaskIDs(userID, taskBillingTaskIDs(tasks))
+	var teamMember *model.TeamMembership
+	if teamID, team := model.TeamIDFromContentKey(userID); team && options.TeamActorID != "" {
+		teamMember, err = s.requireTeamMember(options.TeamActorID, teamID, false)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var orders map[string]model.BillingOrder
+	if teamMember != nil {
+		orders, err = s.repo.BillingOrdersByTaskIDsForTeam(teamMember.TeamID, taskBillingTaskIDs(tasks))
+	} else {
+		orders, err = s.repo.BillingOrdersByTaskIDs(userID, taskBillingTaskIDs(tasks))
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -323,7 +337,14 @@ func (s *Service) TasksWithOptions(userID string, options TaskListOptions) ([]Ta
 		}
 		tasks[index].ProviderRequestID = providerRequestIDs[tasks[index].ID]
 	}
-	return taskSummariesForOutputWithBilling(tasks, orders), nil
+	summaries := taskSummariesForOutputWithBilling(tasks, orders)
+	if teamMember != nil {
+		for i, task := range tasks {
+			allowed := teamTaskSubmittedBy(orders[task.ID], *teamMember, task) && teamTaskCanCancel(task, orders[task.ID])
+			summaries[i].CanCancel = &allowed
+		}
+	}
+	return summaries, nil
 }
 
 func (s *Service) Task(userID string, id string) (*model.Task, error) {

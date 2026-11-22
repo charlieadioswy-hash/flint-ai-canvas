@@ -553,8 +553,8 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 		} else if err := svc.SettleBilling(billingOrderID, ""); err != nil {
 			markSystemProxyBillingUncertain(svc, billingOrderID, "上游成功但积分结算失败："+err.Error())
 		}
-	} else if statusCode == 524 || imageUsageBilling {
-		markSystemProxyBillingUncertain(svc, billingOrderID, "上游返回 524，费用状态待核对")
+	} else if systemProxyBillingUncertain(statusCode, imageUsageBilling) {
+		markSystemProxyBillingUncertain(svc, billingOrderID, fmt.Sprintf("上游返回 %d，费用状态待核对", statusCode))
 	} else {
 		refundSystemProxyBilling(svc, billingOrderID, "上游明确返回失败")
 	}
@@ -563,6 +563,10 @@ func proxySystemRequestPath(c *gin.Context, svc *service.Service, user *model.Us
 	}
 	copySystemProxyResponseHeaders(c, resp)
 	c.Data(resp.StatusCode, resp.Header.Get("Content-Type"), responseBody)
+}
+
+func systemProxyBillingUncertain(statusCode int, imageUsageBilling bool) bool {
+	return statusCode == 524 || imageUsageBilling && service.ImageUsageHTTPFailureUncertain(statusCode)
 }
 
 // resendIfStreamUsageRejected 处理严格 schema 上游（如 Mistral）拒收宿主补上的 stream_options：

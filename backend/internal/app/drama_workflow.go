@@ -112,7 +112,7 @@ func dramaWorkflowEpisodeReadiness(repo *repository.Repository, p *model.DramaPr
 	view.TextReady = view.BlockingReason == ""
 	view.CanGenerateVideo = view.TextReady
 	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
-	videos, videoErr := dramaEpisodeVideoTimeline(repo, p.UserID, p.ProjectID, episode.ID, settings.AspectRatio)
+	videos, videoErr := dramaEpisodeVideoTimeline(repo, p.UserID, p.ProjectID, episode.ID, settings.AspectRatio, false)
 	view.RenderSource, view.RenderVideoCount, view.RenderReadyVideos = videos.Source, videos.Total, videos.Ready
 	if videoErr != nil {
 		view.RenderBlockingReason = videoErr.Error()

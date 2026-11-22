@@ -22,6 +22,7 @@ export type GenerationTaskOutput = {
 };
 
 export type GenerationTask = {
+    canCancel?: boolean;
     id: string;
     clientOperationId?: string;
     retryOf?: string;

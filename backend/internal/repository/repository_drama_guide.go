@@ -73,7 +73,7 @@ func (r *Repository) UpdateDramaGuideIf(projectID string, revision int64, step s
 }
 
 func (r *Repository) DramaTextJobsActive(projectID string) (bool, error) {
-	return r.dramaTextJobsActive(projectID, []string{model.DramaJobBible, model.DramaJobPlan, model.DramaJobScript, model.DramaJobSegmentPrompt})
+	return r.dramaTextJobsActive(projectID, []string{model.DramaJobBible, model.DramaJobPlan, model.DramaJobScript, model.DramaJobSegmentPrompt, model.DramaJobCastExtract})
 }
 
 // DramaPromptInputsChanging excludes independent prompt jobs, but keeps structural text generation mutually exclusive with retries.

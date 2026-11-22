@@ -655,6 +655,17 @@ func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID 
 		}
 	}
 	detail := DramaEpisodeDetail{Episode: *episode, Shots: shots, Chapters: refs, Jobs: views}
+	if len(shots) > 0 {
+		videos, err := dramaShotVideoTimeline(s.repo, userID, project.ID, episode.ID, "", shots, false)
+		if videos.Source == "shots" {
+			detail.ShotComposition = &DramaShotComposition{Total: videos.Total, Ready: videos.Ready}
+			if err != nil {
+				detail.ShotComposition.BlockingReason = err.Error()
+			}
+		} else if err != nil {
+			return DramaEpisodeDetail{}, err
+		}
+	}
 	casts, err := s.repo.DramaCasts(project.ID)
 	if err != nil {
 		return DramaEpisodeDetail{}, err
@@ -681,6 +692,7 @@ func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID 
 
 func dramaJobView(job model.DramaJob) DramaJobView {
 	view := DramaJobView{ID: job.ID, Kind: job.Kind, Status: job.Status, Label: job.Label, Error: job.Error, EpisodeID: job.EpisodeID, ShotID: job.ShotID, TaskID: job.TaskID, CostMicrocredits: job.CostMicrocredits, Attempt: job.Attempt, CreatedAt: job.CreatedAt.Format(time.RFC3339), UpdatedAt: job.UpdatedAt.Format(time.RFC3339)}
+	view.ReplaceableByCompose = job.ReplaceableByCompose()
 	if scope, _ := dramaAssetExtraction(&job); scope != nil {
 		view.AssetKind, view.SourceChapterIDs, view.SourceEpisodeIDs = scope.AssetKind, scope.SourceChapterIDs, scope.SourceEpisodeIDs
 	} else if initial, _ := dramaInitialAssets(&job); initial != nil {

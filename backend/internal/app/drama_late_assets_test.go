@@ -59,6 +59,15 @@ func extractJob(jobs []model.DramaJob) *model.DramaJob {
 	return nil
 }
 
+func queuedLateAssetJob(t *testing.T, svc *Service, projectID string) *model.DramaJob {
+	t.Helper()
+	jobs, err := svc.repo.DramaJobsByStatus(projectID, model.DramaJobQueued)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return extractJob(jobs)
+}
+
 func imageJobFor(jobs []model.DramaJob, castID string) bool {
 	for _, job := range jobs {
 		if job.Kind == model.DramaJobCastImage && job.CastID == castID {
@@ -70,6 +79,9 @@ func imageJobFor(jobs []model.DramaJob, castID string) bool {
 
 func TestLateAssetsExtractFromCurrentEpisodeScript(t *testing.T) {
 	svc, _, project, episode, hero := setupLateAssetDrama(t, DramaMediaAuto)
+	if err := svc.repo.UpdateDramaProduction(project.ID, map[string]any{"guide_step": model.DramaGuideStory}); err != nil {
+		t.Fatal(err)
+	}
 	productionRow, err := svc.repo.DramaProduction(project.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -107,9 +119,12 @@ func TestLateAssetsExtractFromCurrentEpisodeScript(t *testing.T) {
 	if zhou.Appearance != hero.Appearance {
 		t.Fatalf("existing appearance must stay intact: %q", zhou.Appearance)
 	}
-	job := extractJob(run.newJobs)
+	job := queuedLateAssetJob(t, svc, project.ID)
 	if job == nil {
 		t.Fatal("empty late stubs must enqueue a cast_extract job")
+	}
+	if _, skip, err := run.submitCastExtract(job); err != nil || skip {
+		t.Fatalf("story-stage extraction must reach submission: skip=%v err=%v", skip, err)
 	}
 	if imageJobFor(run.newJobs, zhang.ID) || imageJobFor(run.newJobs, radio.ID) || imageJobFor(run.newJobs, lobby.ID) {
 		t.Fatal("empty stubs must not enqueue reference images")
@@ -151,6 +166,42 @@ func TestLateAssetsExtractFromCurrentEpisodeScript(t *testing.T) {
 	}
 }
 
+func TestPausedStoryboardKeepsLateAssetJob(t *testing.T) {
+	svc, fake, project, episode, _ := setupLateAssetDrama(t, DramaMediaAuto)
+	if err := svc.repo.UpdateDramaProduction(project.ID, map[string]any{"guide_step": model.DramaGuideStory, "status": model.DramaStatusPaused}); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.db.Model(episode).Update("stage", model.DramaEpisodeScript).Error; err != nil {
+		t.Fatal(err)
+	}
+	task, err := fake.submit("usr-drama", CreateTaskRequest{Type: "canvas_text"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := model.DramaJob{
+		ID: newID(), ProjectID: project.ID, EpisodeID: episode.ID,
+		Kind: model.DramaJobScript, Status: model.DramaJobRunning, TaskID: task.ID,
+		PayloadJSON: encodeDramaRevision(episode.Revision),
+	}
+	if err := fake.db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	paused, err := svc.repo.DramaProduction(project.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.tickDrama(paused); err != nil {
+		t.Fatal(err)
+	}
+	current, err := svc.repo.DramaEpisode(project.ID, episode.ID)
+	if err != nil || current.Stage != model.DramaEpisodePrompts {
+		t.Fatalf("script was not applied: %+v %v", current, err)
+	}
+	if queuedLateAssetJob(t, svc, project.ID) == nil {
+		t.Fatal("paused production lost the asset extraction job")
+	}
+}
+
 func TestLateAssetEmptyExtractDoesNotQueueImage(t *testing.T) {
 	svc, _, project, episode, hero := setupLateAssetDrama(t, DramaMediaAuto)
 	productionRow, err := svc.repo.DramaProduction(project.ID)
@@ -164,7 +215,7 @@ func TestLateAssetEmptyExtractDoesNotQueueImage(t *testing.T) {
 	if err := run.applyScriptShots(episode, shots, nil, production.ScriptEpisode{}, false); err != nil {
 		t.Fatal(err)
 	}
-	job := extractJob(run.newJobs)
+	job := queuedLateAssetJob(t, svc, project.ID)
 	if job == nil {
 		t.Fatal("missing extract job")
 	}
@@ -227,7 +278,7 @@ func TestLateAssetHintsSkipExtractAndKeepExisting(t *testing.T) {
 	if err := run.applyScriptShots(episode, shots, hints, production.ScriptEpisode{}, false); err != nil {
 		t.Fatal(err)
 	}
-	if extractJob(run.newJobs) != nil {
+	if queuedLateAssetJob(t, svc, project.ID) != nil {
 		t.Fatalf("complete hints should not enqueue extract: %+v", run.newJobs)
 	}
 	casts, err := svc.repo.DramaCasts(project.ID)

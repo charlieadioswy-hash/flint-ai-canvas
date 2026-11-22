@@ -184,7 +184,7 @@ func selectEditedModelRelease(registry *protocol.Registry, current *model.Channe
 	if digest == "" && !changedProtocol {
 		digest = current.ProtocolRelease
 	}
-	return selectModelRelease(registry, id, digest, changedProtocol)
+	return selectModelRelease(registry, id, digest, changedProtocol || current.ProtocolRelease == "")
 }
 
 func (s *Service) protocolMetadata(id string) (protocol.Metadata, bool) {

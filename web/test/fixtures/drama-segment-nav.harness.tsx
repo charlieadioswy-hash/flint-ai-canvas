@@ -185,11 +185,11 @@ function toolbars() {
 
 test("成片页提示缺段与旧版，单击直接提交，仅没有可用段时禁用", async () => {
     const onCompose = mock(() => {});
-    const show = (segments: DramaSegment[]) =>
+    const show = (segments: DramaSegment[], shotComposition?: DramaEpisodeDetail["shotComposition"]) =>
         act(async () => {
             root.render(
                 <App>
-                    <FinalView projectId="p1" title="短剧" detail={{ ...detail, segments }} aspectRatio="9:16" onOpenSegment={() => {}} onCompose={onCompose} composing={false} />
+                    <FinalView projectId="p1" title="短剧" detail={{ ...detail, segments, shotComposition }} aspectRatio="9:16" onOpenSegment={() => {}} onCompose={onCompose} composing={false} />
                 </App>,
             );
         });
@@ -207,6 +207,12 @@ test("成片页提示缺段与旧版，单击直接提交，仅没有可用段�
     await show([missing]);
     expect(button().disabled).toBe(true);
     expect(host.textContent).toContain("还没有可合成的段视频");
+    await show([], { total: 2, ready: 2 });
+    expect(button().disabled).toBe(false);
+    expect(host.textContent).toContain("按顺序合成 2/2 镜");
+    await show([stale], { total: 2, ready: 1, blockingReason: "第 2 镜尚未选用视频" });
+    expect(button().disabled).toBe(true);
+    expect(host.textContent).toContain("第 2 镜尚未选用视频");
 });
 
 test("冲突保留正文并可人工确认，AI 新稿不会自动替换手写稿", async () => {

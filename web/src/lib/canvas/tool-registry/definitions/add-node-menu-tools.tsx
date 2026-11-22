@@ -4,6 +4,7 @@ import { getNodeIcon, getNodeLabel } from "@/lib/canvas/node-registry";
 import { registerAddNodeMenuCommands, type AddNodeMenuCommand } from "@/lib/canvas/tool-registry";
 import { CanvasNodeType } from "@/types/canvas";
 import { structureControlNodeMetadata } from "@/lib/canvas/controlnet";
+import { workspaceTeamId } from "@/lib/workspace-routes";
 
 /** 真正创建节点的命令，文案与图标统一取自节点注册表。 */
 function nodeCommand(type: CanvasNodeType, rest: Omit<AddNodeMenuCommand, "id" | "label" | "icon" | "section">): AddNodeMenuCommand {
@@ -23,7 +24,7 @@ export const addNodeMenuCommands: AddNodeMenuCommand[] = [
     { id: "structure-control-image", label: "结构控制生图", icon: <ScanLine />, section: "node", defaultOrder: 52, run: (ctx) => ctx.handlers.onAddImage(structureControlNodeMetadata()) },
     { id: "project-character", label: "角色卡", icon: <UserRound />, section: "node", defaultOrder: 55, run: (ctx) => ctx.handlers.onOpenProjectCharacters() },
     nodeCommand(CanvasNodeType.Video, { defaultOrder: 60, run: (ctx) => ctx.handlers.onAddVideo() }),
-    nodeCommand(CanvasNodeType.Model3D, { defaultOrder: 63, run: (ctx) => ctx.handlers.onAddExtensionNode(CanvasNodeType.Model3D) }),
+    nodeCommand(CanvasNodeType.Model3D, { defaultOrder: 63, applicable: () => !workspaceTeamId, run: (ctx) => ctx.handlers.onAddExtensionNode(CanvasNodeType.Model3D) }),
     nodeCommand(CanvasNodeType.BatchTable, { defaultOrder: 66, run: (ctx) => ctx.handlers.onAddExtensionNode(CanvasNodeType.BatchTable) }),
     nodeCommand(CanvasNodeType.MediaConversion, { badge: "本地", defaultOrder: 65, run: (ctx) => ctx.handlers.onAddExtensionNode(CanvasNodeType.MediaConversion) }),
     // 世界引擎落在节点分区，但它开的是导演工作台、不是某种画布节点，故不走注册表。

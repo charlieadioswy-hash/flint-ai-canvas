@@ -1761,20 +1761,43 @@ func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, scripted []prod
 		total += shots[i].DurationMs
 	}
 	assignDramaSegments(shots, settings.Storyboard.SegmentLimits(profile.Durations))
-	if err := r.s.repo.CreateDramaCasts(created); err != nil {
+	extraction, err := lateAssetExtractJob(episode, created)
+	if err != nil {
 		return err
 	}
-	r.enqueueLateAssetExtract(episode, created)
 	fields := map[string]any{"shot_count": len(shots), "duration_ms": total, "stage": model.DramaEpisodePrompts, "error": "", "approved": false}
 	if strings.TrimSpace(episode.Synopsis) == "" && info.Synopsis != "" {
 		fields["synopsis"], fields["hook"], fields["cliffhanger"] = truncateRunes(info.Synopsis, 1000), truncateRunes(info.Hook, 300), truncateRunes(info.Cliffhanger, 300)
 	}
-	revision := episode.Revision
-	applied, err := r.s.repo.ApplyDramaScript(episode.ID, &revision, fields, shots)
-	if err != nil || !applied {
-		return err
+	queued := false
+	err = r.s.repo.Transaction(func(tx *repository.Repository) error {
+		current, err := tx.DramaProductionForUpdate(r.project.ID)
+		if err != nil {
+			return err
+		}
+		revision := episode.Revision
+		applied, err := tx.ApplyDramaScript(episode.ID, &revision, fields, shots)
+		if err != nil || !applied {
+			return err
+		}
+		if err := tx.CreateDramaCasts(created); err != nil {
+			return err
+		}
+		if extraction != nil && dramaGuideAllowsJob(current, extraction.Kind) {
+			if err := tx.CreateDramaJobs([]model.DramaJob{*extraction}); err != nil {
+				return err
+			}
+			queued = true
+		}
+		return tx.AdvanceDramaGuideRevision(r.project.ID)
+	})
+	if err == nil && queued {
+		if r.active == nil {
+			r.active = make(map[string]bool)
+		}
+		r.active[dramaJobKey(extraction.Kind, extraction.EpisodeID, extraction.ShotID, extraction.CastID)] = true
 	}
-	return r.s.repo.AdvanceDramaGuideRevision(r.project.ID)
+	return err
 }
 
 // dramaMaxDialogueRunes 是单镜台词的存储上限；远高于分镜规则的单镜字数，只防异常输入，不用于裁剪正常台词。
@@ -1944,8 +1967,19 @@ func (r *dramaRun) applyRender(job *model.DramaJob, task *model.Task) error {
 	if episode.Revision != payload.Revision || (job.Kind == model.DramaJobRender && episode.Stage != model.DramaEpisodeRender) {
 		return nil
 	}
+	shotComposition := false
+	if job.Kind == model.DramaJobCompose {
+		var compose dramaComposePayload
+		if err := json.Unmarshal([]byte(job.PayloadJSON), &compose); err != nil {
+			return err
+		}
+		if !r.dramaCompositionAspectMatches(*episode, compose.Timeline) {
+			return nil
+		}
+		shotComposition = compose.Source == "shots"
+	}
 	fields := map[string]any{"final_resource_id": result.ResourceID, "subtitle_srt": result.SubtitleSRT, "final_stale": payload.Incomplete}
-	if !payload.Incomplete && (episode.Stage == model.DramaEpisodeRender || episode.Stage == model.DramaEpisodeDone || (episode.Stage == model.DramaEpisodeVideo && !r.needsReview(episode) && !r.mediaHeld(episode) && !r.sampleBlocked(episode))) {
+	if !payload.Incomplete && (shotComposition || episode.Stage == model.DramaEpisodeRender || episode.Stage == model.DramaEpisodeDone || (episode.Stage == model.DramaEpisodeVideo && !r.needsReview(episode) && !r.mediaHeld(episode) && !r.sampleBlocked(episode))) {
 		fields["duration_ms"], fields["stage"], fields["error"] = result.DurationMs, model.DramaEpisodeDone, ""
 	}
 	_, err = r.s.repo.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, fields)
@@ -2625,8 +2659,11 @@ func (r *dramaRun) submitRender(job *model.DramaJob) (*model.Task, bool, error) 
 		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 			return nil, false, err
 		}
-		if episode.Revision != payload.Revision {
+		if episode.Revision != payload.Revision || !r.dramaCompositionAspectMatches(*episode, payload.Timeline) {
 			return nil, true, nil
+		}
+		if err := checkDramaCompositionGuide(r.s.repo, r.production, episode); err != nil {
+			return nil, false, err
 		}
 		return r.s.createDramaRenderTask(r.project, payload.Timeline, job)
 	}
@@ -2642,11 +2679,16 @@ func (r *dramaRun) submitRender(job *model.DramaJob) (*model.Task, bool, error) 
 	// 先记下版本：时间线装配失败时 failJob 要按这个版本把原因写到本集上，否则本集没有错误、每轮重新排队合成。
 	job.PayloadJSON = encodeDramaRevision(episode.Revision)
 	settings := dramaEpisodeSettings(r.settings, *episode)
-	videos, err := dramaEpisodeVideoTimeline(r.s.repo, r.project.UserID, r.project.ID, episode.ID, settings.AspectRatio)
+	videos, err := dramaEpisodeVideoTimeline(r.s.repo, r.project.UserID, r.project.ID, episode.ID, settings.AspectRatio, false)
 	if err != nil {
 		return nil, false, err
 	}
 	return r.s.createDramaRenderTask(r.project, videos.Timeline, job)
+}
+
+func (r *dramaRun) dramaCompositionAspectMatches(episode model.DramaEpisode, timeline renderProject) bool {
+	width, height := dramaRenderSize(dramaEpisodeSettings(r.settings, episode).AspectRatio)
+	return width == timeline.Width && height == timeline.Height
 }
 
 func (s *Service) submitDramaTask(userID string, req CreateTaskRequest, job *model.DramaJob) (*model.Task, error) {

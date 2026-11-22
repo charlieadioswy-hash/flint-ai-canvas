@@ -8,7 +8,7 @@ import { aspectRatioValue, downloadResource, formatDuration, MediaThumb, STAGE_L
 import { JianyingDraftModal } from "./asset-transfer";
 import { secondsLabel } from "./segment-parts";
 
-/** 成片：各剧情段视频按顺序拼接，保留视频模型生成的对白与音效。片段条可跳到对应段并打开该段详情。 */
+/** 成片按当前视频来源顺序合成。 */
 export function FinalView({
     projectId,
     title,
@@ -36,7 +36,9 @@ export function FinalView({
     const available = segments.filter((segment) => segment.videoResourceId && (segment.videoStatus === "ready" || segment.videoStatus === "stale"));
     const missing = segments.length - available.length;
     const stale = available.filter((segment) => segment.videoStatus === "stale").length;
-    const rendering = detail.composeJob?.status === "queued" || detail.composeJob?.status === "running" || detail.jobs.some((job) => job.kind === "render" && job.status === "running");
+    const rendering = detail.composeJob?.status === "queued" || detail.composeJob?.status === "running" || detail.jobs.some((job) => job.kind === "render" && !job.replaceableByCompose && (job.status === "queued" || job.status === "running"));
+    const shots = detail.shotComposition;
+    const canCompose = shots ? shots.total > 0 && shots.ready === shots.total && !shots.blockingReason : available.length > 0;
     const composeBusy = composing || rendering;
     const starts: number[] = [];
     segments.reduce((cursor, segment) => {
@@ -70,7 +72,7 @@ export function FinalView({
                             className="drama-filmstrip-item"
                             title={segment.title}
                             onClick={() => {
-                                if (videoRef.current && !episode.finalStale) videoRef.current.currentTime = starts[position];
+                                if (videoRef.current && !episode.finalStale && !shots) videoRef.current.currentTime = starts[position];
                                 onOpenSegment(segment.index);
                             }}
                         >
@@ -91,10 +93,12 @@ export function FinalView({
                 </p>
                 {episode.finalResourceId && episode.finalStale ? (
                     <p className="drama-finalv-stale" role="status">
-                        当前成片未包含本集全部最新段视频。
+                        当前成片需更新。
                     </p>
                 ) : null}
-                {available.length === 0 ? (
+                {shots ? (
+                    <p className="drama-editor-note">{shots.blockingReason || `按顺序合成 ${shots.ready}/${shots.total} 镜。`}</p>
+                ) : available.length === 0 ? (
                     <p className="drama-editor-note">还没有可合成的段视频。</p>
                 ) : missing || stale ? (
                     <p className="drama-finalv-stale" role="status">
@@ -103,14 +107,7 @@ export function FinalView({
                     </p>
                 ) : null}
                 {detail.composeJob?.status === "failed" && !rendering ? <p role="alert">上次手动合成失败：{detail.composeJob.error}</p> : null}
-                <Button
-                    type="primary"
-                    icon={<Film className="size-4" />}
-                    disabled={!available.length || composeBusy}
-                    loading={composeBusy}
-                    onClick={onCompose}
-                    title={available.length ? "按现有段视频的实际时长拼接，不重新生成视频" : "还没有可合成的段视频"}
-                >
+                <Button type="primary" icon={<Film className="size-4" />} disabled={!canCompose || composeBusy} loading={composeBusy} onClick={onCompose} title={canCompose ? "按当前视频来源的实际时长拼接" : shots?.blockingReason}>
                     合成成品
                 </Button>
                 <Button icon={<Download className="size-4" />} disabled={!episode.finalResourceId} onClick={download}>

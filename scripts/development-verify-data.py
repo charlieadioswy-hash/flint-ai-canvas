@@ -28,6 +28,14 @@ import sys
 
 FORMAT = "yingce-development-pg-preservation-v1"
 ALGORITHM = "md5-of-pk-ordered-row-md5-jsonb;jsonb-text-order-without-pk"
+WORKSPACE_TABLES = {
+    "team_canvases": "canvas_projects",
+    "team_text_generations": "tasks",
+    "team_assets": "assets",
+    "team_asset_versions": "asset_versions",
+    "team_asset_resources": "resources",
+}
+WORKSPACE_RETIRED = set(WORKSPACE_TABLES) | {"team_asset_references"}
 
 
 class VerificationError(Exception):
@@ -121,6 +129,12 @@ def snapshot_sql(reference=None):
         name: table["hashColumns"] for name, table in reference["tables"].items()
     }
     encoded = dump_json(reference_columns).replace("'", "''")
+    workspace_update = reference is not None and "team_canvases" in reference["tables"]
+    projected_scopes = {
+        "asset_versions": "NOT EXISTS (SELECT 1 FROM public.assets a WHERE a.id = t.asset_id AND left(a.user_id, 2) = 't:')",
+        **{name: "left(coalesce(t.user_id, ''), 2) <> 't:'" for name in ("canvas_projects", "tasks", "assets", "resources")},
+    } if workspace_update else {}
+    scopes = dump_json(projected_scopes).replace("'", "''")
     return r"""
 \set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -153,12 +167,49 @@ SELECT $backfill$
   )::text FROM public.model3d_submissions;
 $backfill$ WHERE to_regclass('public.model3d_submissions') IS NOT NULL
 \gexec
+SELECT format($workspace$
+  SELECT jsonb_build_object('kind','backfill','table',%L,'count',count(*),
+    'hash',md5(coalesce(string_agg(md5(jsonb_build_array(%s)::text), '' ORDER BY t.id), ''))
+  )::text FROM public.%I t %s;
+$workspace$, 'workspace_133_' || destination, keys, relation, filter)
+FROM (VALUES
+  ('team_canvases', 'canvas_projects', 't.id, ''t:'' || t.team_id', ''),
+  ('team_text_generations', 'tasks', 't.id, ''t:'' || t.team_id', ''),
+  ('team_assets', 'assets', 't.id, ''t:'' || t.team_id', ''),
+  ('team_asset_versions', 'asset_versions', 't.id, t.asset_id', ''),
+  ('team_asset_resources', 'resources', 't.id, ''t:'' || t.team_id', '')
+) AS before_migration(relation, destination, keys, filter)
+WHERE to_regclass('public.team_canvases') IS NOT NULL
+\gexec
+SELECT $billing$
+  SELECT jsonb_build_object('kind','backfill','table','workspace_133_billing_orders','count', count(*),
+    'hash',md5(coalesce(string_agg(md5(
+      (CASE WHEN g.id IS NOT NULL THEN to_jsonb(b) || jsonb_build_object('task_id',g.id) ELSE to_jsonb(b) END)::text
+    ), '' ORDER BY b.id), ''))
+  )::text FROM public.billing_orders b LEFT JOIN public.team_text_generations g ON g.billing_order_id = b.id;
+$billing$ WHERE to_regclass('public.team_canvases') IS NOT NULL
+\gexec
+SELECT format($workspace$
+  SELECT jsonb_build_object('kind','backfill','table',%L,'count',count(*),
+    'hash',md5(coalesce(string_agg(md5(jsonb_build_array(%s)::text), '' ORDER BY t.id), ''))
+  )::text FROM public.%I t WHERE %s;
+$workspace$, 'workspace_133_' || relation, keys, relation, filter)
+FROM (VALUES
+  ('canvas_projects', 't.id, t.user_id', 'left(t.user_id, 2) = ''t:'''),
+  ('tasks', 't.id, t.user_id', 'left(t.user_id, 2) = ''t:'''),
+  ('assets', 't.id, t.user_id', 'left(t.user_id, 2) = ''t:'''),
+  ('asset_versions', 't.id, t.asset_id', 'EXISTS (SELECT 1 FROM public.assets a WHERE a.id = t.asset_id AND left(a.user_id, 2) = ''t:'')'),
+  ('resources', 't.id, t.user_id', 'left(t.user_id, 2) = ''t:''')
+) AS after_migration(relation, keys, filter)
+WHERE '__SCOPES__'::jsonb ? relation
+\gexec
 WITH relations AS (
   SELECT c.oid, n.nspname, c.relname,
     coalesce((SELECT array_agg(a.attname::text ORDER BY a.attnum)
       FROM pg_attribute AS a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
       ARRAY[]::text[]) AS columns,
     ('__REFERENCE__'::jsonb ? c.relname) AS has_reference,
+    ('__SCOPES__'::jsonb ->> c.relname) AS reference_filter,
     ARRAY(SELECT jsonb_array_elements_text('__REFERENCE__'::jsonb -> c.relname)) AS reference_columns,
     (SELECT string_agg(format('t.%I', a.attname), ', ' ORDER BY k.ordinality)
       FROM pg_index AS i
@@ -188,8 +239,8 @@ $snapshot$,
   relname, coalesce(pk_order, 'to_jsonb(t)::text COLLATE "C"'),
   pk::text, to_jsonb(columns)::text,
   CASE WHEN has_reference THEN format(
-    'md5(coalesce(string_agg(md5(%s::text), '''' ORDER BY %s), ''''))',
-    reference_expression, coalesce(pk_order, reference_expression || '::text COLLATE "C"')
+    'md5(coalesce(string_agg(md5(%s::text), '''' ORDER BY %s) FILTER (WHERE %s), ''''))',
+    reference_expression, coalesce(pk_order, reference_expression || '::text COLLATE "C"'), coalesce(reference_filter, 'true')
   ) ELSE 'NULL' END,
   CASE WHEN has_reference THEN to_jsonb(reference_columns)::text ELSE NULL END,
   nspname, relname
@@ -197,7 +248,7 @@ $snapshot$,
 FROM projected ORDER BY relname
 \gexec
 COMMIT;
-""".replace("__REFERENCE__", encoded)
+""".replace("__REFERENCE__", encoded).replace("__SCOPES__", scopes)
 
 
 def collect_snapshot(args):
@@ -285,8 +336,23 @@ def compare_values(before, after):
     old_tables, new_tables = before["tables"], after["tables"]
     removed_tables = sorted(old_tables.keys() - new_tables.keys())
     added_tables = sorted(new_tables.keys() - old_tables.keys())
-    if removed_tables:
-        problems.append("Old business tables disappeared: %s" % removed_tables)
+    migration = new_ledger.get(133, ({}, ""))[0]
+    workspace_update = (133 in added_versions and migration.get("name") == "shared_workspace_content"
+                        and migration.get("checksum") == "sha256:shared-workspace-content-v108"
+                        and WORKSPACE_RETIRED.issubset(removed_tables) and reference_matches)
+    unexplained_removals = set(removed_tables) - (WORKSPACE_RETIRED if workspace_update else set())
+    if unexplained_removals:
+        problems.append("Old business tables disappeared: %s" % sorted(unexplained_removals))
+    workspace_imports = {}
+    if workspace_update:
+        for legacy, target in WORKSPACE_TABLES.items():
+            key = "workspace_133_" + target
+            expected = before.get("backfills", {}).get(key)
+            actual = after.get("backfills", {}).get(key)
+            if not expected or expected["count"] != old_tables[legacy]["count"] or expected != actual:
+                problems.append("Workspace migration identity/count mismatch: " + target)
+            else:
+                workspace_imports[target] = expected["count"]
     changed_tables = []
     for name in sorted(old_tables.keys() & new_tables.keys()):
         old, new = old_tables[name], new_tables[name]
@@ -300,7 +366,11 @@ def compare_values(before, after):
         else:
             problems.append("Changed table columns require snapshot --reference BEFORE: " + name)
             continue
-        if old["count"] != new["count"] or old["hash"] != comparable_hash or old["primaryKey"] != new["primaryKey"]:
+        expected_count, expected_hash = old["count"] + workspace_imports.get(name, 0), old["hash"]
+        if workspace_update and name == "billing_orders":
+            expected = before.get("backfills", {}).get("workspace_133_billing_orders", {})
+            expected_hash = expected.get("hash")
+        if expected_count != new["count"] or expected_hash != comparable_hash or old["primaryKey"] != new["primaryKey"]:
             changed_tables.append(name)
     if changed_tables:
         problems.append("Old table count, data digest, or primary key changed: %s" % changed_tables)
@@ -325,8 +395,9 @@ def compare_values(before, after):
 
     old_columns, new_columns = column_map(before), column_map(after)
     removed_columns = sorted(old_columns.keys() - new_columns.keys())
-    if removed_columns:
-        problems.append("Old columns disappeared: %s" % removed_columns)
+    unexplained_columns = [key for key in removed_columns if not workspace_update or key[0] not in WORKSPACE_RETIRED]
+    if unexplained_columns:
+        problems.append("Old columns disappeared: %s" % unexplained_columns)
     changed_columns = [
         {"table": key[0], "column": key[1], "before": old_columns[key], "after": new_columns[key]}
         for key in sorted(old_columns.keys() & new_columns.keys()) if old_columns[key] != new_columns[key]

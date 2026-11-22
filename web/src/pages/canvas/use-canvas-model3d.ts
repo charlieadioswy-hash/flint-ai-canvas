@@ -20,13 +20,14 @@ import { importResourceFromUrl, resourceFileUrl, resourceIdFromStorageKey, resou
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
 import { useUserStore } from "@/stores/use-user-store";
+import { workspaceTeamId } from "@/lib/workspace-routes";
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData } from "@/types/canvas";
 
 type Input = { projectId: string; projectLoaded: boolean; nodes: CanvasNodeData[]; nodesRef: RefObject<CanvasNodeData[]>; connectionsRef: RefObject<CanvasConnection[]>; setNodes: Dispatch<SetStateAction<CanvasNodeData[]>> };
 type Operation = { context: string; requestId: string; fingerprint: string; controller: AbortController; kind: "submit" | "poll" | "recover" };
 
 export function useCanvasModel3D({ projectId, projectLoaded, nodes, nodesRef, connectionsRef, setNodes }: Input) {
-    const userId = useUserStore((state) => state.user?.id || "");
+    const userId = useUserStore((state) => (workspaceTeamId ? "" : state.user?.id || ""));
     const context = `${userId}:${projectId}`;
     const contextRef = useRef(context);
     contextRef.current = context;

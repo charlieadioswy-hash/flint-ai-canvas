@@ -47,7 +47,7 @@ func dramaGuideAllowsJob(p *model.DramaProduction, kind string) bool {
 	case model.DramaGuideAssets:
 		return kind == model.DramaJobBible || kind == model.DramaJobCastImage
 	case model.DramaGuideStory:
-		return kind == model.DramaJobPlan || kind == model.DramaJobScript || kind == model.DramaJobSegmentPrompt || kind == model.DramaJobCastImage
+		return kind == model.DramaJobPlan || kind == model.DramaJobScript || kind == model.DramaJobSegmentPrompt || kind == model.DramaJobCastImage || kind == model.DramaJobCastExtract
 	default:
 		return false
 	}

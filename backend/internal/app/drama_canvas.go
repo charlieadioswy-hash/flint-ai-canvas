@@ -263,7 +263,7 @@ func (s *Service) DramaTakes(userID, projectID, ownerID, kind string, cursors ..
 		if err != nil {
 			return nil, err
 		}
-		current = segment.VideoResourceID
+		current, currentTakeID = segment.VideoResourceID, segment.VideoTakeID
 	case "final":
 		episode, err := s.repo.DramaEpisode(project.ID, ownerID)
 		if err != nil {
@@ -375,8 +375,7 @@ type dramaSegmentAdoption struct {
 	task       *model.Task
 	cascade    bool
 	unchanged  bool
-	// reuseTake 为 true 时只切换当前视频，不新建版本记录（用于把历史版本设为当前）。
-	reuseTake  bool
+	takeID     string
 	durationMs int64
 }
 
@@ -568,11 +567,8 @@ func (s *Service) prepareDramaSegmentTakeRestore(userID, projectID, episodeID st
 	if durationMs <= 0 {
 		durationMs = take.DurationMs
 	}
-	plan := &dramaSegmentAdoption{project: project, production: productionRow, episode: episode, segment: *segment, resource: resource, cascade: false, reuseTake: true, durationMs: durationMs}
-	if take.TaskID != "" {
-		plan.task = s.dramaCanvasSourceTask(userID, take.TaskID, resource.ID)
-	}
-	plan.unchanged = segment.VideoResourceID == resource.ID && segment.VideoStatus == model.DramaMediaReady
+	plan := &dramaSegmentAdoption{project: project, production: productionRow, episode: episode, segment: *segment, resource: resource, takeID: take.ID, durationMs: durationMs}
+	plan.unchanged = segment.VideoTakeID == take.ID && segment.VideoResourceID == resource.ID && segment.VideoStatus == model.DramaMediaReady
 	return plan, nil
 }
 
@@ -592,22 +588,43 @@ func (s *Service) applyDramaSegmentAdoption(plan *dramaSegmentAdoption, resume b
 	if durationMs > 0 {
 		seconds = int((durationMs + 999) / 1000)
 	}
-	if !plan.reuseTake {
-		take := &model.DramaTake{ID: newID(), ProjectID: plan.project.ID, OwnerID: plan.segment.ID, Kind: "video", ResourceID: plan.resource.ID, Prompt: dramaTakeCanvasPrompt, DurationMs: durationMs, CreatedAt: time.Now()}
-		if plan.task != nil {
-			take.TaskID, take.Prompt = plan.task.ID, truncateRunes(firstNonEmpty(strings.TrimSpace(plan.task.Prompt), dramaTakeCanvasPrompt), 2000)
-		}
-		if err := s.repo.CreateDramaTake(take); err != nil {
+	if plan.takeID != "" && plan.segment.VideoResourceID == plan.resource.ID && plan.segment.VideoStatus == model.DramaMediaReady {
+		changed, err := s.repo.SwitchDramaSegmentVideoTake(plan.segment, plan.takeID)
+		if err != nil {
 			return nil, err
 		}
+		if !changed {
+			return nil, dramaSegmentChangedError()
+		}
+		result["adopted"] = true
+		return result, nil
 	}
-	fields := map[string]any{"video_resource_id": plan.resource.ID, "video_seconds": seconds, "tail_frame_resource_id": "", "video_status": model.DramaMediaReady, "video_error": ""}
-	adopted, requeued, err := s.repo.AdoptDramaSegmentVideo(plan.segment, fields, plan.cascade)
+	var requeued int64
+	err := s.repo.Transaction(func(tx *repository.Repository) error {
+		if _, err := tx.DramaProductionForUpdate(plan.project.ID); err != nil {
+			return err
+		}
+		takeID := plan.takeID
+		if takeID == "" {
+			take := &model.DramaTake{ID: newID(), ProjectID: plan.project.ID, OwnerID: plan.segment.ID, Kind: "video", ResourceID: plan.resource.ID, Prompt: dramaTakeCanvasPrompt, DurationMs: durationMs, CreatedAt: time.Now()}
+			if plan.task != nil {
+				take.TaskID, take.Prompt = plan.task.ID, truncateRunes(firstNonEmpty(strings.TrimSpace(plan.task.Prompt), dramaTakeCanvasPrompt), 2000)
+			}
+			if err := tx.CreateDramaTake(take); err != nil {
+				return err
+			}
+			takeID = take.ID
+		}
+		fields := map[string]any{"video_resource_id": plan.resource.ID, "video_take_id": takeID, "video_seconds": seconds, "tail_frame_resource_id": "", "video_status": model.DramaMediaReady, "video_error": ""}
+		adopted, queued, err := tx.AdoptDramaSegmentVideo(plan.segment, fields, plan.cascade)
+		if err == nil && !adopted {
+			return dramaSegmentChangedError()
+		}
+		requeued = queued
+		return err
+	})
 	if err != nil {
 		return nil, err
-	}
-	if !adopted {
-		return nil, dramaSegmentChangedError()
 	}
 	result["adopted"], result["requeued"] = true, requeued
 	if requeued > 0 && resume {

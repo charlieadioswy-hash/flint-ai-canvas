@@ -201,6 +201,9 @@ func (s *Service) buildConsumptionReport(user model.User, dayStart time.Time) (*
 			continue
 		}
 		net := -row.AmountMicrocredits // consume 为负数，refund 为正数
+		if row.Type == model.CreditLedgerRefund && row.ReservedDeltaMicrocredits < 0 {
+			net = 0
+		}
 		daily[dayIndex] += net
 		if dayIndex != 6 {
 			continue
@@ -227,7 +230,7 @@ func (s *Service) buildConsumptionReport(user model.User, dayStart time.Time) (*
 		}
 		item.micro += net
 	}
-	report.TotalMicro = report.ConsumeMicro - report.RefundMicro
+	report.TotalMicro = daily[6]
 	report.PreviousDayMicro = daily[5]
 	for index, micro := range daily {
 		report.Last7 = append(report.Last7, emailtpl.DayAmount{Label: weekStart.AddDate(0, 0, index).Format("01-02"), Micro: max(micro, 0)})

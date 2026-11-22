@@ -123,7 +123,7 @@ export default function SystemUpdatePage() {
     };
 
     const requestRollback = () => {
-        if (!status?.rollbackVersion) return;
+        if (!status?.rollbackVersion || status.publicWritesPossible) return;
         let reason = "";
         modal.confirm({
             title: `回退到 ${status.rollbackVersion}？`,
@@ -290,7 +290,7 @@ export default function SystemUpdatePage() {
                     footer={
                         <>
                             <span className="text-xs text-foreground/50">人工回退同样会执行停服、数据库恢复、旧镜像启动和健康验证。</span>
-                            <Button danger icon={<RotateCcw className="size-4" />} disabled={!status?.rollbackVersion || operationActive || !status?.connected} onClick={requestRollback}>
+                            <Button danger icon={<RotateCcw className="size-4" />} disabled={!status?.rollbackVersion || status.publicWritesPossible || operationActive || !status?.connected} onClick={requestRollback}>
                                 回退到上一版本
                             </Button>
                         </>

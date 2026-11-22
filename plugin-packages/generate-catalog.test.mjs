@@ -129,3 +129,14 @@ test("Seedream regeneration preserves the published layer decomposition contract
   assert.ok(provider.create.body.layer_decomposition_options);
   assert.ok(provider.imageParameters.some((parameter) => parameter.name === "layerDecomposition"));
 });
+
+test("generated protocol packages retain their published version when the spec omits one", async (t) => {
+  const { temp } = await fixture(t);
+  const id = "novita-video";
+  await cp(join(root, id), join(temp, id), { recursive: true });
+  const published = await json(join(temp, id, "manifest.json"));
+  assert.equal(published.version, "2.0.2");
+  generate(temp, [id]);
+  const regenerated = await json(join(temp, id, "manifest.json"));
+  assert.equal(regenerated.version, published.version);
+});

@@ -24,6 +24,10 @@ func (r *Repository) Task(id string) (*model.Task, error) {
 	return &task, nil
 }
 
+func (r *Repository) TaskForUserForUpdate(userID, id string) (*model.Task, error) {
+	return New(r.db.Clauses(clause.Locking{Strength: "UPDATE"})).TaskForUser(userID, id)
+}
+
 // TaskStatus 避免等待循环反复读取大输入、文本草稿和结果正文。
 func (r *Repository) TaskStatus(id string) (model.TaskStatus, error) {
 	var task model.Task

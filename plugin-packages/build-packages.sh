@@ -15,17 +15,43 @@ package_plugin() {
   rm -f "$temporary_file"
   (
     cd "$package_dir"
-    if [ "$package_id" = kling-v4-official ]; then
-      stage=$(mktemp -d)
-      trap 'rm -rf "$stage"' EXIT
-      cp -R manifest.json README.md docs LICENSE "$stage/"
-      cd "$stage"
-      export TZ=UTC
-      find . -type f -exec chmod 644 {} + -exec touch -t 200001010000 {} +
-    fi
-    find manifest.json README.md docs assets web backend LICENSE -type f 2>/dev/null | LC_ALL=C sort | zip -X -q "$temporary_file" -@
+    case "$package_id" in
+      official-payment-*)
+        find manifest.json README.md docs assets web backend LICENSE -type f 2>/dev/null | LC_ALL=C sort | zip -X -q "$temporary_file" -@
+        ;;
+      *)
+        stage=$(mktemp -d)
+        trap 'rm -rf "$stage"' EXIT
+        mkdir "$stage/current"
+        for file in manifest.json README.md docs assets web backend LICENSE; do
+          if [ -e "$file" ]; then
+            cp -R "$file" "$stage/current/"
+          fi
+        done
+        cd "$stage/current"
+        if [ -f "$output_file" ]; then
+          unzip -q "$output_file" -d "$stage/previous"
+          if diff -qr --strip-trailing-cr "$stage/previous" . >/dev/null; then
+            exit 0
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const previous = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const next = JSON.parse(fs.readFileSync("manifest.json", "utf8"));
+            if (previous.id === next.id && previous.version === next.version) {
+              throw new Error(`插件 ${next.id}@${next.version} 的内容已修改，请提升版本后重新打包`);
+            }
+          ' "$stage/previous/manifest.json"
+        fi
+        export TZ=UTC
+        find . -type f -exec chmod 644 {} + -exec touch -t 200001010000 {} +
+        find . -type f | sed 's|^\./||' | LC_ALL=C sort | zip -X -q "$temporary_file" -@
+        ;;
+    esac
   )
-  mv "$temporary_file" "$output_file"
+  if [ -f "$temporary_file" ]; then
+    mv "$temporary_file" "$output_file"
+  fi
 }
 
 if [ "${1:-}" = "--protocol" ] && [ "$#" -eq 2 ]; then

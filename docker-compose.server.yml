@@ -47,6 +47,8 @@ services:
       CANVAS_BACKEND_DATA_DIR: /data
       CANVAS_DATABASE_DRIVER: postgres
       DATABASE_URL: ${DATABASE_URL:?必须配置 PostgreSQL 数据库连接}
+    volumes:
+      - ${CANVAS_DATA_PATH:-./data}:/data
     depends_on:
       postgres:
         condition: service_healthy

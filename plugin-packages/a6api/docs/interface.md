@@ -38,7 +38,7 @@ GET `https://api.a6api.com/models`
   "apiVersion": "yingce.plugin/v2",
   "id": "a6api",
   "name": "A6api",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "A6api",
   "description": "A6api 模型网关协议插件：OpenAI 兼容对话与图像生成。",
   "permissions": [

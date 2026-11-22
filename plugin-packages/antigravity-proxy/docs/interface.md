@@ -79,7 +79,7 @@
   "apiVersion": "yingce.plugin/v2",
   "id": "antigravity-proxy",
   "name": "Antigravity Proxy",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "Yingce",
   "description": "Antigravity 中转渠道插件：OpenAI 兼容对话（gemini-3.8-flash-high / gemini-pro-agent）。",
   "permissions": [

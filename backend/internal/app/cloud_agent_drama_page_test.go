@@ -203,7 +203,7 @@ func TestCloudAgentDramaPagePreviewMatchesPersistedValues(t *testing.T) {
 	if err := db.Model(&model.DramaShot{}).Where("id = ?", page.ShotID).Update("image_prompt", priorPrompt).Error; err != nil {
 		t.Fatal(err)
 	}
-	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "preview-exact-values", map[string]any{"expectedRevision": 7, "fields": map[string]any{"dialogue": " \n你终于来了 \n", "imagePrompt": nextPrompt, "durationSeconds": 3.125}})
+	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "preview-exact-values", map[string]any{"expectedRevision": 7, "expectedProductionRevision": 0, "fields": map[string]any{"dialogue": " \n你终于来了 \n", "imagePrompt": nextPrompt, "durationSeconds": 3.125}})
 	preview, err := cloudAgentPreviewDramaShotUpdate(s.repo, "user", page, call, s)
 	if err != nil {
 		t.Fatal(err)
@@ -232,9 +232,43 @@ func TestCloudAgentDramaPagePreviewMatchesPersistedValues(t *testing.T) {
 	}
 }
 
+func TestCloudAgentDramaPageGuidedShotApprovalChecksBothRevisions(t *testing.T) {
+	s, db, page := cloudAgentDramaPageFixture(t)
+	if err := db.Model(&model.DramaProduction{}).Where("project_id = ?", page.ProjectID).
+		Updates(map[string]any{"guide_step": model.DramaGuideStory, "revision": 12}).Error; err != nil {
+		t.Fatal(err)
+	}
+	snapshot := cloudAgentDramaPageRead(t, s, page, map[string]any{})
+	args := map[string]any{
+		"expectedRevision": snapshot["revision"], "expectedProductionRevision": snapshot["productionRevision"],
+		"fields": map[string]any{"dialogue": "引导中的修改"},
+	}
+	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "guided-edit", args)
+	if _, err := cloudAgentPreviewDramaShotUpdate(s.repo, "user", page, call, s); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.repo.AdvanceDramaGuideRevision(page.ProjectID); err != nil {
+		t.Fatal(err)
+	}
+	_, err := applyCloudAgentDramaShotUpdate(s.repo, "user", page, call, s)
+	var conflict *AppError
+	if !errors.As(err, &conflict) || conflict.Reason != "drama_shot_revision_conflict" {
+		t.Fatalf("stale production approval: %v", err)
+	}
+	args["expectedProductionRevision"] = cloudAgentDramaPageRead(t, s, page, map[string]any{})["productionRevision"]
+	call = cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "guided-edit-latest", args)
+	if _, err := applyCloudAgentDramaShotUpdate(s.repo, "user", page, call, s); err != nil {
+		t.Fatal(err)
+	}
+	shot, err := s.repo.DramaShot(page.ProjectID, page.ShotID)
+	if err != nil || shot.Dialogue != "引导中的修改" {
+		t.Fatalf("guided edit: %+v %v", shot, err)
+	}
+}
+
 func TestCloudAgentDramaPageUpdateUsesBusinessRulesAndRejectsStaleApproval(t *testing.T) {
 	s, _, page := cloudAgentDramaPageFixture(t)
-	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "edit-page-shot", map[string]any{"expectedRevision": 7, "fields": map[string]any{"dialogue": "好久不见", "camera": "缓慢推近"}})
+	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "edit-page-shot", map[string]any{"expectedRevision": 7, "expectedProductionRevision": 0, "fields": map[string]any{"dialogue": "好久不见", "camera": "缓慢推近"}})
 	preview, err := cloudAgentPreviewDramaShotUpdate(s.repo, "user", page, call, s)
 	if err != nil || len(preview.Items) != 1 || preview.Items[0].Operation != "update_drama_shot" {
 		t.Fatalf("preview: %+v %v", preview, err)
@@ -257,7 +291,8 @@ func TestCloudAgentDramaPageUpdateUsesBusinessRulesAndRejectsStaleApproval(t *te
 	if _, err := applyCloudAgentDramaShotUpdate(s.repo, "user", page, call, s); err == nil {
 		t.Fatal("replayed old revision wrote twice")
 	}
-	call = cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "stale-approval", map[string]any{"expectedRevision": episode.Revision, "fields": map[string]any{"dialogue": "助手待审批的版本"}})
+	production, _ := s.repo.DramaProduction(page.ProjectID)
+	call = cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "stale-approval", map[string]any{"expectedRevision": episode.Revision, "expectedProductionRevision": production.Revision, "fields": map[string]any{"dialogue": "助手待审批的版本"}})
 	if _, err := cloudAgentPreviewDramaShotUpdate(s.repo, "user", page, call, s); err != nil {
 		t.Fatal(err)
 	}
@@ -279,7 +314,7 @@ func TestCloudAgentDramaPageUpdateUsesBusinessRulesAndRejectsStaleApproval(t *te
 func TestCloudAgentDramaPageUpdateValidationAndRollback(t *testing.T) {
 	s, _, page := cloudAgentDramaPageFixture(t)
 	for _, fields := range []map[string]any{{}, {"action": strings.Repeat("长", 1001)}, {"durationSeconds": 61}, {"transition": "unsupported"}, {"videoResourceId": "forged-resource"}} {
-		call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "invalid-edit", map[string]any{"expectedRevision": 7, "fields": fields})
+		call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "invalid-edit", map[string]any{"expectedRevision": 7, "expectedProductionRevision": 0, "fields": fields})
 		if _, err := cloudAgentPreviewDramaShotUpdate(s.repo, "user", page, call, s); err == nil {
 			t.Fatalf("invalid fields accepted: %+v", fields)
 		}
@@ -293,7 +328,7 @@ func TestCloudAgentDramaPageUpdateValidationAndRollback(t *testing.T) {
 		{"user", map[string]any{"episodeId": "other-episode", "shotId": "other-shot"}},
 		{"user", map[string]any{"episodeId": "foreign-episode", "shotId": "foreign-shot"}},
 	} {
-		target.args["expectedRevision"], target.args["fields"] = 7, map[string]any{"dialogue": "不得写入"}
+		target.args["expectedRevision"], target.args["expectedProductionRevision"], target.args["fields"] = 7, 0, map[string]any{"dialogue": "不得写入"}
 		call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "invalid-edit-target", target.args)
 		if _, err := cloudAgentPreviewDramaShotUpdate(s.repo, target.userID, page, call, s); err == nil {
 			t.Fatalf("preview escaped frozen context: %+v", target)
@@ -302,7 +337,7 @@ func TestCloudAgentDramaPageUpdateValidationAndRollback(t *testing.T) {
 			t.Fatalf("write escaped frozen context: %+v", target)
 		}
 	}
-	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "rollback-edit", map[string]any{"expectedRevision": 7, "fields": map[string]any{"dialogue": "should roll back"}})
+	call := cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "rollback-edit", map[string]any{"expectedRevision": 7, "expectedProductionRevision": 0, "fields": map[string]any{"dialogue": "should roll back"}})
 	failure := errors.New("checkpoint cannot commit")
 	err := s.repo.Transaction(func(tx *repository.Repository) error {
 		if _, err := applyCloudAgentDramaShotUpdate(tx, "user", page, call, s); err != nil {
@@ -329,7 +364,7 @@ func TestCloudAgentDramaPageAutoRunStillApprovesAndCommitsOnce(t *testing.T) {
 	run, _ := s.repo.CloudAgent("user", root.ID)
 	state, _ := cloudAgentDecode(run)
 	state.ActiveTaskID = ""
-	state.Calls = []cloudAgentCall{cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "runtime-shot-call", map[string]any{"expectedRevision": 7, "fields": map[string]any{"dialogue": "已审批版本"}})}
+	state.Calls = []cloudAgentCall{cloudAgentStoryboardCall(t, agenttool.DramaShotUpdate, "runtime-shot-call", map[string]any{"expectedRevision": 7, "expectedProductionRevision": 0, "fields": map[string]any{"dialogue": "已审批版本"}})}
 	state.CallIndex = 0
 	if err := s.repo.MutateCloudAgent("user", run.ID, run.Revision, func(current *model.CloudAgentExecution, _ *repository.Repository) error {
 		current.Status = "running"

@@ -8,6 +8,23 @@ import (
 	"yingce/backend/internal/model"
 )
 
+func TestDramaSegmentRejectsExplicitReferenceOutsideImageCapacity(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	settings := DramaSettings{Models: fakeDramaModels, ReferenceLimit: 1, VideoContinuity: DramaContinuityParallel}
+	settings.AspectRatio = "16:9"
+	casts := make(map[string]model.DramaCast)
+	draft := dramaSegmentDraft{view: DramaSegmentView{DurationMs: 5000}}
+	for index, id := range []string{"actor", "prop"} {
+		casts[id] = model.DramaCast{ID: id, Name: id, Kind: "character", ImageStatus: model.DramaMediaReady, ImageResourceID: fake.resource("usr-drama", "image", "image/png")}
+		draft.view.Request.References = append(draft.view.Request.References, DramaSegmentReference{CastID: id, Name: id, Label: []string{"参考图1", "参考图2"}[index]})
+	}
+	segment := model.DramaSegment{VideoPromptOverride: "拿起 @[segment-cast:prop]。"}
+	preview, refs, _, err := svc.prepareDramaSegment(settings, draft, segment, nil, casts)
+	if err == nil || !strings.Contains(preview.Warning, "参考图2（prop）") || len(refs) != 1 {
+		t.Fatalf("explicit reference must block submission without silently dropping the image: warning=%q refs=%v err=%v", preview.Warning, refs, err)
+	}
+}
+
 func TestDramaVideoProviderContinuity(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	settings := DramaSettings{Models: fakeDramaModels}

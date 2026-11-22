@@ -123,8 +123,22 @@ func TestOrphanCleanupPreservesActiveOwnersAndSymlinks(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "run-symlink")); err != nil {
 		t.Fatal(err)
 	}
-	if err := sweepRunDirectories(root, time.Now()); err != nil {
-		t.Fatal(err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		RunDirectoryCleanup(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err := os.Stat(orphan); os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if _, err := os.Stat(orphan); !os.IsNotExist(err) {
 		t.Fatalf("orphan was retained: %v", err)

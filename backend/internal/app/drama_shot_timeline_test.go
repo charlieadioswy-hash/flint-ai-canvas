@@ -82,6 +82,48 @@ func TestRenderDramaEpisodeUsesWholeShotOrderAndActualDurations(t *testing.T) {
 	}
 }
 
+func TestComposeDramaEpisodeUsesAdoptedShotsAndKeepsExplicitRender(t *testing.T) {
+	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+	shots, rows, _ := adoptedDramaShotVideos(t, svc, fake, projectID, episode.ID)
+	if err := fake.db.Model(episode).Updates(map[string]any{
+		"stage": model.DramaEpisodeReview, "video_requests_only": true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.db.Model(&model.DramaSegment{}).Where("episode_id = ?", episode.ID).Update("video_resource_id", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	detail, err := svc.ComposeDramaEpisode("usr-drama", projectID, episode.ID)
+	if err != nil || detail.ComposeJob == nil {
+		t.Fatalf("compose adopted shots: %+v %v", detail.ComposeJob, err)
+	}
+	runDramaTicks(t, svc, projectID, 8)
+	if len(fake.renders) != 1 || len(fake.renders[0].Clips) != len(shots) {
+		t.Fatalf("rendered timelines: %+v", fake.renders)
+	}
+	var durationMs int64
+	for i, clip := range fake.renders[0].Clips {
+		if clip.DirectMedia == nil || clip.DirectMedia.ID != rows[i].ResourceID {
+			t.Fatalf("shot %d: %+v", i, clip)
+		}
+		durationMs += clip.DurationMs
+	}
+	current, err := svc.repo.DramaEpisode(projectID, episode.ID)
+	if err != nil || current.Stage != model.DramaEpisodeDone || current.FinalResourceID == "" || current.DurationMs != durationMs || durationMs <= 0 {
+		t.Fatalf("manual compose did not finish the episode: %+v %v", current, err)
+	}
+	job := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: episode.ID, Kind: model.DramaJobRender, Status: model.DramaJobQueued, PayloadJSON: encodeDramaRevision(episode.Revision)}
+	if err := fake.db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.ComposeDramaEpisode("usr-drama", projectID, episode.ID); !isAppErrorStatus(err, 409) {
+		t.Fatalf("explicit render should take precedence: %v", err)
+	}
+	if err := fake.db.First(&job, "id = ?", job.ID).Error; err != nil || job.Status != model.DramaJobQueued {
+		t.Fatalf("explicit render was changed: %+v %v", job, err)
+	}
+}
+
 func TestRenderDramaEpisodeNeverFallsBackFromIncompleteShotSelection(t *testing.T) {
 	for _, issue := range []string{"missing-slot", "missing-resource-marker", "missing-take-marker", "stale", "script-changed", "missing-resource", "foreign-resource", "wrong-mime", "missing-take", "foreign-take", "different-take-resource", "missing-duration"} {
 		t.Run(issue, func(t *testing.T) {
@@ -135,7 +177,7 @@ func TestRenderDramaEpisodeNeverFallsBackFromIncompleteShotSelection(t *testing.
 					t.Fatal(err)
 				}
 			}
-			view, err := dramaEpisodeVideoTimeline(svc.repo, "usr-drama", projectID, episode.ID, "9:16")
+			view, err := dramaEpisodeVideoTimeline(svc.repo, "usr-drama", projectID, episode.ID, "9:16", false)
 			if err == nil || view.Source != "shots" || view.Ready >= view.Total {
 				t.Fatalf("must report incomplete shot selection despite ready old segments: %+v %v", view, err)
 			}

@@ -50,14 +50,8 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 		if episode.Revision != *req.ExpectedRevision {
 			return dramaGuideConflict("本集内容已改变，请刷新后重新合成")
 		}
-		if dramaGuideActive(p) {
-			readiness, err := dramaWorkflowEpisodeReadiness(tx, p, episode)
-			if err != nil {
-				return err
-			}
-			if !readiness.TextReady {
-				return BadAuthRequest(readiness.BlockingReason)
-			}
+		if err := checkDramaCompositionGuide(tx, p, episode); err != nil {
+			return err
 		}
 		active, err := tx.DramaJobsByStatus(projectID, model.DramaJobQueued, model.DramaJobRunning)
 		if err != nil {
@@ -101,7 +95,7 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 			}
 		}
 		settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
-		videos, err := dramaEpisodeVideoTimeline(tx, userID, projectID, episodeID, settings.AspectRatio)
+		videos, err := dramaEpisodeVideoTimeline(tx, userID, projectID, episodeID, settings.AspectRatio, false)
 		if err != nil {
 			return BadAuthRequest(err.Error())
 		}

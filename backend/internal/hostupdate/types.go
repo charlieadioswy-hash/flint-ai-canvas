@@ -79,19 +79,20 @@ type Operation struct {
 }
 
 type Status struct {
-	Sources         *Sources     `json:"sources,omitempty"`
-	SourceProbe     *SourceProbe `json:"sourceProbe,omitempty"`
-	Supported       bool         `json:"supported"`
-	Connected       bool         `json:"connected"`
-	Repository      string       `json:"repository"`
-	Deployment      string       `json:"deployment"`
-	CurrentVersion  string       `json:"currentVersion"`
-	LatestRelease   *Release     `json:"latestRelease,omitempty"`
-	UpdateAvailable bool         `json:"updateAvailable"`
-	Checks          []Check      `json:"checks"`
-	LastBackup      *Backup      `json:"lastBackup,omitempty"`
-	RollbackVersion string       `json:"rollbackVersion,omitempty"`
-	Operation       Operation    `json:"operation"`
+	Sources              *Sources     `json:"sources,omitempty"`
+	SourceProbe          *SourceProbe `json:"sourceProbe,omitempty"`
+	Supported            bool         `json:"supported"`
+	Connected            bool         `json:"connected"`
+	Repository           string       `json:"repository"`
+	Deployment           string       `json:"deployment"`
+	CurrentVersion       string       `json:"currentVersion"`
+	LatestRelease        *Release     `json:"latestRelease,omitempty"`
+	UpdateAvailable      bool         `json:"updateAvailable"`
+	Checks               []Check      `json:"checks"`
+	LastBackup           *Backup      `json:"lastBackup,omitempty"`
+	RollbackVersion      string       `json:"rollbackVersion,omitempty"`
+	PublicWritesPossible bool         `json:"publicWritesPossible,omitempty"`
+	Operation            Operation    `json:"operation"`
 }
 
 type Sources struct {

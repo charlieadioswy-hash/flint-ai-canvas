@@ -115,24 +115,26 @@ func (c *taskBillingCoordinator) BillingFailureRequiresReview(orderID string, ta
 	if orderID == "" {
 		return false
 	}
-	// 上游已明确返回失败终态时，原因里的 timeout、524 等字样是上游自述，不代表本地连接中断；
-	// 是否仍有成功的计费调用照常由下面的订单和调用日志检查决定。
-	var terminal providerTaskTerminalError
-	if !errors.As(err, &terminal) && billingFailureUncertain(err) {
-		return true
-	}
 	order, orderErr := c.repo.BillingOrder(orderID)
 	if orderErr != nil || order == nil || order.Status == model.BillingStatusUncertain {
 		return true
 	}
-	if order.BillingMode == "image_usage" {
-		var upstream providerHTTPError
-		if errors.As(err, &upstream) {
+	// 用量计费图片的 HTTP 失败采用明确的状态码，终态失败也无需猜测正文含义。
+	var upstream providerHTTPError
+	var terminal providerTaskTerminalError
+	if order.BillingMode == "image_usage" && errors.As(err, &upstream) {
+		if ImageUsageHTTPFailureUncertain(upstream.StatusCode) {
 			return true
 		}
+	} else if !errors.As(err, &terminal) && billingFailureUncertain(err) {
+		return true
 	}
 	hasSuccessfulCall, logErr := c.repo.TaskHasSuccessfulBillableCall(taskID)
 	return logErr != nil || hasSuccessfulCall
+}
+
+func ImageUsageHTTPFailureUncertain(statusCode int) bool {
+	return statusCode >= 500 || statusCode == 408
 }
 
 func billingFailureUncertain(err error) bool {

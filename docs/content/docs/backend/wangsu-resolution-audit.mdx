@@ -24,7 +24,11 @@ description: 官方合同、真实调用证据、参数修复和两阶段配置�
 | `MiniMax-Hailuo-2.3` | `768P/1080P`；10 秒仅 768P | 生产 480p 误配已修；保留既有停用及价格状态。 |
 | `doubao-seedance-2-0-fast-260128` | `480p/720p`；4–15 秒 | 4K 文生实调明确被拒，两环境移除 4K，协议同步保护。 |
 | `doubao-seedance-2-5-260628` | `480p/720p/1080p`；4–30 秒 | 与型号文档一致，保留；未付费遍历全部组合。 |
-| `kling-v3`、`kling-v3-omni` | `720P → eca_mode=std`、`1080P → pro`；`16:9/9:16/1:1` | 补模式映射，默认 pro，不发送 `size` 控制分辨率。保留已有 5 秒时长范围，本轮不扩展其他可选参数。 |
+| `kling-v3`、`kling-v3-omni` | `720P → eca_mode=std`、`1080P → pro`；`16:9/9:16/1:1` | 按 `eca_mode` 控制分辨率，默认 `pro`。 |
+
+本地与生产回读确认，两款 Seedance 均提供 `16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9` 和 `adaptive`。Seedance 2.5 的默认画幅已按网宿型号接口对齐为 `adaptive`。火山原厂对 2.5 的首帧、首尾帧、编辑和延长模式要求使用自适应画幅，网宿的这些组合仍待生成验证。[网宿型号接口](https://doc.model-store.ai/cn/docs/api/model?endpointId=48333665-3728-4134-b736-61e6674c2b99&model=doubao-seedance-2-5-260628) · [火山方舟型号说明](https://docs.volcengine.com/docs/ark/seedance-2-5?lang=zh)
+
+两款可灵的本地与生产时长已更新为 3–15 整数秒，默认 4 秒。网宿兼容接口的分辨率仍由 `std` 和 `pro` 两档控制。[Kling v3 接口](https://doc.model-store.ai/cn/docs/api/model?endpointId=48333665-3728-4134-b736-61e6674c2b99&model=kling-v3) · [Kling v3 Omni 接口](https://doc.model-store.ai/cn/docs/api/model?endpointId=48333665-3728-4134-b736-61e6674c2b99&model=kling-v3-omni)
 
 ## 调用链修复
 

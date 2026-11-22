@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"gorm.io/gorm"
 	"io"
 	"os"
 	"os/exec"
@@ -17,9 +16,12 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"gorm.io/gorm"
+
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
 	"yingce/backend/internal/protocol"
+	"yingce/backend/internal/repository"
 )
 
 const dramaTailReferenceHeader = "以上一段尾帧作为本段的开场参考。"
@@ -367,15 +369,37 @@ func (s *Service) prepareDramaSegment(settings DramaSettings, draft dramaSegment
 		usedLabels[label] = true
 	}
 	usedAssets := make(map[string]bool)
+	castTokens := dramaSegmentCastToken.FindAllStringSubmatch(editorPrompt, -1)
+	for _, token := range castTokens {
+		usedAssets["cast:"+token[1]] = true
+	}
 	for _, label := range authored {
 		if usedLabels[label.Label] {
 			usedAssets[label.Identity] = true
 		}
 	}
 	unsent := []string{}
+	sentAssets := make(map[string]bool)
 	for _, reference := range request.References {
-		if !reference.Sent && usedAssets[dramaSegmentReferenceIdentity(reference)] {
+		identity := dramaSegmentReferenceIdentity(reference)
+		if reference.Sent {
+			sentAssets[identity] = true
+		}
+	}
+	for _, reference := range request.References {
+		identity := dramaSegmentReferenceIdentity(reference)
+		if !sentAssets[identity] && usedAssets[identity] {
 			unsent = append(unsent, reference.Label+"（"+reference.Name+"）")
+			delete(usedAssets, identity)
+		}
+	}
+	for _, token := range castTokens {
+		identity := "cast:" + token[1]
+		// Generated drafts also carry subject-only tokens supplied by the writer.
+		// Only an explicit override can require a cast image outside the selection.
+		if strings.TrimSpace(segment.VideoPromptOverride) != "" && usedAssets[identity] && !sentAssets[identity] {
+			unsent = append(unsent, firstNonEmpty(casts[token[1]].Name, token[0]))
+			delete(usedAssets, identity)
 		}
 	}
 	if len(unsent) > 0 {
@@ -651,24 +675,33 @@ func (r *dramaRun) applySegmentVideo(job *model.DramaJob, task *model.Task) erro
 		return err
 	}
 	current := err == nil && segment.Revision == payload.Revision && segment.VideoRevision == payload.VideoRevision
-	// 抽尾帧在后台进行，本函数每轮都会重入：段视频已是这条结果时说明版本记录与入库已经做过。
-	if !current || segment.VideoResourceID != resourceID {
-		if err := r.s.repo.CreateDramaTake(&model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.ShotID, Kind: "video", ResourceID: resourceID, TaskID: task.ID, Prompt: task.Prompt, DurationMs: durationMs, CreatedAt: time.Now()}); err != nil {
+	// 抽尾帧在后台进行，每轮重入时按任务复用同一个 Take。
+	take := &model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.ShotID, Kind: "video", ResourceID: resourceID, TaskID: task.ID, Prompt: task.Prompt, DurationMs: durationMs, CreatedAt: time.Now()}
+	if err := r.s.repo.Transaction(func(tx *repository.Repository) error {
+		if _, err := tx.DramaProductionForUpdate(r.project.ID); err != nil {
 			return err
 		}
+		return tx.CreateDramaTake(take)
+	}); err != nil {
+		return err
 	}
 	if !current {
 		return nil
 	}
-	if segment.VideoResourceID != resourceID {
+	if segment.VideoResourceID != resourceID || segment.VideoTakeID != take.ID {
 		// Persist the paid output before local post-processing. Retrying only reopens this task's result.
 		// 换成新视频时清掉旧尾帧，旧尾帧不能当作新视频的最后一帧。
-		if applied, err := r.s.repo.UpdateDramaSegmentVideoRevision(segment.ID, payload.Revision, payload.VideoRevision, map[string]any{"video_resource_id": resourceID, "video_seconds": seconds, "tail_frame_resource_id": ""}); err != nil {
+		fields := map[string]any{"video_resource_id": resourceID, "video_take_id": take.ID, "video_seconds": seconds}
+		if segment.VideoResourceID != resourceID {
+			fields["tail_frame_resource_id"] = ""
+			segment.TailFrameResourceID = ""
+		}
+		if applied, err := r.s.repo.UpdateDramaSegmentVideoRevision(segment.ID, payload.Revision, payload.VideoRevision, fields); err != nil {
 			return err
 		} else if !applied {
 			return nil
 		}
-		segment.VideoResourceID, segment.TailFrameResourceID = resourceID, ""
+		segment.VideoResourceID, segment.VideoTakeID = resourceID, take.ID
 	}
 	if segment.TailFrameResourceID == "" {
 		if err := r.s.takeDramaTailFailure(resourceID); err != nil {

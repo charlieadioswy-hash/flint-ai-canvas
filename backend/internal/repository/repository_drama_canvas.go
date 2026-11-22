@@ -114,6 +114,14 @@ func (r *Repository) RunningTaskStages(userID string, ids []string) (map[string]
 	return result, nil
 }
 
+func (r *Repository) SwitchDramaSegmentVideoTake(segment model.DramaSegment, takeID string) (bool, error) {
+	result := r.db.Model(&model.DramaSegment{}).
+		Where("id = ? AND revision = ? AND video_revision = ? AND video_resource_id = ? AND video_take_id = ? AND video_status = ?",
+			segment.ID, segment.Revision, segment.VideoRevision, segment.VideoResourceID, segment.VideoTakeID, model.DramaMediaReady).
+		Updates(map[string]any{"video_take_id": takeID, "revision": gorm.Expr("revision + 1")})
+	return result.RowsAffected == 1, result.Error
+}
+
 // AdoptDramaSegmentVideo 在一个事务里把外部视频写成剧情段当前视频。
 //   - 段版本按 segment.Revision 做 CAS 并递增：调度中在途的生成结果因版本不符只进版本库，不会覆盖采用的视频。
 //   - cascade 时后续已有视频的段重新排队（版本递增），首帧换成新视频的尾帧；否则后续段保持不变。

@@ -217,12 +217,19 @@ def data_root(service, destination):
     return Path(next(m['Source'] for m in read(RUN / 'baseline.json')['services'][service]['mounts'] if m['Destination'] == destination))
 
 
-def resources():
+def resources(include_legacy=False):
     rows = json.loads(query("SELECT coalesce(json_agg(json_build_object('key',object_key,'size',size)),'[]') FROM resources WHERE provider='local' AND status='ready';"))
-    base = data_root('backend', '/data') / 'resources'
+    data = data_root('backend', '/data')
+    if include_legacy and query("SELECT to_regclass('public.team_asset_resources') IS NOT NULL;") == 't':
+        legacy = json.loads(query("SELECT coalesce(json_agg(json_build_object('id',id,'key',object_key,'size',size)),'[]') FROM team_asset_resources;"))
+        for row in legacy:
+            name = PurePosixPath(row['key']).name
+            ext = name[name.rfind('.'):] if '.' in name else ''
+            rows.append(dict(key=f"workspace-import/{row['id']}{ext}", size=row['size'], legacy=row['key']))
     digest, size = hashlib.sha256(), 0
     for row in sorted(rows, key=lambda r: r['key']):
-        path = (base / row['key']).resolve()
+        base = data / ('team-assets' if 'legacy' in row else 'resources')
+        path = (base / row.get('legacy', row['key'])).resolve()
         require(path.is_relative_to(base.resolve()) and path.is_file() and path.stat().st_size == row['size'], 'Resource missing or changed')
         digest.update(row['key'].encode())
         digest.update(bytes.fromhex(sha(path)))
@@ -273,13 +280,18 @@ def build():
     verify_source()
 
 
-def migration(action, database=None):
+def migration(action, database=None, rehearsal_volume=None):
     override = None
     if database:
         config = json.loads(run(compose('config', '--format', 'json')))
         parts = urllib.parse.urlsplit(config['services']['migrate']['environment']['DATABASE_URL'])
-        write(STATE / 'clone.json', {'services': {'migrate': {'environment': {'DATABASE_URL':
-              urllib.parse.urlunsplit(parts._replace(path='/' + database))}}}})
+        write(STATE / 'clone.json', {
+            'services': {'migrate': {
+                'environment': {'DATABASE_URL': urllib.parse.urlunsplit(parts._replace(path='/' + database))},
+                'volumes': ['rehearsal-media:/data'],
+            }},
+            'volumes': {'rehearsal-media': {'external': True, 'name': rehearsal_volume}},
+        })
         override = STATE / 'clone.json'
     run(compose('run', '--rm', '--no-deps', 'migrate', action, override=override),
         output=RUN / (('clone-' if database else 'schema-') + action + '.log'))
@@ -287,22 +299,32 @@ def migration(action, database=None):
 
 def rehearse():
     clone = 'flint_development_rehearsal'
+    media_volume = f'flint-rehearsal-media-{RUN.name}'
     exists = query("SELECT count(*) FROM pg_database WHERE datname='" + clone + "';")
     require(exists == '0', 'Previous rehearsal database exists; investigate before retry')
     docker('exec', 'flint-ai-canvas-postgres-1', 'sh', '-c', 'exec createdb -U "$POSTGRES_USER" "$1"', 'sh', clone)
     try:
+        docker('volume', 'create', media_volume)
+        docker('run', '--rm', '--network', 'none', '--user', 'root',
+               '--mount', f"type=bind,src={data_root('backend', '/data')},dst=/live-data,readonly",
+               '--mount', f'type=volume,src={media_volume},dst=/data',
+               '--entrypoint', 'sh', read(RUN / 'images.json')['backend']['id'], '-ec',
+               'if [ -d /live-data/team-assets ]; then cp -a /live-data/team-assets /data/; fi')
         docker('exec', '-i', 'flint-ai-canvas-postgres-1', 'sh', '-c',
                'exec pg_restore --exit-on-error -U "$POSTGRES_USER" -d "$1"', 'sh', clone,
                data=(RUN / 'database.initial.dump').read_bytes())
         snapshot('clone.before.json', clone)
         for action in ('up', 'up', 'verify'):
-            migration(action, clone)
+            migration(action, clone, media_volume)
         snapshot('clone.after.json', clone, reference='clone.before.json')
         compare('clone.before.json', 'clone.after.json')
         mark('migration-rehearsed')
     finally:
-        docker('exec', 'flint-ai-canvas-postgres-1', 'sh', '-c', 'exec dropdb -U "$POSTGRES_USER" "$1"', 'sh', clone)
-        (STATE / 'clone.json').unlink(missing_ok=True)
+        try:
+            docker('exec', 'flint-ai-canvas-postgres-1', 'sh', '-c', 'exec dropdb -U "$POSTGRES_USER" "$1"', 'sh', clone)
+        finally:
+            (STATE / 'clone.json').unlink(missing_ok=True)
+            docker('volume', 'rm', media_volume)
 
 
 def verify_http(base='http://127.0.0.1:3000/'):
@@ -356,6 +378,7 @@ def verify_plugins():
 def cold_backup():
     baseline = read(RUN / 'baseline.json')
     baseline['resources'] = resources()
+    baseline['migratedResources'] = resources(include_legacy=True)
     baseline['settingsKeySHA256'] = sha(data_root('backend', '/data') / '.settings-key')
     write(RUN / 'baseline.json', baseline)
     shutil.copy2(data_root('backend', '/data') / 'plugin_registry.json', RUN / 'plugin_registry.before.json')
@@ -472,7 +495,7 @@ def deploy():
         migration('verify')
         snapshot('business.migrated.json', reference='business.before.json')
         compare('business.before.json', 'business.migrated.json')
-        require(resources() == baseline['resources'], 'Resource bytes changed during migration')
+        require(resources() == baseline['migratedResources'], 'Resource bytes changed during migration')
         for name in ('yingce-agent', 'backend'):
             mark('starting-' + name)
             run(compose('up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180', name))
@@ -483,7 +506,7 @@ def deploy():
             actual = services()[name]
             require(actual['image'] == image['id'] and actual['health'] == 'healthy' and actual['mounts'] == current[name]['mounts'], 'Application identity/mounts differ')
         require(sha(data_root('backend', '/data') / '.settings-key') == baseline['settingsKeySHA256'], 'Settings key changed')
-        require(resources() == baseline['resources'], 'Resource bytes changed after startup')
+        require(resources() == baseline['migratedResources'], 'Resource bytes changed after startup')
         mark('verifying-on-loopback')
         http, plugins = verify_privately(), verify_plugins()
         snapshot('business.after.json', reference='business.before.json')
@@ -496,7 +519,7 @@ def deploy():
         public_started = True
         run(compose('up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180', 'web'))
         write(RUN / 'receipt.json', dict(identity={k: settings[k] for k in FIELDS}, http=http, plugins=plugins,
-                                       resources=baseline['resources'], completedAt=now(), services=services()))
+                                       resources=baseline['migratedResources'], completedAt=now(), services=services()))
         write(STATE / 'deployment-receipt.json', read(RUN / 'receipt.json'))
         (SOURCE / '.deployment-commit').write_text(settings['commit'] + '\n')
         mark('deployed', backup=str(RUN), **http)

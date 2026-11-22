@@ -193,6 +193,62 @@ func verifyTeamSessionRoutes(t *testing.T, db *gorm.DB, dir string) {
 	if memberWallet.Pool != nil || len(memberWallet.Members) != 0 || memberWallet.MyAccount.AvailableMicrocredits != 3_000_000 {
 		t.Fatalf("member wallet: %+v", memberWallet)
 	}
+	teamRepo := repository.New(db)
+	teamTask := model.Task{ID: "team-text-control", UserID: model.TeamContentKey(team.ID), Type: "canvas_text", Status: model.TaskStatusQueued, BillingOrderID: "team-text-order"}
+	teamOrder := model.BillingOrder{
+		ID: teamTask.BillingOrderID, TaskID: teamTask.ID, UserID: member, TeamID: team.ID, MembershipID: spaces[0].MembershipID,
+		BillingAccountID: model.TeamMemberCreditAccountID(spaces[0].MembershipID), AmountMicrocredits: 50,
+		IdempotencyKey: "team-text-control", Capability: "text", BillingMode: "fixed_request", Scene: "team_text",
+		ChargeLimitSet: true, ChargeLimitMicrocredits: 50,
+	}
+	if err := teamRepo.CreateTaskWithCreditReservation(&teamTask, &teamOrder, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.TaskLog{ID: "team-text-log", UserID: teamTask.UserID, TaskID: teamTask.ID, Level: "info", Message: "团队任务已排队"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	taskPath := base + "/workspace/tasks/" + teamTask.ID
+	assertCanCancel := func(actor string, want bool) {
+		t.Helper()
+		var detail model.Task
+		call(actor, "GET", taskPath, nil, 200, &detail)
+		if detail.CanCancel == nil || *detail.CanCancel != want {
+			t.Fatalf("task detail canCancel = %v, want %t", detail.CanCancel, want)
+		}
+		var tasks []service.TaskSummary
+		call(actor, "GET", base+"/workspace/tasks", nil, 200, &tasks)
+		for _, item := range tasks {
+			if item.ID == teamTask.ID {
+				if item.Billing == nil || item.Billing.AmountMicrocredits != 50 {
+					t.Fatalf("task list billing = %+v, want the team order", item.Billing)
+				}
+				if item.CanCancel == nil || *item.CanCancel != want {
+					t.Fatalf("task list canCancel = %v, want %t", item.CanCancel, want)
+				}
+				return
+			}
+		}
+		t.Fatal("team task missing from list")
+	}
+	assertCanCancel(owner, false)
+	assertCanCancel(member, true)
+	var logs []model.TaskLog
+	call(owner, "GET", taskPath+"/logs", nil, 200, &logs)
+	if len(logs) != 1 || logs[0].ID != "team-text-log" {
+		t.Fatalf("team task logs: %+v", logs)
+	}
+	call(other, "GET", taskPath+"/logs", nil, 403, nil)
+	call(owner, "POST", taskPath+"/cancel", nil, 403, nil)
+	var canceled model.Task
+	call(member, "POST", taskPath+"/cancel", nil, 200, &canceled)
+	if canceled.Status != model.TaskStatusCancelled || canceled.CancellationActorID != member {
+		t.Fatalf("team cancellation: %+v", canceled)
+	}
+	refunded, err := teamRepo.BillingOrder(teamOrder.ID)
+	if err != nil || refunded.Status != model.BillingStatusRefunded {
+		t.Fatalf("team cancellation refund: %+v %v", refunded, err)
+	}
+	assertCanCancel(member, false)
 	source := model.Asset{ID: "member-script-source", UserID: member, Kind: "text", Title: "分镜设定", Status: model.AssetVersionStatusDraft, PayloadJSON: `{"data":{"content":"图书馆。内景。"}}`}
 	if err := db.Create(&source).Error; err != nil {
 		t.Fatal(err)

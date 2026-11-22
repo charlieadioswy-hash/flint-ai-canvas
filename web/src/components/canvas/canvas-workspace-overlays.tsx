@@ -8,6 +8,7 @@ import { aceternityMotion } from "@/lib/aceternity-motion";
 import { canvasOverlayBounds, observeCanvasOverlayBounds, placeCanvasNodePanel, updateCanvasNodePanelBounds, type CanvasOverlayBounds } from "@/lib/canvas/canvas-overlay-layout";
 import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
+import { workspaceTeamId } from "@/lib/workspace-routes";
 import { CanvasNodeType, type CanvasNodeData, type ConnectionHandle, type Position, type ViewportTransform } from "@/types/canvas";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
 
@@ -278,7 +279,7 @@ export function CanvasConnectionCreateMenu({
     const [activeOption, setActiveOption] = useState<string | null>(null);
     const lastPointerRef = useRef<Position | null>(null);
     const { bringToFront, zIndex } = useCanvasOverlayLayer("connection-create-menu", "var(--z-modal-overlay)");
-    const options = CONNECTION_CREATE_OPTIONS.filter((option) => canCreateDrawing || option.type !== CanvasNodeType.Drawing);
+    const options = CONNECTION_CREATE_OPTIONS.filter((option) => (canCreateDrawing || option.type !== CanvasNodeType.Drawing) && (!workspaceTeamId || option.type !== CanvasNodeType.Model3D));
     const active = options.find((option) => option.title === activeOption);
     const activeDisabledReason = active ? getDisabledReason(active.type) : "";
     const menuWidth = Math.min(288, viewportSize.width - 24);

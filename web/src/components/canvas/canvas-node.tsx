@@ -417,14 +417,13 @@ export const CanvasNode = React.memo(function CanvasNode({
 
                 {showChrome && showStatusTrack ? (
                     <div className="absolute right-3 top-3 z-[var(--node-z-overlay)] flex min-w-0 items-center justify-end gap-1 max-w-[calc(100%-24px)]">
-                        {hasImageContent && hasModerationReport ? (
+                        {hasImageContent && hasModerationReport && moderationAction ? (
                             <button
                                 type="button"
                                 className="flex max-w-full items-center gap-1 rounded-[var(--r-full)] border px-2 py-1 text-[var(--node-badge-fs)] backdrop-blur-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2"
                                 style={{ background: theme.toolbar.panel, borderColor: theme.toolbar.border, color: imageModerationTone(moderationState.tone) }}
                                 title="查看图片内容检测报告"
                                 aria-label={`${moderationState.label}，查看图片内容检测报告`}
-                                disabled={!moderationAction}
                                 onMouseDown={(event) => event.stopPropagation()}
                                 onPointerDown={(event) => event.stopPropagation()}
                                 onClick={(event) => {

@@ -255,6 +255,7 @@ type DramaSegment struct {
 	// VideoStatus 为空表示待生成；TailFrameResourceID 是本段视频最后一帧，作为下一段的参考图，保证段与段衔接。
 	VideoStatus         string    `json:"videoStatus" gorm:"size:16"`
 	VideoResourceID     string    `json:"videoResourceId,omitempty" gorm:"size:36"`
+	VideoTakeID         string    `json:"videoTakeId,omitempty" gorm:"size:36;not null;default:''"`
 	TailFrameResourceID string    `json:"tailFrameResourceId,omitempty" gorm:"size:36"`
 	VideoSeconds        int       `json:"videoSeconds"`
 	VideoError          string    `json:"videoError" gorm:"type:text"`
@@ -304,4 +305,8 @@ type DramaJob struct {
 	FinishedAt       *time.Time `json:"finishedAt,omitempty"`
 	CreatedAt        time.Time  `json:"createdAt"`
 	UpdatedAt        time.Time  `json:"updatedAt"`
+}
+
+func (job DramaJob) ReplaceableByCompose() bool {
+	return job.Kind == DramaJobRender && job.Status == DramaJobQueued && job.TaskID == "" && job.PayloadJSON == ""
 }

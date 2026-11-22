@@ -111,6 +111,10 @@ func TestModelReleaseSurvivesUpgradeAndRestart(t *testing.T) {
 	if _, err := selectModelRelease(svc.protocolRegistry(), "other-provider", first.SHA256, false); err == nil {
 		t.Fatal("accepted unrelated provider")
 	}
+	legacyRelease, err := selectModelRelease(svc.protocolRegistry(), providerID, "", true)
+	if err != nil || legacyRelease.SHA256 != second.SHA256 {
+		t.Fatalf("legacy model without a release should use the current release: %v %v", legacyRelease.SHA256, err)
+	}
 	newSKU := save("flash", second.SHA256, nil)
 	if first.SHA256 != save(oldSKU.ModelKey, "", oldSKU).ProtocolRelease {
 		t.Fatal("ordinary edit upgraded the old model")

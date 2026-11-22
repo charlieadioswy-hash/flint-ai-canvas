@@ -49,6 +49,7 @@ func RegisterTeamWorkspaceRoutes(api *gin.RouterGroup, svc *service.Service) {
 	RegisterCanvasRealtimeRoutes(workspace, svc)
 	registerTaskSubmissionRoutes(workspace, svc)
 	registerTaskReadRoutes(workspace, svc)
+	registerTaskControlRoutes(workspace, svc)
 	registerTaskTextReadRoutes(workspace, svc)
 }
 

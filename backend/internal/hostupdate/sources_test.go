@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -259,6 +260,10 @@ func TestSourcesMirrorDigestsAndComposeEnvironment(t *testing.T) {
 			repository := strings.Split(args[2], ":")[0]
 			return json.NewEncoder(out).Encode([]string{repository + "@sha256:" + strings.Repeat("a", 64)})
 		}
+		projectDirectory := slices.Index(args, "--project-directory")
+		if projectDirectory < 0 || args[projectDirectory+1] != m.config.InstallDir {
+			t.Errorf("Compose must resolve relative paths under the install directory: %v", args)
+		}
 		for _, key := range []string{"CANVAS_BACKEND_IMAGE", "CANVAS_WEB_IMAGE", "CANVAS_YINGCE_AGENT_IMAGE"} {
 			found := false
 			for _, value := range env {
@@ -402,5 +407,54 @@ func TestSourcesFailedPullLeavesRunningServicesUntouched(t *testing.T) {
 	current, err := m.currentVersion()
 	if err != nil || current != "v1.0.0" {
 		t.Fatal("failed preparation changed deployed version", err)
+	}
+}
+
+func TestUpdateFailureAfterPublishingRetainsCurrentDatabase(t *testing.T) {
+	m := sourceManager(t)
+	m.httpClient.Transport = sourceTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Scheme == "http" {
+			return sourceResponse(200, `{"code":0,"data":{"build":{"version":"v1.0.0"}}}`), nil
+		}
+		return sourceResponse(200, "services: {}\n"), nil
+	})
+	failedStart := errors.New("web failed after accepting requests")
+	var publishAttempted bool
+	m.runner = sourceRunner(func(_ context.Context, _ string, args, _ []string, out, _ io.Writer) error {
+		if publishAttempted {
+			t.Errorf("unexpected Compose action after the public startup attempt: %v", args)
+		}
+		switch {
+		case args[0] == "image":
+			repository := strings.Split(args[2], ":")[0]
+			return json.NewEncoder(out).Encode([]string{repository + "@sha256:" + strings.Repeat("a", 64)})
+		case slices.Contains(args, "pg_dump"), slices.Contains(args, "tar"):
+			_, err := io.WriteString(out, "backup data")
+			return err
+		case slices.Contains(args, "up"):
+			publishAttempted = true
+			return failedStart
+		default:
+			return nil
+		}
+	})
+
+	m.runUpdate("v1.0.0", "v2.0.0", m.state.Sources)
+	status := m.Snapshot()
+	if !publishAttempted || status.Operation.Phase != PhaseManualIntervention || !strings.Contains(status.Operation.Error, failedStart.Error()) {
+		t.Fatalf("expected manual intervention after public startup: %+v", status.Operation)
+	}
+	if !status.PublicWritesPossible {
+		t.Fatal("public startup failure must require data reconciliation before rollback")
+	}
+	if _, err := m.StartRollback("测试回退"); err == nil {
+		t.Fatal("rollback must be blocked after public startup may have accepted writes")
+	}
+	backup := m.state.LastBackup
+	if backup == nil || verifyZipBackup(backup.Path, backup.Checksum) != nil {
+		t.Fatalf("the pre-update backup should remain available: %+v", backup)
+	}
+	if current, err := m.currentVersion(); err != nil || current != "v2.0.0" {
+		t.Fatalf("expected the published version in the deployment configuration: %s, %v", current, err)
 	}
 }

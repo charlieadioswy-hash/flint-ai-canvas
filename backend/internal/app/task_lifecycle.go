@@ -193,7 +193,7 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 		if task.Status == model.TaskStatusCancelled {
 			return taskForOutput(*task), nil
 		}
-		return nil, fmt.Errorf("任务当前状态为 %s，无法取消", task.Status)
+		return nil, BadAuthRequest(fmt.Sprintf("任务当前状态为 %s，无法取消", task.Status))
 	}
 
 	if task.Type == model.TaskTypeModel3DExport {
@@ -252,14 +252,7 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 	task.Error = "任务已取消"
 	task.CompletedAt = &now
 	task.CancellationSource, task.CancellationActorID, task.CancellationRequestedAt = intent.Source, intent.ActorID, &intent.RequestedAt
-	s.cancelActiveTask(task.ID)
-
-	// 这些收尾操作必须幂等；任何单项失败都记录日志，但不能让已经落库的
-	// cancelled 状态重新对用户表现为“取消失败”。
-	if err := s.finalizeTaskTextReplay(task.ID, model.TaskStatusCancelled); err != nil {
-		_ = s.log(task.UserID, task.ID, "error", "取消任务后归并文本回放失败", err.Error())
-	}
-	_ = s.log(task.UserID, task.ID, "warn", "任务取消请求已保存", task.CancellationSource)
+	s.onTaskCancellationSaved(task)
 
 	if task.ProviderRequestID != "" {
 		// 上游取消可能需要轮询确认，不能阻塞取消接口；请求上下文也不能因
@@ -296,6 +289,14 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 	}
 
 	return taskForOutput(*task), nil
+}
+
+func (s *Service) onTaskCancellationSaved(task *model.Task) {
+	s.cancelActiveTask(task.ID)
+	if err := s.finalizeTaskTextReplay(task.ID, model.TaskStatusCancelled); err != nil {
+		_ = s.log(task.UserID, task.ID, "error", "取消任务后归并文本回放失败", err.Error())
+	}
+	_ = s.log(task.UserID, task.ID, "warn", "任务取消请求已保存", task.CancellationSource)
 }
 
 // taskUpstreamSubmitted 表示任务已进入上游提交/生成阶段，可能已经产生上游费用。

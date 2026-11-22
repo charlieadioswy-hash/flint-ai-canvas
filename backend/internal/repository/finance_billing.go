@@ -148,6 +148,23 @@ func (r *Repository) BillingOrdersByTaskIDs(userID string, taskIDs []string) (ma
 	return result, nil
 }
 
+func (r *Repository) BillingOrdersByTaskIDsForTeam(teamID string, taskIDs []string) (map[string]model.BillingOrder, error) {
+	result := make(map[string]model.BillingOrder, len(taskIDs))
+	if len(taskIDs) == 0 {
+		return result, nil
+	}
+	var orders []model.BillingOrder
+	if err := r.db.Where("team_id = ? AND task_id IN ?", teamID, taskIDs).Find(&orders).Error; err != nil {
+		return nil, err
+	}
+	for _, order := range orders {
+		if order.TaskID != "" {
+			result[order.TaskID] = order
+		}
+	}
+	return result, nil
+}
+
 type BillingAutoRefundCursor struct {
 	CreatedAt time.Time
 	ID        string
@@ -855,6 +872,10 @@ func zeroPricedTokenOrder(order model.BillingOrder) bool {
 	return true
 }
 
+func (r *Repository) BillingOrderForUpdate(id string) (*model.BillingOrder, error) {
+	return New(r.db.Clauses(clause.Locking{Strength: "UPDATE"})).BillingOrder(id)
+}
+
 func (r *Repository) RefundBillingOrder(id string, errorText string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		if err := lockTeamForBilling(tx, id); err != nil {
@@ -869,10 +890,13 @@ func (r *Repository) RefundBillingOrder(id string, errorText string) error {
 }
 
 // AutoRefundBillingOrder 重新检查候选，避免扫描后任务重试或作品落库仍被自动退款。
-// 锁顺序与任务写路径保持一致：任务、订单、账户。退款及处理记录一起提交。
+// 锁顺序为团队、任务、订单、账户。退款及处理记录一起提交。
 func (r *Repository) AutoRefundBillingOrder(id string, note string) (bool, error) {
 	refunded := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
+		if err := lockTeamForBilling(tx, id); err != nil {
+			return err
+		}
 		var candidate model.BillingOrder
 		if err := tx.Select("id", "task_id").First(&candidate, "id = ?", id).Error; err != nil {
 			return err

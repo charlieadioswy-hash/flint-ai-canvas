@@ -53,12 +53,13 @@ func (r execRunner) Run(ctx context.Context, name string, args, environment []st
 }
 
 type persistedState struct {
-	Sources         Sources      `json:"sources"`
-	SourceProbe     *SourceProbe `json:"sourceProbe,omitempty"`
-	LatestRelease   *Release     `json:"latestRelease,omitempty"`
-	LastBackup      *Backup      `json:"lastBackup,omitempty"`
-	RollbackVersion string       `json:"rollbackVersion,omitempty"`
-	Operation       Operation    `json:"operation"`
+	Sources              Sources      `json:"sources"`
+	SourceProbe          *SourceProbe `json:"sourceProbe,omitempty"`
+	LatestRelease        *Release     `json:"latestRelease,omitempty"`
+	LastBackup           *Backup      `json:"lastBackup,omitempty"`
+	RollbackVersion      string       `json:"rollbackVersion,omitempty"`
+	PublicWritesPossible bool         `json:"publicWritesPossible,omitempty"`
+	Operation            Operation    `json:"operation"`
 }
 
 type Manager struct {
@@ -245,6 +246,9 @@ func (m *Manager) StartRollback(reason string) (Status, error) {
 	if m.busyLocked() {
 		return m.snapshotLocked(), ErrBusy
 	}
+	if m.state.PublicWritesPossible {
+		return m.snapshotLocked(), errors.New("公开入口可能已经产生新写入，完成数据核对前禁止恢复旧备份")
+	}
 	if m.state.RollbackVersion == "" || m.state.LastBackup == nil {
 		return m.snapshotLocked(), errors.New("没有可用的回退版本或已校验备份")
 	}
@@ -344,13 +348,13 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 		return
 	}
 	if err := m.composeWithImages(m.composePath(), targetVersion, targetImages, m.config.StepTimeout, nil, "up", "-d", "--remove-orphans", "--wait", "--wait-timeout", "600"); err != nil {
-		m.failWithRollback(err, fromVersion, backup)
+		m.failAfterPublishing(err)
 		return
 	}
 
 	m.setPhase(PhaseVerifying, "验证健康状态、运行版本和稳定窗口")
 	if err := m.verifyHealthy(targetVersion); err != nil {
-		m.failWithRollback(err, fromVersion, backup)
+		m.failAfterPublishing(err)
 		return
 	}
 	if updaterBinary != "" {
@@ -380,6 +384,19 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 	if updaterBinary != "" && m.config.ServiceName != "" {
 		go m.restartSelf()
 	}
+}
+
+// Compose can accept public writes before the up or health check returns an error.
+func (m *Manager) failAfterPublishing(err error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now().UTC()
+	m.state.PublicWritesPossible = true
+	m.state.Operation.Phase = PhaseManualIntervention
+	m.state.Operation.Error = safeOperationError(err)
+	m.state.Operation.FinishedAt = &now
+	m.appendLogLocked(PhaseManualIntervention, "新版本可能已接收写入，已保留当前数据库和备份，需人工检查")
+	_ = m.saveStateLocked()
 }
 
 func (m *Manager) failWithoutRollback(phase Phase, err error) {
@@ -419,8 +436,17 @@ func (m *Manager) failWithRollback(cause error, targetVersion string, backup Bac
 
 func (m *Manager) runRollback(targetVersion string, backup Backup, automatic bool) {
 	var failures []error
-	if err := m.compose(m.composePath(), targetVersion, 5*time.Minute, nil, "stop", "web", "backend"); err != nil {
-		failures = append(failures, err)
+	if err := m.compose(m.composePath(), targetVersion, 5*time.Minute, nil, "stop", "web", "backend", "yingce-agent"); err != nil {
+		m.mu.Lock()
+		now := time.Now().UTC()
+		m.state.Operation.FinishedAt = &now
+		m.state.Operation.AutomaticRollback = automatic
+		m.state.Operation.Phase = PhaseManualIntervention
+		m.state.Operation.RollbackError = safeOperationError(err)
+		m.appendLogLocked(PhaseManualIntervention, "无法停止全部应用服务，已停止恢复数据库，需要人工介入")
+		_ = m.saveStateLocked()
+		m.mu.Unlock()
+		return
 	}
 	if _, err := os.Stat(m.previousComposePath()); err == nil {
 		if err := replaceFile(m.previousComposePath(), m.composePath(), 0o600); err != nil {
@@ -456,6 +482,9 @@ func (m *Manager) runRollback(targetVersion string, backup Backup, automatic boo
 		m.state.Operation.RollbackError = safeOperationError(rollbackErr)
 		m.appendLogLocked(PhaseManualIntervention, "自动回退未能完成，需要人工介入")
 	} else {
+		m.state.LastBackup = nil
+		m.state.RollbackVersion = ""
+		m.state.PublicWritesPossible = false
 		m.state.Operation.Phase = PhaseRolledBack
 		m.state.Operation.RollbackError = ""
 		m.appendLogLocked(PhaseRolledBack, fmt.Sprintf("已恢复到 %s", targetVersion))
@@ -467,18 +496,19 @@ func (m *Manager) snapshotLocked() Status {
 	current, err := m.currentVersion()
 	checks := m.checks(current, err)
 	status := Status{
-		Sources:         cloneSources(&m.state.Sources),
-		SourceProbe:     cloneSourceProbe(m.state.SourceProbe),
-		Supported:       true,
-		Connected:       true,
-		Repository:      m.config.Repository,
-		Deployment:      "docker-compose-host-updater",
-		CurrentVersion:  current,
-		LatestRelease:   cloneRelease(m.state.LatestRelease),
-		Checks:          checks,
-		LastBackup:      cloneBackup(m.state.LastBackup),
-		RollbackVersion: m.state.RollbackVersion,
-		Operation:       cloneOperation(m.state.Operation),
+		Sources:              cloneSources(&m.state.Sources),
+		SourceProbe:          cloneSourceProbe(m.state.SourceProbe),
+		Supported:            true,
+		Connected:            true,
+		Repository:           m.config.Repository,
+		Deployment:           "docker-compose-host-updater",
+		CurrentVersion:       current,
+		LatestRelease:        cloneRelease(m.state.LatestRelease),
+		Checks:               checks,
+		LastBackup:           cloneBackup(m.state.LastBackup),
+		RollbackVersion:      m.state.RollbackVersion,
+		PublicWritesPossible: m.state.PublicWritesPossible,
+		Operation:            cloneOperation(m.state.Operation),
 	}
 	if status.LatestRelease != nil && err == nil {
 		status.UpdateAvailable = CompareVersions(current, status.LatestRelease.Version) < 0

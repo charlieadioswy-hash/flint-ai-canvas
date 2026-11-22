@@ -213,7 +213,7 @@ func normalizedChannelModelCapability(channelModel *model.ChannelModel, registri
 	}
 	var registry *protocolcontract.Registry
 	if len(registries) > 0 && registries[0] != nil {
-		release, err := selectModelRelease(registries[0], string(channelModel.Protocol), channelModel.ProtocolRelease, false)
+		release, err := selectModelRelease(registries[0], string(channelModel.Protocol), channelModel.ProtocolRelease, true)
 		if err != nil {
 			return nil, err
 		}

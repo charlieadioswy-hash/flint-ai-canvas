@@ -87,6 +87,21 @@ func (r *Repository) DramaShotMediaTake(projectID, shotID, kind, takeID string) 
 	return &take, nil
 }
 
+func (r *Repository) DramaShotVideoTakesByID(projectID string, ids []string) (map[string]model.DramaTake, error) {
+	takes := make(map[string]model.DramaTake, len(ids))
+	if len(ids) == 0 {
+		return takes, nil
+	}
+	var rows []model.DramaTake
+	if err := r.db.Where("project_id = ? AND kind = ? AND id IN ?", projectID, "shot_video", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, take := range rows {
+		takes[take.ID] = take
+	}
+	return takes, nil
+}
+
 func (r *Repository) DramaShotMediaTakeForTask(projectID, taskID string) (*model.DramaTake, error) {
 	var take model.DramaTake
 	if err := r.db.Where("project_id = ? AND task_id = ? AND kind IN ?", projectID, taskID, []string{"shot_image", "shot_video", "shot_audio"}).First(&take).Error; err != nil {

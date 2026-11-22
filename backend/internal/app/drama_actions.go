@@ -429,40 +429,63 @@ type dramaRenderRevision struct {
 type dramaComposePayload struct {
 	dramaRenderRevision
 	Timeline renderProject `json:"timeline"`
+	Source   string        `json:"source,omitempty"`
 }
 
-// ComposeDramaEpisode 只提交现有段视频的时间线快照，不放行或恢复模型生成。
+func checkDramaCompositionGuide(repo *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode) error {
+	if !dramaGuideActive(p) {
+		return nil
+	}
+	readiness, err := dramaWorkflowEpisodeReadiness(repo, p, episode)
+	if err != nil {
+		return err
+	}
+	if !readiness.TextReady {
+		return BadAuthRequest(readiness.BlockingReason)
+	}
+	return nil
+}
+
+// ComposeDramaEpisode 合成已选镜头，或在段视频模式下合成现有段视频。
 func (s *Service) ComposeDramaEpisode(userID, projectID, episodeID string) (DramaEpisodeDetail, error) {
-	project, productionRow, err := s.dramaForUser(userID, projectID)
+	if _, _, err := s.dramaForUser(userID, projectID); err != nil {
+		return DramaEpisodeDetail{}, err
+	}
+	release, err := s.lockDramaSchedule(projectID)
 	if err != nil {
 		return DramaEpisodeDetail{}, err
 	}
-	episode, err := s.repo.DramaEpisode(project.ID, episodeID)
-	if err != nil {
-		return DramaEpisodeDetail{}, err
-	}
-	segments, err := s.repo.DramaSegments(episode.ID)
-	if err != nil {
-		return DramaEpisodeDetail{}, err
-	}
-	durations, err := dramaSegmentSourceDurations(s.repo, userID, segments, true)
-	if err != nil {
-		return DramaEpisodeDetail{}, err
-	}
-	timeline, incomplete, err := buildDramaTimeline(segments, dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode).AspectRatio, durations, true)
-	if err != nil {
-		return DramaEpisodeDetail{}, BadAuthRequest(err.Error())
-	}
-	payload, err := json.Marshal(dramaComposePayload{dramaRenderRevision{Revision: episode.Revision, Incomplete: incomplete}, timeline})
-	if err != nil {
-		return DramaEpisodeDetail{}, err
-	}
-	job := model.DramaJob{ID: newID(), ProjectID: project.ID, EpisodeID: episode.ID, Kind: model.DramaJobCompose, Status: model.DramaJobQueued,
-		Label: fmt.Sprintf("第 %d 集 合成成片（%d/%d 段）", episode.Number, len(timeline.Clips), len(segments)), Priority: episodePriority(dramaRankRender, episode.Number), PayloadJSON: string(payload)}
-	if err := s.repo.QueueDramaComposition(&job, episode.Revision, !incomplete); err != nil {
-		if errors.Is(err, repository.ErrDramaJobChanged) {
-			return DramaEpisodeDetail{}, NewAppError(409, "本集内容已修改，请刷新后重新合成")
+	defer release()
+	err = s.repo.Transaction(func(tx *repository.Repository) error {
+		productionRow, err := tx.DramaProductionForUpdate(projectID)
+		if err != nil {
+			return err
 		}
+		episode, err := tx.DramaEpisode(projectID, episodeID)
+		if err != nil {
+			return dramaLookupError(err)
+		}
+		if err := checkDramaCompositionGuide(tx, productionRow, episode); err != nil {
+			return err
+		}
+		aspect := dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode).AspectRatio
+		videos, err := dramaEpisodeVideoTimeline(tx, userID, projectID, episodeID, aspect, true)
+		if err != nil {
+			return BadAuthRequest(err.Error())
+		}
+		incomplete := videos.Ready < videos.Total
+		payload, err := json.Marshal(dramaComposePayload{dramaRenderRevision{Revision: episode.Revision, Incomplete: incomplete}, videos.Timeline, videos.Source})
+		if err != nil {
+			return err
+		}
+		job := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: episodeID, Kind: model.DramaJobCompose, Status: model.DramaJobQueued,
+			Label: fmt.Sprintf("第 %d 集 合成成片（%d/%d）", episode.Number, len(videos.Timeline.Clips), videos.Total), Priority: episodePriority(dramaRankRender, episode.Number), PayloadJSON: string(payload)}
+		return tx.QueueDramaComposition(&job, episode.Revision, !incomplete)
+	})
+	if errors.Is(err, repository.ErrDramaJobChanged) {
+		return DramaEpisodeDetail{}, NewAppError(409, "本集已有合成任务或内容已修改，请刷新后重试")
+	}
+	if err != nil {
 		return DramaEpisodeDetail{}, err
 	}
 	s.wakeDramaScheduler()

@@ -30,6 +30,7 @@ import {
     ShieldCheck,
     Layers,
 } from "lucide-react";
+import { workspaceTeamId } from "@/lib/workspace-routes";
 
 import { CONTENT_MODERATION_ERROR_CODE, isContentModerationError } from "@/lib/generation-error";
 import { registerToolbarTools, type ToolContext, type ToolDefinition } from "@/lib/canvas/tool-registry";
@@ -101,7 +102,7 @@ export const nodeHoverToolbarTools: ToolDefinition[] = [
         defaultVisible: true,
         defaultOrder: 1,
         nodeToolbar: { group: "primary", order: 0 },
-        applicable: (ctx) => hasImage(ctx) && Boolean(ctx.nodeMetadata?.content || ctx.nodeMetadata?.storageKey),
+        applicable: (ctx) => !workspaceTeamId && hasImage(ctx) && Boolean(ctx.nodeMetadata?.content || ctx.nodeMetadata?.storageKey),
         run: (ctx) => ctx.handlers.onNodeImageModeration(ctx.node!),
     },
     {

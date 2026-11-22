@@ -73,6 +73,9 @@ func TestConsumptionReportSendsOnceAt2359ForSubscribedSpenders(t *testing.T) {
 		{ID: "l3", UserID: "spender", Type: model.CreditLedgerRefund, AmountMicrocredits: 5_000_000, BillingOrderID: "o-image", Model: "GPT Image", CreatedAt: day.Add(15*time.Hour + time.Minute)},
 		{ID: "l4", UserID: "spender", Type: model.CreditLedgerConsume, AmountMicrocredits: -50_000_000, BillingOrderID: "o-video", Model: "Seedance", CreatedAt: day.Add(-10 * time.Hour)},
 		{ID: "l5", UserID: "unsubscribed", Type: model.CreditLedgerConsume, AmountMicrocredits: -1_000_000, BillingOrderID: "o-off", CreatedAt: day.Add(9 * time.Hour)},
+		{ID: "l6", UserID: "spender", Type: model.CreditLedgerRefund, AmountMicrocredits: 40_000_000, BillingOrderID: "o-image", Note: "图片实际费用低于预留，差额退回", CreatedAt: day.Add(15 * time.Hour)},
+		{ID: "l7", UserID: "spender", Type: model.CreditLedgerRefund, AmountMicrocredits: 30_000_000, Note: "电商出图未成功页面退回", Scene: "ecommerce_agent", CreatedAt: day.Add(15 * time.Hour)},
+		{ID: "l8", UserID: "spender", Type: model.CreditLedgerRefund, AmountMicrocredits: 10_000_000, ReservedDeltaMicrocredits: -10_000_000, Note: "上游生成失败", CreatedAt: day.Add(15 * time.Hour)},
 	}
 	if err := db.Create(&entries).Error; err != nil {
 		t.Fatal(err)
@@ -92,7 +95,7 @@ func TestConsumptionReportSendsOnceAt2359ForSubscribedSpenders(t *testing.T) {
 	if mail.recipient != "spender@example.com" || !strings.Contains(mail.subject, "11 月 6 日") || !strings.Contains(mail.subject, "95 积分") {
 		t.Fatalf("unexpected report mail: %+v", mail)
 	}
-	for _, want := range []string{"今日净消费：95 积分", "较昨日 ↑ 90%", "生成次数：2", "失败退回：5 积分", "视频生成：80 积分（80.0%，1 次）", "https://canvas.example.com/wallet"} {
+	for _, want := range []string{"今日净消费：95 积分", "较昨日 ↑ 90%", "生成次数：2", "失败退回：15 积分", "视频生成：80 积分（80.0%，1 次）", "https://canvas.example.com/wallet"} {
 		if !strings.Contains(mail.body, want) {
 			t.Fatalf("report text missing %q:\n%s", want, mail.body)
 		}

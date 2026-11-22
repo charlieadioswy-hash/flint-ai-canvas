@@ -258,7 +258,7 @@ func (m *Manager) composeWithImages(composePath, imageTag string, images deploym
 		}
 		defer os.Remove(envFile)
 	}
-	args := []string{"compose", "--project-name", composeProjectName(m.config.InstallDir), "--env-file", envFile, "-f", composePath}
+	args := []string{"compose", "--project-name", composeProjectName(m.config.InstallDir), "--project-directory", m.config.InstallDir, "--env-file", envFile, "-f", composePath}
 	args = append(args, arguments...)
 	var stderr bytes.Buffer
 	if stdout == nil {

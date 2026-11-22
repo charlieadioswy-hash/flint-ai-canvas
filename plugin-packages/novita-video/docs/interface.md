@@ -50,7 +50,6 @@
 | `create.body.negative_prompt` | `{"$omitEmpty":{"$ref":"request.providerOptions.novita-video.negative_prompt"}}` |
 | `poll.method` | `"GET"` |
 | `poll.path` | `"/v3/async/task-result"` |
-| `poll.contentType` | `"application/json"` |
 | `poll.query.task_id` | `{"$ref":"taskId"}` |
 
 ## Provider 扩展键
@@ -91,7 +90,7 @@
   "apiVersion": "yingce.plugin/v2",
   "id": "novita-video",
   "name": "Novita Video",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "author": "Novita / 影策",
   "description": "Novita Video 独立请求协议插件。",
   "documentation": "<当前插件的完整 documentation，由 README.md 与 docs/interface.md 拼接而成；为避免 JSON 递归，此处不重复展开正文。>",

@@ -1,6 +1,7 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,59 +29,65 @@ type runDirectoryOwner struct {
 type runDirectory struct {
 	path  string
 	owner runDirectoryOwner
-	stop  chan struct{}
 }
 
-func createRunDirectory() (*runDirectory, error) {
+func runDirectoryRoot() (string, error) {
 	root := os.Getenv("YINGCE_AGENT_TEMP_DIR")
 	if root == "" {
 		root = filepath.Join(os.TempDir(), "yingce-agent-runs")
 	}
 	if !filepath.IsAbs(root) {
-		return nil, errors.New("YINGCE_AGENT_TEMP_DIR must be absolute")
+		return "", errors.New("YINGCE_AGENT_TEMP_DIR must be absolute")
 	}
 	if err := os.MkdirAll(root, 0o700); err != nil {
-		return nil, err
+		return "", err
 	}
 	info, err := os.Lstat(root)
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0o077 != 0 || !directoryOwnedByCurrentUser(info) {
-		return nil, errors.New("agent temporary root must be a private directory owned by the service")
+		return "", errors.New("agent temporary root must be a private directory owned by the service")
 	}
-	root, err = filepath.EvalSymlinks(root)
+	return filepath.EvalSymlinks(root)
+}
+
+// RunDirectoryCleanup sweeps once at startup and periodically for the service lifetime.
+func RunDirectoryCleanup(ctx context.Context) {
+	ticker := time.NewTicker(10 * time.Minute)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		root, err := runDirectoryRoot()
+		if err == nil {
+			err = sweepRunDirectories(root, time.Now())
+		}
+		if err != nil {
+			slog.Warn("Agent orphan cleanup failed", "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func createRunDirectory() (*runDirectory, error) {
+	root, err := runDirectoryRoot()
 	if err != nil {
 		return nil, err
-	}
-	if err := sweepRunDirectories(root, time.Now()); err != nil {
-		slog.Warn("Agent orphan cleanup failed", "error", err)
 	}
 	path, err := os.MkdirTemp(root, "run-")
 	if err != nil {
 		return nil, err
 	}
 	activeRunDirectories.Store(path, struct{}{})
-	directory := &runDirectory{path: path, owner: runDirectoryOwner{Version: 1, ParentPID: os.Getpid(), CreatedAt: time.Now().UnixMilli()}, stop: make(chan struct{})}
+	directory := &runDirectory{path: path, owner: runDirectoryOwner{Version: 1, ParentPID: os.Getpid(), CreatedAt: time.Now().UnixMilli()}}
 	if err := directory.writeOwner(); err != nil {
 		activeRunDirectories.Delete(path)
 		_ = os.RemoveAll(path)
 		return nil, err
 	}
-	go func() {
-		ticker := time.NewTicker(10 * time.Minute)
-		defer ticker.Stop()
-		for {
-			select {
-			case now := <-ticker.C:
-				if err := sweepRunDirectories(root, now); err != nil {
-					slog.Warn("Agent orphan cleanup failed", "error", err)
-				}
-			case <-directory.stop:
-				return
-			}
-		}
-	}()
 	return directory, nil
 }
 
@@ -108,7 +115,6 @@ func (d *runDirectory) childStarted(pid int) error {
 }
 
 func (d *runDirectory) cleanup() {
-	close(d.stop)
 	activeRunDirectories.Delete(d.path)
 	if err := os.RemoveAll(d.path); err != nil {
 		slog.Error("Agent run directory cleanup failed", "error", err)

@@ -1,16 +1,108 @@
 package app
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"strings"
+	"time"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+func (s *Service) CancelTeamWorkspaceTask(_ context.Context, actorID, teamID, taskID string) (*model.Task, error) {
+	var task *model.Task
+	changed := false
+	err := s.withTeamWrite(actorID, teamID, false, func(tx *repository.Repository, member *model.TeamMembership) error {
+		var err error
+		task, err = tx.TaskForUserForUpdate(model.TeamContentKey(teamID), taskID)
+		if err != nil {
+			return teamNotFound(err)
+		}
+		order, err := tx.BillingOrderForUpdate(task.BillingOrderID)
+		if err != nil {
+			return teamNotFound(err)
+		}
+		if !teamTaskSubmittedBy(*order, *member, *task) {
+			return teamError(403, "team_access_denied", "仅任务提交成员可以取消任务")
+		}
+		if task.Status == model.TaskStatusCancelled {
+			return nil
+		}
+		if task.Status != model.TaskStatusQueued && task.Status != model.TaskStatusRunning {
+			return BadAuthRequest("任务当前状态不可取消")
+		}
+		providerID, err := tx.LatestProviderRequestIDForTask(task.ID)
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if providerID != "" || !teamTaskCanCancel(*task, *order) {
+			return BadAuthRequest("第三方请求已提交，任务不可取消")
+		}
+		queued := task.Status == model.TaskStatusQueued
+		now := time.Now()
+		intent := model.TaskCancellationIntent{Source: model.TaskCancellationUserRequest, ActorID: actorID, RequestedAt: now}
+		task.Error = "任务已取消"
+		recordTaskDiagnostic(task, "cancellation", "task_cancelled", taskSubmissionOutcome(task, queued), "reconcile_cancellation", nil)
+		intent.Diagnostic = *task.Diagnostic
+		changed, err = tx.CancelTaskIfStatus(task.UserID, task.ID, task.Status, now, intent)
+		if err != nil {
+			return err
+		}
+		if !changed {
+			return teamError(409, "task_state_conflict", repository.ErrTaskStateConflict.Error())
+		}
+		if queued {
+			err = tx.RefundBillingOrder(order.ID, "任务取消且尚未开始执行")
+		} else {
+			err = tx.MarkBillingUncertain(order.ID, "运行中的任务已取消，费用待核对")
+		}
+		if err != nil {
+			return err
+		}
+		task, err = tx.TaskForUser(task.UserID, task.ID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	if changed {
+		s.onTaskCancellationSaved(task)
+	}
+	return taskForOutput(*task), nil
+}
+
+func teamTaskSubmittedBy(order model.BillingOrder, member model.TeamMembership, task model.Task) bool {
+	return order.ID == task.BillingOrderID && order.TeamID == member.TeamID && order.TaskID == task.ID && order.UserID == member.UserID && order.MembershipID == member.ID
+}
+
+func teamTaskCanCancel(task model.Task, order model.BillingOrder) bool {
+	return (task.Status == model.TaskStatusQueued || task.Status == model.TaskStatusRunning) &&
+		order.ProviderRequestID == "" && task.ProviderCancelStatus == "" && !taskUpstreamSubmitted(&task)
+}
+
+func (s *Service) TeamTask(actorID, teamID, taskID string) (*model.Task, error) {
+	member, err := s.requireTeamMember(actorID, teamID, false)
+	if err != nil {
+		return nil, err
+	}
+	task, err := s.Task(model.TeamContentKey(teamID), taskID)
+	if err != nil {
+		return nil, teamNotFound(err)
+	}
+	orders, err := s.repo.BillingOrdersByTaskIDs(actorID, []string{taskID})
+	if err != nil {
+		return nil, err
+	}
+	order := orders[taskID]
+	allowed := teamTaskSubmittedBy(order, *member, *task) && teamTaskCanCancel(*task, order)
+	task.CanCancel = &allowed
+	return task, nil
+}
 
 func (s *Service) TeamWorkspaceTask(actorID, teamID string, req CreateTaskRequest, quoteOnly bool) (any, error) {
 	if err := s.RequireFeature(FeatureTeams); err != nil {

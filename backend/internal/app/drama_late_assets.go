@@ -19,9 +19,9 @@ func dramaCastHasImageBrief(cast model.DramaCast) bool {
 	return firstNonEmpty(cast.Appearance, cast.Description, cast.ImagePrompt) != ""
 }
 
-// enqueueLateAssetExtract 在后续集即时建档后，为尚无外貌的新角色、道具与场景补提一次设定。
+// lateAssetExtractJob 在后续集即时建档后，为尚无外貌的新角色、道具与场景补提一次设定。
 // 已有外貌的条目不会进入名单；造型行必须先有外观才会被创建，因此不必再抽。
-func (r *dramaRun) enqueueLateAssetExtract(episode *model.DramaEpisode, created []model.DramaCast) {
+func lateAssetExtractJob(episode *model.DramaEpisode, created []model.DramaCast) (*model.DramaJob, error) {
 	ids := make([]string, 0, len(created))
 	names := make([]string, 0, len(created))
 	for _, cast := range created {
@@ -32,10 +32,16 @@ func (r *dramaRun) enqueueLateAssetExtract(episode *model.DramaEpisode, created 
 		names = append(names, cast.Name)
 	}
 	if len(ids) == 0 || episode == nil {
-		return
+		return nil, nil
 	}
 	label := "补全新设定：" + truncateRunes(strings.Join(names, "、"), 80)
-	r.enqueue(model.DramaJobCastExtract, episode.ID, "", ids[0], dramaPriorityCastExtract, label, dramaCastExtractPayload{CastIDs: ids})
+	payload, err := json.Marshal(dramaCastExtractPayload{CastIDs: ids})
+	if err != nil {
+		return nil, err
+	}
+	return &model.DramaJob{ID: newID(), ProjectID: episode.ProjectID, EpisodeID: episode.ID, CastID: ids[0],
+		Kind: model.DramaJobCastExtract, Status: model.DramaJobQueued, Priority: dramaPriorityCastExtract,
+		Label: label, PayloadJSON: string(payload)}, nil
 }
 
 func (r *dramaRun) submitCastExtract(job *model.DramaJob) (*model.Task, bool, error) {

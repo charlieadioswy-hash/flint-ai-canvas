@@ -61,6 +61,7 @@ export type SystemUpdateStatus = {
     checks: SystemUpdateCheck[];
     lastBackup?: SystemUpdateBackup;
     rollbackVersion?: string;
+    publicWritesPossible?: boolean;
     operation: SystemUpdateOperation;
 };
 

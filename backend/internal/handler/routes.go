@@ -30,6 +30,7 @@ func RegisterTaskRoutes(r *gin.RouterGroup, svc *service.Service) {
 	})
 	registerTaskSubmissionRoutes(r, svc)
 	registerTaskReadRoutes(r, svc)
+	registerTaskControlRoutes(r, svc)
 	registerTaskTextReadRoutes(r, svc)
 	registerPersonalTaskActions(r, svc)
 }
@@ -77,7 +78,12 @@ func registerTaskSubmissionRoutes(r *gin.RouterGroup, svc *service.Service) {
 
 func registerTaskReadRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/tasks", func(c *gin.Context) {
-		ownerKey, err := currentContentKey(c, svc)
+		actor, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ownerKey, err := svc.WorkspaceContentKey(actor.ID, c.Param("teamId"))
 		if err != nil {
 			failService(c, err)
 			return
@@ -88,9 +94,10 @@ func registerTaskReadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		tasks, err := svc.TasksWithOptions(ownerKey, service.TaskListOptions{
-			Limit:      pageSize,
-			ProjectID:  c.Query("projectId"),
-			ActiveOnly: c.Query("activeOnly") == "true",
+			Limit:       pageSize,
+			ProjectID:   c.Query("projectId"),
+			ActiveOnly:  c.Query("activeOnly") == "true",
+			TeamActorID: actor.ID,
 		})
 		if err != nil {
 			failService(c, err)
@@ -99,6 +106,12 @@ func registerTaskReadRoutes(r *gin.RouterGroup, svc *service.Service) {
 		ok(c, tasks)
 	})
 	r.GET("/tasks/:id", func(c *gin.Context) {
+		if teamID := c.Param("teamId"); teamID != "" {
+			teamEndpoint(svc, func(c *gin.Context, actorID string) (any, error) {
+				return svc.TeamTask(actorID, teamID, c.Param("id"))
+			})(c)
+			return
+		}
 		ownerKey, err := currentContentKey(c, svc)
 		if err != nil {
 			failService(c, err)
@@ -220,19 +233,6 @@ func registerPersonalTaskLifecycleRoutes(r *gin.RouterGroup, svc *service.Servic
 		}
 		ok(c, result)
 	})
-	r.POST("/tasks/:id/cancel", func(c *gin.Context) {
-		user, err := currentUser(c, svc)
-		if err != nil {
-			failService(c, err)
-			return
-		}
-		task, err := svc.CancelTask(c.Request.Context(), user.ID, c.Param("id"))
-		if err != nil {
-			fail(c, http.StatusBadRequest, err)
-			return
-		}
-		ok(c, task)
-	})
 	r.POST("/tasks/:id/text-replay-complete", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {
@@ -253,13 +253,26 @@ func registerPersonalTaskLifecycleRoutes(r *gin.RouterGroup, svc *service.Servic
 		}
 		ok(c, task)
 	})
+}
+
+func registerTaskControlRoutes(r *gin.RouterGroup, svc *service.Service) {
+	r.POST("/tasks/:id/cancel", teamEndpoint(svc, func(c *gin.Context, actorID string) (any, error) {
+		if teamID := c.Param("teamId"); teamID != "" {
+			return svc.CancelTeamWorkspaceTask(c.Request.Context(), actorID, teamID, c.Param("id"))
+		}
+		task, err := svc.CancelTask(c.Request.Context(), actorID, c.Param("id"))
+		if err != nil {
+			fail(c, http.StatusBadRequest, err)
+		}
+		return task, nil
+	}))
 	r.GET("/tasks/:id/logs", func(c *gin.Context) {
-		user, err := currentUser(c, svc)
+		ownerKey, err := currentContentKey(c, svc)
 		if err != nil {
 			failService(c, err)
 			return
 		}
-		logs, err := svc.TaskLogs(user.ID, c.Param("id"))
+		logs, err := svc.TaskLogs(ownerKey, c.Param("id"))
 		if err != nil {
 			failService(c, err)
 			return

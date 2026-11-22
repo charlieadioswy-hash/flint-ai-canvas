@@ -511,6 +511,7 @@ export type DramaEpisode = {
 };
 
 export type DramaJob = {
+    replaceableByCompose?: boolean;
     id: string;
     kind: "bible" | "plan" | "cast_image" | "cast_extract" | "script" | "segment_prompt" | "segment_video" | "storyboard_image" | "render" | "compose" | "shot_image" | "shot_video" | "shot_audio";
     status: "queued" | "running" | "succeeded" | "failed" | "canceled";
@@ -573,6 +574,7 @@ export type DramaEpisodeDetail = {
     jobs: DramaJob[];
     scriptJob?: DramaJob;
     composeJob?: DramaJob;
+    shotComposition?: { total: number; ready: number; blockingReason?: string };
     /** 原文台词与镜头台词的逐句核对；章节被多集共用或还没有镜头时不提供。 */
     dialogueCheck?: DramaDialogueCheck;
 };

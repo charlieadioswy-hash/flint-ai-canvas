@@ -57,6 +57,7 @@ var (
 	ReasonForStatus                            = app.ReasonForStatus
 	SanitizeAPICallPayload                     = app.SanitizeAPICallPayload
 	StreamUsageOptionRejectedResponse          = app.StreamUsageOptionRejectedResponse
+	ImageUsageHTTPFailureUncertain             = app.ImageUsageHTTPFailureUncertain
 	SystemProxyChatCompletionPath              = app.SystemProxyChatCompletionPath
 	Unauthorized                               = app.Unauthorized
 	ValidateCapabilitySpec                     = app.ValidateCapabilitySpec

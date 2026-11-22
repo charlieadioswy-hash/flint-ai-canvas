@@ -619,11 +619,13 @@ func (r *Repository) DramaShot(projectID string, id string) (*model.DramaShot, e
 func (r *Repository) CreateDramaTake(take *model.DramaTake) error {
 	// 同一次生成只入库一次。拖入视图的历史记录按原始版本区分，任务 ID 只记录来源。
 	if take.TaskID != "" && take.OriginTakeID == "" {
-		var count int64
-		if err := r.db.Model(&model.DramaTake{}).Where("task_id = ? AND owner_id = ? AND kind = ? AND (origin_take_id IS NULL OR origin_take_id = '')", take.TaskID, take.OwnerID, take.Kind).Count(&count).Error; err != nil {
+		var existing model.DramaTake
+		err := r.db.Where("project_id = ? AND task_id = ? AND owner_id = ? AND kind = ? AND COALESCE(origin_take_id, '') = ''", take.ProjectID, take.TaskID, take.OwnerID, take.Kind).Take(&existing).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if count > 0 {
+		if err == nil {
+			*take = existing
 			return nil
 		}
 	}
@@ -741,7 +743,7 @@ func queueDramaRender(tx *gorm.DB, job *model.DramaJob, revision int64, complete
 		return err
 	}
 	var active []model.DramaJob
-	if err := tx.Select("kind", "status", "payload_json").Where("episode_id = ? AND kind IN ? AND status IN ?", episode.ID, []string{model.DramaJobRender, model.DramaJobCompose}, []string{model.DramaJobQueued, model.DramaJobRunning}).Find(&active).Error; err != nil {
+	if err := tx.Select("id", "kind", "status", "task_id", "payload_json").Where("episode_id = ? AND kind IN ? AND status IN ?", episode.ID, []string{model.DramaJobRender, model.DramaJobCompose}, []string{model.DramaJobQueued, model.DramaJobRunning}).Find(&active).Error; err != nil {
 		return err
 	}
 	if job.Kind == model.DramaJobRender {
@@ -754,19 +756,20 @@ func queueDramaRender(tx *gorm.DB, job *model.DramaJob, revision int64, complete
 		return ErrDramaJobChanged
 	}
 	for _, existing := range active {
-		if existing.Kind == model.DramaJobRender && existing.Status == model.DramaJobQueued {
+		if existing.ReplaceableByCompose() {
+			canceled, err := New(tx).CancelUnboundDramaRenderJob(job.ProjectID, existing.ID)
+			if err != nil {
+				return err
+			}
+			if !canceled {
+				return ErrDramaJobChanged
+			}
 			continue
 		}
-		var payload struct{ Revision int64 }
-		if err := json.Unmarshal([]byte(existing.PayloadJSON), &payload); err != nil {
-			return err
-		}
-		if payload.Revision == revision {
+		if existing.Kind == job.Kind && existing.PayloadJSON == job.PayloadJSON {
 			return nil
 		}
-	}
-	if err := tx.Model(&model.DramaJob{}).Where("episode_id = ? AND kind = ? AND status = ?", episode.ID, model.DramaJobRender, model.DramaJobQueued).Updates(map[string]any{"status": model.DramaJobCanceled, "updated_at": time.Now()}).Error; err != nil {
-		return err
+		return ErrDramaJobChanged
 	}
 	if complete && (episode.Stage == model.DramaEpisodeDone || episode.Stage == model.DramaEpisodeRender) {
 		if err := tx.Model(&episode).Updates(map[string]any{"stage": model.DramaEpisodeRender, "error": "", "final_stale": episode.FinalResourceID != ""}).Error; err != nil {
@@ -1532,13 +1535,17 @@ type DramaSegmentStat struct {
 
 func (r *Repository) DramaSegmentStats(projectID string) (map[string]DramaSegmentStat, error) {
 	var rows []DramaSegmentStat
+	// 与剧情段提交使用的 dramaPromptReady 保持一致。
+	promptReady := `((prompt_status = 'ready' AND TRIM(COALESCE(video_prompt, ''), ?) <> '') OR
+		(prompt_status IN ('ready', 'stale', 'queued') AND TRIM(COALESCE(video_prompt_override, ''), ?) <> ''))`
+	whitespace := " \t\n\r\v\f\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 	err := r.db.Model(&model.DramaSegment{}).Select(`episode_id,
 		COUNT(*) AS total,
-		SUM(CASE WHEN (prompt_status = 'ready' OR video_prompt_override <> '') THEN 1 ELSE 0 END) AS prompt_ready,
-		SUM(CASE WHEN prompt_status <> 'failed' AND video_status <> 'failed' AND (prompt_status = 'ready' OR video_prompt_override <> '') THEN 1 ELSE 0 END) AS prompt_succeeded,
+		SUM(CASE WHEN `+promptReady+` THEN 1 ELSE 0 END) AS prompt_ready,
+		SUM(CASE WHEN COALESCE(video_status, '') <> 'failed' AND `+promptReady+` THEN 1 ELSE 0 END) AS prompt_succeeded,
 		SUM(CASE WHEN video_status = 'ready' THEN 1 ELSE 0 END) AS video_ready,
 		SUM(CASE WHEN video_resource_id <> '' THEN 1 ELSE 0 END) AS video_generated,
-		SUM(CASE WHEN prompt_status = 'failed' OR video_status = 'failed' THEN 1 ELSE 0 END) AS failed`).
+		SUM(CASE WHEN prompt_status = 'failed' OR video_status = 'failed' THEN 1 ELSE 0 END) AS failed`, whitespace, whitespace, whitespace, whitespace).
 		Where("project_id = ?", projectID).Group("episode_id").Scan(&rows).Error
 	if err != nil {
 		return nil, err

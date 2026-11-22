@@ -32,6 +32,16 @@ type cloudAgentPiProcessRequest struct {
 	Model         map[string]any   `json:"model"`
 }
 
+func cloudAgentRuntimeEndpoint() string {
+	return strings.TrimSpace(os.Getenv("YINGCE_AGENT_URL"))
+}
+
+func (s *Service) startCloudAgentRunDirectoryCleanup() {
+	if cloudAgentRuntimeEndpoint() == "" {
+		s.runWorkerLoop(agentruntime.RunDirectoryCleanup)
+	}
+}
+
 func runCloudAgentPi(ctx context.Context, request cloudAgentPiProcessRequest, bridge cloudAgentPiBridge) error {
 	runtimeRequest := agentruntime.ProcessRequest{
 		BridgeURL: request.BridgeURL, BridgeToken: request.BridgeToken,
@@ -42,7 +52,7 @@ func runCloudAgentPi(ctx context.Context, request cloudAgentPiProcessRequest, br
 		Features: request.Features, Tools: request.Tools,
 		Compaction: request.Compaction, Permissions: request.Permissions, Model: request.Model,
 	}
-	if endpoint := strings.TrimSpace(os.Getenv("YINGCE_AGENT_URL")); endpoint != "" {
+	if endpoint := cloudAgentRuntimeEndpoint(); endpoint != "" {
 		return yingceagent.Run(ctx, endpoint, os.Getenv("YINGCE_AGENT_TOKEN"), os.Getenv("YINGCE_AGENT_BRIDGE_HOST"), runtimeRequest, agentruntime.Bridge(bridge))
 	}
 	return agentruntime.Run(ctx, runtimeRequest, agentruntime.Bridge(bridge))

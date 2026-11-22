@@ -168,6 +168,11 @@ func TestTaskBillingCoordinatorFailureReviewPolicy(t *testing.T) {
 		{name: "billable call lookup error", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning}, callErr: errors.New("database unavailable")}, err: errors.New("provider rejected"), want: true},
 		{name: "explicit upstream failure mentioning timeout", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning}}, err: providerTaskTerminalError{TaskID: "provider-1", Status: protocol.StatusFailed, Message: "upstream generation timeout"}, want: false},
 		{name: "explicit upstream failure with successful billable call", stub: taskBillingRepositoryStub{order: &model.BillingOrder{Status: model.BillingStatusRunning}, hasSuccessfulCall: true}, err: providerTaskTerminalError{TaskID: "provider-1", Status: protocol.StatusFailed, Message: "upstream generation timeout"}, want: true},
+		{name: "image usage HTTP 401 with timeout in body", stub: taskBillingRepositoryStub{order: &model.BillingOrder{BillingMode: "image_usage"}}, err: providerHTTPError{StatusCode: 401, Body: "credential refresh timeout"}, want: false},
+		{name: "image usage HTTP 429", stub: taskBillingRepositoryStub{order: &model.BillingOrder{BillingMode: "image_usage"}}, err: providerHTTPError{StatusCode: 429, Body: "rate limit exceeded"}, want: false},
+		{name: "image usage HTTP 408", stub: taskBillingRepositoryStub{order: &model.BillingOrder{BillingMode: "image_usage"}}, err: providerHTTPError{StatusCode: 408}, want: true},
+		{name: "image usage HTTP 502", stub: taskBillingRepositoryStub{order: &model.BillingOrder{BillingMode: "image_usage"}}, err: providerHTTPError{StatusCode: 502}, want: true},
+		{name: "image usage HTTP 429 after successful billable call", stub: taskBillingRepositoryStub{order: &model.BillingOrder{BillingMode: "image_usage"}, hasSuccessfulCall: true}, err: providerHTTPError{StatusCode: 429}, want: true},
 	}
 
 	for _, tt := range tests {
