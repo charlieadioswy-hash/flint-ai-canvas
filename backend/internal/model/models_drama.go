@@ -310,3 +310,8 @@ type DramaJob struct {
 func (job DramaJob) ReplaceableByCompose() bool {
 	return job.Kind == DramaJobRender && job.Status == DramaJobQueued && job.TaskID == "" && job.PayloadJSON == ""
 }
+
+// A queued automatic render has no payload until dispatch. Explicit requests persist their revision at admission.
+func (job DramaJob) ExplicitComposition() bool {
+	return job.Kind == DramaJobCompose || job.Kind == DramaJobRender && job.TaskID == "" && job.PayloadJSON != ""
+}

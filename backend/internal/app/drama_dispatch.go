@@ -106,6 +106,7 @@ func (s *Service) dramaDispatchWaits(p *model.DramaProduction) (func(job DramaJo
 	}
 	sortDramaJobsForDispatch(queued)
 	ahead := make(map[string]int, len(queued))
+	explicitCompositions := make(map[string]bool)
 	budgetWaiting := make(map[string]bool)
 	seen := map[string]int{}
 	for _, job := range queued {
@@ -114,7 +115,8 @@ func (s *Service) dramaDispatchWaits(p *model.DramaProduction) (func(job DramaJo
 		if p.BudgetMicrocredits > 0 && job.Error == dramaBudgetPauseReason {
 			budgetWaiting[job.ID] = true
 		}
-		if p.Status == model.DramaStatusRunning || job.Kind == model.DramaJobCompose {
+		explicitCompositions[job.ID] = job.ExplicitComposition()
+		if p.Status == model.DramaStatusRunning || explicitCompositions[job.ID] {
 			seen[pool]++
 		}
 	}
@@ -148,7 +150,7 @@ func (s *Service) dramaDispatchWaits(p *model.DramaProduction) (func(job DramaJo
 		if job.Status != model.DramaJobQueued || !ok {
 			return ""
 		}
-		if productionWait != "" && job.AssetKind == "" && job.Kind != model.DramaJobCompose {
+		if productionWait != "" && job.AssetKind == "" && !explicitCompositions[job.ID] {
 			return productionWait
 		}
 		if job.AssetKind != "" && (extractionBudgetWait != "" || budgetWaiting[job.ID]) {

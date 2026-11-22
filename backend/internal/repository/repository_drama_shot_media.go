@@ -18,9 +18,41 @@ func (r *Repository) DramaShotMedia(projectID, shotID, kind string) (*model.Dram
 	return &row, nil
 }
 
-func (r *Repository) DramaEpisodeShotMedia(projectID, episodeID, kind string) ([]model.DramaShotMedia, error) {
-	var rows []model.DramaShotMedia
-	err := r.db.Where("project_id = ? AND episode_id = ? AND kind = ?", projectID, episodeID, kind).Find(&rows).Error
+type DramaShotVideoSlot struct {
+	ShotID            string
+	CurrentTakeID     string
+	ResourceID        string
+	HasTake           bool
+	TakeDurationMs    int64
+	AdoptedScriptHash string
+}
+
+func (r *Repository) dramaShotVideoSlots(projectID, userID string) *gorm.DB {
+	// 旧版重做会覆盖槽位指纹，只能从当前采用版本的原生成任务核对脚本。
+	replacement := "NULLIF(task.input_json, '')"
+	original := "NULLIF(original.input_json, '')"
+	if r.db.Dialector.Name() == "postgres" {
+		replacement += "::jsonb"
+		original += "::jsonb"
+	}
+	return r.db.Table("drama_shot_media AS media").
+		Select(`media.project_id, media.episode_id, media.shot_id, media.current_take_id, media.resource_id,
+			adopted.id IS NOT NULL AS has_take, adopted.duration_ms AS take_duration_ms,
+			CASE WHEN media.status = ? THEN media.script_hash
+			WHEN media.status IN ? AND task.status IN ? THEN
+				CASE WHEN `+replacement+`->'metadata'->>'dramaShotHashSource' = 'adopted' THEN media.script_hash
+				ELSE `+original+`->'metadata'->>'dramaShotScriptHash' END END AS adopted_script_hash`,
+			model.DramaMediaReady, []string{model.DramaMediaQueued, model.DramaMediaRunning}, []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled}).
+		Joins("LEFT JOIN tasks AS task ON task.id = media.task_id AND task.project_id = media.project_id AND task.user_id = ?", userID).
+		Joins(`LEFT JOIN drama_takes AS adopted ON adopted.id = media.current_take_id AND adopted.project_id = media.project_id
+			AND adopted.owner_id = media.shot_id AND adopted.kind = 'shot_video' AND adopted.resource_id = media.resource_id`).
+		Joins("LEFT JOIN tasks AS original ON original.id = adopted.task_id AND original.project_id = media.project_id AND original.user_id = ?", userID).
+		Where("media.project_id = ? AND media.kind = ?", projectID, "video")
+}
+
+func (r *Repository) DramaEpisodeShotVideoSlots(projectID, userID, episodeID string) ([]DramaShotVideoSlot, error) {
+	var rows []DramaShotVideoSlot
+	err := r.dramaShotVideoSlots(projectID, userID).Where("media.episode_id = ?", episodeID).Scan(&rows).Error
 	return rows, err
 }
 
@@ -87,21 +119,6 @@ func (r *Repository) DramaShotMediaTake(projectID, shotID, kind, takeID string) 
 	return &take, nil
 }
 
-func (r *Repository) DramaShotVideoTakesByID(projectID string, ids []string) (map[string]model.DramaTake, error) {
-	takes := make(map[string]model.DramaTake, len(ids))
-	if len(ids) == 0 {
-		return takes, nil
-	}
-	var rows []model.DramaTake
-	if err := r.db.Where("project_id = ? AND kind = ? AND id IN ?", projectID, "shot_video", ids).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	for _, take := range rows {
-		takes[take.ID] = take
-	}
-	return takes, nil
-}
-
 func (r *Repository) DramaShotMediaTakeForTask(projectID, taskID string) (*model.DramaTake, error) {
 	var take model.DramaTake
 	if err := r.db.Where("project_id = ? AND task_id = ? AND kind IN ?", projectID, taskID, []string{"shot_image", "shot_video", "shot_audio"}).First(&take).Error; err != nil {
@@ -135,7 +152,7 @@ func (r *Repository) CompleteDramaShotMediaTask(take *model.DramaTake, row *mode
 		selected := tx.Model(&model.DramaShotMedia{}).
 			Where("id = ? AND revision = ? AND task_id = ? AND pending_take_id = ?", row.ID, revision, take.TaskID, take.ID).
 			Where("EXISTS (SELECT 1 FROM drama_shots WHERE drama_shots.id = ? AND drama_shots.project_id = ? AND drama_shots.updated_at = ?)", row.ShotID, row.ProjectID, scriptUpdatedAt).
-			Updates(map[string]any{"resource_id": take.ResourceID, "current_take_id": take.ID, "pending_take_id": "", "status": "ready", "updated_at": time.Now()})
+			Updates(map[string]any{"resource_id": take.ResourceID, "current_take_id": take.ID, "pending_take_id": "", "status": "ready", "script_hash": row.ScriptHash, "updated_at": time.Now()})
 		if selected.Error != nil {
 			return selected.Error
 		}

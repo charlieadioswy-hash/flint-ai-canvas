@@ -55,6 +55,7 @@ const { getDrama, getDramaEpisode } = await import("../../src/services/api/drama
 const { dramaKeys } = await import("../../src/lib/drama/drama-query-keys");
 const { EpisodeRail } = await import("../../src/pages/projects/studio/episode-rail");
 const { EpisodeRenameModal } = await import("../../src/pages/projects/studio/episode-rename-modal");
+const { EpisodeDeleteModal } = await import("../../src/pages/projects/studio/episode-delete-modal");
 
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
@@ -154,14 +155,12 @@ async function settle() {
     });
 }
 
-async function mount() {
+async function mount(content = <Studio />) {
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
                 <ConfigProvider theme={{ token: { motion: false } }}>
-                    <App>
-                        <Studio />
-                    </App>
+                    <App>{content}</App>
                 </ConfigProvider>
             </QueryClientProvider>,
         ),
@@ -178,6 +177,19 @@ function button(text: string) {
 function titleInput() {
     return document.querySelector<HTMLInputElement>('input[aria-label="分集名称"]')!;
 }
+
+test("只有逐镜视频历史时，删除弹窗立即要求输入集号", async () => {
+    await mount(<EpisodeDeleteModal projectId="p1" episode={{ ...episodes[1], hasShotVideo: true }} onClose={() => {}} onDeleted={() => {}} />);
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="输入“第 2 集”确认删除"]');
+    expect(input).not.toBeNull();
+    expect(document.body.textContent).toContain("本集已有逐镜视频");
+    expect(button("删除本集").disabled).toBe(true);
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input, "第2集");
+        input!.dispatchEvent(new dom.Event("input", { bubbles: true }));
+    });
+    expect(button("删除本集").disabled).toBe(false);
+});
 
 async function enterTitle(title: string) {
     await act(async () => {

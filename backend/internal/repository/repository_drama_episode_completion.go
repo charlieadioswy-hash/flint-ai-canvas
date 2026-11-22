@@ -45,12 +45,10 @@ type DramaEpisodeAdoptedShot struct {
 func (r *Repository) DramaProjectAdoptedShots(projectID, userID string) ([]DramaEpisodeAdoptedShot, error) {
 	var rows []DramaEpisodeAdoptedShot
 	err := r.db.Model(&model.DramaShot{}).Select(`drama_shots.*,
-		CASE WHEN slots.status = ? AND takes.id IS NOT NULL AND resources.id IS NOT NULL
-		 AND (resources.duration_ms > 0 OR takes.duration_ms > 0) THEN slots.script_hash ELSE '' END AS adopted_video_script_hash`, model.DramaMediaReady).
-		Joins(`JOIN drama_shot_media AS slots ON slots.project_id = drama_shots.project_id AND slots.episode_id = drama_shots.episode_id
-		 AND slots.shot_id = drama_shots.id AND slots.kind = ? AND (slots.resource_id <> '' OR slots.current_take_id <> '')`, "video").
-		Joins(`LEFT JOIN drama_takes AS takes ON takes.id = slots.current_take_id AND takes.project_id = slots.project_id
-		 AND takes.owner_id = slots.shot_id AND takes.kind = ? AND takes.resource_id = slots.resource_id`, "shot_video").
+		CASE WHEN slots.has_take AND resources.id IS NOT NULL
+		 AND (resources.duration_ms > 0 OR slots.take_duration_ms > 0) THEN slots.adopted_script_hash ELSE '' END AS adopted_video_script_hash`).
+		Joins(`JOIN (?) AS slots ON slots.project_id = drama_shots.project_id AND slots.episode_id = drama_shots.episode_id
+		 AND slots.shot_id = drama_shots.id AND (slots.resource_id <> '' OR slots.current_take_id <> '')`, r.dramaShotVideoSlots(projectID, userID)).
 		Joins(`LEFT JOIN resources ON resources.id = slots.resource_id AND resources.user_id = ?
 		 AND resources.status = ? AND resources.kind = ? AND resources.mime_type LIKE ?`, userID, model.ResourceStatusReady, "video", "video/%").
 		Where("drama_shots.project_id = ?", projectID).Scan(&rows).Error

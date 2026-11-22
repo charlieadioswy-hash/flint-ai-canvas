@@ -409,6 +409,7 @@ export type DramaProductionView = {
 export type DramaEpisodeStats = { segments: number; promptReady: number; promptSucceeded: number; videoReady: number; videoGenerated: number; failed: number };
 
 export type DramaEpisodeRow = {
+    hasShotVideo?: boolean;
     id: string;
     number: number;
     title: string;

@@ -411,32 +411,23 @@ func TestSourcesFailedPullLeavesRunningServicesUntouched(t *testing.T) {
 }
 
 func TestUpdateFailureAfterPublishingRetainsCurrentDatabase(t *testing.T) {
-	m := sourceManager(t)
-	m.httpClient.Transport = sourceTransport(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Scheme == "http" {
-			return sourceResponse(200, `{"code":0,"data":{"build":{"version":"v1.0.0"}}}`), nil
-		}
-		return sourceResponse(200, "services: {}\n"), nil
-	})
+	m := updateTestManager(t)
+	docker := m.runner
 	failedStart := errors.New("web failed after accepting requests")
 	var publishAttempted bool
-	m.runner = sourceRunner(func(_ context.Context, _ string, args, _ []string, out, _ io.Writer) error {
+	m.runner = sourceRunner(func(ctx context.Context, name string, args, env []string, out, stderr io.Writer) error {
 		if publishAttempted {
 			t.Errorf("unexpected Compose action after the public startup attempt: %v", args)
 		}
-		switch {
-		case args[0] == "image":
-			repository := strings.Split(args[2], ":")[0]
-			return json.NewEncoder(out).Encode([]string{repository + "@sha256:" + strings.Repeat("a", 64)})
-		case slices.Contains(args, "pg_dump"), slices.Contains(args, "tar"):
-			_, err := io.WriteString(out, "backup data")
-			return err
-		case slices.Contains(args, "up"):
+		if slices.Contains(args, "up") {
 			publishAttempted = true
+			persisted := Manager{config: m.config}
+			if err := persisted.loadState(); err != nil || !persisted.state.rollbackBlocked() {
+				t.Fatalf("rollback guard missing at public startup: %v", err)
+			}
 			return failedStart
-		default:
-			return nil
 		}
+		return docker.Run(ctx, name, args, env, out, stderr)
 	})
 
 	m.runUpdate("v1.0.0", "v2.0.0", m.state.Sources)
@@ -456,5 +447,39 @@ func TestUpdateFailureAfterPublishingRetainsCurrentDatabase(t *testing.T) {
 	}
 	if current, err := m.currentVersion(); err != nil || current != "v2.0.0" {
 		t.Fatalf("expected the published version in the deployment configuration: %s, %v", current, err)
+	}
+}
+
+func TestInterruptedPublicUpdateGuardsLegacyBackups(t *testing.T) {
+	for _, tc := range []struct {
+		phase       Phase
+		interrupted Phase
+	}{
+		{PhaseSwitching, ""}, {PhaseVerifying, ""}, {PhaseRollingBack, ""},
+		{PhaseManualIntervention, PhaseVerifying}, {PhaseManualIntervention, PhaseRollingBack},
+	} {
+		t.Run(string(tc.phase)+"/"+string(tc.interrupted), func(t *testing.T) {
+			m := sourceManager(t)
+			m.state.Operation.Phase = tc.phase
+			if tc.interrupted != "" {
+				m.appendLogLocked(tc.interrupted, "旧更新器执行中")
+				m.appendLogLocked(PhaseManualIntervention, "旧更新器已中断")
+			}
+			m.state.LastBackup = &Backup{}
+			m.state.RollbackVersion = "v1.0.0"
+			if err := m.saveStateLocked(); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				restarted, err := NewManager(m.config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				status, err := restarted.StartRollback("test")
+				if err == nil || !status.PublicWritesPossible || status.Operation.Phase != PhaseManualIntervention {
+					t.Fatalf("interrupted %s allowed rollback: %+v %v", tc.phase, status, err)
+				}
+			}
+		})
 	}
 }

@@ -483,6 +483,10 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 	if err != nil {
 		return DramaSummary{}, err
 	}
+	shotVideoHistory, err := s.repo.DramaShotVideoHistoryByEpisode(project.ID)
+	if err != nil {
+		return DramaSummary{}, err
+	}
 	jobCounts, err := s.repo.DramaJobCounts(project.ID)
 	if err != nil {
 		return DramaSummary{}, err
@@ -548,7 +552,7 @@ func (s *Service) DramaSummary(userID string, projectID string) (DramaSummary, e
 			ID: episode.ID, Number: episode.Number, Title: episode.Title, Synopsis: truncateRunes(episode.Synopsis, 120), Stage: episode.Stage, SourceFormat: production.NormalizeSourceFormat(episode.SourceFormat), Error: episode.Error,
 			ShotCount: episode.ShotCount, DurationMs: episode.DurationMs, Approved: episode.Approved, MediaReleased: episode.MediaReleased, AwaitingMedia: held,
 			AssetsReady: completion.assetsReady, StoryboardReady: completion.storyboardReady, VideoReady: completion.videoReady,
-			FinalResourceID: episode.FinalResourceID, FinalStale: episode.FinalStale,
+			FinalResourceID: episode.FinalResourceID, FinalStale: episode.FinalStale, HasShotVideo: shotVideoHistory[episode.ID],
 			Stats:    DramaEpisodeStats{Segments: stat.Total, PromptReady: stat.PromptReady, PromptSucceeded: stat.PromptSucceeded, VideoReady: stat.VideoReady, VideoGenerated: stat.VideoGenerated, Failed: stat.Failed},
 			Revision: episode.Revision, UpdatedAt: episode.UpdatedAt.Format(time.RFC3339),
 		})

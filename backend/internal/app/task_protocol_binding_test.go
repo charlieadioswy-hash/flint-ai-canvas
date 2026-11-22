@@ -116,6 +116,14 @@ func TestModelReleaseSurvivesUpgradeAndRestart(t *testing.T) {
 		t.Fatalf("legacy model without a release should use the current release: %v %v", legacyRelease.SHA256, err)
 	}
 	newSKU := save("flash", second.SHA256, nil)
+	migrated := save("legacy", first.SHA256, nil)
+	if err := db.Model(migrated).UpdateColumn("protocol_release", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	pinned, err := decodeTaskProtocolBinding(create(migrated.ModelKey).ProtocolBindingJSON)
+	if err != nil || pinned.Digest != second.SHA256 {
+		t.Fatalf("new task for migrated model pinned %q, want %q: %v", pinned.Digest, second.SHA256, err)
+	}
 	if first.SHA256 != save(oldSKU.ModelKey, "", oldSKU).ProtocolRelease {
 		t.Fatal("ordinary edit upgraded the old model")
 	}

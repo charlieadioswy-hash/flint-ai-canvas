@@ -420,3 +420,24 @@ func TestDramaEpisodeStyleKeepsSavedCompleteVideoPromptAndInvalidatesOldConfirma
 		t.Fatalf("explicit generation rewrote saved complete prompt: %+v", requests)
 	}
 }
+
+func TestDramaTerminalCastViewUnlocksGenerationSettings(t *testing.T) {
+	s, db, _ := shotMediaFixture(t)
+	task := model.Task{ID: newID(), ProjectID: "drama-project", UserID: "user", Status: model.TaskStatusRunning}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	view := model.DramaCastView{ID: newID(), ProjectID: task.ProjectID, CastID: newID(), TaskID: task.ID, Status: model.DramaMediaQueued}
+	if err := db.Create(&view).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning, model.TaskStatusFailed, model.TaskStatusCancelled, model.TaskStatusSucceeded} {
+		if err := db.Model(&task).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		busy, err := s.repo.DramaGenerationSettingsBusy(task.ProjectID)
+		if want := status == model.TaskStatusQueued || status == model.TaskStatusRunning; err != nil || busy != want {
+			t.Fatalf("settings busy for %s: got %v, want %v, err=%v", status, busy, want, err)
+		}
+	}
+}

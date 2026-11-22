@@ -819,3 +819,50 @@ func TestDramaPausedKeepsRecoverableCastImageJob(t *testing.T) {
 		t.Fatalf("paused sync must requeue media recovery, got %s", savedTask.Status)
 	}
 }
+
+func TestDramaStalePartialCompositionCannotReplaceCompleteFinal(t *testing.T) {
+	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+	full := fake.resource("usr-drama", "video", "video/mp4")
+	partial := fake.resource("usr-drama", "video", "video/mp4")
+	if err := fake.db.Model(&episode).Updates(map[string]any{"stage": model.DramaEpisodeDone, "final_resource_id": full, "final_stale": false, "subtitle_srt": "full subtitles"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	project, p, err := svc.dramaForUser("usr-drama", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := parseDramaSettings(p.SettingsJSON)
+	width, height := dramaRenderSize(dramaEpisodeSettings(settings, episode).AspectRatio)
+	payload, err := json.Marshal(dramaComposePayload{dramaRenderRevision{Revision: episode.Revision, Incomplete: true}, renderProject{Width: width, Height: height}, "segments"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := json.Marshal(timelineRenderResult{ResourceID: partial})
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := dramaRun{s: svc, project: project, production: p, settings: settings}
+	job := model.DramaJob{EpisodeID: episode.ID, Kind: model.DramaJobCompose, PayloadJSON: string(payload)}
+	task := model.Task{ID: newID(), ResultJSON: string(result)}
+	if err := run.applyRender(&job, &task); err != nil {
+		t.Fatal(err)
+	}
+	after, err := svc.repo.DramaEpisode(projectID, episode.ID)
+	if err != nil || after.FinalResourceID != full || after.SubtitleSRT != "full subtitles" || after.FinalStale {
+		t.Fatalf("complete final was overwritten: %+v, err=%v", after, err)
+	}
+	if _, err := svc.RenderDramaEpisode("usr-drama", projectID, episode.ID, RenderDramaEpisodeRequest{ExpectedRevision: &episode.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if err := run.applyRender(&job, &task); err != nil {
+		t.Fatal(err)
+	}
+	after, err = svc.repo.DramaEpisode(projectID, episode.ID)
+	if err != nil || !after.FinalStale || after.FinalResourceID != full || after.SubtitleSRT != "full subtitles" {
+		t.Fatalf("replaying the partial during a new render replaced the current final: %+v, %v", after, err)
+	}
+	takes, err := svc.repo.DramaTakes(projectID, episode.ID, "final", 10)
+	if err != nil || !slices.ContainsFunc(takes, func(take model.DramaTake) bool { return take.ResourceID == partial }) {
+		t.Fatalf("missing partial history: %+v %v", takes, err)
+	}
+}

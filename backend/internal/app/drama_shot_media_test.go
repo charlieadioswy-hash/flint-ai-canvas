@@ -66,6 +66,53 @@ func completeShotMedia(t *testing.T, s *Service, db *gorm.DB, taskID, resourceID
 	}
 }
 
+func TestDramaShotMediaActiveTaskBlocksEpisodeDelete(t *testing.T) {
+	const user, project, episode, shot = "user", "drama-project", "episode", "real-shot"
+	s, db, _ := shotMediaFixture(t)
+	s.coordinator = platform.NewCoordinatorWithRedis(nil, t.Name())
+	if err := s.repo.UpdateDramaProduction(project, map[string]any{"plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", episode).Update("number", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&[]model.DramaEpisode{{ID: "second", ProjectID: project, Number: 2}, {ID: "third", ProjectID: project, Number: 3}}).Error; err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.ExecuteDramaShotMedia(user, project, shot, "video", shotMediaConfirmed(t, s, "first"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteDramaEpisode(user, project, episode, ""); !isAppErrorStatus(err, 409) {
+		t.Fatalf("delete with first video queued: %v", err)
+	}
+	if err := s.DeleteDramaEpisode(user, project, "third", ""); err != nil {
+		t.Fatalf("delete unrelated episode: %v", err)
+	}
+	completeShotMedia(t, s, db, task.ID, "video-one")
+	replacement, err := s.ExecuteDramaShotMedia(user, project, shot, "video", shotMediaConfirmed(t, s, "replacement"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", replacement.ID).Update("status", model.TaskStatusRunning).Error; err != nil {
+		t.Fatal(err)
+	}
+	view := mustShotMedia(t, s)
+	if _, err := s.AdoptDramaShotMedia(user, project, shot, "video", DramaShotMediaAdoptRequest{ExpectedRevision: &view.Revision, TakeID: view.CurrentTakeID}); err != nil {
+		t.Fatal(err)
+	}
+	confirm := model.DramaEpisodeDefaultTitle(1)
+	if err := s.DeleteDramaEpisode(user, project, episode, confirm); !isAppErrorStatus(err, 409) {
+		t.Fatalf("confirmed delete while replacement is running: %v", err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", replacement.ID).Update("status", model.TaskStatusCancelled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.DeleteDramaEpisode(user, project, episode, confirm); err != nil {
+		t.Fatalf("confirmed delete after cancellation: %v", err)
+	}
+}
+
 func TestDramaShotMediaNormalizesSelectedModelDuration(t *testing.T) {
 	s, db, saved := shotMediaFixture(t)
 	duration := VideoDurationConfig{Selection: "range", Min: 6, Max: 15, Step: 4, Default: 6}
@@ -322,6 +369,55 @@ func mustShotMedia(t *testing.T, s *Service) DramaShotMediaView {
 		t.Fatal(err)
 	}
 	return view
+}
+
+func TestDramaShotMediaReplacementAfterScriptEdit(t *testing.T) {
+	const user, project, episode, shot = "user", "drama-project", "episode", "real-shot"
+	s, db, _ := shotMediaFixture(t)
+	execute := func(op string) *model.Task {
+		t.Helper()
+		task, err := s.ExecuteDramaShotMedia(user, project, shot, "video", shotMediaConfirmed(t, s, op))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return task
+	}
+	completeShotMedia(t, s, db, execute("original").ID, "video-one")
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", shot).Update("action", "人物坐下").Error; err != nil {
+		t.Fatal(err)
+	}
+	replacement := execute("replacement")
+	for _, status := range []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning, model.TaskStatusFailed} {
+		if err := db.Model(&model.Task{}).Where("id = ?", replacement.ID).Update("status", status).Error; err != nil {
+			t.Fatal(err)
+		}
+		view := mustShotMedia(t, s)
+		pending := status != model.TaskStatusFailed
+		if view.ResourceID != "video-one" || pending && view.Status != string(status) {
+			t.Fatalf("detail during %s replacement: status=%s resource=%s", status, view.Status, view.ResourceID)
+		}
+		summaries, err := s.DramaShotVideoSummaries(user, project, episode, 0)
+		if err != nil || len(summaries) != 1 || summaries[0].Pending != pending || summaries[0].ResourceID != view.ResourceID {
+			t.Fatalf("shot strip during %s replacement: %+v %v", status, summaries, err)
+		}
+		if _, err := dramaEpisodeVideoTimeline(s.repo, user, project, episode, "9:16", false); err == nil {
+			t.Fatalf("used obsolete footage during %s replacement", status)
+		}
+	}
+	view := mustShotMedia(t, s)
+	if _, err := s.AdoptDramaShotMedia(user, project, shot, "video", DramaShotMediaAdoptRequest{ExpectedRevision: &view.Revision, TakeID: view.CurrentTakeID}); err != nil {
+		t.Fatal(err)
+	}
+	// 手动采用已确认这个旧版本适用新脚本；后续重做连续失败也不应丢失该决定。
+	for _, op := range []string{"after-adoption", "retry-after-failure"} {
+		if err := db.Model(&model.Task{}).Where("id = ?", execute(op).ID).Update("status", model.TaskStatusCancelled).Error; err != nil {
+			t.Fatal(err)
+		}
+		videos, err := dramaEpisodeVideoTimeline(s.repo, user, project, episode, "9:16", false)
+		if err != nil || len(videos.Timeline.Clips) != 1 || videos.Timeline.Clips[0].DirectMedia.ID != "video-one" {
+			t.Fatalf("lost manually adopted footage after %s: %+v %v", op, videos, err)
+		}
+	}
 }
 
 func TestDramaShotVideoActivationInvalidatesFinalExactlyOnce(t *testing.T) {

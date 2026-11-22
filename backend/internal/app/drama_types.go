@@ -541,6 +541,7 @@ type DramaEpisodeRow struct {
 	ShotCount       int               `json:"shotCount"`
 	AssetsReady     bool              `json:"assetsReady"`
 	StoryboardReady bool              `json:"storyboardReady"`
+	HasShotVideo    bool              `json:"hasShotVideo,omitempty"`
 	VideoReady      bool              `json:"videoReady"`
 	DurationMs      int64             `json:"durationMs"`
 	Approved        bool              `json:"approved"`

@@ -102,6 +102,10 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 		timeline = videos.Timeline
 		if queuedRender != nil {
 			renderJob = queuedRender
+			if renderJob.PayloadJSON == "" {
+				renderJob.PayloadJSON = encodeDramaRevision(episode.Revision)
+				return tx.BindDramaJobTask(renderJob, model.DramaJobQueued, "")
+			}
 			return nil
 		}
 		fields := map[string]any{"stage": model.DramaEpisodeRender, "error": "", "final_stale": episode.FinalResourceID != ""}
@@ -134,7 +138,6 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 	if renderJob != nil {
 		// Local assembly does not resume the production, resolve models or spend generation budget.
 		// The normal task worker executes it, and paused productions still apply running job results.
-		renderJob.PayloadJSON = encodeDramaRevision(*req.ExpectedRevision)
 		task, _, err := s.createDramaRenderTask(project, timeline, renderJob)
 		if err != nil {
 			run := &dramaRun{s: s, project: project, production: p}

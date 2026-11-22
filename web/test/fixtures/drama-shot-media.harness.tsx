@@ -850,6 +850,27 @@ test("单镜视频首次刷新失败后同步真实任务版本，完成后恢�
     }
 });
 
+test("重做失败后可重新采用当前视频", async () => {
+    const view = await mount(
+        true,
+        () => {
+            const take = { id: "adopted", projectId: "project-a", ownerId: "real-shot", kind: "shot_video" as const, version: 1, resourceId: "old-video", taskId: "original", prompt: "", durationMs: 5000, createdAt: "", status: "ready", current: true };
+            server.video = { ...server.video, status: "failed", resourceId: take.resourceId, currentTakeId: take.id, takes: [take] };
+        },
+        "video",
+    );
+    try {
+        await act(async () => {
+            button(view.host, "重新采用此版本").click();
+            await settle();
+        });
+        expect(adoptions).toEqual([{ expectedRevision: 3, takeId: "adopted" }]);
+        expect(executions).toHaveLength(0);
+    } finally {
+        await view.close();
+    }
+});
+
 test("已提交的视频状态读取卡住时解除编辑器提交锁，下一次读取可恢复", async () => {
     const view = await mount(true, undefined, "video");
     const firstRead = deferred<void>();

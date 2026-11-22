@@ -33,8 +33,8 @@ func (r *Repository) DramaProduction(projectID string) (*model.DramaProduction, 
 // 含“上游已成功、本地保存失败且仍有恢复检查点”的失败作业，避免暂停后项目掉出调度、已出图无法落库。
 func (r *Repository) RunningDramaProductions(limit int) ([]model.DramaProduction, error) {
 	var productions []model.DramaProduction
-	pending := r.db.Model(&model.DramaJob{}).Select("project_id").Where("status = ? OR (status = ? AND (kind = ? OR (kind = ? AND payload_json LIKE ?)))",
-		model.DramaJobRunning, model.DramaJobQueued, model.DramaJobCompose, model.DramaJobBible, dramaAssetExtractionPayloadLike)
+	pending := r.db.Model(&model.DramaJob{}).Select("project_id").Where("status = ? OR (status = ? AND (kind = ? OR (kind = ? AND COALESCE(task_id, '') = '' AND payload_json <> '') OR (kind = ? AND payload_json LIKE ?)))",
+		model.DramaJobRunning, model.DramaJobQueued, model.DramaJobCompose, model.DramaJobRender, model.DramaJobBible, dramaAssetExtractionPayloadLike)
 	recoverable := r.db.Model(&model.DramaJob{}).Select("project_id").Where(
 		"status = ? AND updated_at > ? AND task_id IN (?)",
 		model.DramaJobFailed,
@@ -217,8 +217,8 @@ var (
 // 这一集生成过视频且 confirmed=false 时返回 ErrDramaEpisodeConfirmRequired，不做任何修改。
 func (r *Repository) DeleteDramaEpisode(projectID, episodeID string, releaseChapterIDs []string, confirmed bool) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		var production model.DramaProduction
-		if err := tx.First(&production, "project_id = ?", projectID).Error; err != nil {
+		production, err := New(tx).DramaProductionForUpdate(projectID)
+		if err != nil {
 			return err
 		}
 		if !production.PlanDone {
@@ -248,6 +248,18 @@ func (r *Repository) DeleteDramaEpisode(projectID, episodeID string, releaseChap
 			return err
 		}
 		if pendingImages > 0 {
+			return ErrDramaEpisodeBusy
+		}
+		// 采用历史版本会清空槽位的 task_id，已提交的任务仍绑定在自己的版本记录上。
+		var activeShotTasks int64
+		if err := tx.Table("drama_shot_media AS media").
+			Joins("JOIN drama_takes AS take ON take.project_id = media.project_id AND take.owner_id = media.shot_id AND take.kind = ('shot_' || media.kind)").
+			Joins("JOIN tasks ON tasks.id = take.task_id AND tasks.project_id = media.project_id").
+			Where("media.project_id = ? AND media.episode_id = ? AND tasks.status IN ?", projectID, episode.ID, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning}).
+			Count(&activeShotTasks).Error; err != nil {
+			return err
+		}
+		if activeShotTasks > 0 {
 			return ErrDramaEpisodeBusy
 		}
 		if !confirmed {
@@ -303,7 +315,33 @@ func (r *Repository) DeleteDramaEpisode(projectID, episodeID string, releaseChap
 	})
 }
 
-// dramaEpisodeHasVideo 判断一集是否生成过视频：成片、当前段视频、段视频与成片的历史版本，
+// 镜头被替换后，通过遗留的媒体槽找回历史。成功任务的资源可能尚未登记到版本。
+func (r *Repository) dramaEpisodesWithShotVideo(projectID string) *gorm.DB {
+	return r.db.Model(&model.DramaEpisode{}).Where("drama_episodes.project_id = ?", projectID).
+		Where(`EXISTS (SELECT 1 FROM drama_shot_media m
+			WHERE m.project_id = drama_episodes.project_id AND m.episode_id = drama_episodes.id AND m.kind = 'video' AND m.resource_id <> '')
+			OR EXISTS (SELECT 1 FROM drama_takes t LEFT JOIN tasks ON tasks.id = t.task_id AND tasks.project_id = t.project_id
+			WHERE t.project_id = drama_episodes.project_id AND t.kind = 'shot_video' AND (t.resource_id <> '' OR tasks.status = ?)
+			AND t.owner_id IN (
+				SELECT id FROM drama_shots WHERE project_id = drama_episodes.project_id AND episode_id = drama_episodes.id
+				UNION ALL
+				SELECT shot_id FROM drama_shot_media WHERE project_id = drama_episodes.project_id AND episode_id = drama_episodes.id AND kind = 'video'
+			))`, model.TaskStatusSucceeded)
+}
+
+func (r *Repository) DramaShotVideoHistoryByEpisode(projectID string) (map[string]bool, error) {
+	var ids []string
+	if err := r.dramaEpisodesWithShotVideo(projectID).Pluck("id", &ids).Error; err != nil {
+		return nil, err
+	}
+	history := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		history[id] = true
+	}
+	return history, nil
+}
+
+// dramaEpisodeHasVideo 判断一集是否生成过视频：成片、逐镜视频、当前段视频、段视频与成片的历史版本，
 // 以及成功的段视频或合成作业（重新改编会删掉旧剧情段，旧段视频只能从作业记录对上本集）。
 func dramaEpisodeHasVideo(tx *gorm.DB, projectID string, episode model.DramaEpisode) (bool, error) {
 	if episode.FinalResourceID != "" {
@@ -311,6 +349,7 @@ func dramaEpisodeHasVideo(tx *gorm.DB, projectID string, episode model.DramaEpis
 	}
 	segments := tx.Model(&model.DramaSegment{}).Select("id").Where("episode_id = ?", episode.ID)
 	checks := []*gorm.DB{
+		New(tx).dramaEpisodesWithShotVideo(projectID).Where("drama_episodes.id = ?", episode.ID),
 		tx.Model(&model.DramaSegment{}).Where("project_id = ? AND episode_id = ? AND video_resource_id <> ''", projectID, episode.ID),
 		tx.Model(&model.DramaTake{}).Where("project_id = ? AND ((kind = ? AND owner_id IN (?)) OR (kind = ? AND owner_id = ?))", projectID, "video", segments, "final", episode.ID),
 		tx.Model(&model.DramaJob{}).Where("project_id = ? AND episode_id = ? AND kind IN ? AND status = ?", projectID, episode.ID, []string{model.DramaJobSegmentVideo, model.DramaJobRender, model.DramaJobCompose}, model.DramaJobSucceeded),
@@ -994,6 +1033,14 @@ func (r *Repository) UpdateDramaEpisodeIfRevision(id string, revision int64, fie
 	fields["updated_at"] = time.Now()
 	result := r.db.Model(&model.DramaEpisode{}).Where("id = ? AND revision = ?", id, revision).Updates(fields)
 	return result.RowsAffected == 1, result.Error
+}
+
+func (r *Repository) ApplyPartialDramaFinal(id string, revision int64, previousResourceID, resourceID, subtitles string) error {
+	query := r.db.Model(&model.DramaEpisode{}).Where("id = ? AND revision = ? AND COALESCE(final_resource_id, '') = ?", id, revision, previousResourceID)
+	if previousResourceID != "" {
+		query = query.Where("final_stale = ?", true)
+	}
+	return query.Updates(map[string]any{"final_resource_id": resourceID, "subtitle_srt": subtitles, "final_stale": true, "updated_at": time.Now()}).Error
 }
 
 // UpdateDramaEpisodeUser 写入用户修改并递增版本，使调度循环基于旧版本的写入失效。

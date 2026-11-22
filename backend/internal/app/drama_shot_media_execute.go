@@ -78,7 +78,13 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 		if err := createTaskWithStorageQuotaRepository(repo, task, prepare.Order, policy); err != nil {
 			return err
 		}
-		fresh.row.ScriptHash, fresh.row.UpdatedAt = dramaShotScriptHash(fresh.shot), time.Now()
+		// While replacing an adopted video, the slot hash still describes the adopted take.
+		if kind != "video" || fresh.row.CurrentTakeID == "" {
+			fresh.row.ScriptHash = dramaShotScriptHash(fresh.shot)
+		} else if fresh.row.Status == model.DramaMediaStale {
+			fresh.row.ScriptHash = ""
+		}
+		fresh.row.UpdatedAt = time.Now()
 		return repo.BindDramaShotMediaTask(&fresh.row, &take, fresh.row.Revision)
 	})
 	s.storageMu.Unlock()

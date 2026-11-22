@@ -636,6 +636,7 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
 		return blocked("请先完成资产与分镜文字确认")
 	}
+	slotHashKnown := row.Status == model.DramaMediaReady || row.Status == model.DramaMediaStale
 	if row.TaskID != "" {
 		task, err := repo.TaskForUser(userID, row.TaskID)
 		if err != nil {
@@ -643,6 +644,13 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 		}
 		if !dramaShotMediaTaskTerminal(task.Status) {
 			return blocked("本镜头媒体正在排队或生成")
+		}
+		if kind == "video" && row.CurrentTakeID != "" && !slotHashKnown {
+			// 连续重试沿用上一轮的指纹来源，不能把旧版重做写入的指纹升级为采用依据。
+			var previous struct{ Metadata map[string]any }
+			if json.Unmarshal([]byte(task.InputJSON), &previous) == nil {
+				slotHashKnown = previous.Metadata["dramaShotHashSource"] == "adopted"
+			}
 		}
 	}
 	config, issue, err := resolveDramaShotReferenceImages(repo, userID, projectID, kind, config)
@@ -681,6 +689,9 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	input, err := s.dramaShotMediaInput(repo, userID, *shot, kind, config)
 	if err != nil {
 		return plan, err
+	}
+	if kind == "video" && row.CurrentTakeID != "" && slotHashKnown {
+		input["metadata"].(map[string]any)["dramaShotHashSource"] = "adopted"
 	}
 	// Keep the logical choice unresolved for CreateTask. Passing the resolved
 	// channel beside logicalModelId would turn it into a conflicting selection.

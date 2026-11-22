@@ -368,6 +368,7 @@ function ShotMediaEditor({
     const dirty = Boolean(draft && baseline && (needsInitialSave || JSON.stringify(draft) !== baseline.config));
     const stale = Boolean(current && baseline && current.revision !== baseline.revision);
     const active = ["queued", "running"].includes(current?.status || "");
+    const canReadoptVideo = kind === "video" && ["stale", "failed", "cancelled"].includes(current?.status || "");
     const configLocked = Boolean(busy || quote?.uncertain || active || pendingReceipt);
     const controlsDisabled = configLocked || referenceBusy;
     const priceKey = (config: DramaShotMediaConfig, revision: number) => JSON.stringify([config, revision, shot]);
@@ -894,7 +895,7 @@ function ShotMediaEditor({
                                         查看此版本
                                     </Button>
                                 ) : null}
-                                {!take.current && take.resourceId ? (
+                                {take.resourceId && (!take.current || canReadoptVideo) ? (
                                     <Button
                                         size="small"
                                         disabled={Boolean(busy) || saving || referenceBusy || dirty || stale || quote?.uncertain}
@@ -911,7 +912,7 @@ function ShotMediaEditor({
                                             })
                                         }
                                     >
-                                        采用此版本
+                                        {take.current ? "重新采用此版本" : "采用此版本"}
                                     </Button>
                                 ) : null}
                             </div>

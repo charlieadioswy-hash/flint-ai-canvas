@@ -58,23 +58,22 @@ func dramaEpisodeVideoTimeline(repo *repository.Repository, userID, projectID, e
 
 func dramaShotVideoTimeline(repo *repository.Repository, userID, projectID, episodeID, aspect string, shots []model.DramaShot, buildTimeline bool) (dramaEpisodeVideos, error) {
 	view := dramaEpisodeVideos{Source: "segments"}
-	rows, err := repo.DramaEpisodeShotMedia(projectID, episodeID, "video")
+	rows, err := repo.DramaEpisodeShotVideoSlots(projectID, userID, episodeID)
 	if err != nil {
 		return view, err
 	}
-	byShot := make(map[string]model.DramaShotMedia, len(rows))
+	byShot := make(map[string]repository.DramaShotVideoSlot, len(rows))
 	for _, row := range rows {
 		byShot[row.ShotID] = row
 	}
-	var takeIDs, resourceIDs []string
+	var resourceIDs []string
 	for _, shot := range shots {
 		if shot.ProjectID != projectID {
 			return view, fmt.Errorf("镜头不属于当前短剧，请重新载入分镜")
 		}
 		if row := byShot[shot.ID]; row.ResourceID != "" || row.CurrentTakeID != "" {
 			view.Source = "shots"
-			if row.ResourceID != "" && row.CurrentTakeID != "" && row.Status == model.DramaMediaReady && row.ScriptHash == dramaShotScriptHash(shot) {
-				takeIDs = append(takeIDs, row.CurrentTakeID)
+			if row.ResourceID != "" && row.CurrentTakeID != "" && row.AdoptedScriptHash == dramaShotScriptHash(shot) {
 				resourceIDs = append(resourceIDs, row.ResourceID)
 			}
 		}
@@ -83,10 +82,6 @@ func dramaShotVideoTimeline(repo *repository.Repository, userID, projectID, epis
 		return view, nil
 	}
 	view.Total = len(shots)
-	takes, err := repo.DramaShotVideoTakesByID(projectID, takeIDs)
-	if err != nil {
-		return view, err
-	}
 	resources, err := repo.ResourcesForUserIDs(userID, resourceIDs)
 	if err != nil {
 		return view, err
@@ -106,19 +101,18 @@ func dramaShotVideoTimeline(repo *repository.Repository, userID, projectID, epis
 		problem := ""
 		if row.ResourceID == "" || row.CurrentTakeID == "" {
 			problem = "尚未选用视频"
-		} else if row.Status != model.DramaMediaReady || row.ScriptHash != dramaShotScriptHash(shot) {
+		} else if row.AdoptedScriptHash != dramaShotScriptHash(shot) {
 			problem = "视频需要更新或仍在生成"
 		}
 		var duration int64
 		if problem == "" {
-			take := takes[row.CurrentTakeID]
 			resource := byResource[row.ResourceID]
-			if take.OwnerID != shot.ID || take.ResourceID != row.ResourceID || resource.Status != model.ResourceStatusReady || resource.Kind != "video" || !strings.HasPrefix(resource.MimeType, "video/") {
+			if !row.HasTake || resource.Status != model.ResourceStatusReady || resource.Kind != "video" || !strings.HasPrefix(resource.MimeType, "video/") {
 				problem = "选用的视频资源不可用"
 			} else {
 				duration = resource.DurationMs
 				if duration <= 0 {
-					duration = take.DurationMs
+					duration = row.TakeDurationMs
 				}
 				if duration <= 0 {
 					problem = "视频缺少有效时长"

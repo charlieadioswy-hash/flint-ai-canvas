@@ -58,8 +58,16 @@ type persistedState struct {
 	LatestRelease        *Release     `json:"latestRelease,omitempty"`
 	LastBackup           *Backup      `json:"lastBackup,omitempty"`
 	RollbackVersion      string       `json:"rollbackVersion,omitempty"`
-	PublicWritesPossible bool         `json:"publicWritesPossible,omitempty"`
+	PublicWritesPossible *bool        `json:"publicWritesPossible,omitempty"`
 	Operation            Operation    `json:"operation"`
+}
+
+func (s *persistedState) setPublicWritesPossible(possible bool) {
+	s.PublicWritesPossible = &possible
+}
+
+func (s *persistedState) rollbackBlocked() bool {
+	return s.PublicWritesPossible != nil && *s.PublicWritesPossible
 }
 
 type Manager struct {
@@ -138,7 +146,9 @@ func NewManager(config Config) (*Manager, error) {
 		manager.state.Operation.Phase = PhaseManualIntervention
 		manager.state.Operation.Error = "更新器进程在操作期间退出，请检查容器与数据库状态后手动处理"
 		manager.appendLogLocked(PhaseManualIntervention, manager.state.Operation.Error)
-		_ = manager.saveStateLocked()
+		if err := manager.saveStateLocked(); err != nil {
+			return nil, err
+		}
 	}
 	return manager, nil
 }
@@ -246,7 +256,7 @@ func (m *Manager) StartRollback(reason string) (Status, error) {
 	if m.busyLocked() {
 		return m.snapshotLocked(), ErrBusy
 	}
-	if m.state.PublicWritesPossible {
+	if m.state.rollbackBlocked() {
 		return m.snapshotLocked(), errors.New("公开入口可能已经产生新写入，完成数据核对前禁止恢复旧备份")
 	}
 	if m.state.RollbackVersion == "" || m.state.LastBackup == nil {
@@ -258,6 +268,7 @@ func (m *Manager) StartRollback(reason string) (Status, error) {
 	}
 	now := time.Now().UTC()
 	target := m.state.RollbackVersion
+	previous := m.state.Operation
 	m.state.Operation = Operation{
 		ID:            randomID(),
 		Phase:         PhaseRollingBack,
@@ -266,7 +277,10 @@ func (m *Manager) StartRollback(reason string) (Status, error) {
 		StartedAt:     &now,
 		Logs:          []LogEntry{{At: now, Phase: PhaseRollingBack, Message: "管理员发起人工回退：" + strings.TrimSpace(reason)}},
 	}
-	_ = m.saveStateLocked()
+	if err := m.saveStateLocked(); err != nil {
+		m.state.Operation = previous
+		return m.snapshotLocked(), fmt.Errorf("保存回退任务：%w", err)
+	}
 	backup := *m.state.LastBackup
 	go m.runRollback(target, backup, false)
 	return m.snapshotLocked(), nil
@@ -317,6 +331,11 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 		m.failBeforeMigration(err, fromVersion)
 		return
 	}
+	// 覆盖 previous 配置后，它就不再与上次备份配套。
+	if err := m.guardPublicWrites(); err != nil {
+		m.failBeforeMigration(fmt.Errorf("保存备份切换状态失败：%w", err), fromVersion)
+		return
+	}
 	if err := replaceFile(m.composePath(), m.previousComposePath(), 0o600); err != nil {
 		m.failBeforeMigration(fmt.Errorf("保存旧 Compose 配置：%w", err), fromVersion)
 		return
@@ -326,10 +345,19 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 		return
 	}
 	m.mu.Lock()
+	beforeBackup := m.state
 	m.state.LastBackup = &backup
 	m.state.RollbackVersion = fromVersion
-	_ = m.saveStateLocked()
+	m.state.setPublicWritesPossible(false)
+	err = m.saveStateLocked()
+	if err != nil {
+		m.state = beforeBackup
+	}
 	m.mu.Unlock()
+	if err != nil {
+		m.failBeforeMigration(fmt.Errorf("保存本次备份状态：%w", err), fromVersion)
+		return
+	}
 
 	m.setPhase(PhaseMigrating, "执行目标版本数据库迁移")
 	if err := m.composeWithImages(nextCompose, targetVersion, targetImages, m.config.StepTimeout, nil, "run", "--rm", "migrate"); err != nil {
@@ -344,6 +372,11 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 	}
 	if err := replaceFile(nextCompose, m.composePath(), 0o600); err != nil {
 		_ = setEnvValue(m.envPath(), "CANVAS_IMAGE_TAG", strings.TrimPrefix(fromVersion, "v"))
+		m.failWithRollback(err, fromVersion, backup)
+		return
+	}
+	// Compose may already serve requests while up --wait is still running.
+	if err := m.guardPublicWrites(); err != nil {
 		m.failWithRollback(err, fromVersion, backup)
 		return
 	}
@@ -371,6 +404,7 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 		}
 	}
 	m.mu.Lock()
+	beforeSuccess := m.state
 	now := time.Now().UTC()
 	m.state.Operation.Phase = PhaseSucceeded
 	m.state.Operation.FinishedAt = &now
@@ -379,9 +413,9 @@ func (m *Manager) runUpdate(fromVersion, targetVersion string, sources Sources) 
 	if updaterBinary != "" {
 		m.appendLogLocked(PhaseSucceeded, "Host Updater 二进制已同步到目标 Release")
 	}
-	_ = m.saveStateLocked()
+	err = m.saveSuccessLocked(beforeSuccess)
 	m.mu.Unlock()
-	if updaterBinary != "" && m.config.ServiceName != "" {
+	if err == nil && updaterBinary != "" && m.config.ServiceName != "" {
 		go m.restartSelf()
 	}
 }
@@ -391,7 +425,6 @@ func (m *Manager) failAfterPublishing(err error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := time.Now().UTC()
-	m.state.PublicWritesPossible = true
 	m.state.Operation.Phase = PhaseManualIntervention
 	m.state.Operation.Error = safeOperationError(err)
 	m.state.Operation.FinishedAt = &now
@@ -435,61 +468,84 @@ func (m *Manager) failWithRollback(cause error, targetVersion string, backup Bac
 }
 
 func (m *Manager) runRollback(targetVersion string, backup Backup, automatic bool) {
-	var failures []error
-	if err := m.compose(m.composePath(), targetVersion, 5*time.Minute, nil, "stop", "web", "backend", "yingce-agent"); err != nil {
-		m.mu.Lock()
-		now := time.Now().UTC()
-		m.state.Operation.FinishedAt = &now
-		m.state.Operation.AutomaticRollback = automatic
-		m.state.Operation.Phase = PhaseManualIntervention
-		m.state.Operation.RollbackError = safeOperationError(err)
-		m.appendLogLocked(PhaseManualIntervention, "无法停止全部应用服务，已停止恢复数据库，需要人工介入")
-		_ = m.saveStateLocked()
-		m.mu.Unlock()
-		return
-	}
-	if _, err := os.Stat(m.previousComposePath()); err == nil {
-		if err := replaceFile(m.previousComposePath(), m.composePath(), 0o600); err != nil {
-			failures = append(failures, fmt.Errorf("恢复旧 Compose 配置：%w", err))
-		}
-	}
-	if _, err := os.Stat(m.previousEnvPath()); err == nil {
-		if err := replaceFile(m.previousEnvPath(), m.envPath(), 0o600); err != nil {
-			failures = append(failures, fmt.Errorf("恢复旧部署环境：%w", err))
-		}
-	}
-	if err := m.restoreDatabase(backup); err != nil {
-		failures = append(failures, err)
-	}
-	started := true
-	if err := m.compose(m.composePath(), targetVersion, m.config.StepTimeout, nil, "up", "-d", "--pull", "never", "--remove-orphans", "--wait", "--wait-timeout", "600"); err != nil {
-		started = false
-		failures = append(failures, err)
-	}
-	if started {
-		if err := m.verifyHealthy(targetVersion); err != nil {
-			failures = append(failures, err)
-		}
-	}
-	rollbackErr := errors.Join(failures...)
+	rollbackErr := m.restoreVersion(targetVersion, backup)
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	beforeSuccess := m.state
 	now := time.Now().UTC()
 	m.state.Operation.FinishedAt = &now
 	m.state.Operation.AutomaticRollback = automatic
 	if rollbackErr != nil {
 		m.state.Operation.Phase = PhaseManualIntervention
 		m.state.Operation.RollbackError = safeOperationError(rollbackErr)
-		m.appendLogLocked(PhaseManualIntervention, "自动回退未能完成，需要人工介入")
+		m.appendLogLocked(PhaseManualIntervention, "回退未能完成："+m.state.Operation.RollbackError)
+		_ = m.saveStateLocked()
 	} else {
 		m.state.LastBackup = nil
 		m.state.RollbackVersion = ""
-		m.state.PublicWritesPossible = false
 		m.state.Operation.Phase = PhaseRolledBack
 		m.state.Operation.RollbackError = ""
 		m.appendLogLocked(PhaseRolledBack, fmt.Sprintf("已恢复到 %s", targetVersion))
+		_ = m.saveSuccessLocked(beforeSuccess)
 	}
-	_ = m.saveStateLocked()
+}
+
+func (m *Manager) restoreVersion(targetVersion string, backup Backup) error {
+	if err := m.compose(m.composePath(), targetVersion, 5*time.Minute, nil, "stop", "web", "backend", "yingce-agent"); err != nil {
+		return fmt.Errorf("无法停止全部应用服务：%w", err)
+	}
+	if _, err := os.Stat(m.previousComposePath()); err == nil {
+		if err := replaceFile(m.previousComposePath(), m.composePath(), 0o600); err != nil {
+			return fmt.Errorf("恢复旧 Compose 配置：%w", err)
+		}
+	}
+	if _, err := os.Stat(m.previousEnvPath()); err == nil {
+		if err := replaceFile(m.previousEnvPath(), m.envPath(), 0o600); err != nil {
+			return fmt.Errorf("恢复旧部署环境：%w", err)
+		}
+	}
+	if err := m.restoreDatabase(backup); err != nil {
+		return err
+	}
+	if err := m.guardPublicWrites(); err != nil {
+		return err
+	}
+	if err := m.compose(m.composePath(), targetVersion, m.config.StepTimeout, nil, "up", "-d", "--pull", "never", "--remove-orphans", "--wait", "--wait-timeout", "600"); err != nil {
+		return err
+	}
+	return m.verifyHealthy(targetVersion)
+}
+
+func (m *Manager) guardPublicWrites() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	previous := m.state.PublicWritesPossible
+	m.state.setPublicWritesPossible(true)
+	if err := m.saveStateLocked(); err != nil {
+		m.state.PublicWritesPossible = previous
+		return fmt.Errorf("保存公开写入状态：%w", err)
+	}
+	return nil
+}
+
+func (m *Manager) saveSuccessLocked(previous persistedState) error {
+	m.state.setPublicWritesPossible(false)
+	if err := m.saveStateLocked(); err != nil {
+		m.state = previous
+		now := time.Now().UTC()
+		message := "保存操作完成状态失败：" + safeOperationError(err)
+		if previous.Operation.Phase == PhaseRollingBack {
+			m.state.Operation.RollbackError = message
+		} else {
+			m.state.Operation.Error = message
+		}
+		m.state.Operation.Phase = PhaseManualIntervention
+		m.state.Operation.FinishedAt = &now
+		m.appendLogLocked(PhaseManualIntervention, message)
+		_ = m.saveStateLocked()
+		return err
+	}
+	return nil
 }
 
 func (m *Manager) snapshotLocked() Status {
@@ -507,7 +563,7 @@ func (m *Manager) snapshotLocked() Status {
 		Checks:               checks,
 		LastBackup:           cloneBackup(m.state.LastBackup),
 		RollbackVersion:      m.state.RollbackVersion,
-		PublicWritesPossible: m.state.PublicWritesPossible,
+		PublicWritesPossible: m.state.rollbackBlocked(),
 		Operation:            cloneOperation(m.state.Operation),
 	}
 	if status.LatestRelease != nil && err == nil {
@@ -565,6 +621,25 @@ func (m *Manager) loadState() error {
 	}
 	if m.state.Operation.Phase == "" {
 		m.state.Operation.Phase = PhaseIdle
+	}
+	if m.state.PublicWritesPossible == nil {
+		// 旧版省略 false。已转为人工介入的记录保留了中断前的阶段。
+		phase := m.state.Operation.Phase
+		if phase == PhaseManualIntervention {
+			logs := m.state.Operation.Logs
+			for i := len(logs) - 1; i >= 0; i-- {
+				if logs[i].Phase != PhaseManualIntervention {
+					phase = logs[i].Phase
+					break
+				}
+			}
+		}
+		switch phase {
+		case PhaseSwitching, PhaseVerifying, PhaseRollingBack, PhaseManualIntervention:
+			m.state.setPublicWritesPossible(true)
+		default:
+			m.state.setPublicWritesPossible(false)
+		}
 	}
 	return nil
 }

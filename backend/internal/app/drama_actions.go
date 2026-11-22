@@ -422,8 +422,9 @@ func (s *Service) RescriptDramaEpisode(userID string, projectID string, episodeI
 }
 
 type dramaRenderRevision struct {
-	Revision   int64 `json:"revision"`
-	Incomplete bool  `json:"incomplete,omitempty"`
+	Revision                int64  `json:"revision"`
+	Incomplete              bool   `json:"incomplete,omitempty"`
+	PreviousFinalResourceID string `json:"previousFinalResourceId,omitempty"`
 }
 
 type dramaComposePayload struct {
@@ -474,7 +475,11 @@ func (s *Service) ComposeDramaEpisode(userID, projectID, episodeID string) (Dram
 			return BadAuthRequest(err.Error())
 		}
 		incomplete := videos.Ready < videos.Total
-		payload, err := json.Marshal(dramaComposePayload{dramaRenderRevision{Revision: episode.Revision, Incomplete: incomplete}, videos.Timeline, videos.Source})
+		revision := dramaRenderRevision{Revision: episode.Revision, Incomplete: incomplete}
+		if incomplete && episode.FinalStale {
+			revision.PreviousFinalResourceID = episode.FinalResourceID
+		}
+		payload, err := json.Marshal(dramaComposePayload{revision, videos.Timeline, videos.Source})
 		if err != nil {
 			return err
 		}

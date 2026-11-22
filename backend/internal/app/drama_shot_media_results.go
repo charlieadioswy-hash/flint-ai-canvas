@@ -71,7 +71,8 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 			}
 		}
 	}
-	if row.ScriptHash != "" && row.ScriptHash != dramaShotScriptHash(*shot) && result.ResourceID != "" {
+	pending := result.Status == model.DramaMediaQueued || result.Status == model.DramaMediaRunning
+	if !pending && row.ScriptHash != "" && row.ScriptHash != dramaShotScriptHash(*shot) && result.ResourceID != "" {
 		result.Status = "stale"
 	}
 	return result, nil
@@ -236,6 +237,7 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 		if shot == nil {
 			shot = &model.DramaShot{}
 		}
+		row.ScriptHash = input.Metadata.ScriptHash
 		return repo.CompleteDramaShotMediaTask(take, row, input.Metadata.MediaRevision, shot.UpdatedAt, activate)
 	})
 	return true, err

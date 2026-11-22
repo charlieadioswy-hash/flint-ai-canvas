@@ -1024,7 +1024,7 @@ func (r *dramaRun) dispatchCompositions() error {
 	if err != nil {
 		return err
 	}
-	compositions := slices.DeleteFunc(queued, func(job model.DramaJob) bool { return job.Kind != model.DramaJobCompose })
+	compositions := slices.DeleteFunc(queued, func(job model.DramaJob) bool { return !job.ExplicitComposition() })
 	return r.dispatchJobs(compositions)
 }
 
@@ -1047,7 +1047,7 @@ func (r *dramaRun) dispatchJobs(queued []model.DramaJob) error {
 	for i := range queued {
 		job := &queued[i]
 		scope, _ := dramaAssetExtraction(job)
-		if r.production.Status != model.DramaStatusRunning && job.Kind != model.DramaJobCompose && scope == nil {
+		if r.production.Status != model.DramaStatusRunning && !job.ExplicitComposition() && scope == nil {
 			continue
 		}
 		pool := dramaDispatchPool(job.Kind)
@@ -1978,8 +1978,11 @@ func (r *dramaRun) applyRender(job *model.DramaJob, task *model.Task) error {
 		}
 		shotComposition = compose.Source == "shots"
 	}
-	fields := map[string]any{"final_resource_id": result.ResourceID, "subtitle_srt": result.SubtitleSRT, "final_stale": payload.Incomplete}
-	if !payload.Incomplete && (shotComposition || episode.Stage == model.DramaEpisodeRender || episode.Stage == model.DramaEpisodeDone || (episode.Stage == model.DramaEpisodeVideo && !r.needsReview(episode) && !r.mediaHeld(episode) && !r.sampleBlocked(episode))) {
+	if payload.Incomplete {
+		return r.s.repo.ApplyPartialDramaFinal(episode.ID, episode.Revision, payload.PreviousFinalResourceID, result.ResourceID, result.SubtitleSRT)
+	}
+	fields := map[string]any{"final_resource_id": result.ResourceID, "subtitle_srt": result.SubtitleSRT, "final_stale": false}
+	if shotComposition || episode.Stage == model.DramaEpisodeRender || episode.Stage == model.DramaEpisodeDone || (episode.Stage == model.DramaEpisodeVideo && !r.needsReview(episode) && !r.mediaHeld(episode) && !r.sampleBlocked(episode)) {
 		fields["duration_ms"], fields["stage"], fields["error"] = result.DurationMs, model.DramaEpisodeDone, ""
 	}
 	_, err = r.s.repo.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, fields)

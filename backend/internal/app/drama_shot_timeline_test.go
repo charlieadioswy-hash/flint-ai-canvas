@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"strings"
 	"testing"
 
 	"yingce/backend/internal/model"
@@ -223,5 +225,70 @@ func TestDramaShotAdoptionInvalidatesAlreadySubmittedRender(t *testing.T) {
 	current, _ = svc.repo.DramaEpisode(projectID, episode.ID)
 	if current.FinalResourceID == oldFinal || current.FinalStale || current.Stage != model.DramaEpisodeDone || fake.byKind["render"] != 2 {
 		t.Fatalf("new adopted timeline did not render: %+v calls=%v", current, fake.byKind)
+	}
+}
+
+func TestDramaFailedLegacyShotReplacementUsesAdoptedTaskScript(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		originalHash bool
+		editScript   bool
+	}{
+		{"same-script", true, false},
+		{"changed-script", true, true},
+		{"missing-origin", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const user = "usr-drama"
+			svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+			shots, rows, takes := adoptedDramaShotVideos(t, svc, fake, projectID, episode.ID)
+			shot, row := shots[0], rows[0]
+			if tc.originalHash {
+				input, _ := json.Marshal(map[string]any{"metadata": map[string]string{"dramaShotScriptHash": row.ScriptHash}})
+				task := model.Task{ID: newID(), ProjectID: projectID, UserID: user, Status: model.TaskStatusSucceeded, InputJSON: string(input)}
+				if err := fake.db.Create(&task).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := fake.db.Model(&takes[0]).Update("task_id", task.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.editScript {
+				shot.Action = "人物转身离开房间"
+				if err := fake.db.Model(&shot).Update("action", shot.Action).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			// 旧版入队时无条件写入重做脚本的指纹，当前采用的 take 仍然是上一版。
+			row.ScriptHash = dramaShotScriptHash(shot)
+			input, _ := json.Marshal(map[string]any{"metadata": map[string]string{"dramaShotScriptHash": row.ScriptHash}})
+			retry := model.Task{ID: newID(), ProjectID: projectID, UserID: user, Status: model.TaskStatusFailed, InputJSON: string(input)}
+			if err := fake.db.Create(&retry).Error; err != nil {
+				t.Fatal(err)
+			}
+			pending := model.DramaTake{ID: newID(), ProjectID: projectID, OwnerID: shot.ID, Kind: "shot_video", TaskID: retry.ID}
+			if err := svc.repo.BindDramaShotMediaTask(&row, &pending, row.Revision); err != nil {
+				t.Fatal(err)
+			}
+			ready := tc.originalHash && !tc.editScript
+			if got := episodeCompletionRow(t, svc, projectID, episode.ID).VideoReady; got != ready {
+				t.Fatalf("summary videoReady = %v, want %v", got, ready)
+			}
+			if !ready {
+				if _, err := svc.ComposeDramaEpisode(user, projectID, episode.ID); !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), "第 1 镜") {
+					t.Fatalf("unverified clip reached composition: %v", err)
+				}
+				revision := row.Revision + 1
+				if _, err := svc.AdoptDramaShotMedia(user, projectID, shot.ID, "video", DramaShotMediaAdoptRequest{ExpectedRevision: &revision, TakeID: row.CurrentTakeID}); err != nil {
+					t.Fatal(err)
+				}
+				if !episodeCompletionRow(t, svc, projectID, episode.ID).VideoReady {
+					t.Fatal("manual adoption did not restore summary readiness")
+				}
+			}
+			if _, err := svc.ComposeDramaEpisode(user, projectID, episode.ID); err != nil {
+				t.Fatalf("verified clip blocked at composition: %v", err)
+			}
+		})
 	}
 }

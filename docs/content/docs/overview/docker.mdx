@@ -11,7 +11,9 @@ description: 生产安装默认方案与固定开发机源码发布约定
 
 `docker-compose.deploy.yml` 包含 postgres、redis、migrate、yingce-agent、backend、web 六个服务。后端使用 PostgreSQL，迁移由独立 migrate 服务执行。migrate 与 backend 共用 `/data`，供迁移整理团队媒体文件。仅 web 对外发布端口，默认 `3000`。源码构建可叠加 `docker-compose.build.yml`，但本地构建镜像不由 Host Updater 管理；`scripts/install-server.sh` 不安装更新器。
 
-Host Updater 开始恢复公开入口后若升级失败，会保留当前数据库和升级前备份，等待人工处理。
+Host Updater 升级或回退时会在启动公开服务前保存写入保护。此后若操作中断，管理页会保留当前数据库和备份，并要求人工核对。升级仍在切换配置、公开服务尚未启动时，可以使用本次停服备份回退。
+
+迁移前若无法保存备份切换状态，更新器会重新启动旧容器并检查健康状态。回退时若数据库恢复失败，应用服务保持停止，更新器保留本次备份，修复数据库故障后可重新发起回退。
 
 后端镜像内置无 GUI 的 Blender，用于按需执行 FBX／ABC 模型导出，不增加独立服务。构建时检查 FBX、glTF 和 Alembic 操作符；升级到包含该依赖的新镜像后，登录查询 `/api/model3d/exports/capabilities` 确认运行时能力，并用真实模型完成导出验收。`CANVAS_BLENDER_BIN` 默认留空，使用镜像内的 `blender`；覆盖时填写容器内可执行文件路径。导出每次最长 10 分钟，集群租约控制转换并发为 1，原始模型保留。镜像健康检查不替代转换与资源下载验证。
 

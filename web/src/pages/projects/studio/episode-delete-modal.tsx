@@ -32,7 +32,7 @@ export function EpisodeDeleteModal({
 function DeleteEpisodeDialog({ projectId, episode, blockedReason, onClose, onDeleted }: { projectId: string; episode: DramaEpisodeRow; blockedReason?: string; onClose: () => void; onDeleted: (episodeId: string) => void }) {
     const { message } = App.useApp();
     const videos = episode.stats.videoGenerated;
-    const [confirmText, setConfirmText] = useState<string | null>(videos > 0 || episode.finalResourceId ? `第 ${episode.number} 集` : null);
+    const [confirmText, setConfirmText] = useState<string | null>(videos > 0 || episode.hasShotVideo || episode.finalResourceId ? `第 ${episode.number} 集` : null);
     const [typed, setTyped] = useState("");
     const matches = confirmText !== null && compact(typed) === compact(confirmText);
     const remove = useMutation({
@@ -77,8 +77,7 @@ function DeleteEpisodeDialog({ projectId, episode, blockedReason, onClose, onDel
                         <div className="drama-episode-delete-warn" role="alert">
                             <AlertTriangle className="size-4 shrink-0" />
                             <span>
-                                本集已生成过分镜视频{videos > 0 ? `（${videos} 段）` : ""}
-                                {episode.finalResourceId ? "和成片" : ""}。删除后这些视频、成片与历史版本都无法恢复，已花费的积分不会退回。
+                                本集已有{[episode.hasShotVideo && "逐镜视频", videos > 0 && `${videos} 段视频`, episode.finalResourceId && "成片"].filter(Boolean).join("、") || "视频生成记录"}。删除后将无法从本集找回视频和历史版本，已花费的积分不会退回。
                             </span>
                         </div>
                         <label className="drama-episode-delete-field">

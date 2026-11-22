@@ -405,3 +405,33 @@ func TestRenderDramaEpisodeHandlesUnversionedAssemblyAfterAdoption(t *testing.T)
 		})
 	}
 }
+
+func TestDramaUnboundExplicitRenderResumesWhilePaused(t *testing.T) {
+	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+	job := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: episode.ID, Kind: model.DramaJobRender, Status: model.DramaJobQueued, PayloadJSON: encodeDramaRevision(episode.Revision)}
+	automatic := job
+	automatic.ID, automatic.PayloadJSON = newID(), ""
+	if err := fake.db.Create(&[]model.DramaJob{job, automatic}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.db.Model(&episode).Update("stage", model.DramaEpisodeRender).Error; err != nil {
+		t.Fatal(err)
+	}
+	candidates, err := svc.repo.RunningDramaProductions(100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, production := range candidates {
+		if production.ProjectID == projectID {
+			if err := svc.tickDrama(&production); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if fake.byKind["render"] != 1 {
+		t.Fatalf("queued explicit render in paused project did not resume: render submissions=%d", fake.byKind["render"])
+	}
+	if err := fake.db.First(&automatic, "id = ?", automatic.ID).Error; err != nil || automatic.Status != model.DramaJobQueued || automatic.TaskID != "" {
+		t.Fatalf("automatic render on paused production: %+v %v", automatic, err)
+	}
+}

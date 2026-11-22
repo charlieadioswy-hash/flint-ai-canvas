@@ -406,3 +406,71 @@ func TestDramaLegacyFormDraftStartsEveryOriginalChapterExplicitly(t *testing.T) 
 		t.Fatal("start admission cannot call the model inline")
 	}
 }
+
+func TestDramaShotVideoHistoryRequiresEpisodeDeleteConfirmation(t *testing.T) {
+	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+	adoptedDramaShotVideos(t, svc, fake, projectID, episode.ID)
+	if err := fake.db.Model(&model.DramaSegment{}).Where("episode_id = ?", episode.ID).Update("video_resource_id", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	other := model.DramaEpisode{ID: newID(), ProjectID: projectID, Number: 99, Stage: model.DramaEpisodeDraft}
+	if err := fake.db.Create(&other).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	// A completed take still belongs to this episode after the selection is cleared.
+	if err := fake.db.Model(&model.DramaShotMedia{}).Where("episode_id = ?", episode.ID).Updates(map[string]any{"resource_id": "", "current_take_id": ""}).Error; err != nil {
+		t.Fatal(err)
+	}
+	summary, err := svc.DramaSummary("usr-drama", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, row := range summary.Episodes {
+		if row.ID == episode.ID {
+			found = row.HasShotVideo
+		} else if row.HasShotVideo {
+			t.Fatalf("shot history leaked into episode %s", row.ID)
+		}
+	}
+	if !found {
+		t.Fatal("missing shot video history in delete dialog input")
+	}
+	if err := svc.DeleteDramaEpisode("usr-drama", projectID, episode.ID, ""); !isAppErrorStatus(err, 409) {
+		t.Fatalf("episode with shot video should require explicit episode confirmation: %v", err)
+	}
+	if err := svc.DeleteDramaEpisode("usr-drama", projectID, episode.ID, model.DramaEpisodeDefaultTitle(episode.Number)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDramaDeleteConfirmationBeforeFirstShotVideoIsRegistered(t *testing.T) {
+	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+	shots, err := svc.repo.DramaShots(episode.ID)
+	if err != nil || len(shots) == 0 {
+		t.Fatalf("load shots: %v", err)
+	}
+	task := model.Task{ID: newID(), ProjectID: projectID, UserID: "usr-drama", Status: model.TaskStatusSucceeded}
+	take := model.DramaTake{ID: newID(), ProjectID: projectID, OwnerID: shots[0].ID, Kind: "shot_video", TaskID: task.ID}
+	for _, row := range []any{&task, &take} {
+		if err := fake.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fake.db.Model(&model.DramaSegment{}).Where("episode_id = ?", episode.ID).Update("video_resource_id", "").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	history, err := svc.repo.DramaShotVideoHistoryByEpisode(projectID)
+	if err != nil || !history[episode.ID] || len(history) != 1 {
+		t.Fatalf("unregistered shot history: %v, %v", history, err)
+	}
+	if err := svc.DeleteDramaEpisode("usr-drama", projectID, episode.ID, ""); !isAppErrorStatus(err, 409) {
+		t.Fatalf("expected delete confirmation for a completed shot task: %v", err)
+	}
+}

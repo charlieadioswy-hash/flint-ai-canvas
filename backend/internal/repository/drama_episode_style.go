@@ -37,10 +37,14 @@ func (r *Repository) dramaSettingsBusy(projectID, episodeID string) (bool, error
 		var count int64
 		query := r.db.Model(row).Where("project_id = ? AND status IN ?", projectID, statuses)
 		switch row.(type) {
-		case *model.DramaShotMedia:
+		case *model.DramaShotMedia, *model.DramaCastView:
 			// 失败和取消不走产物登记，历史记录可能仍是 queued。以当前绑定任务的终态解除配置限制。
-			finished := r.db.Model(&model.Task{}).Select("id").Where("project_id = ? AND status IN ?", projectID, []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled})
-			query = query.Where("task_id NOT IN (?)", finished)
+			terminal := []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled}
+			if _, castView := row.(*model.DramaCastView); castView {
+				terminal = append(terminal, model.TaskStatusSucceeded)
+			}
+			finished := r.db.Model(&model.Task{}).Select("id").Where("project_id = ? AND status IN ?", projectID, terminal)
+			query = query.Where("COALESCE(task_id, '') NOT IN (?)", finished)
 		case *model.DramaStoryboardBoard:
 			// 成功任务的产物可在读取故事板时补登记，无需锁住生成配置。
 			active := r.db.Model(&model.Task{}).Select("id").Where("project_id = ? AND status IN ?", projectID, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning})
