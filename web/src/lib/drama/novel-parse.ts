@@ -92,12 +92,20 @@ const scriptEpisodeTitle = new RegExp(`^(?:正文\\s*)?(?:第\\s*${scriptEpisode
 const scriptChapterTitle = new RegExp(`^(?:正文\\s*)?第\\s*${scriptEpisodeNumber}\\s*[章回]${scriptTitleBoundary}`);
 const scriptOpenerTitle = new RegExp(`^(?:序章|序幕|序言|序|前言|前记|楔子|引子|引言|开篇|prologue|preface|introduction)${scriptTitleBoundary}`, "i");
 const scriptReferenceTitle = /^(?:前情提要|剧本简介)(?:\*\*|__)?\s*(?::.*)?$/;
-const scriptOutlineTitle = /^(?:后续大纲|後續大綱)\s*:?$/;
+const futureOutlineTitle = /^(?:后续大纲|後續大綱)\s*:?$/;
 const novelReferenceTitle = /^(?:作品参考资料|世界观(?:设定)?|世界设定|(?:人物|角色)(?:小[传傳]|设定|介绍|简介|描述)|(?:场景|风格|视觉风格)设[定置]|(?:地点|美术|画风|创作)设定|视觉风格|(?:故事|剧情)?梗概)(?:\*\*|__)?\s*(?::.*)?$/;
 const novelReferenceWrapper = /^(?:序章|序言|前言)\s*:?$/;
 const bodyHeading = /^正文(?:开始)?\s*(?::\s*(.*))?$/;
 const scriptSceneStart = /^\s*(?:[△▲]\s*\S|\d+\s*[-－—–]\s*\d+(?:场|\s+\S))/;
 const novelWorkTitle = /^《[^《》\n]+》$/;
+
+function markdownHeadingLevel(line: string) {
+    return /^\s*(#{1,6})[ \t]+/.exec(line)?.[1].length;
+}
+
+function isFutureOutlineTitle(title: string) {
+    return futureOutlineTitle.test(title.normalize("NFKC"));
+}
 
 function splitNumberedScript(text: string, automatic: boolean) {
     const lines = text.split("\n");
@@ -108,6 +116,7 @@ function splitNumberedScript(text: string, automatic: boolean) {
     let hasReferenceHeading = false;
     type SectionKind = "story" | "reference" | "outline";
     let section: { kind: SectionKind; title: string; lines: string[] } = { kind: "story", title: "", lines: [] };
+    let outlineHeadingLevel: number | undefined;
     let removedNoiseLines = 0;
 
     function isLeadingBookTitle(source: string) {
@@ -146,7 +155,9 @@ function splitNumberedScript(text: string, automatic: boolean) {
         const numbered = titleFits && (scriptEpisodeTitle.test(candidate) || (!automatic && scriptChapterTitle.test(candidate)));
         const body = titleFits ? bodyHeading.exec(candidate) : null;
         const numberedBody = numbered && candidate.startsWith("正文");
-        if (section.kind === "outline" && !body && !numberedBody) {
+        const headingLevel = markdownHeadingLevel(line);
+        const peerChapter = outlineHeadingLevel !== undefined && headingLevel !== undefined && headingLevel <= outlineHeadingLevel && (numbered || chapterTitleFromLine(line));
+        if (section.kind === "outline" && !body && !numberedBody && !peerChapter) {
             section.lines.push(line);
             continue;
         }
@@ -163,8 +174,9 @@ function splitNumberedScript(text: string, automatic: boolean) {
             foundNumberedHeading = true;
             continue;
         }
-        if (foundNumberedHeading && scriptOutlineTitle.test(candidate)) {
+        if (foundNumberedHeading && isFutureOutlineTitle(title)) {
             hasReferenceHeading = true;
+            outlineHeadingLevel = headingLevel;
             addReferenceLine(line, "outline");
             continue;
         }
@@ -205,35 +217,62 @@ function isNovelReferenceLine(line: string) {
     return isScriptReferenceTitle(sourceHeading(line).candidate);
 }
 
-function novelChapterTitle(line: string) {
-    if (sourceChars(line) > 120) return null;
-    const { title, candidate } = sourceHeading(line);
-    return bodyHeading.exec(candidate)?.[1] ? title : chapterTitleFromLine(line);
-}
-
 function splitNovelReference(text: string) {
     const lines = text.split("\n");
     // 开头的通用序章标题只有在紧接资料小节时才随参考保留，真正的序章从原处开始改编。
     const firstSection = novelWorkTitle.test(sourceHeading(lines[0]).title) ? lines.findIndex((line, index) => index > 0 && line.trim()) : 0;
     const wrapped = firstSection >= 0 && novelReferenceWrapper.test(sourceHeading(lines[firstSection]).candidate) && isNovelReferenceLine(lines.slice(firstSection + 1).find((line) => line.trim()) ?? "");
-    const chapterStart = lines.findIndex((line, index) => (!wrapped || index !== firstSection) && (chapterTitleFromLine(line) !== null || scriptSceneStart.test(line) || (sourceChars(line) <= 120 && bodyHeading.test(sourceHeading(line).candidate))));
+    const chapterStart = lines.findIndex((line, index) => {
+        if (wrapped && index === firstSection) return false;
+        const { title, candidate } = sourceHeading(line);
+        return chapterTitleFromLine(line) !== null || scriptSceneStart.test(line) || (sourceChars(line) <= 120 && bodyHeading.test(candidate)) || isFutureOutlineTitle(title);
+    });
     const prefixEnd = chapterStart < 0 ? lines.length : chapterStart;
     const prefix = lines.slice(0, prefixEnd);
     const referenceStart = wrapped ? 0 : prefix.findIndex(isNovelReferenceLine);
-    if (referenceStart < 0) return undefined;
-
-    const marker = chapterStart < 0 ? null : bodyHeading.exec(sourceHeading(lines[chapterStart]).candidate);
-    const chapterLines = lines.slice(marker && !marker[1] ? chapterStart + 1 : prefixEnd);
-
-    // 第一处设定标题前的文字也可能是开场正文。只将单独出现的书名随设定保存。
-    const leading = prefix.slice(0, referenceStart);
+    // 第一处设定标题前的文字也可能是开场正文。只将单独出现的书名随参考资料保存。
+    const leading = referenceStart < 0 ? prefix : prefix.slice(0, referenceStart);
     const nameOnly = novelWorkTitle.test(sourceHeading(leading.join("\n")).title);
+    const story: Array<{ lines: string[]; openingTitle?: string }> = [{ lines: nameOnly ? [] : leading }];
+    let current = story[0];
+    const frontMatter = referenceStart < 0 ? (nameOnly ? leading : []) : prefix.slice(nameOnly ? 0 : referenceStart);
+    const outline: string[] = [];
+    let outlineLevel: number | undefined;
+
+    for (let index = prefixEnd; index < lines.length; index++) {
+        const line = lines[index];
+        const { title, candidate } = sourceHeading(line);
+        const body = sourceChars(line) <= 120 ? bodyHeading.exec(candidate) : null;
+        const chapterTitle = chapterTitleFromLine(line);
+        const headingLevel = markdownHeadingLevel(line);
+        const inOutline = outlineLevel !== undefined;
+        const resumesStory = inOutline && (body || (chapterTitle && (candidate.startsWith("正文") || (headingLevel !== undefined && headingLevel <= (outlineLevel ?? 0)))));
+        if (resumesStory) outlineLevel = undefined;
+        if (isFutureOutlineTitle(title) && !inOutline) {
+            if (outline.length) outline.push("");
+            outlineLevel = headingLevel ?? 0;
+        }
+        if (outlineLevel !== undefined) {
+            outline.push(line);
+        } else if (body && (resumesStory || (index === prefixEnd && referenceStart >= 0))) {
+            if (body[1]) {
+                current = { lines: [line], openingTitle: title };
+                story.push(current);
+            }
+        } else if (chapterTitle && index !== prefixEnd) {
+            current = { lines: [line], openingTitle: title };
+            story.push(current);
+        } else {
+            current.lines.push(line);
+        }
+    }
+    if (referenceStart < 0 && !outline.length) return undefined;
     return {
-        text: (nameOnly ? chapterLines : [...leading, ...chapterLines]).join("\n"),
-        referenceText: prefix
-            .slice(nameOnly ? 0 : referenceStart)
-            .join("\n")
-            .trim(),
+        story,
+        referenceText: [frontMatter, outline]
+            .map((block) => block.join("\n").trim())
+            .filter(Boolean)
+            .join("\n\n"),
     };
 }
 
@@ -242,7 +281,7 @@ function splitNovelReference(text: string) {
  * 此时不按段落自动切块、不合并短章，超过单集上限的段落标出来让用户拆分。
  * script：有明确集标题时，将集前资料及明确标记的后续大纲保留供资产提取。
  * script 为 auto 时，同时需要集号和明确的参考资料标题。
- * novelReference：识别正文标题前明确标注的小说设定。
+ * novelReference：识别正文标题前明确标注的小说设定和「后续大纲」。
  */
 export function analyzeNovel(raw: string, options: { perEpisode?: boolean; script?: boolean | "auto"; novelReference?: boolean } = {}): NovelAnalysis {
     const linesNormalized = raw.replace(/\r\n?/g, "\n");
@@ -267,12 +306,24 @@ export function analyzeNovel(raw: string, options: { perEpisode?: boolean; scrip
     let sections = markdown?.chapters ?? script?.sections;
     let removedNoiseLines = script?.removedNoiseLines ?? 0;
     if (!sections) {
-        const cleaned = stripNoise(novel?.text ?? normalized);
-        removedNoiseLines = cleaned.removed;
-        sections = splitTextIntoChapters(cleaned.text, novel ? novelChapterTitle : chapterTitleFromLine).map((section) => ({ title: section.title, text: section.plainText }));
+        const story = novel?.story ?? [{ lines: [normalized] }];
+        const cleaned = story.map(({ lines, openingTitle }) => ({ ...stripNoise(lines.join("\n")), openingTitle }));
+        removedNoiseLines = cleaned.reduce((total, part) => total + part.removed, 0);
+        sections = cleaned
+            .filter(({ text }) => text)
+            .flatMap(({ text, openingTitle }) => {
+                let firstHeading = openingTitle;
+                return splitTextIntoChapters(text, (line) => {
+                    const title = firstHeading;
+                    firstHeading = undefined;
+                    return title ?? chapterTitleFromLine(line);
+                });
+            })
+            .map(({ title, plainText }) => ({ title, text: plainText }));
         const detectedHeading = sections.length > 1 || (sections[0] && sections[0].title !== "第 1 章");
-        if (!perEpisode && !detectedHeading && wordCount(cleaned.text) > FALLBACK_CHUNK_WORDS * 1.5) {
-            sections = chunkByParagraph(cleaned.text, FALLBACK_CHUNK_WORDS).map((text, index) => ({ title: `第 ${index + 1} 段`, text }));
+        const headinglessText = sections[0]?.text ?? "";
+        if (!perEpisode && !detectedHeading && wordCount(headinglessText) > FALLBACK_CHUNK_WORDS * 1.5) {
+            sections = chunkByParagraph(headinglessText, FALLBACK_CHUNK_WORDS).map((text, index) => ({ title: `第 ${index + 1} 段`, text }));
             issues.push({ kind: "no_heading", message: `没有识别到章节标题，已按段落切成 ${sections.length} 段，改编时会自动合并成集` });
         }
     }

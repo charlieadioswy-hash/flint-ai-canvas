@@ -725,8 +725,6 @@ test("分镜模式更换视频模型协调分辨率与衔接，保留比例并�
         expect(view.host.textContent).toContain("不支持 16:9 画幅");
         expect([...view.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "确认并进入分镜")!.disabled).toBe(true);
         await choose("分镜视频与生图比例", "9:16");
-        expect([...view.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "确认并进入分镜")!.disabled).toBe(true);
-        await choose("分镜视频分辨率", "720p");
         await waitGeneration();
         await click(view.host, "确认并进入分镜");
         expect(saved).toHaveLength(1);
@@ -737,36 +735,65 @@ test("分镜模式更换视频模型协调分辨率与衔接，保留比例并�
     }
 });
 
-test("编排弹窗的旧空分辨率或不支持的档位须先选择有效档位", async () => {
+test("编排弹窗预选第一档，确认时应用，直接取消不写入", async () => {
     const video = { logicalModelId: "available-video" };
-    catalogVideoOptions = [{ choice: video, capability: "video", label: "视频模型", priceLabel: "", tailFrameChain: true, videoRatios: ["16:9"], videoResolutions: ["720p", "1080p"], defaultVideoResolution: "720p" }];
+    catalogVideoOptions = [{ choice: video, capability: "video", label: "视频模型", priceLabel: "", tailFrameChain: true, videoRatios: ["16:9"], videoResolutions: ["1080p", "480p", "720p"], defaultVideoResolution: "720p" }];
     try {
         for (const videoResolution of [undefined, "1440p"]) {
             episodeWrites.length = 0;
             const confirmed: DramaSettings[] = [];
+            let cancelled = false;
             const episodeStyle: DramaEpisodeStyle = { projectId: "p", episodeId: "e", revision: 2, episodeRevision: 8, settings: { ...settings, models: { ...settings.models, video }, videoResolution } };
-            const view = await mount(<WorkflowModeDialog open summary={summary} episodeStyle={episodeStyle} onCancel={() => undefined} onConfirm={(value) => confirmed.push(value)} />);
+            const dialog = (open: boolean) => (
+                <WorkflowModeDialog
+                    open={open}
+                    summary={summary}
+                    episodeStyle={episodeStyle}
+                    onCancel={() => {
+                        cancelled = true;
+                    }}
+                    onConfirm={(value) => confirmed.push(value)}
+                />
+            );
+            const view = await mount(dialog(true));
             try {
                 const select = view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频分辨率']")!;
-                const confirm = [...view.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "确认并进入分镜")!;
-                expect(Array.from(select.options, (option) => option.value)).toEqual(["720p", "1080p"]);
-                expect(confirm.disabled).toBe(true);
+                expect(Array.from(select.options, (option) => option.value)).toEqual(["480p", "720p", "1080p"]);
+                expect(select.value).toBe("480p");
+                await waitGeneration();
+                await click(view.host, "取消");
+                expect(cancelled).toBe(true);
                 expect(episodeWrites).toHaveLength(0);
                 expect(confirmed).toHaveLength(0);
-                await choose(view.host, "分镜视频分辨率", "1080p");
-                expect(confirm.disabled).toBe(true);
-                await waitGeneration();
-                expect(episodeWrites).toHaveLength(1);
-                expect(episodeWrites[0]).toMatchObject({ episodeId: "e", input: { settings: { videoResolution: "1080p" } } });
-                expect(confirm.disabled).toBe(false);
+                await view.render(dialog(false));
+                await view.render(dialog(true));
                 await click(view.host, "确认并进入分镜");
+                expect(episodeWrites).toHaveLength(1);
+                expect(episodeWrites[0]).toMatchObject({ episodeId: "e", input: { settings: { videoResolution: "480p" } } });
                 expect(confirmed).toHaveLength(1);
-                expect(confirmed[0].videoResolution).toBe("1080p");
+                expect(confirmed[0].videoResolution).toBe("480p");
             } finally {
                 await view.close();
             }
         }
     } finally {
+        catalogVideoOptions = [];
+    }
+});
+
+test("旧集直接取消预选的分辨率不写入本集配置", async () => {
+    catalogVideoOptions = [{ choice: { logicalModelId: "cancel-model" }, capability: "video", label: "视频模型", priceLabel: "", tailFrameChain: true, videoRatios: ["16:9"], videoResolutions: ["480p", "720p"] }];
+    episodeWrites.length = 0;
+    const episodeStyle: DramaEpisodeStyle = { projectId: "p", episodeId: "e", revision: 2, episodeRevision: 8, settings: { ...settings, models: { ...settings.models, video: { logicalModelId: "cancel-model" } }, videoResolution: undefined } };
+    let cancelled = false;
+    const view = await mount(<WorkflowModeDialog open summary={summary} episodeStyle={episodeStyle} onCancel={() => (cancelled = true)} onConfirm={() => undefined} />);
+    try {
+        expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频分辨率']")?.value).toBe("480p");
+        await click(view.host, "取消");
+        expect(cancelled).toBe(true);
+        expect(episodeWrites).toHaveLength(0);
+    } finally {
+        await view.close();
         catalogVideoOptions = [];
     }
 });

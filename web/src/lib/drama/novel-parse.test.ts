@@ -59,6 +59,60 @@ test("keeps front matter and a separately labelled future outline as script refe
     );
 });
 
+test("keeps synopsis, character bios and a numbered future outline outside the novel directory", () => {
+    const frontMatter = "《潮汐灯塔》\n梗概\n海边的灯塔会随潮水移动。\n人物小传\n守塔人罗森。";
+    const outline = "后续大纲：\n第八集\n计划让罗森找到地图。\n第十章\n计划揭示信使的身份。";
+    const raw = [frontMatter, "第1集\n罗森踏上码头。", outline, "正文 第二章\n罗森接过信件。"].join("\n");
+    const result = analyzeNovel(raw, { script: false, novelReference: true, perEpisode: true });
+
+    assert.deepEqual(
+        result.chapters.map(({ title, text }) => ({ title, text })),
+        [
+            { title: "第1集", text: "罗森踏上码头。" },
+            { title: "正文 第二章", text: "罗森接过信件。" },
+        ],
+    );
+    assert.equal(result.referenceText, `${frontMatter}\n\n${outline}`);
+
+    const standaloneOutline = analyzeNovel(`第一章\n罗森踏上码头。\n${outline}`, { novelReference: true, perEpisode: true });
+    assert.deepEqual(
+        standaloneOutline.chapters.map(({ title }) => title),
+        ["第一章"],
+    );
+    assert.equal(standaloneOutline.referenceText, outline);
+});
+
+test("resumes Markdown chapters after a peer outline heading and keeps the nested outline headings", () => {
+    const outline = "# 后续大纲\n## 第八集\n计划让罗森找到地图。";
+    const raw = ["# 第一集\n罗森来到码头。", outline, "# 第二集\n罗森接过信件。"].join("\n");
+    for (const script of [false, true, "auto"] as const) {
+        const result = analyzeNovel(raw, { script, novelReference: true, perEpisode: true });
+        assert.deepEqual(
+            result.chapters.map(({ title, text }) => ({ title, text })),
+            [
+                { title: "第一集", text: "罗森来到码头。" },
+                { title: "第二集", text: "罗森接过信件。" },
+            ],
+        );
+        assert.equal(result.referenceText, outline);
+    }
+});
+
+test("keeps prose resembling reference headings when extracting an outline", () => {
+    const first = "「后续大纲」\n信封里有这样一行。\n正文：今晚交货。";
+    const second = "罗森接过信件。";
+    const outline = "后续大纲\n计划回到码头。";
+    const result = analyzeNovel(["第一章", first, "第二章", second, outline].join("\n"), { novelReference: true, perEpisode: true });
+    assert.deepEqual(
+        result.chapters.map(({ title, text }) => ({ title, text })),
+        [
+            { title: "第一章", text: first },
+            { title: "第二章", text: second },
+        ],
+    );
+    assert.equal(result.referenceText, outline);
+});
+
 test("keeps a numbered screen prologue and retains the single-script fallback", () => {
     const numbered = analyzeNovel("序章\n人物设定\n介绍主角和前情。\n第0集（正式序章）\n秦子文打开窗户。\nEpisode 1: Crossing\n小区出现在荒野。", { script: true });
     assert.equal(numbered.referenceText, "序章\n人物设定\n介绍主角和前情。");
