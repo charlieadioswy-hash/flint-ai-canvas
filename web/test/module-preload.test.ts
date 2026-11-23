@@ -92,14 +92,16 @@ test("后台最多三路，打开预取中的页面时提升排队资源优先�
     }
 });
 
-test("真实 Vite helper 的预热失败沿用可取消的恢复事件，不执行原生 import", async () => {
+test.each(["源码", "运行时序列化"])("真实 Vite helper（%s）的预热失败沿用可取消的恢复事件，不执行原生 import", async (form) => {
     const vite = readFileSync(resolve(import.meta.dir, "../node_modules/vite/dist/node/chunks/node.js"), "utf8");
     const start = vite.indexOf("function preload(baseModule, deps, importerUrl) {");
     const end = vite.indexOf("\nfunction getPreloadCode", start);
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
     const transform = resilientPreload().transform as Function;
-    const transformed = transform(vite.slice(start, end), "\0vite/preload-helper.js").code.replace('import { PageResourceError, warmPreloadResources } from "@/lib/module-preload";', "").replaceAll("import.meta", "importMeta");
+    const source = vite.slice(start, end);
+    const helper = form === "运行时序列化" ? runInNewContext(`${source.replaceAll("import.meta", "importMeta")}; preload.toString()`) : source;
+    const transformed = transform(helper, "\0vite/preload-helper.js").code.replace('import { PageResourceError, warmPreloadResources } from "@/lib/module-preload";', "").replaceAll("import.meta", "importMeta");
     const events: Event[] = [];
     const failure = new Error("asset 404");
     let cancel = true;
