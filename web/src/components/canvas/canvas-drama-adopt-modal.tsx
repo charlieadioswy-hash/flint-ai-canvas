@@ -7,7 +7,6 @@ import { translate } from "@/i18n";
 
 import { CachedResourceImage } from "@/components/cached-resource-image";
 import { Checkbox } from "@/components/ui/base/checkbox";
-import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { Select } from "@/components/ui/base/select";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { Callout } from "@/components/ui/product/callout";
@@ -55,7 +54,6 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
     const [episodeId, setEpisodeId] = useState(fallback?.kind === "segment" ? fallback.episodeId : firstEpisode?.id || "");
     const [segmentIndex, setSegmentIndex] = useState<number | null>(fallback?.kind === "segment" ? fallback.segmentIndex : null);
     const [restyle, setRestyle] = useState(false);
-    const [cascade, setCascade] = useState(false);
     const [submitting, setSubmitting] = useState(false);
 
     const episodeQuery = useQuery({
@@ -74,9 +72,6 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
     const targetCast = cast?.find((item) => item.id === castId);
     const character = targetCast?.parentId ? cast?.find((item) => item.id === targetCast.parentId) : targetCast;
     const characterLooks = character?.kind === "character" ? (cast || []).filter((item) => item.parentId === character.id).sort((left, right) => left.position - right.position) : [];
-    const laterWithVideo = segment ? segments.filter((item) => item.index > segment.index && item.videoResourceId).length : 0;
-    // 并行出片的段不以上一段尾帧为首帧，换掉本段不影响后续段，不提供级联重生成。
-    const parallelVideo = summary.production.settings.videoContinuity === "parallel";
 
     const castOptions = useMemo(
         () =>
@@ -114,15 +109,13 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
                 else message.success(result.affectedSegments ? t("canvasA.dramaAdopt.castReplacedRestyle", { name, count: result.affectedSegments }) : t("canvasA.dramaAdopt.castReplaced", { name }));
                 onAdopted(node.id, dramaCastRef(dramaId, result.cast));
             } else if (isVideo && segment && episode) {
-                const result = await adoptDramaSegmentVideo(dramaId, episode.id, segment.index, { resourceId, taskId: node.metadata?.taskId, cascade: cascade && !parallelVideo, expectedRevision: segment.revision });
+                const result = await adoptDramaSegmentVideo(dramaId, episode.id, segment.index, { resourceId, taskId: node.metadata?.taskId, expectedRevision: segment.revision });
                 const label = t("canvasA.dramaAdopt.segmentLabel", { episode: episode.number, segment: segment.index + 1 });
                 if (result.unchanged) {
                     message.info(t("canvasA.dramaAdopt.videoUnchanged", { label }));
                 } else {
-                    message.success(result.requeued ? t("canvasA.dramaAdopt.videoAdoptedRequeued", { label, count: result.requeued }) : t("canvasA.dramaAdopt.videoAdopted", { label }));
+                    message.success(t("canvasA.dramaAdopt.videoAdopted", { label }));
                     if (result.videoError) message.warning(result.videoError);
-                    if (result.resumeError) message.warning(t("canvasA.dramaAdopt.resumeFailed", { reason: result.resumeError }));
-                    else if (result.paused) message.info(t("canvasA.dramaAdopt.paused"));
                 }
                 onAdopted(node.id, { projectId: dramaId, kind: "segment", id: segment.id, episodeId: episode.id, segmentIndex: segment.index, baseResourceId: resourceId });
             }
@@ -172,24 +165,6 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
                             placeholder={episodeQuery.isLoading ? t("canvasA.dramaAdopt.loadingSegments") : segments.length ? t("canvasA.dramaAdopt.chooseSegmentShort") : t("canvasA.dramaAdopt.noSegments")}
                         />
                     </label>
-                    {segment && parallelVideo ? <p className="text-xs leading-5 text-muted-foreground">{t("canvasA.dramaAdopt.parallelNote")}</p> : null}
-                    {segment && !parallelVideo ? (
-                        <div className="grid gap-2">
-                            <SegmentedControl
-                                ariaLabel={t("canvasA.dramaAdopt.laterSegments")}
-                                block
-                                value={cascade ? "cascade" : "single"}
-                                onChange={(value) => setCascade(value === "cascade")}
-                                options={[
-                                    { value: "single", label: t("canvasA.dramaAdopt.single") },
-                                    { value: "cascade", label: t("canvasA.dramaAdopt.cascade"), disabled: !laterWithVideo },
-                                ]}
-                            />
-                            <p className="text-xs leading-5 text-muted-foreground">
-                                {cascade ? t("canvasA.dramaAdopt.cascadeNote", { count: laterWithVideo }) : laterWithVideo ? t("canvasA.dramaAdopt.singleNote") : t("canvasA.dramaAdopt.lastSegmentNote")}
-                            </p>
-                        </div>
-                    ) : null}
                 </div>
             ) : (
                 <div className="grid gap-3">

@@ -1,7 +1,6 @@
 package app
 
 import (
-	"encoding/json"
 	"strings"
 	"testing"
 
@@ -88,15 +87,8 @@ func TestDramaCastVoiceTravelsWithSpeakingSegments(t *testing.T) {
 	if len(first.AudioReferences) != 1 || !first.AudioReferences[0].Sent || first.AudioReferences[0].Label != "参考音频1" || !strings.Contains(first.Header, "参考音频1：纳兰嫣然的声音") {
 		t.Fatalf("speaking segment must carry the voice sample: %+v %q", first.AudioReferences, first.Header)
 	}
-	withAudio := 0
-	for _, req := range dramaVideoRequests(fake) {
-		raw, _ := json.Marshal(req.Input["referenceAudios"])
-		if strings.Contains(string(raw), "resource:"+sample) {
-			withAudio++
-		}
-	}
-	if withAudio != 1 {
-		t.Fatalf("exactly the speaking segment sends the voice sample, got %d of %d", withAudio, len(dramaVideoRequests(fake)))
+	if len(dramaVideoRequests(fake)) != 0 {
+		t.Fatalf("retired segment video must not be submitted automatically, got %d", len(dramaVideoRequests(fake)))
 	}
 
 	cleared, err := svc.SetDramaCastVoice("usr-drama", project, heroine.ID, SetDramaCastVoiceRequest{}, true)
@@ -108,7 +100,7 @@ func TestDramaCastVoiceTravelsWithSpeakingSegments(t *testing.T) {
 	}
 }
 
-// 尾帧续接的段以首帧生成，不混用参考音频；不支持参考音频的模型说明原因。
+// 段预览保留已选音色，并说明未附带音频的原因。
 func TestDramaCastVoiceSkippedWithReason(t *testing.T) {
 	speakers := []model.DramaShot{{Speaker: "炎儿", Dialogue: "三十年河东"}, {Speaker: "旁白", Dialogue: "多年以后"}}
 	casts := map[string]model.DramaCast{
@@ -122,8 +114,8 @@ func TestDramaCastVoiceSkippedWithReason(t *testing.T) {
 	svc := &Service{}
 	request := DramaSegmentRequest{Operation: "image_to_video"}
 	media, err := svc.dramaSegmentAudioReferences(&request, dramaVideoProfile{MaxAudios: 3}, speakers, casts, true, "")
-	if err != nil || len(media) != 0 || len(request.AudioReferences) != 1 || request.AudioReferences[0].Sent || !strings.Contains(request.AudioReferences[0].Note, "尾帧") {
-		t.Fatalf("tail-frame segments skip audio with a reason: %+v %v", request.AudioReferences, err)
+	if err != nil || len(media) != 0 || len(request.AudioReferences) != 1 || request.AudioReferences[0].Sent || !strings.Contains(request.AudioReferences[0].Note, "图生视频预览") {
+		t.Fatalf("image-to-video preview retains the voice selection with a reason: %+v %v", request.AudioReferences, err)
 	}
 	request = DramaSegmentRequest{Operation: "reference_to_video"}
 	if _, err := svc.dramaSegmentAudioReferences(&request, dramaVideoProfile{}, speakers, casts, true, ""); err != nil || !strings.Contains(request.AudioReferences[0].Note, "不支持参考音频") {

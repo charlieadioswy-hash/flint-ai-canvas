@@ -417,14 +417,20 @@ func ScriptPrompt(ctx ScriptContext) string {
 	if strings.TrimSpace(ctx.Synopsis) == "" {
 		b.WriteString(`"episode":{"synopsis":"按原文概括本集剧情（80-150字）","hook":"开场钩子","cliffhanger":"结尾悬念"},`)
 	}
-	b.WriteString(`"shots":[{"scene":"场景名","characters":["出镜角色名"],"looks":{"出镜角色名":"本镜造型名（角色表列了造型的角色才写）"},"props":["画面中出现的关键道具名"],"speaker":"说话人（旁白写“旁白”，无台词留空）",` +
-		`"dialogue":"本镜台词，逐字摘自原文（无则空）","action":"画面里发生的动作","shotSize":"特写/近景/中景/全景/远景",` +
-		`"camera":"固定/推/拉/摇/跟/环绕","durationSeconds":4,"transition":"cut/fadeblack/fadewhite","imagePrompt":"本镜起幅画面：人物站位与朝向、动作、表情、构图、光线、环境",` +
-		`"videoPrompt":"本镜头时长内的动作与镜头运动描述，按时间顺序写清起止","sourceQuote":"对应原文的一小句"}],` +
-		`"cast":[{"kind":"character/prop/scene/look","name":"上面三张表里没有、本集新出现的角色/道具/场景（kind=look 时写角色名）","look":"kind=look 时写新造型名","appearance":"原文明示的外貌服装或外形环境描述（未写明留空，不猜想）","voice":"原文明示的角色音色与说话方式（未明确及道具、场景、造型留空）"}]}` + "\n")
+	if ctx.Segment.Mode == SegmentStory {
+		b.WriteString(`"storySegments":[{"firstShot":1,"lastShot":2,"title":"本段事件"}],`)
+	}
+	fmt.Fprintf(&b, `"shots":[{"scene":"场景名","characters":["出镜角色名"],"looks":{"出镜角色名":"本镜造型名（角色表列了造型的角色才写）"},"props":["画面中出现的关键道具名"],"speaker":"说话人（旁白写“旁白”，无台词留空）",`+
+		`"dialogue":"本镜台词，逐字摘自原文（无则空）","action":"画面里发生的动作","shotSize":"特写/近景/中景/全景/远景",`+
+		`"camera":"固定/推/拉/摇/跟/环绕","durationSeconds":%g,"transition":"cut/fadeblack/fadewhite","imagePrompt":"本镜起幅画面：人物站位与朝向、动作、表情、构图、光线、环境",`+
+		`"videoPrompt":"本镜头时长内的动作与镜头运动描述，按时间顺序写清起止","sourceQuote":"对应原文的一小句"}],`+
+		`"cast":[{"kind":"character/prop/scene/look","name":"上面三张表里没有、本集新出现的角色/道具/场景（kind=look 时写角色名）","look":"kind=look 时写新造型名","appearance":"原文明示的外貌服装或外形环境描述（未写明留空，不猜想）","voice":"原文明示的角色音色与说话方式（未明确及道具、场景、造型留空）"}]}`+"\n", float64(settings.Storyboard.ShotMs(4, ""))/1000)
 	b.WriteString("造型规则：角色表里列了造型的角色，每个镜头在 looks 里写明本镜用哪套造型（值是该角色的造型名或“基础造型”）；没写的用标着“本集默认”的造型，没有默认就用基础造型。剧情里换装、回忆、伪装或时间跳跃时按原文换造型；角色本集换上了表里没有的新造型时，在 cast 里用 kind=look 列出（name 写角色名，look 写造型名，appearance 写这套造型完整的外貌、发型、服装与妆容）。\n")
 	b.WriteString("基础造型直接使用角色本体；只有原文明示换装且外观与基础造型不同，才允许在 cast 里新增 kind=look，禁止重复创建默认或首次登场造型。\n")
 	b.WriteString(settings.Storyboard.PromptRules(settings.EpisodeSeconds, ctx.Segment))
+	if ctx.Segment.Mode == SegmentStory {
+		b.WriteString("storySegments 使用 shots 中从 1 起的首尾镜号，含两端。每镜恰好属于一个连续剧情段，按最终镜头的时长检查每段达到 10 秒。\n")
+	}
 	fmt.Fprintf(&b, "台词规则：每个镜头最多一句台词；一句台词超过 %d 字时，在原文标点处拆到同一说话人的连续镜头里，拆开后按顺序拼起来必须与原文一字不差；对话用正反打拆成多个镜头。\n", maxLine)
 	if format == SourceNovel {
 		b.WriteString("结构：第一个镜头就是钩子，最后一个镜头停在悬念，只调整镜头取舍与顺序，不改台词。\n")

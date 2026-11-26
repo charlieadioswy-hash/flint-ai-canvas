@@ -5,15 +5,9 @@ import { AlertCircle, Film, Play, RotateCcw, TriangleAlert, X, PenLine } from "l
 
 import type { DramaCast, DramaModelChoice, DramaSegment, DramaShot } from "@/services/api/drama";
 
-import { DramaModelPicker, useDramaModelCatalog } from "../drama-model-picker";
-import { dramaVideoResolutionValue } from "@/lib/drama/model-choice";
-import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 import { aspectRatioValue, formatClock, mediaBusy, MediaThumb, useResourceMediaUrl } from "../drama-shared";
 import { promptReady, secondsLabel, SegmentInputs, SegmentStatus, segmentState } from "./segment-parts";
-import { dramaVideoOptionFor } from "./segment-quote";
-import { isTypingTarget, useDramaInvalidate } from "./use-studio";
-import { QuotedMediaButton, useDramaMediaContext } from "./drama-media-action-context";
-import { WorkflowBatch } from "../workflow-batch";
+import { isTypingTarget } from "./use-studio";
 import { progressFillStyle } from "@/lib/progress-fill";
 
 type Props = {
@@ -108,9 +102,8 @@ type CardProps = {
  * 单个剧情段卡片。轮询刷新时 React Query 保留未变化段的对象引用，memo 让这些卡片跳过渲染，
  * 低配电脑上打开弹窗或轮询时不再整页重绘全部卡片。回调经 actions 引用读取，props 保持稳定。
  */
-const SegmentCard = memo(function SegmentCard({ segment, segmentShots, aspectRatio, castById, isSelected, focused, busy, reprocessing, defaultModelLabel, actions }: CardProps) {
-    const context = useDramaMediaContext();
-    const state = segmentState(segment);
+const SegmentCard = memo(function SegmentCard({ segment, segmentShots, aspectRatio, castById, isSelected, focused, busy, reprocessing, actions }: CardProps) {
+    const state = segmentState(segment, "prompt");
     const error = segment.promptStatus === "failed" ? segment.promptError : segment.videoStatus === "failed" ? segment.videoError : "";
     const act = () => actions.current;
     return (
@@ -173,10 +166,8 @@ const SegmentCard = memo(function SegmentCard({ segment, segmentShots, aspectRat
                 </button>
                 <div className="drama-sg-main">
                     <div className="drama-sg-meta">
-                        <SegmentStatus segment={segment} />
-                        <span>
-                            {segmentShots.length} 镜{segment.request.maxVideoSeconds ? ` · 上限 ${segment.request.maxVideoSeconds}s` : ""}
-                        </span>
+                        <SegmentStatus segment={segment} phase="prompt" />
+                        <span>{segmentShots.length} 镜</span>
                     </div>
                     <SegmentInputs segment={segment} castById={castById} compact />
                     {segmentShots.length === 1 ? (
@@ -214,25 +205,16 @@ const SegmentCard = memo(function SegmentCard({ segment, segmentShots, aspectRat
                 </div>
             </div>
             <footer className="drama-sg-foot">
-                <span className="drama-sg-model" title={segment.videoModel?.label}>
-                    {segment.videoModel?.label || defaultModelLabel || "默认视频模型"}
-                </span>
+                <span className="drama-sg-model">逐镜生成分镜视频</span>
                 <span className="drama-sg-actions">
                     {segment.videoReprocessable ? (
                         <Button size="small" type="primary" icon={<RotateCcw className="size-3" />} disabled={busy} loading={reprocessing} title="只重新处理已生成的视频，不重新生成、不扣费" onClick={() => act().onReprocess(segment.index)}>
                             重新处理 - 0积分
                         </Button>
                     ) : null}
-                    <QuotedMediaButton
-                        size="small"
-                        type={generatable(segment) && !hasVideo(segment) ? "primary" : "default"}
-                        icon={<Play className="size-3" />}
-                        disabled={busy || !generatable(segment)}
-                        title={!promptReady(segment) ? "先撰写或确认本段视频提示词" : hasVideo(segment) ? "重新调用视频模型生成本段，会产生新的费用" : undefined}
-                        request={{ action: "segment_video", targetId: segment.id, episodeId: context?.episodeId || segmentShots[0]?.episodeId, targetRevision: segment.revision }}
-                        label={mediaBusy(segment.videoStatus) ? (segment.videoStatus === "queued" && segment.videoWait ? "等待中" : segment.request.firstFramePending ? "等上一段" : "生成中") : hasVideo(segment) ? "重新生成视频" : "生成视频"}
-                        onClick={() => act().onGenerate([segment.index])}
-                    />
+                    <Button size="small" disabled={busy} onClick={() => act().onOpen(segment.index)}>
+                        编辑分镜
+                    </Button>
                 </span>
             </footer>
         </article>
@@ -240,27 +222,19 @@ const SegmentCard = memo(function SegmentCard({ segment, segmentShots, aspectRat
 });
 
 /**
- * 分镜页：剧情段卡片网格。一段一次调用视频模型，卡片只放判断所需的信息：状态、预览、生成依据缩略图和前几个镜头；
- * 完整内容在剧情段弹窗里。
+ * 分镜页：剧情段卡片网格。卡片按剧情段组织镜头，点开后逐镜生成分镜视频并合成成片。
  * 选择：单击聚焦，⌘/Ctrl 单击切换选择，Shift 单击连选；快捷键见底部提示。
  */
-export function Storyboard({ shots, segments, aspectRatio, castById, defaultVideoModel, videoResolution, busy, keyboardEnabled, onOpen, onGenerate, onReprocess, reprocessing, onWritePrompts, empty }: Props) {
-    const context = useDramaMediaContext();
-    const invalidate = useDramaInvalidate(context?.projectId || "");
+export function Storyboard({ shots, segments, aspectRatio, castById, defaultVideoModel, busy, keyboardEnabled, onOpen, onGenerate, onReprocess, reprocessing, onWritePrompts, empty }: Props) {
     const [selected, setSelected] = useState<Set<number>>(new Set());
     const [focused, setFocused] = useState<number>();
     const [anchor, setAnchor] = useState<number>();
-    const [batchModel, setBatchModel] = useState<DramaModelChoice>();
-    const catalog = useDramaModelCatalog().data;
-    const batchOption = dramaVideoOptionFor(catalog?.options.video, batchModel || defaultVideoModel);
-    const batchFallback = Boolean(videoResolution && batchOption && !dramaVideoResolutionValue(batchOption, videoResolution));
     const gridRef = useRef<HTMLDivElement>(null);
     const episodeId = shots[0]?.episodeId;
     useEffect(() => {
         setSelected(new Set());
         setFocused(undefined);
         setAnchor(undefined);
-        setBatchModel(undefined);
     }, [episodeId]);
     const shotsBySegment = useMemo(() => {
         const map = new Map<number, DramaShot[]>();
@@ -277,7 +251,6 @@ export function Storyboard({ shots, segments, aspectRatio, castById, defaultVide
         [segments],
     );
     const chosen = segments.filter((segment) => selected.has(segment.index));
-    const toGenerate = chosen.filter(generatable).map((segment) => segment.index);
     const toWrite = chosen.filter(writable).map((segment) => segment.index);
 
     const selectRange = (from: number, to: number, additive: boolean) => {
@@ -388,32 +361,6 @@ export function Storyboard({ shots, segments, aspectRatio, castById, defaultVide
                 {selected.size ? (
                     <>
                         <b className="text-[var(--fs-label)]">已选 {selected.size} 段</b>
-                        <div className="drama-board-model">
-                            <DramaModelPicker capability="video" size="sm" value={batchModel || defaultVideoModel} onChange={setBatchModel} placeholder="视频模型" aspectRatio={aspectRatio} />
-                        </div>
-                        {batchFallback ? (
-                            <span className="drama-sdx-hint w-full">
-                                所选模型不支持 {videoResolution ? formatVideoResolutionLabel(videoResolution) : ""}，将按模型默认{batchOption?.defaultVideoResolution ? ` ${formatVideoResolutionLabel(batchOption.defaultVideoResolution)}` : ""}出片。
-                            </span>
-                        ) : null}
-                        <Tooltip title={toGenerate.length < selected.size ? `${selected.size - toGenerate.length} 段提示词未就绪或正在生成，会跳过` : undefined}>
-                            <span>
-                                {context?.projectId ? (
-                                    <WorkflowBatch
-                                        compact
-                                        projectId={context.projectId}
-                                        episodeId={context.episodeId}
-                                        revision={context.revision || 0}
-                                        targetIds={segments.filter((segment) => toGenerate.includes(segment.index)).map((segment) => segment.id)}
-                                        actions={["segment_video"]}
-                                        videoModel={batchModel}
-                                        disabled={busy || !toGenerate.length}
-                                        onChanged={() => invalidate(context.episodeId)}
-                                        onClearSelection={() => setSelected(new Set())}
-                                    />
-                                ) : null}
-                            </span>
-                        </Tooltip>
                         <Button
                             size="small"
                             icon={<PenLine className="size-3.5" />}
@@ -452,16 +399,7 @@ export function Storyboard({ shots, segments, aspectRatio, castById, defaultVide
                                 {totals.prompts}/{segments.length}
                             </b>
                         </span>
-                        <span className="drama-board-meter is-video" aria-label={`视频 ${totals.videos}/${segments.length}`}>
-                            视频
-                            <i>
-                                <em style={progressFillStyle((totals.videos / Math.max(segments.length, 1)) * 100)} />
-                            </i>
-                            <b>
-                                {totals.videos}/{segments.length}
-                            </b>
-                        </span>
-                        <span className="ml-auto drama-board-hint">段按顺序生成，第 2 段起以上一段最后一帧为首帧</span>
+                        <span className="ml-auto drama-board-hint">视频按分镜逐镜生成后在成片页合成</span>
                     </>
                 )}
             </div>

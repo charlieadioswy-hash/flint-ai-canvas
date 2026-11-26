@@ -2,7 +2,6 @@ package app
 
 import (
 	"encoding/json"
-	"errors"
 	"strings"
 	"testing"
 
@@ -17,6 +16,11 @@ func TestDramaSegmentAssetUpdateKeepsDraftAndRejectsLateVideo(t *testing.T) {
 	summary, _ = svc.DramaSummary("usr-drama", projectID)
 	rows, _ := svc.repo.DramaSegments(summary.Episodes[0].ID)
 	old := rows[0]
+	oldVideo := fake.resource("usr-drama", "video", "video/mp4")
+	if err := svc.repo.UpdateDramaSegmentFields(old.ID, map[string]any{"video_status": model.DramaMediaReady, "video_resource_id": oldVideo}); err != nil {
+		t.Fatal(err)
+	}
+	old, _ = func() (model.DramaSegment, error) { s, e := svc.repo.DramaSegment(projectID, old.ID); return *s, e }()
 	manual := "纳兰嫣然（参考图2）抬手，说：我今日来，是要退婚。"
 	if err := svc.repo.UpdateDramaSegmentFields(old.ID, map[string]any{"video_prompt_override": manual}); err != nil {
 		t.Fatal(err)
@@ -64,30 +68,23 @@ func TestDramaSegmentAssetUpdateKeepsDraftAndRejectsLateVideo(t *testing.T) {
 	if !found {
 		t.Fatal("old paid output must remain in history")
 	}
-	// 即使调度轮次仍持有旧资产快照，真正提交时也必须重新读最新资产。
+	// 预览读取最新资产设定且不自动重写段稿。
 	video := dramaVideoFixture()
 	video.References.MaxAudios = 2
 	setDramaVideoCapability(t, svc, fake, video)
-	p, _ := svc.repo.DramaProduction(projectID)
-	run.production, run.settings, run.meta = p, parseDramaSettings(p.SettingsJSON), parseDramaBibleMeta(p.BibleJSON)
-	if err := svc.repo.UpdateDramaSegmentFields(old.ID, map[string]any{"video_status": model.DramaMediaQueued}); err != nil {
+	beforePrompts := fake.byKind["segment_prompt"]
+	detail, err := svc.DramaEpisodeDetail("usr-drama", projectID, summary.Episodes[0].ID)
+	if err != nil {
 		t.Fatal(err)
 	}
-	beforePrompts := fake.byKind["segment_prompt"]
-	task, skip, err := run.submitSegmentVideo(&model.DramaJob{ShotID: old.ID, EpisodeID: old.EpisodeID})
-	if err != nil || skip || task == nil {
-		t.Fatalf("submit with latest asset: skip=%v err=%v", skip, err)
-	}
-	reqs := dramaVideoRequests(fake)
-	req := reqs[len(reqs)-1]
-	for _, want := range []string{manual, "银发，深蓝长袍", "低沉沙哑的女声", "参考音频1：纳兰嫣然的声音"} {
-		if !strings.Contains(req.Prompt, want) {
-			t.Fatalf("latest request omitted %q: %s", want, req.Prompt)
+	req := detail.Segments[0].Request
+	for _, want := range []string{"银发，深蓝长袍", "低沉沙哑的女声", "参考音频1：纳兰嫣然的声音"} {
+		if !strings.Contains(req.Header, want) {
+			t.Fatalf("latest preview omitted %q: %s", want, req.Header)
 		}
 	}
-	media, _ := json.Marshal(req.Input)
-	if !strings.Contains(string(media), "resource:"+image) || !strings.Contains(string(media), "resource:"+sample) || fake.byKind["segment_prompt"] != beforePrompts {
-		t.Fatalf("latest media missing or segment was rewritten: %s", media)
+	if fake.byKind["segment_prompt"] != beforePrompts {
+		t.Fatalf("preview must not rewrite segment prompt")
 	}
 }
 
@@ -131,36 +128,36 @@ func TestDramaSegmentAssetOverflowDoesNotAutomaticallyRewrite(t *testing.T) {
 	video := dramaVideoFixture()
 	video.References.PromptMaxChars = 100
 	setDramaVideoCapability(t, svc, fake, video)
-	if err := svc.repo.UpdateDramaSegmentFields(segment.ID, map[string]any{"video_status": model.DramaMediaQueued}); err != nil {
-		t.Fatal(err)
-	}
 	run := &dramaRun{s: svc, project: project, production: p, settings: parseDramaSettings(p.SettingsJSON), meta: parseDramaBibleMeta(p.BibleJSON)}
 	before := fake.byKind["segment_prompt"]
 	_, skip, err := run.submitSegmentVideo(&model.DramaJob{ShotID: segment.ID, EpisodeID: segment.EpisodeID})
-	if err == nil || skip || !strings.Contains(err.Error(), "不会自动重写") {
-		t.Fatalf("overflow must stop without scheduling writing: skip=%v err=%v", skip, err)
+	if err == nil || skip || !strings.Contains(err.Error(), "不再支持") {
+		t.Fatalf("retired submitSegmentVideo must reject cleanly: skip=%v err=%v", skip, err)
 	}
 	after, _ := svc.repo.DramaSegment(projectID, segment.ID)
 	if after.PromptStatus != segment.PromptStatus || after.VideoPrompt != segment.VideoPrompt || after.Revision != segment.Revision || fake.byKind["segment_prompt"] != before {
-		t.Fatalf("overflow modified the original draft: %+v", after)
+		t.Fatalf("rejected submission modified the original draft: %+v", after)
 	}
 }
 
 func TestDramaSegmentReprocessRejectsChangedAssetInputs(t *testing.T) {
 	svc, fake, projectID, detail := dramaStudioFixture(t)
-	svc.dramaTailFrameHook = func(_, _ string) (string, error) { return "", errors.New("尾帧处理失败") }
-	view, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_video", TargetID: detail.Segments[0].ID})
-	if err != nil {
+	paidRes := fake.resource("usr-drama", "video", "video/mp4")
+	seg, _ := svc.repo.DramaSegment(projectID, detail.Segments[0].ID)
+	task := model.Task{ID: newID(), ProjectID: projectID, UserID: "usr-drama", Type: "canvas_video", Status: model.TaskStatusSucceeded, ResultJSON: `{"mode":"video","video":{"resourceId":"` + paidRes + `"}}`}
+	if err := fake.db.Create(&task).Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(view)); err != nil {
+	payload, _ := json.Marshal(dramaRevisionPayload{Revision: seg.Revision, VideoRevision: seg.VideoRevision, Seconds: 5})
+	attempts, _ := json.Marshal([]DramaJobAttempt{{TaskID: task.ID, Status: string(model.TaskStatusSucceeded)}})
+	job := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: seg.EpisodeID, ShotID: seg.ID, Kind: model.DramaJobSegmentVideo, Status: model.DramaJobFailed, TaskID: task.ID, PayloadJSON: string(payload), AttemptsJSON: string(attempts), Error: "尾帧处理失败"}
+	if err := fake.db.Create(&job).Error; err != nil {
 		t.Fatal(err)
 	}
-	runDramaTicks(t, svc, projectID, 5)
+	if err := fake.db.Model(&model.DramaSegment{}).Where("id = ?", seg.ID).Updates(map[string]any{"video_status": model.DramaMediaFailed, "video_resource_id": paidRes, "video_error": "尾帧处理失败"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	before, _ := svc.repo.DramaSegment(projectID, detail.Segments[0].ID)
-	if before.VideoStatus != model.DramaMediaFailed || before.VideoResourceID == "" {
-		t.Fatalf("fixture must retain paid video needing processing: %+v", before)
-	}
 	casts, _ := svc.repo.DramaCasts(projectID)
 	for _, cast := range casts {
 		if cast.Name != "纳兰嫣然" {
@@ -170,7 +167,7 @@ func TestDramaSegmentReprocessRejectsChangedAssetInputs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	view, err = svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_reprocess", TargetID: before.ID})
+	view, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_reprocess", TargetID: before.ID})
 	if err != nil || view.Ready || view.Reprocessable {
 		t.Fatalf("outdated paid input must not be reprocessed as current: %+v %v", view, err)
 	}
@@ -178,11 +175,11 @@ func TestDramaSegmentReprocessRejectsChangedAssetInputs(t *testing.T) {
 		t.Fatal("direct reprocess accepted outdated inputs")
 	}
 	after, _ := svc.repo.DramaSegment(projectID, before.ID)
-	if after.VideoStatus != model.DramaMediaFailed || after.VideoRevision == before.VideoRevision || after.VideoResourceID != before.VideoResourceID || fake.byKind["video"] != 1 {
+	if after.VideoStatus != model.DramaMediaFailed || after.VideoRevision == before.VideoRevision || after.VideoResourceID != before.VideoResourceID || fake.byKind["video"] != 0 {
 		t.Fatalf("outdated reprocess stuck the slot or lost paid video: %+v", after)
 	}
 	latest, err := svc.DramaEpisodeDetail("usr-drama", projectID, before.EpisodeID)
 	if err != nil || latest.Segments[0].VideoReprocessable {
-		t.Fatalf("detail should offer generation instead of outdated reprocess: %+v %v", latest.Segments, err)
+		t.Fatalf("detail should not offer outdated reprocess: %+v %v", latest.Segments, err)
 	}
 }

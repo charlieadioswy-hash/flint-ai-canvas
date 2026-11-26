@@ -8,13 +8,12 @@ import (
 	"yingce/backend/internal/model"
 )
 
-func TestCloudAgentDramaAdoptPreviewUsesEpisodeContinuity(t *testing.T) {
+func TestCloudAgentDramaAdoptPreservesLaterSegments(t *testing.T) {
 	for _, tc := range []struct {
 		name, projectMode, episodeMode string
-		cascade                        bool
 	}{
-		{"episode tail frame overrides parallel project", DramaContinuityParallel, DramaContinuityTailFrame, true},
-		{"episode parallel overrides tail frame project", DramaContinuityTailFrame, DramaContinuityParallel, false},
+		{"episode tail frame overrides parallel project", DramaContinuityParallel, DramaContinuityTailFrame},
+		{"episode parallel overrides tail frame project", DramaContinuityTailFrame, DramaContinuityParallel},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			svc, fake := newDramaTestService(t)
@@ -50,28 +49,60 @@ func TestCloudAgentDramaAdoptPreviewUsesEpisodeContinuity(t *testing.T) {
 				t.Fatal(err)
 			}
 			details := strings.Join(preview.Items[0].Details, " ")
-			if strings.Contains(details, "按实际用量计费") != tc.cascade || strings.Contains(details, "后续段保持不变") == tc.cascade {
-				t.Fatalf("preview does not describe episode continuity: %s", details)
+			if !strings.Contains(details, "已有成片会标记为待更新") || strings.Contains(details, "重新排队") {
+				t.Fatalf("preview must describe a single adopted video: %s", details)
 			}
-			value, err := applyCloudAgentDramaAdopt(svc.repo, "usr-drama", canvas.ID, call, RuntimePolicySetting{})
-			if err != nil {
+			if _, err := applyCloudAgentDramaAdopt(svc.repo, "usr-drama", canvas.ID, call, RuntimePolicySetting{}); err != nil {
 				t.Fatal(err)
 			}
-			receipt := value.(map[string]any)
-			wantRequeued, wantStatus := int64(0), model.DramaMediaReady
-			if tc.cascade {
-				wantRequeued, wantStatus = 1, model.DramaMediaQueued
-			}
-			if receipt["requeued"] != wantRequeued {
-				t.Fatalf("execution disagrees with preview: %+v", receipt)
+			first, err := svc.repo.DramaSegment(projectID, segments[0].ID)
+			if err != nil || first.VideoResourceID != resourceID || first.VideoStatus != model.DramaMediaReady {
+				t.Fatalf("selected segment did not adopt video: %+v %v", first, err)
 			}
 			later, err := svc.repo.DramaSegment(projectID, segments[1].ID)
-			if err != nil || later.VideoStatus != wantStatus {
-				t.Fatalf("later segment status disagrees with preview: %+v %v", later, err)
+			if err != nil || later.VideoStatus != model.DramaMediaReady || later.VideoResourceID != segments[1].VideoResourceID || later.Revision != segments[1].Revision {
+				t.Fatalf("later segment changed: %+v %v", later, err)
 			}
 			if len(fake.requests) != 0 {
 				t.Fatal("approval execution submitted a model request instead of only enqueueing")
 			}
 		})
+	}
+}
+
+func TestAdoptDramaSegmentVideoPreservesLegacyEpisodeComposition(t *testing.T) {
+	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+	segments, err := svc.repo.DramaSegments(episode.ID)
+	if err != nil || len(segments) < 2 {
+		t.Fatalf("fixture must have multiple segments: %+v %v", segments, err)
+	}
+	resourceID := fake.resource("usr-drama", "video", "video/mp4")
+	if err := fake.db.Model(&model.Resource{}).Where("id = ?", resourceID).Update("duration_ms", 5000).Error; err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.AdoptDramaSegmentVideo("usr-drama", projectID, episode.ID, segments[0].SegmentIndex, AdoptDramaSegmentVideoRequest{
+		ResourceID: resourceID, Cascade: true, ExpectedRevision: &segments[0].Revision,
+	})
+	if err != nil || result["adopted"] != true {
+		t.Fatalf("failed to adopt selected video: %+v %v", result, err)
+	}
+	current, err := svc.repo.DramaEpisode(projectID, episode.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.RenderDramaEpisode("usr-drama", projectID, episode.ID, RenderDramaEpisodeRequest{ExpectedRevision: &current.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.renders) != 1 || len(fake.renders[0].Clips) != len(segments) {
+		t.Fatalf("expected a complete render, got %+v", fake.renders)
+	}
+	for i, clip := range fake.renders[0].Clips {
+		want := segments[i].VideoResourceID
+		if i == 0 {
+			want = resourceID
+		}
+		if clip.DirectMedia == nil || clip.DirectMedia.ID != want {
+			t.Fatalf("clip %d: expected resource %s, got %+v", i, want, clip.DirectMedia)
+		}
 	}
 }

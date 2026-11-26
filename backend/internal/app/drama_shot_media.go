@@ -129,10 +129,21 @@ func defaultDramaShotMediaConfig(shot model.DramaShot, settings DramaSettings, k
 	}
 	config := DramaShotMediaConfig{Model: settings.Models.Image, Prompt: shot.ImagePrompt, Operation: "text_to_image", AspectRatio: settings.AspectRatio, Resolution: "1K", ReferenceResourceIDs: []string{}}
 	if kind == "video" {
-		config.Model, config.Prompt, config.Operation = settings.Models.Video, shot.VideoPrompt, "text_to_video"
+		config.Model, config.Prompt, config.Operation = settings.Models.Video, shot.VideoPrompt, dramaShotVideoOperation(settings.Storyboard.GenerationMode)
 		config.Seconds = max(1, int((shot.DurationMs+999)/1000))
 	}
 	return config
+}
+
+func dramaShotVideoOperation(generationMode string) string {
+	switch generationMode {
+	case "reference_video", "smart_director":
+		return "reference_to_video"
+	case "grid_image", "storyboard":
+		return "image_to_video"
+	default:
+		return "text_to_video"
+	}
 }
 
 func (s *Service) loadDramaShotMedia(repo *repository.Repository, shot model.DramaShot, p model.DramaProduction, kind string) (model.DramaShotMedia, DramaShotMediaConfig, error) {
@@ -288,9 +299,8 @@ func (s *Service) defaultDramaShotVideoReferences(repo *repository.Repository, s
 		}
 		return resource.Status == model.ResourceStatusReady && resource.Kind == "image" && strings.HasPrefix(resource.MimeType, "image/"), nil
 	}
-	switch settings.Storyboard.GenerationMode {
-	case "reference_video", "smart_director":
-		config.Operation = "reference_to_video"
+	switch config.Operation {
+	case "reference_to_video":
 		casts, err := repo.DramaCasts(shot.ProjectID)
 		if err != nil {
 			return config, err
@@ -334,8 +344,7 @@ func (s *Service) defaultDramaShotVideoReferences(repo *repository.Repository, s
 				config.ReferenceSubjects[id] = cast.ID
 			}
 		}
-	case "grid_image", "storyboard":
-		config.Operation = "image_to_video"
+	case "image_to_video":
 		image, err := repo.DramaShotMedia(shot.ProjectID, shot.ID, "image")
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return config, nil

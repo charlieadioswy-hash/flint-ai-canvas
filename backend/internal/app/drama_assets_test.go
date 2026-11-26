@@ -153,7 +153,9 @@ func TestDramaAssetPromptsEnforceRatio(t *testing.T) {
 
 func TestDramaJobDetailKeepsEveryAttempt(t *testing.T) {
 	svc, fake := newDramaTestService(t)
-	fake.fail = func(req CreateTaskRequest) bool { return req.Type == "canvas_video" }
+	fake.fail = func(req CreateTaskRequest) bool {
+		return req.Type == "canvas_text" && strings.Contains(req.Prompt, "撰写")
+	}
 	projectID := createTestDrama(t, svc, DramaReviewAuto).Project.ID
 	runDramaTicks(t, svc, projectID, 14)
 	jobs, err := svc.DramaJobs("usr-drama", projectID, 200)
@@ -162,7 +164,7 @@ func TestDramaJobDetailKeepsEveryAttempt(t *testing.T) {
 	}
 	var failed, succeeded *DramaJobView
 	for index := range jobs {
-		if jobs[index].Kind == model.DramaJobSegmentVideo && jobs[index].Status == model.DramaJobFailed && failed == nil {
+		if jobs[index].Kind == model.DramaJobSegmentPrompt && jobs[index].Status == model.DramaJobFailed && failed == nil {
 			failed = &jobs[index]
 		}
 		if jobs[index].Kind == model.DramaJobCastImage && jobs[index].Status == model.DramaJobSucceeded && succeeded == nil {
@@ -170,7 +172,7 @@ func TestDramaJobDetailKeepsEveryAttempt(t *testing.T) {
 		}
 	}
 	if failed == nil || succeeded == nil {
-		t.Fatalf("expected a failed video job and a finished frame job: %+v", jobs)
+		t.Fatalf("expected a failed prompt job and a finished cast image job: %+v", jobs)
 	}
 	detail, err := svc.DramaJobDetail("usr-drama", projectID, failed.ID)
 	if err != nil {

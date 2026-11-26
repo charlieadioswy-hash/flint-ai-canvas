@@ -42,56 +42,11 @@ func TestDramaEpisodeSettingsReachScriptAndPromptTask(t *testing.T) {
 	}
 }
 
-func TestDramaEpisodeVideoPreflightAndSubmissionUseSameSettings(t *testing.T) {
-	svc, fake, projectID, detail := dramaStudioFixture(t)
-	p, _ := svc.repo.DramaProduction(projectID)
-	settings := parseDramaSettings(p.SettingsJSON)
-	settings.AspectRatio, settings.VideoResolution, settings.VideoContinuity = "16:9", "1080p", DramaContinuityParallel
-	settings.Models.Video = DramaModelChoice{ChannelID: "ch", ModelKey: "episode-video"}
-	capability := dramaVideoFixture()
-	capability.Duration.Values, capability.Duration.Default = []int{10}, 10
-	capability.Resolutions, capability.DefaultResolution = []string{"1080p"}, "1080p"
-	raw, _ := json.Marshal(&ModelCapabilityConfig{Version: 1, Video: &capability})
-	if err := fake.db.Create(&model.ChannelModel{ID: "episode-video", ChannelID: "ch", ModelKey: "episode-video", Capability: "video", Protocol: model.ChannelInterfaceVolcengineArkVideo, Enabled: true, CapabilityConfigJSON: string(raw)}).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := fake.db.Model(&model.DramaEpisode{}).Where("id = ?", detail.Episode.ID).Update("settings_json", encodeDramaSettings(settings)).Error; err != nil {
-		t.Fatal(err)
-	}
-	if err := fake.db.Model(&model.DramaSegment{}).Where("id = ?", detail.Segments[1].ID).Update("prompt_seconds", 0).Error; err != nil {
-		t.Fatal(err)
-	}
+func TestDramaEpisodeSegmentVideoActionIsRetired(t *testing.T) {
+	svc, _, projectID, detail := dramaStudioFixture(t)
 	request := DramaStudioActionRequest{Action: "segment_video", TargetID: detail.Segments[1].ID, EpisodeID: detail.Episode.ID}
-	view, err := svc.PreflightDramaStudioAction("usr-drama", projectID, request)
-	if err != nil || !view.Ready || view.Request == nil || view.Request.Seconds != 10 || view.Request.FirstFramePending {
-		t.Fatalf("episode preflight: %+v, %v", view, err)
-	}
-	settings.AspectRatio = "9:16"
-	if err := fake.db.Model(&model.DramaEpisode{}).Where("id = ?", detail.Episode.ID).Update("settings_json", encodeDramaSettings(settings)).Error; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(view)); err == nil {
-		t.Fatal("changed episode settings accepted old confirmation")
-	}
-	settings.AspectRatio = "16:9"
-	if err := fake.db.Model(&model.DramaEpisode{}).Where("id = ?", detail.Episode.ID).Update("settings_json", encodeDramaSettings(settings)).Error; err != nil {
-		t.Fatal(err)
-	}
-	view, err = svc.PreflightDramaStudioAction("usr-drama", projectID, request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(view)); err != nil {
-		t.Fatal(err)
-	}
-	runDramaTicks(t, svc, projectID, 8)
-	requests := dramaVideoRequests(fake)
-	if len(requests) != 1 {
-		t.Fatalf("expected one scoped video, got %+v", requests)
-	}
-	config := requests[0].Input["config"].(map[string]any)
-	if requests[0].Model != "episode-video" || config["size"] != "16:9" || config["vquality"] != "1080p" || config["videoSeconds"] != "10" {
-		t.Fatalf("episode video settings not submitted: %+v", requests[0])
+	if _, err := svc.PreflightDramaStudioAction("usr-drama", projectID, request); !isAppErrorStatus(err, 400) {
+		t.Fatalf("retired segment_video must return 400, got %v", err)
 	}
 }
 

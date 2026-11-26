@@ -222,9 +222,9 @@ func deferUnstartedDramaStoryboards(tx *repository.Repository, p *model.DramaPro
 	return nil
 }
 
-// Explicit arrangement replaces the selected episode; navigation keeps using the idempotent ensure path.
+// Starts arrangement for an empty episode or a caller explicitly requesting a reset.
 func resetDramaEpisodeStoryboard(tx *repository.Repository, episode *model.DramaEpisode) error {
-	fields := map[string]any{"stage": model.DramaEpisodeScript, "shot_count": 0, "approved": false, "error": ""}
+	fields := map[string]any{"stage": model.DramaEpisodeScript, "shot_count": 0, "approved": false, "error": "", "storyboard_draft_json": "", "storyboard_applied_id": ""}
 	if episode.FinalResourceID != "" {
 		fields["final_stale"] = true
 	}

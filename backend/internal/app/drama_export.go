@@ -208,10 +208,10 @@ func (s *Service) PrepareDramaJianyingDraft(userID, projectID, episodeID string,
 		return nil, NewAppError(409, "导出清单已变化或尚未检查，请重新检查后再下载")
 	}
 	if preview.AvailableSegments == 0 {
-		return nil, BadAuthRequest("本集没有可导出的剧情段视频，请先生成或修复素材")
+		return nil, BadAuthRequest("本集没有可导出的视频，请先生成或修复素材")
 	}
 	if preview.MissingSegments > 0 && !req.AllowIncomplete {
-		return nil, BadAuthRequest("存在缺失剧情段，请确认只导出可用片段")
+		return nil, BadAuthRequest("存在缺失视频，请确认只导出可用片段")
 	}
 	if preview.StaleSegments > 0 && !req.AllowStale {
 		return nil, BadAuthRequest("存在过期视频，请确认导出当前旧版本")
@@ -243,9 +243,13 @@ func (s *Service) PrepareDramaJianyingDraft(userID, projectID, episodeID string,
 		archive.addData(name+"/台词字幕.srt", []byte(jianying.SRT(draft.Captions)))
 	}
 	var notes []string
-	for _, segment := range preview.Segments {
-		if !segment.Included {
-			notes = append(notes, fmt.Sprintf("第 %d 段：%s", segment.Index+1, segment.Reason))
+	for _, video := range preview.Segments {
+		if !video.Included {
+			label := fmt.Sprintf("第 %d 段", video.Index+1)
+			if video.ShotNumber > 0 {
+				label = fmt.Sprintf("第 %d 镜", video.ShotNumber)
+			}
+			notes = append(notes, fmt.Sprintf("%s：%s", label, video.Reason))
 		}
 	}
 	readme := dramaJianyingReadme(draft, notes)
@@ -320,7 +324,7 @@ func dramaJianyingReadme(draft jianying.Draft, skipped []string) string {
 		builder.WriteString("台词字幕按分镜时长估算，与配音可能有偏差；需要精确对齐时可删除字幕轨，用剪映「识别字幕」重新生成。台词字幕.srt 可单独导入。\n")
 	}
 	if len(skipped) > 0 {
-		builder.WriteString("\n以下剧情段没有导出：\n")
+		builder.WriteString("\n以下视频没有导出：\n")
 		for _, item := range skipped {
 			builder.WriteString("- " + item + "\n")
 		}

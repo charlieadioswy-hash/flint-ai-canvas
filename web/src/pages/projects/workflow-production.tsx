@@ -20,6 +20,7 @@ import { DramaMediaActionProvider } from "./studio/drama-media-action-context";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { WorkflowBatch } from "./workflow-batch";
 import { WorkflowStoryboardPage } from "./workflow-storyboard-page";
+import { WorkflowStoryboardDraft } from "./workflow-storyboard-draft";
 import { WorkflowShotMediaDialog } from "./workflow-shot-media-dialog";
 import { keepWorkflowQuery, useWorkflowJobNavigation, useWorkflowShotVideoGate, workflowPath } from "./workflow-job-navigation";
 import { episodeAssetsPending, episodeCanPreview, isWorkflowStepAllowed } from "./workflow-state";
@@ -46,7 +47,7 @@ function selectedEpisodeId(routeEpisodeId: string, queryEpisodeId: string | null
 
 function textFailure(episode: DramaEpisodeRow, detail?: DramaEpisodeDetail) {
     const current = detail?.episode || episode;
-    const scriptError = detail?.scriptJob?.status === "failed" ? detail.scriptJob.error || current.error || episode.error : "";
+    const scriptError = !detail?.storyboardPreview && detail?.scriptJob?.status === "failed" ? detail.scriptJob.error || current.error || episode.error : "";
     if (current.stage === "render") return "";
     if (current.stage === "script") return current.error || scriptError;
     return scriptError;
@@ -322,14 +323,6 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
         });
     const mediaShot = step === "story" && search.get("editor") === "media" ? openDetail?.shots.find((shot) => shot.id === search.get("shot")) : undefined;
     const mediaSegmentShots = mediaShot ? openDetail?.shots.filter((shot) => shot.segmentIndex === mediaShot.segmentIndex) : undefined;
-    const requestVideo = (episode: DramaEpisodeRow, segment: DramaSegment) => {
-        if (!videoAllowed(episode.id)) {
-            message.info(mediaBlocker(episode.id));
-            return;
-        }
-        if (segment.videoReprocessable) media.requestAction({ action: "segment_reprocess", targetId: segment.id, episodeId: episode.id, episodeNumber: episode.number, segmentTitle: segment.title, targetRevision: segment.revision });
-        else media.requestVideo(episode, segment);
-    };
     const requestPrompt = (episode: DramaEpisodeRow, segment: DramaSegment) => {
         media.requestAction({ action: "segment_prompt", targetId: segment.id, episodeId: episode.id, episodeNumber: episode.number, segmentTitle: segment.title, targetRevision: segment.revision });
     };
@@ -442,7 +435,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                                 revision={summary.production.revision}
                                                 targetIds={[...selected]}
                                                 targetLabels={selectedLabels}
-                                                actions={textConfirmed || readinessCurrent ? ["segment_prompt", "segment_assets", "segment_video"] : ["segment_prompt"]}
+                                                actions={textConfirmed || readinessCurrent ? ["segment_prompt", "segment_assets"] : ["segment_prompt"]}
                                                 compact
                                                 popover
                                                 noticeMount={batchNoticeMount}
@@ -491,6 +484,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                       <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集`}>
                                           {query?.isError ? <WorkspaceErrorState description="本集内容读取失败" onRetry={() => void query.refetch()} /> : null}
                                           {query?.isLoading ? <WorkspaceLoadingState label="正在读取本集分镜" /> : null}
+                                          {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft projectId={projectId} detail={detail} onChanged={() => void refresh(episode.id)} /> : null}
                                           {scriptError || failedWithoutSegments ? (
                                               <div className="drama-workflow-production-error" role="alert">
                                                   <strong>第 {episode.number} 集剧本与分镜未就绪</strong>
@@ -558,7 +552,6 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                                       })
                                                   }
                                                   onOpenSegment={(index) => openSegment(episode.id, index)}
-                                                  onGenerateSegment={(segment) => requestVideo(episode, segment)}
                                                   onWriteSegmentPrompt={(segment) => requestPrompt(episode, segment)}
                                                   selectedSegmentIds={selected}
                                                   onSelectSegments={selectSegments}
@@ -573,9 +566,10 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                   const query = queries[episodes.findIndex((item) => item.id === episode.id)];
                                   const detail = query?.data;
                                   const renderReadiness = episodeReadiness(episode.id);
-                                  const renderCount = renderReadiness?.renderVideoCount ?? detail?.segments.length ?? episode.stats.segments;
-                                  const renderReady = renderReadiness?.renderReadyVideos ?? (detail ? readyVideos(detail) : episode.stats.videoReady);
-                                  const renderUnit = renderReadiness?.renderSource === "shots" ? "镜" : "段";
+                                  const renderCount = renderReadiness?.renderVideoCount ?? detail?.shotComposition?.total ?? detail?.segments.length ?? episode.stats.segments;
+                                  const renderReady = renderReadiness?.renderReadyVideos ?? detail?.shotComposition?.ready ?? (detail ? readyVideos(detail) : episode.stats.videoReady);
+                                  const renderSource = renderReadiness?.renderSource ?? detail?.shotComposition?.source;
+                                  const renderUnit = renderSource === "shots" ? "镜" : renderSource === "mixed" ? "个" : "段";
                                   const missing = Math.max(0, renderCount - renderReady);
                                   const failed = renderFailure(episode, detail);
                                   return (

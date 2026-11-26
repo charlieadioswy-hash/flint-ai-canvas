@@ -13,6 +13,7 @@ import {
     DIRECTION_LEVEL_MIN,
     EPISODE_PRESETS,
     formatEpisodeSeconds,
+    lineEverySeconds,
     lineTarget,
     longestLineSeconds,
     MAX_EPISODE_SECONDS,
@@ -98,6 +99,7 @@ export function EpisodeDurationInput({ value, onChange }: { value: number; onCha
 }
 
 const SEGMENT_MODES: Array<{ value: DramaSegmentMode; label: string; detail: string }> = [
+    { value: "story", label: "按剧情", detail: "按同一事件和相关场景切分，每段至少 10 秒，时长无上限" },
     { value: "auto", label: "智能", detail: "按场景切换与冲突转折切段，单段不超过视频模型单次上限" },
     { value: "fixed", label: "固定", detail: "每段固定秒数，跨场景也按时长切" },
     { value: "range", label: "范围", detail: "每段在设定范围内，达到下限后在场景切换处断开" },
@@ -105,6 +107,7 @@ const SEGMENT_MODES: Array<{ value: DramaSegmentMode; label: string; detail: str
 
 /** 剧情段切法的一句话说明，分镜规则卡与剧本页共用。 */
 export function segmentRuleLabel(limits: SegmentLimits) {
+    if (limits.mode === "story") return "按剧情切段 · 每段至少 10 秒";
     if (limits.mode === "fixed") return `每段 ${limits.max} 秒`;
     if (limits.mode === "range") return `每段 ${limits.min}–${limits.max} 秒`;
     return limits.max ? `智能切段 · 单段不超过 ${limits.max} 秒` : "智能切段";
@@ -115,6 +118,7 @@ const PACING: Array<{ value: DramaPacing; label: string; detail: string }> = [
     { value: "fast", label: "快", detail: "2–4 秒短镜为主，冲突处密集切换" },
     { value: "standard", label: "标准", detail: "2–5 秒为主，关键台词可到 6 秒" },
     { value: "relaxed", label: "舒缓", detail: "3–6 秒为主，情绪戏可到 8 秒" },
+    { value: "five_seconds", label: "5 秒", detail: "每镜按 5 秒安排动作、对白和反应" },
     { value: "slow", label: "慢", detail: "4–8 秒长镜，可用空镜营造情绪" },
 ];
 /** 具体数值由 dialogueRule 给出，这里只写适用场景。 */
@@ -247,6 +251,7 @@ export function StoryboardRules({
     const rules = normalizeStoryboard(value);
     const set = (patch: Partial<DramaStoryboardSettings>) => onChange(normalizeStoryboard({ ...rules, ...patch }));
     const dialogue = dialogueRule(rules);
+    const effectiveLineSeconds = lineEverySeconds(rules);
     const longest = longestLineSeconds(dialogue);
     // 第一次切到自定义时从当前档位的数值起步；填过的自定义值保留。
     const chooseDialogue = (next: DramaDialogue) => {
@@ -376,15 +381,15 @@ export function StoryboardRules({
                         </>
                     ) : null}
                     <span className="drama-sbrules-hint">
-                        {DIALOGUE.find((item) => item.value === rules.dialogue)?.label}：{dialogueRuleText(dialogue)}
+                        {DIALOGUE.find((item) => item.value === rules.dialogue)?.label}：{dialogueRuleText({ ...dialogue, lineSeconds: effectiveLineSeconds })}
                         {rules.dialogue === "custom" ? `；最长一句约 ${longest} 秒说完` : `，${DIALOGUE.find((item) => item.value === rules.dialogue)?.detail}`}
                     </span>
                 </div>
             </div>
-            {rules.dialogue === "custom" && longest > dialogue.lineSeconds ? (
+            {rules.dialogue === "custom" && longest > effectiveLineSeconds ? (
                 <p className="drama-sbrules-warn">
                     <TriangleAlert className="size-3.5 shrink-0" />
-                    单句 {dialogue.lineMaxRunes} 字按每秒 {dialogue.speechRate} 字要约 {longest} 秒说完，长于每 {dialogue.lineSeconds} 秒一句，实际台词会比设定稀。可调快语速、缩短单句或拉长间隔。
+                    单句 {dialogue.lineMaxRunes} 字按每秒 {dialogue.speechRate} 字要约 {longest} 秒说完，长于每 {effectiveLineSeconds} 秒一句，实际台词会比设定稀。可调快语速、缩短单句或拉长间隔。
                 </p>
             ) : null}
             <div className="drama-sbrules-row">
@@ -409,11 +414,10 @@ export function StoryboardRules({
             <div className="drama-sbrules-summary">
                 <Film className="size-3.5" />
                 <span>
-                    每集约 <b>{shotTarget(rules, episodeSeconds)}</b> 个镜头、至少 <b>{lineTarget(rules, episodeSeconds)}</b> 句台词
+                    每集约 <b>{shotTarget(rules, episodeSeconds)}</b> 个镜头、至少 <b>{lineTarget(rules, episodeSeconds)}</b> 句台词 · {segmentRuleLabel(limits)}
                     {target ? (
                         <>
-                            {" "}
-                            · {segmentRuleLabel(limits)}，{limits.mode === "auto" ? "至少" : "约"} <b>{Math.max(1, Math.ceil(episodeSeconds / target))}</b> 段 · 每段约 <b>{Math.max(1, Math.round(target / averageShotSeconds(rules)))}</b> 镜
+                            ，{limits.mode === "auto" ? "至少" : "约"} <b>{Math.max(1, Math.ceil(episodeSeconds / target))}</b> 段 · 每段约 <b>{Math.max(1, Math.round(target / averageShotSeconds(rules)))}</b> 镜
                         </>
                     ) : null}
                 </span>

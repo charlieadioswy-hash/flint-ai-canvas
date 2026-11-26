@@ -6,14 +6,15 @@ test("剧情段弹窗与手动合成通过真实组件回归", () => {
     const result = Bun.spawnSync([process.execPath, "test", "./test/fixtures/drama-segment-nav.harness.tsx"], { cwd: resolve(import.meta.dir, ".."), timeout: 60000 });
     const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
     expect(result.exitCode, output).toBe(0);
-    expect(output).toContain("4 pass");
+    expect(output).toContain("5 pass");
     expect(output).toContain("0 fail");
 }, 60000);
 
 test("剧情段弹窗不会给同级子组件复用同一个 segment.id 作为 key", async () => {
     const source = await Bun.file(new URL("../src/pages/projects/studio/segment-dialog.tsx", import.meta.url)).text();
     const toolbar = source.slice(source.indexOf("<SegmentToolbar"), source.indexOf("<SegmentPrompt"));
-    const board = source.slice(source.indexOf("<ReferenceBoard"), source.indexOf("<SegmentReceipt"));
+    const boardStart = source.indexOf("<ReferenceBoard");
+    const board = source.slice(boardStart, source.indexOf("/>", boardStart));
     expect(toolbar).toContain("<SegmentToolbar");
     expect(board).toContain("<ReferenceBoard");
     expect(toolbar).not.toContain("key={segment.id}");

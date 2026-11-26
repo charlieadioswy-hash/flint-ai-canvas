@@ -9,12 +9,13 @@ import (
 // 分镜规则：剧情段时长（一次视频调用的长度）、镜头节奏、对白密度与转场。剧本提示词、镜头时长、
 // 剧情段切分、费用预估与成片渲染都读同一份规则，用户在设置里看到的就是实际执行的约束。
 const (
-	// 镜头节奏五档，从快到慢；rapid 是新作品与未设置时的默认。
-	PacingRapid    = "rapid"
-	PacingFast     = "fast"
-	PacingStandard = "standard"
-	PacingRelaxed  = "relaxed"
-	PacingSlow     = "slow"
+	// 镜头节奏。新作品的默认镜头为 5 秒。
+	PacingFiveSeconds = "five_seconds"
+	PacingRapid       = "rapid"
+	PacingFast        = "fast"
+	PacingStandard    = "standard"
+	PacingRelaxed     = "relaxed"
+	PacingSlow        = "slow"
 
 	ShotCountSmart = "smart"
 	ShotCountFixed = "fixed"
@@ -56,6 +57,7 @@ const (
 	SegmentFixed = "fixed"
 	// SegmentRange 每段在 SegmentMinSeconds–SegmentMaxSeconds 之间，优先在场景切换处断开。
 	SegmentRange = "range"
+	SegmentStory = "story"
 
 	// MaxStoryboardShotSeconds 是单镜手动可设的上限；实际还受剧情段时长约束。
 	MaxStoryboardShotSeconds = 60
@@ -117,9 +119,9 @@ func (s StoryboardSettings) Normalized() StoryboardSettings {
 		s.ShotCountMode = ShotCountSmart
 	}
 	switch s.SegmentMode {
-	case SegmentFixed, SegmentRange, SegmentAuto:
+	case SegmentStory, SegmentFixed, SegmentRange, SegmentAuto:
 	default:
-		s.SegmentMode = SegmentFixed
+		s.SegmentMode = SegmentStory
 	}
 	// 三种模式的数值都保留，切换模式时不丢用户填过的值。
 	if s.SegmentSeconds <= 0 {
@@ -138,9 +140,9 @@ func (s StoryboardSettings) Normalized() StoryboardSettings {
 		s.SegmentMinSeconds, s.SegmentMaxSeconds = s.SegmentMaxSeconds, s.SegmentMinSeconds
 	}
 	switch s.Pacing {
-	case PacingRapid, PacingFast, PacingStandard, PacingRelaxed, PacingSlow:
+	case PacingFiveSeconds, PacingRapid, PacingFast, PacingStandard, PacingRelaxed, PacingSlow:
 	default:
-		s.Pacing = PacingRapid
+		s.Pacing = PacingFiveSeconds
 	}
 	switch s.Dialogue {
 	case DialogueDense, DialogueStandard, DialogueSparse, DialogueCustom:
@@ -208,6 +210,8 @@ func (s StoryboardSettings) SegmentLimits(model DurationOptions) SegmentLimits {
 		return int64(max(seconds, modelMin)) * 1000
 	}
 	switch s.SegmentMode {
+	case SegmentStory:
+		return SegmentLimits{Mode: SegmentStory, MinMs: MinStorySegmentMs}
 	case SegmentFixed:
 		n := capped(s.SegmentSeconds)
 		return SegmentLimits{Mode: SegmentFixed, MinMs: n, MaxMs: n}
@@ -230,11 +234,12 @@ type pacingRule struct {
 }
 
 var pacingRules = map[string]pacingRule{
-	PacingRapid:    {MinShotMs, 3000, 2.0, "极快节奏：1.5–3 秒短镜连切，冲突与反转处密集切换，几乎不用长镜头"},
-	PacingFast:     {MinShotMs, 4000, 2.5, "快节奏：多用 2–4 秒短镜，冲突处密集切换"},
-	PacingStandard: {2000, 6000, 3.5, "标准节奏：2–5 秒为主，关键台词可放到 6 秒"},
-	PacingRelaxed:  {2500, 8000, 4.5, "舒缓节奏：3–6 秒为主，情绪戏可放到 8 秒"},
-	PacingSlow:     {3000, 10000, 5.5, "慢节奏：4–8 秒为主，可用长镜头与空镜营造情绪"},
+	PacingFiveSeconds: {5000, 5000, 5, "每镜 5 秒，按这个时长组织动作、对白和反应"},
+	PacingRapid:       {MinShotMs, 3000, 2.0, "极快节奏：1.5–3 秒短镜连切，冲突与反转处密集切换，几乎不用长镜头"},
+	PacingFast:        {MinShotMs, 4000, 2.5, "快节奏：多用 2–4 秒短镜，冲突处密集切换"},
+	PacingStandard:    {2000, 6000, 3.5, "标准节奏：2–5 秒为主，关键台词可放到 6 秒"},
+	PacingRelaxed:     {2500, 8000, 4.5, "舒缓节奏：3–6 秒为主，情绪戏可放到 8 秒"},
+	PacingSlow:        {3000, 10000, 5.5, "慢节奏：4–8 秒为主，可用长镜头与空镜营造情绪"},
 }
 
 // BoundsMs 返回镜头时长的下限与上限（毫秒）。
@@ -277,7 +282,13 @@ func (s StoryboardSettings) dialogue() dialogueRule {
 func (s StoryboardSettings) CharsPerSecond() float64 { return s.dialogue().charsPerSecond }
 
 // LineEverySeconds 是对白密度：平均每隔多少秒至少一句台词或旁白。
-func (s StoryboardSettings) LineEverySeconds() float64 { return s.dialogue().lineSeconds }
+func (s StoryboardSettings) LineEverySeconds() float64 {
+	seconds := s.dialogue().lineSeconds
+	if s.Normalized().Pacing == PacingFiveSeconds {
+		return max(seconds, 5)
+	}
+	return seconds
+}
 
 // MaxLineRunes 是一句台词的字数上限，更长的台词在原文标点处拆到连续镜头。
 func (s StoryboardSettings) MaxLineRunes() int { return s.dialogue().maxRunes }
@@ -415,9 +426,14 @@ func CameraMotionRule(level int) string {
 func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimits) string {
 	s = s.Normalized()
 	var b strings.Builder
-	fmt.Fprintf(&b, "镜头时长：%s；不要平均分配时长，快慢交替。\n", pacingRules[s.Pacing].label)
+	fmt.Fprintf(&b, "镜头时长：%s。\n", pacingRules[s.Pacing].label)
+	if s.Pacing != PacingFiveSeconds {
+		b.WriteString("镜头时长按剧情快慢交替。\n")
+	}
 	const unit = "一段一次生成视频，段内多个镜头连续切换"
 	switch {
+	case segment.Mode == SegmentStory:
+		b.WriteString(StorySegmentInstructions)
 	case segment.Mode == SegmentFixed:
 		fmt.Fprintf(&b, "剧情段：成片每 %d 秒一个剧情段（%s），所以每 %d 秒内应有 3–6 个镜头和完整的小冲突，不要用一个长镜头撑满一段。\n", segment.MaxMs/1000, unit, segment.MaxMs/1000)
 	case segment.Mode == SegmentRange:
@@ -431,6 +447,9 @@ func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimit
 	fmt.Fprintf(&b, "对白密度（%s）：短剧靠台词推动，尽量每 %s 秒有一句台词或旁白（参考全集 %d 句）；台词与旁白只能逐字取自原文，原文对白不足时宁可少也不要编造，用动作与反应镜头承接；无台词镜头要有明确的动作或反应。\n", dialogueLabels[s.Dialogue], formatDecimal(s.LineEverySeconds()), s.LineTarget(episodeSeconds))
 	// 每个镜头只放一句台词，镜头时长 = 说完台词 + 气口；长句只能按标点拆到连续镜头，不能改字。
 	fmt.Fprintf(&b, "单镜台词不超过 %d 字，更长的台词在原文标点处拆到连续镜头，不改动字词；对手戏用正反打来回切。有台词的镜头时长按每秒 %s 个字说完再留 %s 秒气口计算。\n", s.MaxLineRunes(), formatDecimal(s.CharsPerSecond()), formatDecimal(float64(s.DialoguePauseMs())/1000))
+	if s.Pacing == PacingFiveSeconds {
+		b.WriteString("超过 5 秒的长句按原文停顿拆到连续镜头，保持原字词和先后顺序。\n")
+	}
 	fmt.Fprintf(&b, "表演：%saction 与 videoPrompt 写清本镜人物的表情、眼神与肢体反应，说话的人写出语气，不说话的人也要有反应。\n", PerformanceRule(s.Performance))
 	fmt.Fprintf(&b, "运镜：%s%s。\n", CameraMotionRule(s.CameraMotion), cameraScriptHints[directionBand(s.CameraMotion)])
 	switch s.Transition {

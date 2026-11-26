@@ -138,21 +138,29 @@ func (s *Service) dramaEpisodeCompletions(projectID, userID string, episodes []m
 	for _, row := range coverage {
 		storyboards[row.EpisodeID] = row
 	}
-	segmentVideos, err := s.repo.DramaProjectRenderableSegmentCounts(projectID, userID)
+	legacyVideos, err := s.repo.DramaProjectLegacyVideoSegments(projectID, userID)
 	if err != nil {
 		return nil, err
+	}
+	legacyByEpisode := make(map[string][]repository.DramaEpisodeVideoSegment)
+	for _, segment := range legacyVideos {
+		legacyByEpisode[segment.EpisodeID] = append(legacyByEpisode[segment.EpisodeID], segment)
 	}
 	adoptedShots, err := s.repo.DramaProjectAdoptedShots(projectID, userID)
 	if err != nil {
 		return nil, err
 	}
-	readyShotVideos := map[string]int{}
+	adoptedByEpisode := make(map[string]dramaEpisodeAdoptedVideos)
 	for _, row := range adoptedShots {
-		ready := readyShotVideos[row.EpisodeID]
-		if row.AdoptedVideoScriptHash != "" && row.AdoptedVideoScriptHash == dramaShotScriptHash(row.DramaShot) {
-			ready++
+		adopted := adoptedByEpisode[row.EpisodeID]
+		if adopted.segments == nil {
+			adopted.segments = make(map[int]bool)
 		}
-		readyShotVideos[row.EpisodeID] = ready
+		adopted.segments[row.SegmentIndex] = true
+		if row.AdoptedVideoScriptHash != "" && row.AdoptedVideoScriptHash == dramaShotScriptHash(row.DramaShot) {
+			adopted.ready++
+		}
+		adoptedByEpisode[row.EpisodeID] = adopted
 	}
 	for _, episode := range episodes {
 		coverage, totalSegments := storyboards[episode.ID], segmentStats[episode.ID].Total
@@ -161,10 +169,41 @@ func (s *Service) dramaEpisodeCompletions(projectID, userID string, episodes []m
 		finalAvailable := episode.FinalResourceID != "" && finals[episode.ID] == episode.FinalResourceID
 		// Historical results still prove the episode reached production when recompiling clears the current storyboard.
 		assetsReady := storyboardReady || scriptHistory[episode.ID] || finalAvailable || assetWork.initialSucceeded || len(assetWork.kinds) == 3
-		readyVideos, shotSource := readyShotVideos[episode.ID]
-		videosComplete := !shotSource && totalSegments > 0 && segmentVideos[episode.ID] == totalSegments || shotSource && readyVideos == episode.ShotCount
-		videoReady := finalAvailable && !episode.FinalStale || storyboardReady && videosComplete
+		videoReady := finalAvailable && !episode.FinalStale || storyboardReady &&
+			dramaEpisodeVideosComplete(episode.ShotCount, totalSegments, legacyByEpisode[episode.ID], adoptedByEpisode[episode.ID])
 		result[episode.ID] = dramaEpisodeCompletion{assetsReady: assetsReady, storyboardReady: storyboardReady, videoReady: videoReady}
 	}
 	return result, nil
+}
+
+type dramaEpisodeAdoptedVideos struct {
+	segments map[int]bool
+	ready    int
+}
+
+func dramaEpisodeVideosComplete(shotCount int, totalSegments int64, legacy []repository.DramaEpisodeVideoSegment, adopted dramaEpisodeAdoptedVideos) bool {
+	if len(legacy) == 0 {
+		return adopted.ready == shotCount
+	}
+	if int64(len(legacy)) != totalSegments {
+		return false
+	}
+	if len(adopted.segments) == 0 {
+		return !slices.ContainsFunc(legacy, func(segment repository.DramaEpisodeVideoSegment) bool { return !segment.VideoRenderable })
+	}
+
+	segments := make([]model.DramaSegment, len(legacy))
+	for i, segment := range legacy {
+		segments[i] = segment.DramaSegment
+	}
+	reused := dramaLegacySegmentsForShotComposition(segments, adopted.segments)
+	for _, segment := range legacy {
+		if _, ok := reused[segment.SegmentIndex]; ok {
+			if !segment.VideoRenderable {
+				return false
+			}
+			shotCount -= segment.ShotCount
+		}
+	}
+	return adopted.ready == shotCount
 }

@@ -32,7 +32,7 @@ func TestDramaJianyingPreviewAndDownloadRoutes(t *testing.T) {
 	connection, _ := db.DB()
 	connection.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = connection.Close() })
-	if err := db.AutoMigrate(&model.User{}, &model.AuthSession{}, &model.SystemSetting{}, &model.UserStorageGrant{}, &model.UserStorageState{}, &model.Project{}, &model.DramaProduction{}, &model.DramaEpisode{}, &model.DramaSegment{}, &model.DramaShot{}, &model.Resource{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.AuthSession{}, &model.SystemSetting{}, &model.UserStorageGrant{}, &model.UserStorageState{}, &model.Project{}, &model.DramaProduction{}, &model.DramaEpisode{}, &model.DramaSegment{}, &model.DramaShot{}, &model.DramaShotMedia{}, &model.DramaTake{}, &model.Task{}, &model.Resource{}); err != nil {
 		t.Fatal(err)
 	}
 	for _, record := range []any{

@@ -1,0 +1,481 @@
+package app
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	"yingce/backend/internal/model"
+	"yingce/backend/internal/production"
+)
+
+func TestDramaStorySegmentsPreviewAndApplyWithoutVideoModelKeepsCurrentUntilConfirmed(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 1, "stage": model.DramaEpisodeReview}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.db.Model(&model.ChannelModel{}).Where("id = ?", "drama-video").Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	current, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID)
+	if err != nil || len(current.Shots) != 1 || current.Shots[0].ID != f.shot.ID {
+		t.Fatalf("queue preview must preserve the current storyboard: %+v %v", current, err)
+	}
+	runDramaTicks(t, f.svc, projectID, 3)
+	current, err = f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || current.StoryboardDraft == nil || !current.StoryboardDraft.Story || current.StoryboardDraft.Error != "" || len(current.Shots) != 1 || current.Shots[0].ID != f.shot.ID {
+		t.Fatalf("preview should expose the candidate and keep the current shots: %+v %v", current, err)
+	}
+	request := DramaStoryboardDraftRequest{ID: current.StoryboardDraft.ID, Groups: current.StoryboardDraft.Groups}
+	invalid := DramaStoryboardDraftRequest{ID: request.ID, Groups: []production.StorySegment{{FirstShot: 1, LastShot: 1, Title: "只有五秒"}, {FirstShot: 2, LastShot: 2, Title: "另一段"}}}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, invalid); err == nil {
+		t.Fatal("applied a story group shorter than ten seconds")
+	}
+	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, request)
+	if err != nil || applied.StoryboardDraft != nil || len(applied.Shots) != 2 {
+		t.Fatalf("application should replace the current shots: %+v %v", applied, err)
+	}
+	for _, shot := range applied.Shots {
+		if shot.StoryIndex != 1 || shot.DurationMs != 5000 {
+			t.Fatalf("expected a five-second shot in the first story: %+v", shot)
+		}
+	}
+	repeated, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, request)
+	if err != nil || repeated.Episode.Revision != applied.Episode.Revision {
+		t.Fatalf("re-applying the same draft should return the current episode: %+v %v", repeated, err)
+	}
+}
+
+func TestDramaStorySegmentsMapOneToOneWithoutVideoModelCap(t *testing.T) {
+	shots := make([]model.DramaShot, 9)
+	for i := range shots {
+		shots[i].DurationMs = 5000
+	}
+	groups := []production.StorySegment{{FirstShot: 1, LastShot: 7, Title: "从门口追到屋顶"}, {FirstShot: 8, LastShot: 9, Title: "回到警局"}}
+	if err := assignDramaStorySegments(shots, groups); err != nil {
+		t.Fatal(err)
+	}
+	if shots[0].StoryIndex != 1 || shots[6].StoryIndex != 1 || shots[0].SegmentIndex != 0 || shots[6].SegmentIndex != 0 || shots[7].StoryIndex != 2 || shots[7].SegmentIndex != 1 || shots[8].SegmentIndex != 1 {
+		t.Fatalf("expected 1:1 story-to-segment mapping without clip splitting: %+v", shots)
+	}
+}
+
+func TestDramaStorySegmentsApplyReopensCompletedProductionAndChecksGuide(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusCompleted, "stage": model.DramaStageDone, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 1, "stage": model.DramaEpisodeDone, "final_stale": false}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 4)
+	prod, err := f.svc.repo.DramaProduction(projectID)
+	if err != nil || prod.Status != model.DramaStatusCompleted {
+		t.Fatalf("completed production should return to completed after preview finishes: %+v %v", prod, err)
+	}
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardDraft == nil {
+		t.Fatalf("expected pending draft: %+v %v", detail, err)
+	}
+	if err := f.fake.db.Model(&model.DramaProduction{}).Where("project_id = ?", projectID).Update("guide_step", model.DramaGuideAssets).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID, Groups: detail.StoryboardDraft.Groups}); err == nil {
+		t.Fatal("applying draft should fail while guide is in assets step")
+	}
+	if err := f.fake.db.Model(&model.DramaProduction{}).Where("project_id = ?", projectID).Update("guide_step", model.DramaGuideCompleted).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID, Groups: detail.StoryboardDraft.Groups}); err != nil {
+		t.Fatal(err)
+	}
+	prod, err = f.svc.repo.DramaProduction(projectID)
+	if err != nil || prod.Status != model.DramaStatusRunning || prod.Stage != model.DramaStageProduce {
+		t.Fatalf("applying draft must reopen a completed production: %+v %v", prod, err)
+	}
+}
+
+func TestDramaStorySegmentsRetryClearsFailedDraftAndAvoidsGhostScriptError(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.fake.db.Where("episode_id = ?", episodeID).Delete(&model.DramaShot{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.db.Where("episode_id = ?", episodeID).Delete(&model.DramaSegment{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 0, "stage": model.DramaEpisodeScript, "error": ""}); err != nil {
+		t.Fatal(err)
+	}
+	episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	prod, err := f.svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project, err := f.svc.repo.ProjectForUser("usr-drama", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(dramaRevisionPayload{Revision: episode.Revision, Story: true})
+	badJob := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: episodeID, Kind: model.DramaJobScript, Status: model.DramaJobRunning, PayloadJSON: string(payload)}
+	if err := f.fake.db.Create(&badJob).Error; err != nil {
+		t.Fatal(err)
+	}
+	badResult, _ := json.Marshal(map[string]any{"mode": "text", "text": `{"storySegments":[{"firstShot":1,"lastShot":1,"title":"太短"},{"firstShot":2,"lastShot":2,"title":"也短"}],"shots":[{"scene":"客厅","action":"抬头","imagePrompt":"抬头"},{"scene":"客厅","action":"转身","imagePrompt":"转身"}]}`})
+	badTask := &model.Task{ID: newID(), UserID: "usr-drama", Type: "canvas_text", Status: model.TaskStatusSucceeded, ResultJSON: string(badResult)}
+	run := &dramaRun{s: f.svc, project: project, production: prod, settings: parseDramaSettings(prod.SettingsJSON)}
+	if err := run.applyScript(&badJob, badTask); err == nil {
+		t.Fatal("expected short story segment to fail initial applyScript")
+	}
+	if err := run.failJob(&badJob, "第 1 段太短"); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardDraft == nil || detail.StoryboardDraft.Error == "" || detail.ScriptJob == nil || detail.ScriptJob.Status != model.DramaJobFailed {
+		t.Fatalf("failed non-preview story run should expose fixable draft and script error: %+v %v", detail, err)
+	}
+	// Branch 1: retrying text clears the stale failed draft and allows a fresh valid script to succeed even if settings changed.
+	if _, err := f.svc.repo.RetryDramaEpisodeText(projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	afterRetry, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil || afterRetry.StoryboardDraftJSON != "" {
+		t.Fatalf("retry should clear stale failed draft: %+v %v", afterRetry, err)
+	}
+	// Even if a stale draft somehow existed while a fresh non-preview script runs, applyScriptShots must not treat it as draft-apply.
+	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("storyboard_draft_json", `{"id":"old","snapshot":"mismatch","story":true}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	goodResult, _ := json.Marshal(map[string]any{"mode": "text", "text": `{"storySegments":[{"firstShot":1,"lastShot":2,"title":"完整剧情"}],"shots":[{"scene":"客厅","action":"抬头","imagePrompt":"抬头"},{"scene":"客厅","action":"转身","imagePrompt":"转身"}]}`})
+	goodTask := &model.Task{ID: newID(), UserID: "usr-drama", Type: "canvas_text", Status: model.TaskStatusSucceeded, ResultJSON: string(goodResult)}
+	goodJob := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: episodeID, Kind: model.DramaJobScript, Status: model.DramaJobRunning, PayloadJSON: string(payload)}
+	if err := run.applyScript(&goodJob, goodTask); err != nil {
+		t.Fatalf("fresh non-preview script must not fail on stale draft snapshot: %v", err)
+	}
+}
+
+func TestDramaStorySegmentsFailedPreviewAndAppliedFailedDraftHideStaleScriptJob(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 1, "stage": model.DramaEpisodeReview}); err != nil {
+		t.Fatal(err)
+	}
+	f.fake.fail = func(req CreateTaskRequest) bool { return req.Type == "canvas_text" }
+	if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 2)
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardPreview == nil || detail.StoryboardPreview.Status != model.DramaJobFailed || detail.ScriptJob != nil {
+		t.Fatalf("failed preview job must appear only in StoryboardPreview, not ScriptJob: preview=%+v script=%+v err=%v", detail.StoryboardPreview, detail.ScriptJob, err)
+	}
+	// After the episode revision advances, the old failed preview job must not turn into a ghost ScriptJob error.
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"title": "新标题"}); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardPreview != nil || detail.ScriptJob != nil {
+		t.Fatalf("stale failed preview must not leak into ScriptJob after revision bump: preview=%+v script=%+v err=%v", detail.StoryboardPreview, detail.ScriptJob, err)
+	}
+}
+
+func TestDramaStorySegmentsPreviewHonorsFixedSegmentModeAndFlagsStaleDraft(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	prod, err := f.svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed := parseDramaSettings(prod.SettingsJSON)
+	fixed.Storyboard.SegmentMode, fixed.Storyboard.SegmentSeconds, fixed.Storyboard.Pacing = production.SegmentFixed, 10, production.PacingRapid
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 1, "stage": model.DramaEpisodeReview, "settings_json": encodeDramaSettings(fixed)}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 3)
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardDraft == nil || detail.StoryboardDraft.Story {
+		t.Fatalf("fixed segmentMode preview should keep Story=false: %+v %v", detail.StoryboardDraft, err)
+	}
+	// Modifying a shot while preview is pending marks the draft stale before user attempts to apply.
+	if err := f.fake.db.Model(&model.DramaShot{}).Where("id = ?", f.shot.ID).Update("action", "已修改").Error; err != nil {
+		t.Fatal(err)
+	}
+	staleDetail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || staleDetail.StoryboardDraft == nil || !staleDetail.StoryboardDraft.Stale || !staleDetail.StoryboardDraft.Blocked {
+		t.Fatalf("editing shot should mark pending draft stale and blocked: %+v %v", staleDetail.StoryboardDraft, err)
+	}
+	// Re-preview after the edit produces a fresh fixed-mode draft that applies without story index.
+	if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 3)
+	freshDetail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || freshDetail.StoryboardDraft == nil || freshDetail.StoryboardDraft.Stale || freshDetail.StoryboardDraft.Story {
+		t.Fatalf("re-preview should produce a fresh fixed-mode draft: %+v %v", freshDetail.StoryboardDraft, err)
+	}
+	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: freshDetail.StoryboardDraft.ID})
+	if err != nil || len(applied.Shots) != 2 || applied.Shots[0].StoryIndex != 0 {
+		t.Fatalf("fixed mode draft should apply without story index: %+v %v", applied.Shots, err)
+	}
+}
+
+func TestDramaStorySegmentsEditAndDeleteEnforceTenSecondMinimum(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.fake.db.Model(&model.DramaShot{}).Where("id = ?", f.shot.ID).Updates(map[string]any{"duration_ms": 5000, "story_index": 1, "story_title": "追逐"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	second := model.DramaShot{ID: newID(), ProjectID: projectID, EpisodeID: episodeID, Position: 1, SegmentIndex: 0, StoryIndex: 1, StoryTitle: "追逐", DurationMs: 5000, Camera: "固定", Transition: "cut"}
+	if err := f.fake.db.Create(&second).Error; err != nil {
+		t.Fatal(err)
+	}
+	shortSec := 4.0
+	if _, err := f.svc.UpdateDramaShot("usr-drama", projectID, f.shot.ID, UpdateDramaShotRequest{DurationSeconds: &shortSec}); err == nil {
+		t.Fatal("UpdateDramaShot should reject shortening story segment below 10 seconds")
+	}
+	if err := f.svc.DeleteDramaShot("usr-drama", projectID, second.ID); err == nil {
+		t.Fatal("DeleteDramaShot should reject dropping story segment below 10 seconds")
+	}
+}
+
+func TestDramaStorySegmentsChapterSourceEditInvalidatesPendingDraft(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 1, "stage": model.DramaEpisodeReview}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 3)
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardDraft == nil || detail.StoryboardDraft.Stale {
+		t.Fatalf("expected fresh draft before chapter edit: %+v %v", detail.StoryboardDraft, err)
+	}
+	draftID := detail.StoryboardDraft.ID
+	groups := detail.StoryboardDraft.Groups
+	episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapterIDs := decodeStringList(episode.ChapterIDsJSON)
+	if len(chapterIDs) == 0 {
+		t.Fatal("fixture episode has no chapter")
+	}
+	updatedText := "她把信烧了，转身离开大厅。"
+	prod, err := f.svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.UpdateDramaChapter("usr-drama", projectID, chapterIDs[0], UpdateDramaChapterRequest{Text: &updatedText, ExpectedRevision: &prod.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	stale, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || stale.StoryboardDraft == nil || !stale.StoryboardDraft.Stale || !stale.StoryboardDraft.Blocked {
+		t.Fatalf("editing chapter source text must mark draft stale and blocked: %+v %v", stale.StoryboardDraft, err)
+	}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: draftID, Groups: groups}); !isAppErrorStatus(err, 409) {
+		t.Fatalf("applying stale draft after chapter edit must fail with 409, got %v", err)
+	}
+}
+
+func compileFirstDramaStoryboard(t *testing.T, source string) (dramaGuideRevisionFixture, DramaEpisodeDetail) {
+	t.Helper()
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	for _, row := range []any{&model.DramaShot{}, &model.DramaSegment{}} {
+		if err := f.fake.db.Where("episode_id = ?", episodeID).Delete(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 0, "stage": model.DramaEpisodeDraft, "source_format": production.SourceNovel}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapters, err := f.svc.repo.DramaChapters(projectID)
+	if err != nil || len(chapters) != 1 {
+		t.Fatalf("fixture chapters: %+v %v", chapters, err)
+	}
+	if _, err := f.svc.UpdateDramaChapter("usr-drama", projectID, chapters[0].ID, UpdateDramaChapterRequest{Text: &source, ExpectedRevision: &p.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.EnsureDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 8)
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, detail
+}
+
+func TestDramaStorySegmentsFirstCompilationIgnoresSignText(t *testing.T) {
+	_, detail := compileFirstDramaStoryboard(t, "匾额上刻着「太平客栈」四个字。院子里一片寂静，没有人说话。")
+	if len(detail.Shots) != 2 || len(detail.Segments) == 0 || detail.StoryboardDraft != nil || detail.Episode.Error != "" {
+		t.Fatalf("on-screen text must not block first compilation: %+v", detail)
+	}
+}
+
+func TestDramaStorySegmentsFirstCompilationKeepsOmittedDialogueAsDraft(t *testing.T) {
+	f, detail := compileFirstDramaStoryboard(t, "她说：「请把最后一封信交给我。」")
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if len(detail.Shots) != 0 || len(detail.Segments) != 0 || detail.StoryboardDraft == nil ||
+		detail.StoryboardDraft.DialogueCheck == nil || detail.StoryboardDraft.DialogueCheck.MissingCount != 1 {
+		t.Fatalf("first compilation must keep the incomplete result as a draft: %+v", detail)
+	}
+	req := DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req); !isAppErrorStatus(err, 400) {
+		t.Fatalf("missing dialogue requires explicit confirmation: %v", err)
+	}
+	req.AllowMissingDialogue = true
+	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req)
+	if err != nil || len(applied.Shots) != 2 || applied.StoryboardDraft != nil || applied.Episode.Error != "" {
+		t.Fatalf("cannot apply the reviewed first compilation: %+v %v", applied, err)
+	}
+}
+
+func TestDramaStorySegmentsDraftChecksMissingDialogueBeforeApply(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 1, "stage": model.DramaEpisodeReview}); err != nil {
+		t.Fatal(err)
+	}
+	episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chapterIDs := decodeStringList(episode.ChapterIDsJSON)
+	sourceWithLine := "林雪盯着信封说：「请把最后一封信交给我。」"
+	prod, err := f.svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.UpdateDramaChapter("usr-drama", projectID, chapterIDs[0], UpdateDramaChapterRequest{Text: &sourceWithLine, ExpectedRevision: &prod.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	// Preview generates 2 shots without that line.
+	if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 3)
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardDraft == nil || detail.StoryboardDraft.DialogueCheck == nil || detail.StoryboardDraft.DialogueCheck.MissingCount != 1 {
+		t.Fatalf("draft preview must surface missing source dialogue: %+v %v", detail.StoryboardDraft, err)
+	}
+	if len(detail.StoryboardDraft.DialogueCheck.Missing) != 1 || detail.StoryboardDraft.DialogueCheck.Missing[0] != "请把最后一封信交给我。" {
+		t.Fatalf("missing line mismatch: %+v", detail.StoryboardDraft.DialogueCheck.Missing)
+	}
+	req := DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID, Groups: detail.StoryboardDraft.Groups}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req); !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), "遗漏") {
+		t.Fatalf("apply without allowMissingDialogue must reject with 400, got %v", err)
+	}
+	stillOld, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || len(stillOld.Shots) != 1 || stillOld.Shots[0].ID != f.shot.ID {
+		t.Fatalf("rejected apply must preserve current shots: %+v %v", stillOld.Shots, err)
+	}
+	// Split long sentence across consecutive shots passes dialogue check with zero missing lines.
+	var stored dramaStoryboardDraft
+	ep, _ := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err := json.Unmarshal([]byte(ep.StoryboardDraftJSON), &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.Shots[0].Dialogue = "请把最后一封信"
+	stored.Shots[1].Dialogue = "交给我。"
+	encodedSplit, _ := json.Marshal(stored)
+	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("storyboard_draft_json", string(encodedSplit)).Error; err != nil {
+		t.Fatal(err)
+	}
+	splitDetail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || splitDetail.StoryboardDraft == nil || splitDetail.StoryboardDraft.DialogueCheck == nil || splitDetail.StoryboardDraft.DialogueCheck.MissingCount != 0 {
+		t.Fatalf("split dialogue across consecutive shots should pass: %+v %v", splitDetail.StoryboardDraft, err)
+	}
+	// Restore missing line draft and verify explicit AllowMissingDialogue override succeeds.
+	stored.Shots[0].Dialogue = ""
+	stored.Shots[1].Dialogue = ""
+	encodedMissing, _ := json.Marshal(stored)
+	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("storyboard_draft_json", string(encodedMissing)).Error; err != nil {
+		t.Fatal(err)
+	}
+	req.AllowMissingDialogue = true
+	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req)
+	if err != nil || len(applied.Shots) != 2 {
+		t.Fatalf("apply with AllowMissingDialogue=true should succeed: %+v %v", applied.Shots, err)
+	}
+}
+
+func TestDramaStorySegmentsInsertAndLongSegmentIgnoreVideoModelMaxAndRetireSegmentVideo(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	// Configure video model with 10s max duration.
+	video := dramaVideoFixture()
+	video.Duration.Values, video.Duration.Default = []int{5, 10}, 5
+	setDramaVideoCapability(t, f.svc, f.fake, video)
+	if err := f.fake.db.Model(&model.DramaShot{}).Where("id = ?", f.shot.ID).Updates(map[string]any{"duration_ms": 5000, "story_index": 1, "story_title": "对峙"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	second := model.DramaShot{ID: newID(), ProjectID: projectID, EpisodeID: episodeID, Position: 1, SegmentIndex: 0, StoryIndex: 1, StoryTitle: "对峙", DurationMs: 5000, Camera: "固定", Transition: "cut"}
+	if err := f.fake.db.Create(&second).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Inserting a 3rd 5s shot into a 10s story segment must succeed (segment becomes 15s, exceeding 10s model max).
+	inserted, err := f.svc.InsertDramaShot("usr-drama", projectID, second.ID, InsertDramaShotRequest{Position: "after"})
+	if err != nil || inserted.SegmentIndex != 0 || inserted.StoryIndex != 1 {
+		t.Fatalf("inserting 3rd shot into 10s story segment should succeed: %+v %v", inserted, err)
+	}
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || len(detail.Shots) != 3 || len(detail.Segments) != 1 || detail.Segments[0].DurationMs != 15000 {
+		t.Fatalf("expected single 15s story segment with 3 shots: %+v %v", detail.Segments, err)
+	}
+	if detail.Segments[0].Request.Warning != "" {
+		t.Fatalf("over-10s story segment must not emit duration limit warning: %+v", detail.Segments[0].Request)
+	}
+	if detail.ShotComposition == nil || detail.ShotComposition.Total != 3 || detail.ShotComposition.Ready != 0 {
+		t.Fatalf("new episode without legacy segment video must default to shot composition: %+v", detail.ShotComposition)
+	}
+	// All segment video generation entrypoints must be rejected.
+	if _, err := f.svc.GenerateDramaSegments("usr-drama", projectID, episodeID, GenerateDramaSegmentsRequest{Segments: []int{0}}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("GenerateDramaSegments must reject: %v", err)
+	}
+	if _, err := f.svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_video", TargetID: detail.Segments[0].ID}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("studio segment_video preflight must reject: %v", err)
+	}
+	if _, err := f.svc.PreflightDramaStudioBatch("usr-drama", projectID, DramaStudioBatchRequest{Action: "segment_video", TargetIDs: []string{detail.Segments[0].ID}}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("batch segment_video preflight must reject: %v", err)
+	}
+}

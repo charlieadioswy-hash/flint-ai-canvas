@@ -55,7 +55,7 @@ func TestDramaScriptShotCountUsesEpisodeMode(t *testing.T) {
 			run := &dramaRun{s: svc, project: project, production: p, settings: parseDramaSettings(p.SettingsJSON)}
 			job := &model.DramaJob{EpisodeID: episode.ID, PayloadJSON: encodeDramaRevision(episode.Revision), TaskID: "shot-count-result"}
 			if tc.imported {
-				err = run.applyScriptShots(&episode, shots, nil, production.ScriptEpisode{}, true)
+				err = run.applyScriptShots(&episode, shots, nil, production.ScriptEpisode{}, true, nil)
 			} else {
 				text, _ := json.Marshal(map[string]any{"shots": shots})
 				body, _ := json.Marshal(map[string]string{"text": string(text)})

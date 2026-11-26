@@ -19,21 +19,26 @@ func (r *Repository) DramaProjectShotCoverage(projectID string) ([]DramaEpisodeS
 	return rows, err
 }
 
-func (r *Repository) DramaProjectRenderableSegmentCounts(projectID, userID string) (map[string]int64, error) {
-	var rows []struct {
-		EpisodeID string
-		Total     int64
-	}
-	err := r.db.Model(&model.DramaSegment{}).Select("drama_segments.episode_id, COUNT(*) AS total").
-		Joins("JOIN resources ON resources.id = drama_segments.video_resource_id AND resources.user_id = ?", userID).
-		Where("drama_segments.project_id = ? AND drama_segments.video_status = ? AND drama_segments.video_seconds > 0", projectID, model.DramaMediaReady).
-		Where("resources.status = ? AND resources.kind = ? AND resources.mime_type LIKE ?", model.ResourceStatusReady, "video", "video/%").
-		Group("drama_segments.episode_id").Scan(&rows).Error
-	counts := make(map[string]int64, len(rows))
-	for _, row := range rows {
-		counts[row.EpisodeID] = row.Total
-	}
-	return counts, err
+type DramaEpisodeVideoSegment struct {
+	model.DramaSegment `gorm:"embedded"`
+	ShotCount          int
+	VideoRenderable    bool
+}
+
+// Include unfinished segments in legacy episodes so they can select mixed composition.
+func (r *Repository) DramaProjectLegacyVideoSegments(projectID, userID string) ([]DramaEpisodeVideoSegment, error) {
+	var rows []DramaEpisodeVideoSegment
+	err := r.db.Table("drama_segments AS segment").Select(`segment.episode_id, segment.segment_index, segment.video_status, segment.video_resource_id,
+		(SELECT COUNT(*) FROM drama_shots AS shot WHERE shot.project_id = segment.project_id AND shot.episode_id = segment.episode_id
+		 AND shot.segment_index = segment.segment_index) AS shot_count,
+		CASE WHEN segment.video_status = ? AND resources.id IS NOT NULL
+		 AND (resources.duration_ms > 0 OR segment.video_seconds > 0) THEN TRUE ELSE FALSE END AS video_renderable`, model.DramaMediaReady).
+		Joins(`LEFT JOIN resources ON resources.id = segment.video_resource_id AND resources.user_id = ?
+		 AND resources.status = ? AND resources.kind = ? AND SUBSTR(resources.mime_type, 1, 6) = 'video/'`, userID, model.ResourceStatusReady, "video").
+		Where(`segment.project_id = ? AND segment.episode_id IN
+		 (SELECT episode_id FROM drama_segments WHERE project_id = ? AND video_resource_id <> '')`, projectID, projectID).
+		Scan(&rows).Error
+	return rows, err
 }
 
 type DramaEpisodeAdoptedShot struct {
@@ -45,12 +50,12 @@ type DramaEpisodeAdoptedShot struct {
 func (r *Repository) DramaProjectAdoptedShots(projectID, userID string) ([]DramaEpisodeAdoptedShot, error) {
 	var rows []DramaEpisodeAdoptedShot
 	err := r.db.Model(&model.DramaShot{}).Select(`drama_shots.*,
-		CASE WHEN slots.has_take AND resources.id IS NOT NULL
+		CASE WHEN slots.resource_id <> '' AND slots.current_take_id <> '' AND slots.has_take AND resources.id IS NOT NULL
 		 AND (resources.duration_ms > 0 OR slots.take_duration_ms > 0) THEN slots.adopted_script_hash ELSE '' END AS adopted_video_script_hash`).
 		Joins(`JOIN (?) AS slots ON slots.project_id = drama_shots.project_id AND slots.episode_id = drama_shots.episode_id
 		 AND slots.shot_id = drama_shots.id AND (slots.resource_id <> '' OR slots.current_take_id <> '')`, r.dramaShotVideoSlots(projectID, userID)).
 		Joins(`LEFT JOIN resources ON resources.id = slots.resource_id AND resources.user_id = ?
-		 AND resources.status = ? AND resources.kind = ? AND resources.mime_type LIKE ?`, userID, model.ResourceStatusReady, "video", "video/%").
+		 AND resources.status = ? AND resources.kind = ? AND SUBSTR(resources.mime_type, 1, 6) = 'video/'`, userID, model.ResourceStatusReady, "video").
 		Where("drama_shots.project_id = ?", projectID).Scan(&rows).Error
 	return rows, err
 }

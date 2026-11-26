@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -20,6 +21,7 @@ import (
 // 预检只读元数据和每份媒体的首字节，不生成 ZIP 或保存用户本机目录。
 type DramaJianyingSegmentPreview struct {
 	Index             int    `json:"index"`
+	ShotNumber        int    `json:"shotNumber,omitempty"`
 	Title             string `json:"title"`
 	Included          bool   `json:"included"`
 	Stale             bool   `json:"stale"`
@@ -45,6 +47,13 @@ type DramaJianyingDraftPreview struct {
 type dramaJianyingMedia struct {
 	Resource *model.Resource
 	Clip     jianying.Clip
+}
+
+type dramaJianyingVideo struct {
+	Item     DramaJianyingSegmentPreview
+	Resource *model.Resource
+	Shots    []model.DramaShot
+	CoverID  string
 }
 
 type dramaJianyingPlan struct {
@@ -91,57 +100,27 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	}
 	sort.SliceStable(shots, func(i, j int) bool { return shots[i].Position < shots[j].Position })
 	byShots := dramaShotsBySegment(shots)
-	bySegment := make(map[int]model.DramaSegment, len(segments))
-	for _, segment := range segments {
-		bySegment[segment.SegmentIndex] = segment
-	}
-	indexes := make(map[int]bool, len(byShots)+len(segments))
-	for index := range byShots {
-		indexes[index] = true
-	}
-	for index := range bySegment {
-		indexes[index] = true
-	}
-	ordered := make([]int, 0, len(indexes))
-	for index := range indexes {
-		ordered = append(ordered, index)
-	}
-	sort.Ints(ordered)
 	settings := dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode)
 	width, height := dramaRenderSize(settings.AspectRatio)
-	preview := &DramaJianyingDraftPreview{DraftRoot: root, TotalSegments: len(ordered), Segments: []DramaJianyingSegmentPreview{}, Warnings: []string{}}
+	videos, err := s.dramaJianyingVideos(userID, project.ID, episode.ID, settings.AspectRatio, shots, segments, byShots)
+	if err != nil {
+		return nil, err
+	}
+	preview := &DramaJianyingDraftPreview{DraftRoot: root, TotalSegments: len(videos), Segments: []DramaJianyingSegmentPreview{}, Warnings: []string{}}
 	plan := &dramaJianyingPlan{Preview: preview, Project: project, Episode: episode, Width: width, Height: height}
 	// 只对实际交付相关字段作指纹：不受任务日志或轮询时间变化干扰，也不缓存任何路径令牌。
 	fingerprints := []any{}
-	for _, index := range ordered {
-		segment, exists := bySegment[index]
-		segmentShots := byShots[index]
-		item := DramaJianyingSegmentPreview{Index: index, Title: dramaSegmentTitle(segmentShots, index), Stale: segment.VideoStatus == model.DramaMediaStale}
-		var resource *model.Resource
-		switch {
-		case len(segmentShots) == 0:
-			item.Reason = "镜头信息缺失"
-		case !exists || segment.VideoResourceID == "" || (segment.VideoStatus != model.DramaMediaReady && segment.VideoStatus != model.DramaMediaStale):
-			item.Reason = "视频尚未就绪"
-		default:
-			resource, err = s.repo.ResourceForUser(userID, segment.VideoResourceID)
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return nil, err
-			}
-			if err != nil || resource == nil || resource.Status != model.ResourceStatusReady || (resource.Kind != "video" && !strings.HasPrefix(resource.MimeType, "video/")) || resource.Size <= 0 {
+	usesShots := slices.ContainsFunc(videos, func(video dramaJianyingVideo) bool { return video.Item.ShotNumber > 0 })
+	for order, video := range videos {
+		item, resource := video.Item, video.Resource
+		if item.Reason == "" {
+			switch {
+			case resource == nil || resource.Size <= 0:
 				item.Reason = "视频资源不可用"
-			} else {
-				item.DurationMs = resource.DurationMs
-				if item.DurationMs <= 0 {
-					item.DurationMs = int64(segment.VideoSeconds) * 1000
-					item.DurationEstimated = true
-				}
-				if item.DurationMs <= 0 || item.DurationMs > 24*60*60*1000 {
-					item.Reason = "视频时长未知或无效"
-				}
-				if item.Reason == "" && !s.dramaDraftResourceReadable(userID, resource) {
-					item.Reason = "视频文件暂不可读取，请检查存储或稍后重试"
-				}
+			case item.DurationMs <= 0 || item.DurationMs > 24*60*60*1000:
+				item.Reason = "视频时长未知或无效"
+			case !s.dramaDraftResourceReadable(userID, resource):
+				item.Reason = "视频文件暂不可读取，请检查存储或稍后重试"
 			}
 		}
 		if item.Reason != "" {
@@ -158,16 +137,23 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 		if item.Stale {
 			preview.StaleSegments++
 		}
-		fileName := fmt.Sprintf("%02d-%s%s", index+1, jianying.SafeName(item.Title, "剧情段", 40), dramaResourceExtension(resource, ".mp4"))
+		prefix := fmt.Sprintf("%02d", item.Index+1)
+		if usesShots {
+			prefix = fmt.Sprintf("%03d", order+1)
+		}
+		if item.ShotNumber > 0 {
+			prefix += fmt.Sprintf("-镜%03d", item.ShotNumber)
+		}
+		fileName := fmt.Sprintf("%s-%s%s", prefix, jianying.SafeName(item.Title, "视频", 40), dramaResourceExtension(resource, ".mp4"))
 		clip := jianying.Clip{FileName: fileName, Name: fileName, DurationUs: item.DurationMs * 1000, Width: resource.Width, Height: resource.Height}
 		plan.Media = append(plan.Media, dramaJianyingMedia{Resource: resource, Clip: clip})
 		if req.Captions {
-			plan.Captions = append(plan.Captions, dramaSegmentCaptions(segmentShots, preview.DurationMs*1000, clip.DurationUs)...)
+			plan.Captions = append(plan.Captions, dramaSegmentCaptions(video.Shots, preview.DurationMs*1000, clip.DurationUs)...)
 		}
 		preview.DurationMs += item.DurationMs
 		preview.MediaBytes += resource.Size
 		if plan.CoverResourceID == "" {
-			plan.CoverResourceID = segment.TailFrameResourceID
+			plan.CoverResourceID = video.CoverID
 		}
 		preview.Segments = append(preview.Segments, item)
 		fingerprints = append(fingerprints, struct {
@@ -179,7 +165,7 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	}
 	preview.CaptionCount = len(plan.Captions)
 	if preview.MissingSegments > 0 {
-		preview.Warnings = append(preview.Warnings, fmt.Sprintf("%d 个剧情段将被跳过；剩余视频按原顺序相接，导出不完整", preview.MissingSegments))
+		preview.Warnings = append(preview.Warnings, fmt.Sprintf("%d 个视频将被跳过，剩余视频按原顺序相接，导出不完整", preview.MissingSegments))
 	}
 	if preview.StaleSegments > 0 {
 		preview.Warnings = append(preview.Warnings, fmt.Sprintf("%d 个剧情段使用修改前的视频，不代表当前分镜已重新生成", preview.StaleSegments))
@@ -200,6 +186,81 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	digest := sha256.Sum256(payload)
 	preview.Revision = hex.EncodeToString(digest[:])
 	return plan, nil
+}
+
+func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect string, shots []model.DramaShot, segments []model.DramaSegment, byShots map[int][]model.DramaShot) ([]dramaJianyingVideo, error) {
+	bySegment := make(map[int]model.DramaSegment, len(segments))
+	for _, segment := range segments {
+		bySegment[segment.SegmentIndex] = segment
+	}
+	if len(shots) > 0 {
+		view, err := dramaShotVideoTimeline(s.repo, userID, projectID, episodeID, aspect, shots, segments, true)
+		if err != nil && len(view.Selected) == 0 {
+			return nil, err
+		}
+		if view.Source != "segments" {
+			shotNumbers := make(map[string]int, len(shots))
+			for i, shot := range shots {
+				shotNumbers[shot.ID] = i + 1
+			}
+			videos := make([]dramaJianyingVideo, 0, len(view.Selected))
+			for _, selected := range view.Selected {
+				index := selected.SegmentIndex
+				sourceShots := byShots[index]
+				title := dramaSegmentTitle(sourceShots, index)
+				coverID := bySegment[index].TailFrameResourceID
+				number := shotNumbers[selected.ShotID]
+				if number > 0 {
+					shot := shots[number-1]
+					sourceShots = shots[number-1 : number]
+					title = firstNonEmpty(shot.Name, shot.Scene, fmt.Sprintf("分镜 %d", number))
+					coverID = ""
+				}
+				item := DramaJianyingSegmentPreview{Index: index, ShotNumber: number, Title: title, Reason: selected.Problem, DurationMs: selected.DurationMs, DurationEstimated: selected.DurationEstimated}
+				videos = append(videos, dramaJianyingVideo{Item: item, Resource: &selected.Resource, Shots: sourceShots, CoverID: coverID})
+			}
+			return videos, nil
+		}
+	}
+	ordered := make([]int, 0, len(segments)+len(byShots))
+	for index := range byShots {
+		ordered = append(ordered, index)
+	}
+	for index := range bySegment {
+		if len(byShots[index]) == 0 {
+			ordered = append(ordered, index)
+		}
+	}
+	sort.Ints(ordered)
+	videos := make([]dramaJianyingVideo, 0, len(ordered))
+	for _, index := range ordered {
+		segment, sourceShots := bySegment[index], byShots[index]
+		item := DramaJianyingSegmentPreview{Index: index, Title: dramaSegmentTitle(sourceShots, index), Stale: segment.VideoStatus == model.DramaMediaStale}
+		var resource *model.Resource
+		switch {
+		case len(sourceShots) == 0:
+			item.Reason = "镜头信息缺失"
+		case segment.VideoResourceID == "" || (segment.VideoStatus != model.DramaMediaReady && segment.VideoStatus != model.DramaMediaStale):
+			item.Reason = "视频尚未就绪"
+		default:
+			var err error
+			resource, err = s.repo.ResourceForUser(userID, segment.VideoResourceID)
+			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil, err
+			}
+			if resource == nil || resource.Status != model.ResourceStatusReady || (resource.Kind != "video" && !strings.HasPrefix(resource.MimeType, "video/")) || resource.Size <= 0 {
+				item.Reason = "视频资源不可用"
+			} else {
+				item.DurationMs = resource.DurationMs
+				if item.DurationMs <= 0 {
+					item.DurationMs = int64(segment.VideoSeconds) * 1000
+					item.DurationEstimated = true
+				}
+			}
+		}
+		videos = append(videos, dramaJianyingVideo{Item: item, Resource: resource, Shots: sourceShots, CoverID: segment.TailFrameResourceID})
+	}
+	return videos, nil
 }
 
 func (s *Service) dramaDraftResourceReadable(userID string, resource *model.Resource) bool {

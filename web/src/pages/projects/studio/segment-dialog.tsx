@@ -2,27 +2,22 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Button, Dropdown, Input, InputNumber, Popover, Select } from "antd";
 import { CachedResourceImage } from "@/components/cached-resource-image";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
-import { AlertTriangle, Box, Brush, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Film, Info, Loader2, MessageCircle, Pencil, Play, Plus, RotateCcw, Trash2, X, PenLine } from "lucide-react";
+import { AlertTriangle, Box, Brush, ChevronDown, ChevronLeft, ChevronRight, Copy, Film, Loader2, MessageCircle, Pencil, Plus, RotateCcw, Trash2, X, PenLine } from "lucide-react";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { TRANSITION_LABEL } from "@/lib/drama/storyboard";
 import { CAMERA_PRESETS } from "@/lib/drama/director";
 import type { DramaCast, DramaEpisodeDetail, DramaModelChoice, DramaSegment, DramaSegmentReferencePatch, DramaShot, DramaShotPatch, DramaTake, DramaTransition } from "@/services/api/drama";
 import { ReferenceBoard } from "./segment-references";
-import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoResolutionValue, snapDramaVideoSeconds } from "@/lib/drama/model-choice";
 import { segmentSendPromptBody } from "@/lib/drama/segment-prompt";
 import { SegmentPromptRewrite } from "./segment-prompt-rewrite";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 
-import { DramaModelPicker, useDramaModelCatalog } from "../drama-model-picker";
-import { dramaSegmentVideoRequirements, dramaVideoOptionFor } from "./segment-quote";
-
-import { formatCredits, mediaBusy, MediaThumb } from "../drama-shared";
-import { promptReady, secondsLabel, SegmentStatus, SegmentVideo, videoWaitLabel } from "./segment-parts";
+import { formatCredits, MediaThumb } from "../drama-shared";
+import { secondsLabel, SegmentStatus, SegmentVideo } from "./segment-parts";
 import { DramaTakeList, shortModelName } from "./take-list";
 import { CanvasResourceMentionTextarea } from "@/components/canvas/canvas-resource-mention-textarea";
 import { WorkflowShotMediaDialog } from "../workflow-shot-media-dialog";
-import { QuotedMediaButton } from "./drama-media-action-context";
 import { WorkflowStoryboardDialog } from "../workflow-storyboard-dialog";
 import { segmentPromptEditorReferences, segmentPromptMention } from "./segment-prompt-references";
 import { DRAMA_ASSET_KIND_LABEL } from "@/lib/drama/asset-references";
@@ -40,13 +35,6 @@ const PROMPT_NOTICE: Record<DramaSegment["promptStatus"], string> = {
     conflict: "分镜与提示词需要核对",
     review: "AI 新稿待采用",
     failed: "撰写失败",
-};
-
-const OPERATION_LABEL: Record<DramaSegment["request"]["operation"], string> = {
-    image_to_video: "图生视频（上一段尾帧作首帧）",
-    reference_to_video: "参考图生视频",
-    text_to_video: "文生视频",
-    "": "未确定",
 };
 
 type Props = {
@@ -84,11 +72,7 @@ type Props = {
     canvasOpening: boolean;
 };
 
-/**
- * 剧情段弹窗（生成节点）：上方是本段的生成控制（视频模型、时长、画幅与操作），
- * 接着是本段使用的参考资产、完整提示词、生成依据回执与按时间排开的镜头脚本；
- * 右侧固定本段视频、处理状态与版本记录。
- */
+/** 编辑剧情段的参考资产、提示词和镜头，右侧保留已有段视频及版本记录。 */
 export function SegmentDialog({
     detail,
     segmentIndex,
@@ -224,7 +208,7 @@ export function SegmentDialog({
                                 onSave={(override) => onSavePrompt(segment, override)}
                                 onWrite={() => onWritePrompt(segment)}
                             />
-                            <SegmentReceipt segment={segment} />
+                            {segment.request.warning ? <SegmentReferenceWarning warning={segment.request.warning} /> : null}
                             <section className="drama-sdx-section" aria-label="本段镜头">
                                 <div className="drama-sdx-section-head">
                                     <strong>本段镜头</strong>
@@ -326,16 +310,13 @@ export function SegmentDialog({
     );
 }
 
-/** 生成控制条：本段视频模型（只对本段生效）、时长与画幅，以及撰写提示词、复制全文与生成视频。 */
+/** 剧情段控制条：展示段时长、画幅与分辨率，并提供提示词撰写与复制；视频改为逐镜生成。 */
 function SegmentToolbar({
     segment,
-    episodeId,
     aspectRatio,
     busy,
     writing,
-    defaultVideoModel,
     videoResolution,
-    onGenerate,
     onWritePrompt,
 }: {
     segment: DramaSegment;
@@ -349,49 +330,21 @@ function SegmentToolbar({
     onWritePrompt: () => void;
 }) {
     const { message } = App.useApp();
-    const baseline = segment.videoModel?.logicalModelId || segment.videoModel?.modelKey ? segment.videoModel : defaultVideoModel;
-    const [choice, setChoice] = useState<DramaModelChoice>(baseline);
-    const changed = dramaChoiceKey(choice) !== dramaChoiceKey(baseline);
-    const catalogQuery = useDramaModelCatalog();
-    const chosenOption = dramaVideoOptionFor(catalogQuery.data?.options.video, choice);
-    const chosenAudioLimit = changed ? chosenOption?.maxAudios : segment.request.modelMaxAudios;
-    const chosenDuration = changed && chosenOption?.videoDuration ? dramaVideoDurationLimits(chosenOption) : undefined;
-    const videoSeconds = chosenDuration ? snapDramaVideoSeconds(segment.durationMs / 1000, chosenDuration) : segment.request.seconds;
-    const maxVideoSeconds = chosenDuration?.max ?? segment.request.maxVideoSeconds;
-    const exceedsDuration = Boolean(chosenDuration && segment.durationMs > chosenDuration.max * 1000);
-    // 本段实际出片分辨率：没换模型用服务端预演结果；换了模型且新模型给不出作品分辨率时，按模型默认。
-    const supportedResolution = dramaVideoResolutionValue(chosenOption, videoResolution);
-    const effectiveResolution = changed ? supportedResolution || chosenOption?.defaultVideoResolution || "" : segment.request.resolution || supportedResolution || chosenOption?.defaultVideoResolution || "";
-    const resolutionFallback = Boolean(changed && videoResolution && chosenOption && !supportedResolution);
-    const requirements = dramaSegmentVideoRequirements({ ...segment.request, seconds: videoSeconds }, chosenOption, changed, videoResolution);
-    const running = mediaBusy(segment.videoStatus);
+    const effectiveResolution = segment.request.resolution || videoResolution || "";
     const writingNow = segment.promptStatus === "queued" || segment.promptStatus === "running";
     const sent = [segment.request.header, segmentSendPromptBody(segment)].filter(Boolean).join("\n\n");
-    const generateLabel = running
-        ? segment.videoStatus === "queued" && segment.videoWait
-            ? videoWaitLabel(segment.videoWait)
-            : segment.request.firstFramePending
-              ? `排队中 · 等第 ${segment.index} 段`
-              : "视频生成中"
-        : segment.videoResourceId && segment.videoStatus !== ""
-          ? "重新生成视频"
-          : "生成本段视频";
     return (
         <section className="drama-sdx-toolbar" aria-label="生成设置">
             <div className="drama-sdx-toolbar-row drama-sdx-settings-row">
-                <div className="drama-sdx-model">
-                    <DramaModelPicker capability="video" size="sm" value={choice} onChange={setChoice} placeholder="视频模型" aspectRatio={aspectRatio} requirements={requirements} />
-                </div>
-                <Tooltip title={maxVideoSeconds ? `按本段镜头时长生成，模型单次最长 ${maxVideoSeconds} 秒` : "按本段镜头时长生成"}>
-                    <span className="drama-sdx-chip">{videoSeconds ? `${videoSeconds}s` : secondsLabel(segment.durationMs)}</span>
+                <Tooltip title="本剧情段全部镜头的合计总时长">
+                    <span className="drama-sdx-chip">{secondsLabel(segment.durationMs)}</span>
                 </Tooltip>
                 <Tooltip title="画幅随作品设置，开工后不能修改">
                     <span className="drama-sdx-chip">{aspectRatio}</span>
                 </Tooltip>
-                <Tooltip title="本段实际出片分辨率">
+                <Tooltip title="作品出片分辨率">
                     <span className="drama-sdx-chip">{effectiveResolution ? formatVideoResolutionLabel(effectiveResolution) : "模型默认"}</span>
                 </Tooltip>
-                {changed ? <span className="drama-sdx-chip is-accent">本段换模型</span> : null}
             </div>
             <div className="drama-sdx-toolbar-row">
                 <Button size="small" icon={<PenLine className="size-3.5" />} loading={writing} disabled={busy || writingNow} onClick={onWritePrompt}>
@@ -410,85 +363,20 @@ function SegmentToolbar({
                 >
                     复制提示词
                 </Button>
-                <span className="drama-sdx-spacer" />
-                <QuotedMediaButton
-                    type="primary"
-                    size="small"
-                    icon={running ? <Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" /> : <Play className="size-3.5" />}
-                    disabled={busy || !promptReady(segment) || running || exceedsDuration || Boolean(segment.request.unknownReferences?.length)}
-                    request={{ action: "segment_video", targetId: segment.id, episodeId, targetRevision: segment.revision, ...(changed ? { videoModel: choice } : {}) }}
-                    label={generateLabel}
-                    onClick={() => onGenerate(changed ? choice : undefined)}
-                />
             </div>
-            {!promptReady(segment) && !running ? <p className="drama-sdx-hint">提示词就绪后才能生成视频</p> : null}
-            {exceedsDuration ? <p className="drama-sdx-hint is-error">本段镜头时长超过所选模型的 {maxVideoSeconds} 秒上限，请调整分镜时长或更换模型。</p> : null}
-            {changed && chosenAudioLimit !== undefined ? <p className="drama-sdx-hint">所选模型{chosenAudioLimit ? `最多支持 ${chosenAudioLimit} 个参考音色` : "不支持参考音色"}；参考面板的发送状态在模型应用后更新。</p> : null}
-            {resolutionFallback ? (
-                <p className="drama-sdx-hint">
-                    新模型不支持 {videoResolution ? formatVideoResolutionLabel(videoResolution) : ""}，本段按模型默认{chosenOption?.defaultVideoResolution ? ` ${formatVideoResolutionLabel(chosenOption.defaultVideoResolution)}` : ""}出片。
-                </p>
-            ) : null}
-            {segment.request.unknownReferences?.length ? <p className="drama-sdx-hint is-error">提示词里的 {segment.request.unknownReferences.join("、")} 不是本段的参考图，改正编号后才能生成视频</p> : null}
+            <p className="drama-sdx-hint">已改为仅支持逐镜生成分镜视频：请在下方镜头列表中为每个分镜生成视频，再前往成片页合成。</p>
         </section>
     );
 }
 
-type ReceiptRow = { tone: "ok" | "warn" | "info"; label: string; value: ReactNode };
-
-/** 生成依据回执：本段实际会发送什么、按什么方式生成；与提交时同一函数计算。 */
-function SegmentReceipt({ segment }: { segment: DramaSegment }) {
-    const { request } = segment;
-    const references = request.references.length;
-    const sent = request.references.filter((ref) => ref.sent).length;
-    const first = segment.index === 0 && !request.firstFrameResourceId && !request.firstFramePending;
-    const promptText =
-        segment.promptStatus === "conflict" || segment.promptStatus === "review"
-            ? "需要核对"
-            : segment.custom
-              ? "已手动改写"
-              : { none: "未撰写", queued: "排队撰写", running: "撰写中", ready: "已就绪", stale: "需要核对", failed: "撰写失败" }[segment.promptStatus];
-    // 读到视频模型能力时才有画面与声音参数（aspectRatio 与它们一起填写）。
-    const outputRows: ReceiptRow[] = request.aspectRatio
-        ? [
-              {
-                  tone: request.size || request.resolution ? "ok" : "warn",
-                  label: "画面",
-                  value: request.resolution ? `${request.aspectRatio}（按 ${request.resolution} 出片）` : request.size ? request.aspectRatio : `${request.aspectRatio}（所选模型给不出这个画幅）`,
-              },
-              { tone: request.generateAudio ? "ok" : "warn", label: "声音", value: request.generateAudio ? "模型同步生成对白与音效" : "所选模型不出声，本段视频没有对白与音效" },
-          ]
-        : [];
-    const rows: ReceiptRow[] = [
-        { tone: sent === references ? "ok" : "warn", label: "参考图实发", value: `${sent}/${references} 张${references > sent ? "（未附图的按文字设定生成）" : ""}` },
-        {
-            tone: first || request.firstFrameResourceId ? "ok" : "warn",
-            label: request.tailFrameAsReference ? "开场参考" : "首帧",
-            value: first ? "开场段，无首帧" : request.firstFrameResourceId ? `第 ${segment.index} 段视频最后一帧` : `等第 ${segment.index} 段视频生成`,
-        },
-        { tone: "info", label: "生成方式", value: OPERATION_LABEL[request.operation] },
-        { tone: "info", label: "时长", value: `${request.seconds || Math.round(segment.durationMs / 1000)} 秒${request.maxVideoSeconds ? `（模型单次最长 ${request.maxVideoSeconds} 秒）` : ""}` },
-        ...outputRows,
-        { tone: "info", label: "视频模型", value: segment.videoModel?.label || "作品默认" },
-        { tone: promptReady(segment) ? "ok" : "warn", label: "提示词", value: promptText },
-    ];
+function SegmentReferenceWarning({ warning }: { warning: string }) {
     return (
-        <section className="drama-sdx-receipt" aria-label="生成依据回执">
-            <strong>生成依据回执</strong>
+        <section className="drama-sdx-receipt" aria-label="参考资产提示">
             <ul>
-                {rows.map((row) => (
-                    <li key={row.label} className={`is-${row.tone}`}>
-                        {row.tone === "ok" ? <Check className="size-3.5" aria-hidden /> : row.tone === "warn" ? <AlertTriangle className="size-3.5" aria-hidden /> : <Info className="size-3.5" aria-hidden />}
-                        <span>{row.label}：</span>
-                        <b>{row.value}</b>
-                    </li>
-                ))}
-                {request.warning ? (
-                    <li className="is-warn">
-                        <AlertTriangle className="size-3.5" aria-hidden />
-                        <b>{request.warning}</b>
-                    </li>
-                ) : null}
+                <li className="is-warn">
+                    <AlertTriangle className="size-3.5" aria-hidden />
+                    <b>{warning}</b>
+                </li>
             </ul>
         </section>
     );
@@ -734,15 +622,14 @@ function SegmentPrompt({
                 </Button>
             ) : null}
             {request.header ? (
-                <div className="drama-sdx-prefix" aria-label="提交时加在开头的参考图说明">
+                <div className="drama-sdx-prefix" aria-label="提示词参考图说明">
                     <div className="drama-sdx-prefix-head">
-                        <span>提交时附加，参考编号按模型收到的图片顺序对齐</span>
+                        <span>复制提示词时附带参考图说明</span>
                         <button type="button" className="drama-sdx-link" aria-expanded={showHeader} onClick={() => setShowHeader((value) => !value)}>
                             {showHeader ? "收起原文" : "查看原文"}
                         </button>
                     </div>
                     <div className="drama-sdx-prefix-refs">
-                        {segment.index > 0 ? <span className="drama-sdx-prefix-ref is-frame">{request.tailFrameAsReference ? "开场参考 · 上一段最后一帧" : "首帧 · 上一段最后一帧（不占编号）"}</span> : null}
                         {request.references.map((ref) => {
                             const resourceId = ref.resourceId || castById.get(ref.castId)?.imageResourceId;
                             const label = ref.castId ? ref.name : `${ref.label}：${ref.name}`;

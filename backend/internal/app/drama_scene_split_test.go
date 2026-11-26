@@ -187,9 +187,7 @@ func TestDramaSceneSplitRejectsChangedDialogueAssetsCountAndDuration(t *testing.
 			case "count":
 				shots = shots[:2]
 			case "duration":
-				for i := range shots {
-					shots[i].DurationSeconds = 60
-				}
+				shots[0].DurationSeconds = production.MaxStoryboardShotSeconds + 1
 			}
 			result := sceneSplitComplete(t, s, db, req, shots)
 			if _, err := s.AdoptDramaSceneSplit("user", "scene-project", "scene-episode", DramaSceneSplitAdoptRequest{ExpectedRevision: req.ExpectedRevision, EpisodeRevision: req.EpisodeRevision, TakeID: result.TakeID}); err == nil {

@@ -104,7 +104,7 @@ func TestDramaVisualDirectionSegmentPreviewBudgetAndSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := &dramaRun{s: s, project: project, production: p, settings: settings}
-	budget, err := run.segmentPromptBudget(settings, profile, draft, segment, nil, byID)
+	budget, err := run.segmentPromptBudget(settings, profile, draft, segment, byID)
 	if err != nil || budget != profile.PromptMaxChars-utf8.RuneCountInString(header)-2 {
 		t.Fatalf("段稿预算未扣除预览中的画风说明: %d %v", budget, err)
 	}
@@ -123,15 +123,8 @@ func TestDramaVisualDirectionSegmentPreviewBudgetAndSubmission(t *testing.T) {
 	if !strings.Contains(request.Header, "漫剧") || !strings.Contains(request.Header, baseHeader) || strings.Contains(compiled, "旧风格") || !strings.HasSuffix(compiled, body) || utf8.RuneCountInString(compiled) > profile.PromptMaxChars {
 		t.Fatal("接近上限时应保留段稿、参考说明和剧集类型，并在上限内替换旧画风")
 	}
-	task, skip, err := run.submitSegmentVideo(&model.DramaJob{ShotID: segment.ID, EpisodeID: episode.ID})
-	if err != nil || skip || task == nil {
-		t.Fatalf("段视频提交失败: %v %v", skip, err)
-	}
-	requests := dramaVideoRequests(fake)
-	prompt := requests[len(requests)-1].Prompt
-	assertDramaVisualPrompt(t, prompt, "漫剧", styleOpening)
-	if prompt != header+"\n\n"+manual || utf8.RuneCountInString(prompt) > profile.PromptMaxChars {
-		t.Fatalf("实际段视频请求与预览内容不一致或超长: %s", prompt)
+	if _, _, err := run.submitSegmentVideo(&model.DramaJob{ShotID: segment.ID, EpisodeID: episode.ID}); err == nil || !strings.Contains(err.Error(), "不再支持") {
+		t.Fatalf("retired submitSegmentVideo must reject: %v", err)
 	}
 }
 

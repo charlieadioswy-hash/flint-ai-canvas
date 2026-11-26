@@ -38,9 +38,10 @@ export function SimpleEpisodeFinalCard({
     const current = detail?.episode;
     const resourceId = current?.finalResourceId;
     const url = useResourceMediaUrl(resourceId, "playback");
-    const source = readiness?.renderSource === "shots" ? "镜" : "段";
-    const videoCount = readiness?.renderVideoCount ?? segments.length;
-    const ready = readiness?.renderReadyVideos ?? segments.filter((segment) => segment.videoStatus === "ready" && segment.videoResourceId && (segment.videoSeconds || 0) > 0).length;
+    const renderSource = readiness?.renderSource ?? detail?.shotComposition?.source;
+    const source = renderSource === "shots" ? "镜" : renderSource === "mixed" ? "个" : "段";
+    const videoCount = readiness?.renderVideoCount ?? detail?.shotComposition?.total ?? segments.length;
+    const ready = readiness?.renderReadyVideos ?? detail?.shotComposition?.ready ?? segments.filter((segment) => segment.videoStatus === "ready" && segment.videoResourceId && (segment.videoSeconds || 0) > 0).length;
     const renderJob = detail?.jobs.find((job) => job.kind === "render" && (job.status === "queued" || job.status === "running"));
     const awaitingSubmission = renderJob?.status === "queued" && !renderJob.taskId;
     const renderError = episode.stage === "render" ? episode.error || current?.error : "";
@@ -56,7 +57,10 @@ export function SimpleEpisodeFinalCard({
     const rendering = mutation.isPending || Boolean(renderJob && !awaitingSubmission) || (episode.stage === "render" && !renderError && !awaitingSubmission);
     const blocked = unavailable
         ? "最新内容读取失败，请刷新后合成"
-        : blockingReason || readiness?.renderBlockingReason || (!current ? "正在读取本集视频" : !videoCount ? "本集还没有可合成的视频" : ready !== videoCount ? `还有 ${videoCount - ready} ${source}视频未就绪或需要更新` : "");
+        : blockingReason ||
+          readiness?.renderBlockingReason ||
+          detail?.shotComposition?.blockingReason ||
+          (!current ? "正在读取本集视频" : !videoCount ? "本集还没有可合成的视频" : ready !== videoCount ? `还有 ${videoCount - ready} ${source}视频未就绪或需要更新` : "");
     const status = rendering ? (renderJob?.status === "running" ? "正在合成" : "合成排队中") : awaitingSubmission ? "等待提交合成" : renderError ? "合成失败" : stale ? "成片待更新" : resourceId ? "成片已就绪" : "待合成";
     const tone = rendering ? "busy" : awaitingSubmission ? "blocked" : renderError ? "failed" : stale ? "stale" : resourceId ? "ready" : "idle";
     const compose = () => {

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/production"
 )
 
 func TestDramaGuidePromptRetriesAreIndependent(t *testing.T) {
@@ -13,6 +14,13 @@ func TestDramaGuidePromptRetriesAreIndependent(t *testing.T) {
 	setDramaVideoCapability(t, svc, fake, video)
 	guide := createGuidedDrama(t, svc, DramaChapterInput{Title: "第一集", Text: "少年在雨夜踏进旧车站。"})
 	projectID := guide.Project.ID
+	p, _ := svc.repo.DramaProduction(projectID)
+	settings := parseDramaSettings(p.SettingsJSON)
+	settings.Storyboard.SegmentMode, settings.Storyboard.SegmentSeconds = production.SegmentFixed, 5
+	if err := fake.db.Model(&model.DramaProduction{}).Where("project_id = ?", projectID).Update("settings_json", encodeDramaSettings(settings)).Error; err != nil {
+		t.Fatal(err)
+	}
+	guide = guideSummary(t, svc, projectID)
 	confirmGuide(t, svc, guide)
 	runDramaTicks(t, svc, projectID, 8)
 	confirmGuide(t, svc, guideSummary(t, svc, projectID))

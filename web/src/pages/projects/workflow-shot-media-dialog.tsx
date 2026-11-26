@@ -4,7 +4,7 @@ import { App, Button, Input, Select, Switch } from "antd";
 
 import { AntTooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { AppModal } from "@/components/ui/product/app-modal";
-import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoResolutionTiers, dramaVideoResolutionValue, snapDramaVideoSeconds } from "@/lib/drama/model-choice";
+import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoOptionFits, dramaVideoResolutionTiers, dramaVideoResolutionValue, snapDramaVideoSeconds } from "@/lib/drama/model-choice";
 import { CAMERA_PRESETS, shotVideoCameraValue, withoutLegacyShotVideoCameraIntent } from "@/lib/drama/director";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 import type { DramaShot } from "@/services/api/drama";
@@ -360,12 +360,18 @@ function ShotMediaEditor({
     const [previewTakeId, setPreviewTakeId] = useState("");
     const locked = useRef(false);
     const current = query.data;
+    const isVideo = kind === "video";
+    const videoCatalogUnavailable = isVideo && !catalog.data;
+    const options = catalog.data?.options[kind] || [];
+    const model = draft ? options.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(draft.model)) : undefined;
+    const videoModelMissing = isVideo && Boolean(draft && catalog.data && (!model?.videoOperations?.includes(draft.operation) || !dramaVideoOptionFits(model, draft.aspectRatio)));
+    const videoSaveBlocked = videoCatalogUnavailable || videoModelMissing;
     const editor = useRef({ draft, baseline, current });
     editor.current = { draft, baseline, current };
     const savingRequest = useRef<Promise<DramaShotMedia> | undefined>(undefined);
     const failedDraft = useRef("");
-    const needsInitialSave = kind === "video" && Boolean(current && !current.id);
-    const dirty = Boolean(draft && baseline && (needsInitialSave || JSON.stringify(draft) !== baseline.config));
+    const needsInitialSave = isVideo && Boolean(current && !current.id);
+    const dirty = Boolean(draft && baseline && ((needsInitialSave && catalog.data && !videoModelMissing) || JSON.stringify(draft) !== baseline.config));
     const stale = Boolean(current && baseline && current.revision !== baseline.revision);
     const active = ["queued", "running"].includes(current?.status || "");
     const canReadoptVideo = kind === "video" && ["stale", "failed", "cancelled"].includes(current?.status || "");
@@ -396,7 +402,7 @@ function ShotMediaEditor({
     };
 
     useEffect(() => {
-        if (!draft || !baseline || needsInitialSave || stale || active || busy || saving || pendingReceipt || quote?.uncertain || (price?.key === draftKey && price.version === priceVersion)) return;
+        if (!draft || !baseline || videoSaveBlocked || needsInitialSave || stale || active || busy || saving || pendingReceipt || quote?.uncertain || (price?.key === draftKey && price.version === priceVersion)) return;
         let cancelled = false;
         const controller = new AbortController();
         const ticket = operation.capture();
@@ -426,7 +432,7 @@ function ShotMediaEditor({
             window.clearTimeout(timer);
             controller.abort();
         };
-    }, [draftKey, needsInitialSave, stale, active, busy, saving, pendingReceipt, quote?.uncertain, priceVersion]);
+    }, [draftKey, videoSaveBlocked, needsInitialSave, stale, active, busy, saving, pendingReceipt, quote?.uncertain, priceVersion]);
 
     useEffect(() => {
         onDirtyChange(dirty || durationText !== undefined);
@@ -434,7 +440,7 @@ function ShotMediaEditor({
     useEffect(() => {
         onBusyChange(Boolean(busy || saving || quote?.uncertain || referenceBusy), Boolean(saving && !busy && !quote?.uncertain && !referenceBusy));
     }, [busy, saving, quote?.uncertain, referenceBusy, onBusyChange]);
-    useEffect(() => onSyncBlockedChange(syncFailed || stale), [syncFailed, stale, onSyncBlockedChange]);
+    useEffect(() => onSyncBlockedChange(syncFailed || stale || videoSaveBlocked), [syncFailed, stale, videoSaveBlocked, onSyncBlockedChange]);
     useEffect(() => {
         if (!current) return;
         if (pendingReceipt && !query.isError && current.revision >= pendingReceipt.revision) {
@@ -457,9 +463,6 @@ function ShotMediaEditor({
         }
     }, [current, draft, kind, query.isFetching, query.isError, dirty, stale, busy, saving, pendingReceipt, quote?.uncertain]);
 
-    const options = catalog.data?.options[kind] || [];
-    const isVideo = kind === "video";
-    const model = draft ? options.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(draft.model)) : undefined;
     const catalogDuration = model ? dramaVideoDurationLimits(model) : undefined;
     const seconds = draft?.seconds ?? catalogDuration?.min ?? 1;
     const durationMismatch = Boolean(isVideo && catalogDuration && snapDramaVideoSeconds(seconds, catalogDuration) !== seconds);
@@ -477,6 +480,7 @@ function ShotMediaEditor({
             if (option) {
                 const limits = dramaVideoDurationLimits(option);
                 next.seconds = snapDramaVideoSeconds(next.seconds ?? limits.min, limits);
+                next.resolution = dramaVideoResolutionValue(option, next.resolution) || option.defaultVideoResolution || option.videoResolutions?.[0] || "";
             }
         }
         editor.current.draft = next;
@@ -486,6 +490,24 @@ function ShotMediaEditor({
         setError("");
         setQuote(undefined);
         setNotice("");
+    };
+    const changeMode = (mode: DramaShotMediaConfig["operation"]) => {
+        const current = editor.current.draft;
+        if (!current || current.operation === mode) return;
+        const change: Partial<DramaShotMediaConfig> = {
+            operation: mode,
+            ...(mode === "image_to_video" ? { referenceResourceIds: [] } : { firstFrameResourceId: "", lastFrameResourceId: "" }),
+            ...(["text_to_image", "text_to_video"].includes(mode) ? { referenceResourceIds: [] } : {}),
+        };
+        if (isVideo && !model?.videoOperations?.includes(mode)) {
+            const nextModel = options.find((option) => option.videoOperations?.includes(mode) && dramaVideoOptionFits(option, current.aspectRatio));
+            if (!nextModel) {
+                setNotice("当前画幅没有支持该模式的视频模型");
+                return;
+            }
+            change.model = nextModel.choice;
+        }
+        patch(change);
     };
     const commitDurationInput = () => {
         if (durationText === undefined) return true;
@@ -522,6 +544,7 @@ function ShotMediaEditor({
         }
     };
     const save = (ticket: ReturnType<typeof operation.capture>, create = false): Promise<DramaShotMedia> => {
+        if (videoSaveBlocked) return Promise.reject(new Error(videoCatalogUnavailable ? "请先加载视频模型列表" : "请选择支持当前视频模式的模型"));
         if (savingRequest.current) return savingRequest.current.then(() => save(ticket, create));
         const request = (async () => {
             while (operation.isCurrent(ticket)) {
@@ -578,15 +601,15 @@ function ShotMediaEditor({
         return () => registerFlush(undefined);
     }, [registerFlush, operation.capture]);
     useEffect(() => {
-        if (!dirty || stale || active || busy || pendingReceipt || quote?.uncertain || failedDraft.current === JSON.stringify(draft)) return;
+        if (!dirty || videoSaveBlocked || stale || active || busy || pendingReceipt || quote?.uncertain || failedDraft.current === JSON.stringify(draft)) return;
         const timer = window.setTimeout(() => void saveLatest.current(operation.capture()).catch(() => undefined), 300);
         return () => window.clearTimeout(timer);
-    }, [draft, baseline?.revision, dirty, stale, active, busy, pendingReceipt, quote?.uncertain, operation.capture]);
+    }, [draft, baseline?.revision, dirty, videoSaveBlocked, stale, active, busy, pendingReceipt, quote?.uncertain, operation.capture]);
     const execute = () =>
         run("execute", async (ticket) => {
             let submission = quote?.uncertain ? quote : undefined;
             if (!submission) {
-                if (!current || !draft || !baseline || durationText !== undefined || stale || active || pendingReceipt || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash) return;
+                if (!current || !draft || !baseline || videoSaveBlocked || durationText !== undefined || stale || active || pendingReceipt || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash) return;
                 const value = await save(ticket, true);
                 if (!operation.isCurrent(ticket)) return;
                 const preview = await preflightDramaShotMedia(projectId, shot.id, kind, { expectedRevision: value.revision });
@@ -678,36 +701,37 @@ function ShotMediaEditor({
                                   { value: "image_to_image", label: "参考生图" },
                               ] as const)
                         ).map((option) => (
-                            <button
-                                key={option.value}
-                                type="button"
-                                disabled={controlsDisabled}
-                                aria-pressed={draft.operation === option.value}
-                                onClick={() => {
-                                    if (draft.operation === option.value) return;
-                                    patch({
-                                        operation: option.value,
-                                        ...(option.value === "image_to_video" ? { referenceResourceIds: [] } : { firstFrameResourceId: "", lastFrameResourceId: "" }),
-                                        ...(["text_to_image", "text_to_video"].includes(option.value) ? { referenceResourceIds: [] } : {}),
-                                    });
-                                }}
-                            >
+                            <button key={option.value} type="button" disabled={controlsDisabled || videoCatalogUnavailable} aria-pressed={draft.operation === option.value} onClick={() => changeMode(option.value)}>
                                 {option.label}
                             </button>
                         ))}
                     </div>
-                    <fieldset disabled={controlsDisabled} className="drama-shot-media-model" inert={controlsDisabled}>
+                    <fieldset disabled={controlsDisabled || videoCatalogUnavailable} className="drama-shot-media-model" inert={controlsDisabled || videoCatalogUnavailable}>
                         <legend>模型</legend>
                         <DramaModelPicker
                             capability={kind}
                             showPrice={false}
-                            value={draft.model}
+                            value={videoModelMissing ? undefined : draft.model}
                             aspectRatio={draft.aspectRatio}
+                            videoOperation={isVideo ? draft.operation : undefined}
                             onChange={(value) => {
                                 if (commitDurationInput()) patch({ model: value });
                             }}
                         />
                     </fieldset>
+                    {videoCatalogUnavailable ? (
+                        catalog.isError && !catalog.isFetching ? (
+                            <div role="alert">
+                                视频模型列表加载失败
+                                <Button type="link" size="small" onClick={() => void catalog.refetch()}>
+                                    重新加载模型
+                                </Button>
+                            </div>
+                        ) : (
+                            <p role="status">正在加载视频模型…</p>
+                        )
+                    ) : null}
+                    {videoModelMissing ? <p role="status">请选择支持当前视频模式的模型</p> : null}
                     <div className={`drama-shot-media-parameters${isVideo ? " is-video" : ""}`}>
                         <label>
                             <span>画幅</span>
@@ -843,7 +867,7 @@ function ShotMediaEditor({
                                 Boolean(busy || pendingReceipt) ||
                                 saving ||
                                 referenceBusy ||
-                                (!quote?.uncertain && (durationText !== undefined || stale || active || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash || pricing === draftKey))
+                                (!quote?.uncertain && (videoSaveBlocked || durationText !== undefined || stale || active || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash || pricing === draftKey))
                             }
                             loading={busy === "execute" || (!quote?.uncertain && current?.status === "running")}
                             onClick={() => void execute()}

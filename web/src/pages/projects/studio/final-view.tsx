@@ -39,6 +39,9 @@ export function FinalView({
     const rendering = detail.composeJob?.status === "queued" || detail.composeJob?.status === "running" || detail.jobs.some((job) => job.kind === "render" && !job.replaceableByCompose && (job.status === "queued" || job.status === "running"));
     const shots = detail.shotComposition;
     const canCompose = shots ? shots.total > 0 && shots.ready === shots.total && !shots.blockingReason : available.length > 0;
+    const readyCount = shots?.ready ?? available.length;
+    const totalCount = shots?.total ?? segments.length;
+    const sourceLabel = shots?.source === "mixed" ? "个视频" : shots ? "镜" : "段";
     const composeBusy = composing || rendering;
     const starts: number[] = [];
     segments.reduce((cursor, segment) => {
@@ -97,9 +100,9 @@ export function FinalView({
                     </p>
                 ) : null}
                 {shots ? (
-                    <p className="drama-editor-note">{shots.blockingReason || `按顺序合成 ${shots.ready}/${shots.total} 镜。`}</p>
+                    <p className="drama-editor-note">{shots.blockingReason || `按顺序合成 ${shots.ready}/${shots.total} ${shots.source === "mixed" ? "个视频" : "镜"}。`}</p>
                 ) : available.length === 0 ? (
-                    <p className="drama-editor-note">还没有可合成的段视频。</p>
+                    <p className="drama-editor-note">还没有可合成的视频。</p>
                 ) : missing || stale ? (
                     <p className="drama-finalv-stale" role="status">
                         本次按顺序合成 {available.length}/{segments.length} 段。{missing > 0 && `跳过 ${missing} 段未就绪视频。`}
@@ -113,12 +116,12 @@ export function FinalView({
                 <Button icon={<Download className="size-4" />} disabled={!episode.finalResourceId} onClick={download}>
                     下载成片
                 </Button>
-                <Button icon={<Clapperboard className="size-4" />} disabled={!segments.length} onClick={() => setExportingDraft(true)} title="检查可用剧情段、缺段与旧版本后，导出剪映草稿">
+                <Button icon={<Clapperboard className="size-4" />} disabled={!segments.length} onClick={() => setExportingDraft(true)} title="检查已采用视频后导出剪映草稿">
                     导出剪映草稿
                 </Button>
-                {available.length ? (
+                {readyCount > 0 ? (
                     <p className="drama-editor-note">
-                        当前 {available.length}/{segments.length} 段视频可供检查；导出前会核对缺段、旧版本与文件读取状态。
+                        当前 {readyCount}/{totalCount} {sourceLabel}可供检查；导出前会核对缺失、旧版本与文件读取状态。
                     </p>
                 ) : null}
             </aside>

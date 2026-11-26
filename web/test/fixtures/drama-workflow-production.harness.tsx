@@ -124,6 +124,7 @@ mock.module("antd", () => ({
     Button: ({ children, icon, loading: _loading, size: _size, type: _type, ...props }: { children?: ReactNode; icon?: ReactNode; loading?: boolean; size?: string; type?: string } & Record<string, unknown>) =>
         createElement("button", props, icon, children),
     Input: () => null,
+    InputNumber: () => null,
     Select: ({ "aria-label": label, value, options, onChange }: { "aria-label"?: string; value?: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void }) =>
         createElement(
             "select",
@@ -165,6 +166,10 @@ mock.module("@/services/api/drama", () => ({
         const next = { ...current, episode: { ...current.episode, stage: "script" as const }, jobs: [{ id: "new-script", status: "queued" }] as DramaEpisodeDetail["jobs"] };
         details.set(episodeId, next);
         return next;
+    },
+    applyDramaStoryboardDraft: async (_projectId: string, episodeId: string) => {
+        const current = details.get(episodeId)!;
+        return current;
     },
     renderDramaEpisode: async (_projectId: string, episodeId: string, input: { expectedRevision: number }) => {
         calls.renders.push([episodeId, input.expectedRevision]);
@@ -785,12 +790,13 @@ test("视频预览只列出分镜就绪的集，切换可预览集不自动生�
     }
 });
 
-test("主工作区编辑真实段，段生成传真实目标且不重复展示连续视频卡片", async () => {
+test("主工作区编辑真实段，不展示段视频生成且不重复展示连续视频卡片", async () => {
     const view = await renderProduction("story", summary("completed", [ready]));
     try {
         expect(view.host.querySelector("[aria-label='第 1 段分镜']")).toBeTruthy();
         expect(view.host.textContent).toContain("【林夏】别回头。");
         expect(view.host.textContent).not.toContain("本集连续视频");
+        expect(view.host.textContent).not.toContain("生成本段视频");
         expect(view.host.textContent).not.toContain("幕");
         const segmentCounts = view.host.querySelector('[aria-label="第 1 集段列表"] header');
         expect(segmentCounts?.querySelector("strong")?.textContent).toBe("共 2 段");
@@ -805,8 +811,7 @@ test("主工作区编辑真实段，段生成传真实目标且不重复展示�
         expect(view.host.querySelector("[data-editor]")).toBeNull();
         await click(view.host, "查看第 2 段");
         expect(view.host.querySelector("[data-editor]")).toBeNull();
-        await click(view.host, "重新生成本段视频");
-        expect(calls.videos.at(-1)?.[1]).toBe("segment-2");
+        expect(actionButton(view.host, "重新生成本段视频")).toBeUndefined();
     } finally {
         await view.dispose();
     }
@@ -838,12 +843,11 @@ test("分镜逐集打开主体使用镜头所属集，切集或切账号后关�
     }
 });
 
-test("文字尚未确认时视频按钮不绕过后台", async () => {
+test("文字尚未确认时分镜视频与编辑器生成均不绕过后台", async () => {
     const view = await renderProduction("story", summary("story", [ready]));
     try {
-        const button = actionButton(view.host, "生成本段视频");
-        expect(button?.hasAttribute("disabled")).toBe(true);
-        expect(button?.getAttribute("title")).toBe("请先确认文字与提示词");
+        expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
+        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
         expect(view.host.textContent).toContain("本集文字与提示词尚未就绪");
         await click(view.host, "编辑本段");
         await click(view.host, "编辑器生成");
@@ -853,11 +857,12 @@ test("文字尚未确认时视频按钮不绕过后台", async () => {
     }
 });
 
-test("story 中就绪集可直接请求视频和编辑器生成，不等待另一失败集", async () => {
+test("story 中就绪集可解锁逐镜视频与批量提示词/资产，不提供段视频批量项也不等待另一失败集", async () => {
     readinessOverride = async () => workflowReadiness([ready.id]);
     const view = await renderProduction("story", summary("story", [ready, failed]));
     try {
-        expect(actionButton(view.host, "生成本段视频")?.disabled).toBe(false);
+        expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
+        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("idle");
         const notice = view.host.querySelector(".drama-workflow-production-episode-notice");
         expect(notice?.textContent).toBe("本集文字已就绪，可独立生成视频；其他集可继续处理。");
         expect(notice?.parentElement?.previousElementSibling?.textContent).toBe("下载全部素材");
@@ -865,11 +870,13 @@ test("story 中就绪集可直接请求视频和编辑器生成，不等待另�
         expect([...notice!.parentElement!.querySelectorAll('[role="status"]')].map((item) => item.textContent)).toEqual(["本集文字已就绪，可独立生成视频；其他集可继续处理。", "等待上一段视频生成（需要它的最后一帧）"]);
         expect(view.host.textContent).not.toContain("分镜模型超时");
         expect(calls.episodes).toEqual([ready.id]);
-        expect(view.host.querySelector("[data-batch-actions]")?.getAttribute("data-batch-actions")).toContain("segment_video");
-        await click(view.host, "生成本段视频");
+        const batchActions = view.host.querySelector("[data-batch-actions]")?.getAttribute("data-batch-actions") || "";
+        expect(batchActions).toContain("segment_prompt");
+        expect(batchActions).toContain("segment_assets");
+        expect(batchActions).not.toContain("segment_video");
         await click(view.host, "编辑本段");
         await click(view.host, "编辑器生成");
-        expect(calls.videos.map((call) => call[0])).toEqual([ready.id, ready.id]);
+        expect(calls.videos.map((call) => call[0])).toEqual([ready.id]);
         await click(view.host, "视频预览");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain(`/e/${ready.id}?step=preview`);
         expect(view.host.querySelector('[aria-label="第 1 集预览"]')).not.toBeNull();
@@ -889,7 +896,7 @@ test("本集 readiness 读取失败或 production/episode 版本过期均不放�
         };
         const view = await renderProduction("story", summary("story", [ready]));
         try {
-            expect(actionButton(view.host, "生成本段视频")?.disabled).toBe(true);
+            expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
             await click(view.host, "编辑本段");
             await click(view.host, "编辑器生成");
             expect(calls.videos).toEqual([]);
@@ -905,12 +912,12 @@ test("readiness 加载时保持禁用，返回当前本集版本后才启用", a
     readinessOverride = () => pending.promise;
     const view = await renderProduction("story", summary("story", [ready]), undefined, false);
     try {
-        expect(actionButton(view.host, "生成本段视频")?.disabled).toBe(true);
+        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
         await act(async () => {
             pending.resolve(workflowReadiness([ready.id]));
             await new Promise((resolve) => setTimeout(resolve, 10));
         });
-        await waitFor(() => actionButton(view.host, "生成本段视频")?.disabled === false);
+        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
     } finally {
         pending.resolve(workflowReadiness([ready.id]));
         await view.dispose();
@@ -1044,13 +1051,11 @@ test("提示词生成失败后可筛选和重试对应段", async () => {
     }
 });
 
-test("传统作品未设置guideStep也能生成，预览复用全剧资产包导出", async () => {
+test("传统作品未设置guideStep也能进入逐镜制作，预览复用全剧资产包导出", async () => {
     const view = await renderProduction("story", summary(undefined, [ready, failed]));
     try {
-        const generate = actionButton(view.host, "生成本段视频");
-        expect(generate?.disabled).toBe(false);
-        await click(view.host, "生成本段视频");
-        expect(calls.videos).toEqual([["ep-ready", "segment-1", undefined]]);
+        expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
+        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("idle");
         await click(view.host, "视频预览");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("step=preview");
         await click(view.host, "下载全部素材");
@@ -1238,16 +1243,15 @@ test("媒体条按真实segmentIndex隔离同场景异段镜头，切镜和返�
     }
 });
 
-test("段失败重试仅传当前真实段，后处理重试不调用整集或重新生成", async () => {
-    details.set(ready.id, detail(ready, [segment("recoverable", 4, { videoStatus: "failed", videoReprocessable: true }), segment("failed-video", 9, { videoStatus: "failed" })]));
+test("段提示词失败重试仅传当前真实段，且不再展示段视频重试按钮", async () => {
+    details.set(ready.id, detail(ready, [segment("prompt-failed", 4, { promptStatus: "failed", videoStatus: "failed", videoReprocessable: true }), segment("failed-video", 9, { videoStatus: "failed" })]));
     const view = await renderProduction("story", summary("completed", [ready]));
     try {
-        await click(view.host, "重试本段后处理");
-        expect(calls.actions).toEqual([{ action: "segment_reprocess", targetId: "recoverable", episodeId: ready.id, episodeNumber: ready.number, segmentTitle: "场景5", targetRevision: 3 }]);
+        expect(actionButton(view.host, "重试本段后处理")).toBeUndefined();
+        expect(actionButton(view.host, "重试本段视频")).toBeUndefined();
+        await click(view.host, "重试本段提示词");
+        expect(calls.actions).toEqual([{ action: "segment_prompt", targetId: "prompt-failed", episodeId: ready.id, episodeNumber: ready.number, segmentTitle: "场景5", targetRevision: 3 }]);
         expect(calls.videos).toHaveLength(0);
-        await click(view.host, "查看第 10 段");
-        await click(view.host, "重试本段视频");
-        expect(calls.videos).toEqual([[ready.id, "failed-video", undefined]]);
         expect(calls.retried).toHaveLength(0);
     } finally {
         await view.dispose();

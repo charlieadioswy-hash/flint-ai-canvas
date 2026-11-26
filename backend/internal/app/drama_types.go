@@ -412,8 +412,7 @@ type SetDramaCastImageRequest struct {
 type AdoptDramaSegmentVideoRequest struct {
 	ResourceID string `json:"resourceId"`
 	TaskID     string `json:"taskId"`
-	// Cascade=true 时后续已生成过视频的段重新排队生成（首帧换成新视频的尾帧，保证衔接）；默认只换本段。
-	// 并行出片的作品段与段互不依赖，忽略该选项。
+	// Cascade 是旧客户端的级联参数。段视频生成下线后，采用仅更新选中的段。
 	Cascade bool `json:"cascade"`
 	// ExpectedRevision 是客户端看到的剧情段版本；版本已变时拒绝，避免覆盖刚发生的修改。
 	ExpectedRevision *int64 `json:"expectedRevision"`
@@ -660,11 +659,13 @@ type DramaChapterRef struct {
 }
 
 type DramaEpisodeDetail struct {
-	Episode  model.DramaEpisode `json:"episode"`
-	Shots    []model.DramaShot  `json:"shots"`
-	Segments []DramaSegmentView `json:"segments"`
-	Chapters []DramaChapterRef  `json:"chapters"`
-	Jobs     []DramaJobView     `json:"jobs"`
+	Episode           model.DramaEpisode        `json:"episode"`
+	Shots             []model.DramaShot         `json:"shots"`
+	Segments          []DramaSegmentView        `json:"segments"`
+	Chapters          []DramaChapterRef         `json:"chapters"`
+	Jobs              []DramaJobView            `json:"jobs"`
+	StoryboardDraft   *DramaStoryboardDraftView `json:"storyboardDraft,omitempty"`
+	StoryboardPreview *DramaJobView             `json:"storyboardPreview,omitempty"`
 	// SourceAssetIDs 来自本集原文明示名称，不依赖是否已经编排分镜。
 	SourceAssetIDs []string `json:"sourceAssetIds"`
 	// ScriptJob 是本集最近一次改编剧本的调度工作，可查看改编提示词与模型返回。
@@ -676,6 +677,7 @@ type DramaEpisodeDetail struct {
 }
 
 type DramaShotComposition struct {
+	Source         string `json:"source"`
 	Total          int    `json:"total"`
 	Ready          int    `json:"ready"`
 	BlockingReason string `json:"blockingReason,omitempty"`
@@ -930,6 +932,8 @@ type DramaModelOption struct {
 	TailFrameChain bool `json:"tailFrameChain,omitempty"`
 	// VideoRatios 仅视频模型：能准确给出的作品画幅；不含作品画幅的模型不能用于该作品。
 	VideoRatios []string `json:"videoRatios,omitempty"`
+	// VideoOperations 是镜头编辑器可选的生成方式。
+	VideoOperations []string `json:"videoOperations,omitempty"`
 	// GenerateAudio 仅视频模型：是否同步生成对白与音效；false 时段视频没有声音。
 	GenerateAudio *bool `json:"generateAudio,omitempty"`
 	// VideoResolutions 仅视频模型：作品可指定的分辨率档位（如 720p、1080p）与模型默认档位；为空表示模型不提供可选分辨率。

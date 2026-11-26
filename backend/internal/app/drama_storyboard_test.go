@@ -78,18 +78,24 @@ func TestDramaSegmentEditInvalidatesDescendantsAndRejectsLateResult(t *testing.T
 	runDramaTicks(t, svc, project, 24)
 	summary, _ := svc.DramaSummary("usr-drama", project)
 	episode := summary.Episodes[0].ID
+	rows, _ := svc.repo.DramaSegments(episode)
+	for _, row := range rows {
+		res := fake.resource("usr-drama", "video", "video/mp4")
+		tail := fake.resource("usr-drama", "image", "image/png")
+		if err := svc.repo.UpdateDramaSegmentFields(row.ID, map[string]any{"video_status": model.DramaMediaReady, "video_resource_id": res, "tail_frame_resource_id": tail, "video_seconds": 5}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.repo.UpdateDramaEpisodeUser(episode, map[string]any{"final_resource_id": fake.resource("usr-drama", "video", "video/mp4"), "stage": model.DramaEpisodeDone}); err != nil {
+		t.Fatal(err)
+	}
 	detail, err := svc.DramaEpisodeDetail("usr-drama", project, episode)
 	if err != nil {
 		t.Fatal(err)
 	}
 	segment := detail.Segments[0]
-	rows, _ := svc.repo.DramaSegments(episode)
+	rows, _ = svc.repo.DramaSegments(episode)
 	old := rows[0]
-	var takes int64
-	fake.db.Model(&model.DramaTake{}).Where("owner_id = ? AND kind = ?", segment.ID, "video").Count(&takes)
-	if takes != 1 {
-		t.Fatalf("segment history: %d", takes)
-	}
 	custom := "用户精确修改的剧情段提示词"
 	if err := svc.UpdateDramaSegment("usr-drama", project, episode, segment.Index, UpdateDramaSegmentRequest{VideoPromptOverride: &custom}); err != nil {
 		t.Fatal(err)
@@ -147,6 +153,12 @@ func TestParallelVideoEditDoesNotCascadeStaleLaterSegments(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, row := range rows {
+		if err := svc.repo.UpdateDramaSegmentFields(row.ID, map[string]any{"video_status": model.DramaMediaReady, "video_resource_id": "legacy-video-" + row.ID, "tail_frame_resource_id": "legacy-tail-" + row.ID}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, _ = svc.repo.DramaSegments(episode)
 	if len(rows) < 2 || rows[0].VideoStatus != model.DramaMediaReady || rows[1].VideoStatus != model.DramaMediaReady {
 		t.Fatalf("need two ready segments under parallel continuity: %+v", rows)
 	}
@@ -167,7 +179,7 @@ func TestParallelVideoEditDoesNotCascadeStaleLaterSegments(t *testing.T) {
 	}
 }
 
-func TestParallelVideoRegenerateDoesNotCascadeStaleLaterSegments(t *testing.T) {
+func TestParallelVideoRegenerateIsRetired(t *testing.T) {
 	svc, _ := newDramaTestService(t)
 	settings := DramaSettings{ReviewMode: DramaReviewAuto, MediaMode: DramaMediaAuto, Concurrency: 16, Models: fakeDramaModels, VideoContinuity: DramaContinuityParallel}
 	settings.EpisodeSeconds = 60
@@ -183,25 +195,11 @@ func TestParallelVideoRegenerateDoesNotCascadeStaleLaterSegments(t *testing.T) {
 	summary, _ = svc.DramaSummary("usr-drama", project)
 	episode := summary.Episodes[0].ID
 	rows, err := svc.repo.DramaSegments(episode)
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(rows) < 2 {
+		t.Fatalf("segments: %+v %v", rows, err)
 	}
-	if len(rows) < 2 || rows[0].VideoStatus != model.DramaMediaReady || rows[1].VideoStatus != model.DramaMediaReady {
-		t.Fatalf("need two ready segments under parallel continuity: %+v", rows)
-	}
-	laterStatus, laterRevision := rows[1].VideoStatus, rows[1].Revision
-	if _, err := svc.GenerateDramaSegments("usr-drama", project, episode, GenerateDramaSegmentsRequest{Segments: []int{rows[0].SegmentIndex}}); err != nil {
-		t.Fatal(err)
-	}
-	rows, err = svc.repo.DramaSegments(episode)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if rows[0].VideoStatus != model.DramaMediaQueued {
-		t.Fatalf("regenerated segment must be queued: %+v", rows[0])
-	}
-	if rows[1].VideoStatus != laterStatus || rows[1].Revision != laterRevision {
-		t.Fatalf("parallel regenerate must not cascade-stale later segments: got %+v want status=%s revision=%d", rows[1], laterStatus, laterRevision)
+	if _, err := svc.GenerateDramaSegments("usr-drama", project, episode, GenerateDramaSegmentsRequest{Segments: []int{rows[0].SegmentIndex}}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("retired GenerateDramaSegments must return 400, got %v", err)
 	}
 }
 
@@ -283,18 +281,8 @@ func TestDramaRequestPreviewEqualsSubmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	runDramaTicks(t, svc, project, 12)
-	var actual *CreateTaskRequest
-	for i := range fake.requests {
-		if fake.requests[i].Type == "canvas_video" {
-			actual = &fake.requests[i]
-			break
-		}
-	}
-	if actual == nil {
-		t.Fatal("video not submitted")
-	}
-	if actual.Operation != preview.Request.Operation || actual.Prompt != preview.Request.Header+"\n\n"+preview.VideoPrompt || actual.Input["config"].(map[string]any)["videoSeconds"] != itoa(preview.Request.Seconds) {
-		t.Fatalf("preview mismatch: %+v %+v", preview, actual)
+	if len(dramaVideoRequests(fake)) != 0 {
+		t.Fatalf("retired segment video must not auto-submit on episode release: %+v", dramaVideoRequests(fake))
 	}
 }
 

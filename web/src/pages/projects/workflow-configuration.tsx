@@ -5,7 +5,7 @@ import { Button, Input, Select } from "antd";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { CanvasStylePickerModal, canvasStylePresets, userStylePreset } from "@/components/canvas/canvas-style-picker-modal";
-import { dramaChoiceKey, dramaResolutionAfterModelChange, dramaVideoOptionFits, dramaVideoRatioIssue, dramaVideoResolutionIssue } from "@/lib/drama/model-choice";
+import { dramaChoiceKey, dramaResolutionAfterModelChange, dramaVideoRatioIssue, dramaVideoResolutionIssue } from "@/lib/drama/model-choice";
 import { dramaStyleTagsForType, filterDramaStylePresets, type DramaStyleTag } from "@/lib/drama/drama-styles";
 import { DRAMA_STYLE_PROMPT_MAX_LENGTH } from "@/lib/drama/style-limits";
 import type { DramaSettings, DramaSummary } from "@/services/api/drama";
@@ -58,7 +58,6 @@ export function WorkflowConfiguration({
     const [advancedOpen, setAdvancedOpen] = useState(false);
     const ratioField = useRef<HTMLDivElement>(null);
     const resolutionField = useRef<HTMLDivElement>(null);
-    const continuityField = useRef<HTMLDivElement>(null);
     const profiles = useQuery({ queryKey: ["style-profiles"], queryFn: listStyleProfiles });
     const style = resolveWorkflowConfigurationStyle(settings.stylePrompt, settings.styleSelection);
     const libraryStyle =
@@ -80,27 +79,23 @@ export function WorkflowConfiguration({
     const videoOption = catalog.data?.options.video.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(settings.models.video));
     const imageChoice = dramaChoiceKey(settings.models.characterImage) ? settings.models.characterImage : settings.models.image;
     const imageOption = catalog.data?.options.image.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(imageChoice));
-    const continuity = settings.videoContinuity || "tail_frame";
     const ratioIssue = dramaVideoRatioIssue(videoOption, settings.aspectRatio);
     const resolutionIssue = dramaVideoResolutionIssue(videoOption, settings.videoResolution);
-    const continuityIssue = videoOption && continuity === "tail_frame" && !videoOption.tailFrameChain ? "当前视频模型不支持尾帧续接" : "";
 
     useEffect(() => setTag("all"), [settings.dramaType]);
 
     useEffect(() => {
         if (styleOnly) return;
-        if (ratioIssue || resolutionIssue || continuityIssue) setParametersOpen(true);
-        if (continuityIssue) setAdvancedOpen(true);
-    }, [styleOnly, ratioIssue, resolutionIssue, continuityIssue]);
+        if (ratioIssue || resolutionIssue) setParametersOpen(true);
+    }, [styleOnly, ratioIssue, resolutionIssue]);
     const locate = (field: typeof ratioField) => {
         setParametersOpen(true);
-        if (field === continuityField) setAdvancedOpen(true);
         window.requestAnimationFrame(() => {
             field.current?.scrollIntoView?.({ block: "center", behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
             field.current?.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex="0"]')?.focus({ preventScroll: true });
         });
     };
-    useImperativeHandle(ref, () => ({ focusIssue: () => locate(ratioIssue ? ratioField : resolutionIssue ? resolutionField : continuityField) }));
+    useImperativeHandle(ref, () => ({ focusIssue: () => locate(ratioIssue ? ratioField : resolutionField) }));
 
     const patch = (change: Partial<DramaSettings>) => {
         if (disabled) return;
@@ -180,37 +175,13 @@ export function WorkflowConfiguration({
                             aspectRatio={capability === "video" ? settings.aspectRatio : undefined}
                             onChange={(choice) => {
                                 const next = capability === "video" ? catalog.data?.options.video.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(choice)) : undefined;
-                                const continuityPatch = next && !dramaVideoOptionFits(next, settings.aspectRatio, continuity) && dramaVideoOptionFits(next, settings.aspectRatio, "parallel") ? { videoContinuity: "parallel" as const } : {};
-                                patch({ models: { ...settings.models, [capability]: choice }, ...(next ? { videoResolution: dramaResolutionAfterModelChange(next, settings.videoResolution) } : {}), ...continuityPatch });
+                                patch({ models: { ...settings.models, [capability]: choice }, ...(next ? { videoResolution: dramaResolutionAfterModelChange(next, settings.videoResolution) } : {}) });
                             }}
                         />
                     </label>
                 ))}
                 <details className="drama-workflow-more" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
                     <summary>更多参数</summary>
-                    <div ref={continuityField}>
-                        <label>
-                            <span>视频衔接</span>
-                            <Select
-                                aria-label="视频衔接"
-                                disabled={disabled || styleOnly}
-                                value={continuity}
-                                options={[
-                                    { value: "tail_frame", label: "尾帧续接", disabled: Boolean(videoOption && !videoOption.tailFrameChain) },
-                                    { value: "parallel", label: "各段独立生成" },
-                                ]}
-                                onChange={(videoContinuity) => patch({ videoContinuity })}
-                            />
-                            {continuityIssue ? (
-                                <small role="alert">
-                                    {continuityIssue}，请改成各段独立生成或更换模型。
-                                    <Button type="link" size="small" onClick={() => locate(continuityField)}>
-                                        去修改
-                                    </Button>
-                                </small>
-                            ) : null}
-                        </label>
-                    </div>
                     <DramaTextSteps
                         models={settings.models}
                         onModelsChange={(change) => patch({ models: { ...settings.models, ...change } })}

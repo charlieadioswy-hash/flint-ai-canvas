@@ -53,6 +53,7 @@ import { progressFillStyle } from "@/lib/progress-fill";
 import DramaWorkflowPage from "./workflow";
 import { dramaStudioPath, isAdvancedDramaStudio } from "./studio/studio-route";
 import { ProjectAssetAudit } from "./studio/project-asset-audit";
+import { WorkflowStoryboardDraft } from "./workflow-storyboard-draft";
 import { agentPageContextKey, type AgentPageContext } from "@/lib/agent-page-context";
 import { useGlobalAgentStore } from "@/stores/use-global-agent-store";
 import "./drama.css";
@@ -67,7 +68,7 @@ const ChapterPickerModal = lazy(() => import("./studio/chapter-picker").then((mo
 // 提示条在单行里会截断说明，正文同时放进悬停提示。
 const AWAITING_MEDIA_BANNER = {
     title: "剧本与视频提示词已就绪，还没有生成视频",
-    text: "先看看剧情、镜头拆分、设定和各段视频提示词是否合适；可以改台词、动作、外观或直接改提示词，确认后再生成本集的参考图与段视频。",
+    text: "核对剧情、镜头和参考图后，进入分镜逐镜生成视频。",
 };
 
 export default function DramaStudioPage() {
@@ -265,7 +266,13 @@ function AdvancedDramaStudioPage() {
         mutationFn: () => approveDramaEpisode(projectId, episodeId),
         onSuccess: () => {
             invalidate(episodeId);
-            message.success(episodeRow?.number === 1 && summary?.production.settings.reviewMode === "sample" ? "样片已确认，全剧开始自动制作" : "已通过，开始生成视频");
+            const isSample = episodeRow?.number === 1 && summary?.production.settings.reviewMode === "sample";
+            if (isSample) {
+                message.success("样片已确认，可进入其他集分镜制作");
+            } else {
+                setParams({ tab: "board" });
+                message.success("本集已确认，请选择镜头生成视频");
+            }
         },
         onError: (error) => errorMessage(error, "操作失败"),
     });
@@ -282,9 +289,9 @@ function AdvancedDramaStudioPage() {
     });
     const rescript = useMutation({
         mutationFn: () => rescriptDramaEpisode(projectId, episodeId),
-        onSuccess: () => {
+        onSuccess: (next) => {
             invalidate(episodeId);
-            setParams({ shot: null, segment: null });
+            if (!next.shots.length) setParams({ shot: null, segment: null });
             message.success(running ? "正在重新改编本集" : "已继续制作，正在重新改编本集");
         },
         // 剧本已重置但恢复制作被拒（如预算或模型不可用）时，也要刷新到真实状态。
@@ -305,26 +312,12 @@ function AdvancedDramaStudioPage() {
         },
     });
     const retry = useMutation({
-        mutationFn: () => retryDramaProjectText(projectId),
+        // 卡片键只用于显示加载状态，文字重试按作品执行。
+        mutationFn: (_groupKey: string | void) => retryDramaProjectText(projectId),
         onSuccess: (result) => {
             invalidate(episodeId);
-            message.success(`已重新排队 ${result.jobs} 项文字任务`);
-        },
-        onError: (error) => errorMessage(error, "重试失败"),
-    });
-    // 收件箱按组重试：设定重做参考图（不连带剧情段），剧情段失败统一重新排队。
-    const [retryingGroup, setRetryingGroup] = useState("");
-    const retryGroup = useMutation({
-        mutationFn: async ({ items }: { key: string; items: DramaInboxItem[] }) => {
-            const textItems = items.filter((item) => item.kind === "segment_failed" && item.media === "prompt");
-            if (textItems.length) await retryDramaProjectText(projectId);
-            return textItems.length;
-        },
-        onMutate: ({ key }) => setRetryingGroup(key),
-        onSettled: () => setRetryingGroup(""),
-        onSuccess: (count) => {
-            invalidate(episodeId);
-            message.success(`已重新排队 ${count} 项`);
+            if (result.jobs > 0) message.success(`已重新排队 ${result.jobs} 项文字任务`);
+            else message.info("没有可重试的文字任务");
         },
         onError: (error) => errorMessage(error, "重试失败"),
     });
@@ -363,9 +356,7 @@ function AdvancedDramaStudioPage() {
     const aspectRatio = production.settings.aspectRatio;
     const sampleReview = production.settings.reviewMode === "sample" && !production.sampleApproved && detail?.episode.number === 1 && detail.episode.stage === "done" && !detail.episode.finalStale;
     const reviewing = sampleReview || (production.settings.reviewMode === "every" && detail?.episode.stage === "review");
-    const reviewBanner = sampleReview
-        ? { title: "第 1 集样片已完成，确认画风与角色形象", text: "在成片页看样片；满意后确认，其余各集会全自动跑完。" }
-        : { title: "本集视频提示词已就绪，等待你的确认", text: "核对各段提示词与参考图，可改镜头脚本或直接改提示词；确认后按剧情段顺序生成视频。" };
+    const reviewBanner = sampleReview ? { title: "第 1 集样片已完成，确认画风与角色形象", text: "样片确认后，可在其他集的分镜页逐镜制作。" } : { title: "本集视频提示词已就绪，等待你的确认", text: "核对提示词和参考图后，进入分镜逐镜生成视频。" };
     // 手动模式下流水线可能在“运行”却无事可做：明确告诉用户在等他放行。
     const waitingForMedia = awaitingCount > 0 && !(summary.jobCounts.running || summary.jobCounts.queued) && production.status === "running";
     // 本集还没有镜头时按真实状态说明：失败、暂停、未开始、排队都不能显示成“正在编写”。
@@ -395,7 +386,7 @@ function AdvancedDramaStudioPage() {
             ? { title: "制作还没开始", text: "点击右上角“开始制作”后按集编写剧本与分镜。", active: false }
             : detail?.episode.stage === "queued"
               ? { title: "排队等待改编", text: "同时只改编少量集，前面的集写完剧本后会自动开始本集。", active: false }
-              : { title: "正在编写剧本与分镜", text: "剧本按剧情段切分，每段生成一个带对白和镜头切换的视频。", active: true };
+              : { title: "正在编写剧本与分镜", text: "分镜完成后，可以逐镜生成视频。", active: true };
     const sampleWaiting = production.settings.reviewMode === "sample" && !production.sampleApproved && episodeRow && episodeRow.number !== 1 && ["prompts", "review", "video"].includes(episodeRow.stage);
 
     return (
@@ -540,12 +531,13 @@ function AdvancedDramaStudioPage() {
                             revision={production.revision}
                             onChanged={() => invalidate(episodeId)}
                             items={summary.inbox}
+                            failureCount={summary.inboxFailureCount}
                             castById={castById}
                             retrying={retry.isPending}
-                            retryingGroup={retryingGroup}
+                            retryingGroup={retry.isPending ? retry.variables || "" : ""}
                             releasing={media.state.submitting}
                             onRetryAll={() => retry.mutate()}
-                            onRetryGroup={(key, items) => retryGroup.mutate({ key, items })}
+                            onRetryGroup={(key) => retry.mutate(key)}
                             onOpen={openInbox}
                             onOpenSettings={() => openView("settings")}
                             onReleaseAll={openPendingGeneration}
@@ -662,7 +654,7 @@ function AdvancedDramaStudioPage() {
                                                         episodeId={episodeRow.id}
                                                         revision={production.revision}
                                                         targetIds={detail.segments.map((segment) => segment.id)}
-                                                        actions={["segment_assets", "segment_video"]}
+                                                        actions={["segment_assets"]}
                                                         disabled={busy}
                                                         onChanged={() => invalidate(episodeId)}
                                                     />
@@ -680,7 +672,7 @@ function AdvancedDramaStudioPage() {
                                                 <span>{reviewBanner.text}</span>
                                             </div>
                                             <Button type="primary" loading={approve.isPending} onClick={() => approve.mutate()}>
-                                                {sampleReview ? "确认样片，继续全剧" : "确认，生成视频"}
+                                                {sampleReview ? "确认样片" : "确认并进入分镜"}
                                             </Button>
                                         </div>
                                     ) : null}
@@ -688,7 +680,7 @@ function AdvancedDramaStudioPage() {
                                         <div className="drama-banner is-info">
                                             <div className="drama-banner-text">
                                                 <strong>剧本已就绪，等待样片确认</strong>
-                                                <span>第 1 集样片确认后，本集会按剧情段顺序生成视频。</span>
+                                                <span>第 1 集样片确认后，可在本集分镜页逐镜生成视频。</span>
                                             </div>
                                             <Button size="small" onClick={() => selectEpisode(episodes[0].id)}>
                                                 去看样片
@@ -706,6 +698,7 @@ function AdvancedDramaStudioPage() {
                                     ) : null}
                                 </div>
                                 <div className="drama-scroll thin-scrollbar">
+                                    {detail && (detail.storyboardDraft || detail.storyboardPreview) ? <WorkflowStoryboardDraft projectId={projectId} detail={detail} onChanged={() => void invalidate(episodeId)} /> : null}
                                     {!detail ? (
                                         <WorkspaceLoadingState label="正在读取本集" rows={2} />
                                     ) : tab === "board" ? (

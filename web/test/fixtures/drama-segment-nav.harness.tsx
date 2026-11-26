@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { DramaEpisodeDetail, DramaModelChoice, DramaSegment } from "../../src/services/api/drama";
+import type { DramaEpisodeDetail, DramaInboxItem, DramaModelChoice, DramaSegment } from "../../src/services/api/drama";
 
 const dom = new Window({ url: "http://localhost/projects/p1/e/ep1?segment=0" });
 const globals = new Map<string, PropertyDescriptor | undefined>();
@@ -38,6 +38,7 @@ const api = await import("../../src/services/api/drama");
 const resources = await import("../../src/services/api/resources");
 const { SegmentDialog } = await import("../../src/pages/projects/studio/segment-dialog");
 const { FinalView } = await import("../../src/pages/projects/studio/final-view");
+const { InboxPanel } = await import("../../src/pages/projects/studio/panels");
 
 const generation = await import("../../src/services/api/generation-task");
 const { createModelChannel, useConfigStore } = await import("../../src/stores/use-config-store");
@@ -206,13 +207,54 @@ test("成片页提示缺段与旧版，单击直接提交，仅没有可用段�
     expect(button().disabled).toBe(false);
     await show([missing]);
     expect(button().disabled).toBe(true);
-    expect(host.textContent).toContain("还没有可合成的段视频");
-    await show([], { total: 2, ready: 2 });
+    expect(host.textContent).toContain("还没有可合成的视频");
+    await show([missing], { source: "shots", total: 2, ready: 2 });
     expect(button().disabled).toBe(false);
     expect(host.textContent).toContain("按顺序合成 2/2 镜");
+    expect(host.textContent).toContain("当前 2/2 镜可供检查");
+    expect([...host.querySelectorAll("button")].find((element) => element.textContent === "导出剪映草稿")?.disabled).toBe(false);
+    await show([stale, missing], { source: "mixed", total: 3, ready: 3 });
+    expect(host.textContent).toContain("当前 3/3 个视频可供检查");
     await show([stale], { total: 2, ready: 1, blockingReason: "第 2 镜尚未选用视频" });
     expect(button().disabled).toBe(true);
     expect(host.textContent).toContain("第 2 镜尚未选用视频");
+});
+
+test("待处理只为失败的段提示词提供文字重试", async () => {
+    const onRetryGroup = mock(() => {});
+    const video: DramaInboxItem = { id: "failed-video", kind: "segment_failed", severity: "error", media: "video", title: "第 1 段", detail: "历史出片失败" };
+    const prompt: DramaInboxItem = { ...video, id: "failed-prompt", media: "prompt", title: "第 2 段" };
+    const show = (items: DramaInboxItem[]) =>
+        act(async () => {
+            root.render(
+                <InboxPanel
+                    projectId="p1"
+                    revision={1}
+                    items={items}
+                    castById={new Map()}
+                    retrying={false}
+                    retryingGroup=""
+                    releasing={false}
+                    onChanged={() => {}}
+                    onRetryAll={() => {}}
+                    onRetryGroup={onRetryGroup}
+                    onOpen={() => {}}
+                    onOpenSettings={() => {}}
+                    onReleaseAll={() => {}}
+                />,
+            );
+        });
+    await show([video]);
+    expect(host.textContent).toContain("剧情段视频生成失败");
+    expect(host.textContent).not.toContain("重试");
+    await show([video, prompt]);
+    const cards = [...host.querySelectorAll(".drama-inbox-card")];
+    expect(cards.find((card) => card.textContent?.includes("剧情段视频生成失败"))?.textContent).not.toContain("重试");
+    const promptCard = cards.find((card) => card.textContent?.includes("剧情段提示词生成失败"));
+    const retry = [...(promptCard?.querySelectorAll("button") || [])].find((button) => button.textContent === "重试失败文字");
+    expect(retry).toBeDefined();
+    await act(async () => retry!.click());
+    expect(onRetryGroup).toHaveBeenCalledTimes(1);
 });
 
 test("冲突保留正文并可人工确认，AI 新稿不会自动替换手写稿", async () => {

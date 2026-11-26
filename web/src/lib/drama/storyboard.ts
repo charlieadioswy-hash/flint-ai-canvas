@@ -8,11 +8,11 @@ export const MAX_EPISODE_SECONDS = 1200;
 
 export const DEFAULT_STORYBOARD: DramaStoryboardSettings = {
     shotCountMode: "smart",
-    segmentMode: "fixed",
+    segmentMode: "story",
     segmentSeconds: 10,
     segmentMinSeconds: 8,
     segmentMaxSeconds: 15,
-    pacing: "rapid",
+    pacing: "five_seconds",
     dialogue: "dense",
     transition: "auto",
     transitionMs: 150,
@@ -20,10 +20,10 @@ export const DEFAULT_STORYBOARD: DramaStoryboardSettings = {
     cameraMotion: 3,
 };
 
-/** 镜头节奏从快到慢五档的平均镜头长度（秒），与后端 production.pacingRules 一致。 */
-const PACING_AVERAGE_SECONDS: Record<DramaPacing, number> = { rapid: 2, fast: 2.5, standard: 3.5, relaxed: 4.5, slow: 5.5 };
+/** 镜头节奏的平均镜头长度（秒），与后端 production.pacingRules 一致。 */
+const PACING_AVERAGE_SECONDS: Record<DramaPacing, number> = { rapid: 2, fast: 2.5, standard: 3.5, relaxed: 4.5, five_seconds: 5, slow: 5.5 };
 export const PACING_ORDER = Object.keys(PACING_AVERAGE_SECONDS) as DramaPacing[];
-export const PACING_LABEL: Record<DramaPacing, string> = { rapid: "极快节奏", fast: "快节奏", standard: "标准节奏", relaxed: "舒缓节奏", slow: "慢节奏" };
+export const PACING_LABEL: Record<DramaPacing, string> = { rapid: "极快节奏", fast: "快节奏", standard: "标准节奏", relaxed: "舒缓节奏", five_seconds: "每镜 5 秒", slow: "慢节奏" };
 /** 转场时长下限，也是默认值；与后端 DefaultTransitionMs 一致。 */
 export const MIN_TRANSITION_MS = 150;
 
@@ -72,7 +72,7 @@ export function normalizeStoryboard(input?: Partial<DramaStoryboardSettings>): D
     };
     const tenth = (n: number) => Math.round(n * 10) / 10;
     return {
-        segmentMode: (["fixed", "range", "auto"] as DramaSegmentMode[]).includes(value.segmentMode) ? value.segmentMode : DEFAULT_STORYBOARD.segmentMode,
+        segmentMode: (["story", "fixed", "range", "auto"] as DramaSegmentMode[]).includes(value.segmentMode) ? value.segmentMode : DEFAULT_STORYBOARD.segmentMode,
         segmentSeconds: seconds(value.segmentSeconds, DEFAULT_STORYBOARD.segmentSeconds),
         segmentMinSeconds: Math.min(low, high),
         segmentMaxSeconds: Math.max(low, high),
@@ -110,7 +110,9 @@ export function longestLineSeconds(rule: DialogueRule) {
 
 /** 对白密度：平均每隔多少秒至少一句台词或旁白。 */
 export function lineEverySeconds(settings: DramaStoryboardSettings) {
-    return dialogueRule(settings).lineSeconds;
+    const rules = normalizeStoryboard(settings);
+    const { lineSeconds } = dialogueRule(rules);
+    return rules.pacing === "five_seconds" ? Math.max(5, lineSeconds) : lineSeconds;
 }
 
 export type SegmentLimits = { mode: DramaSegmentMode; min: number; max: number };
@@ -118,6 +120,7 @@ export type SegmentLimits = { mode: DramaSegmentMode; min: number; max: number }
 /** 剧情段实际约束（秒）：与后端 SegmentLimits 一致，任何模式都不超过视频模型单次上限；智能模式且模型未声明上限时 max 为 0。 */
 export function segmentLimits(settings: DramaStoryboardSettings, modelMaxSeconds?: number): SegmentLimits {
     const rules = normalizeStoryboard(settings);
+    if (rules.segmentMode === "story") return { mode: "story", min: 10, max: 0 };
     const capped = (seconds: number) => (modelMaxSeconds && seconds > modelMaxSeconds ? modelMaxSeconds : seconds);
     if (rules.segmentMode === "fixed") return { mode: "fixed", min: capped(rules.segmentSeconds), max: capped(rules.segmentSeconds) };
     if (rules.segmentMode === "range") {

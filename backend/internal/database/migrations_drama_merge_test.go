@@ -35,6 +35,9 @@ func TestDramaMergePreservesReleasedMigrationHistories(t *testing.T) {
 				if err := db.Create(&model.DramaProduction{ProjectID: "kept-project", Status: model.DramaStatusRunning, SettingsJSON: `{"storyboard":{"segmentMode":"fixed","segmentSeconds":12}}`}).Error; err != nil {
 					t.Fatal(err)
 				}
+				if err := db.Model(&model.Task{}).Create(map[string]any{"id": "kept-task", "project_id": "kept-project", "status": model.TaskStatusRunning}).Error; err != nil {
+					t.Fatal(err)
+				}
 				if err := db.Create(&model.DramaJob{ID: "kept-job", ProjectID: "kept-project", Kind: model.DramaJobSegmentVideo, Status: model.DramaJobQueued, TaskID: "kept-task"}).Error; err != nil {
 					t.Fatal(err)
 				}
@@ -97,7 +100,7 @@ func TestDramaMergePreservesReleasedMigrationHistories(t *testing.T) {
 					t.Fatalf("upgrade replayed drama changes: %+v, %v", production, err)
 				}
 				var job model.DramaJob
-				if err := db.First(&job, "id = ?", "kept-job").Error; err != nil || job.Status != model.DramaJobQueued || job.TaskID != "kept-task" {
+				if err := db.First(&job, "id = ?", "kept-job").Error; err != nil || job.Status != model.DramaJobRunning || job.TaskID != "kept-task" {
 					t.Fatalf("upgrade changed active drama job: %+v, %v", job, err)
 				}
 			}

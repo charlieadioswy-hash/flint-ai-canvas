@@ -17,9 +17,9 @@ import (
 )
 
 var dramaCapabilities = []string{"text", "image", "video"}
+var dramaShotVideoOperations = []string{"text_to_video", "reference_to_video", "image_to_video"}
 
-// dramaModelIntent 是短剧流水线对各能力的最低要求：参考图走文生图；视频只要求能生成视频，
-// 生成方式（尾帧续接需要图生视频，并行出片只需参考图生视频或文生视频）由 dramaVideoProfile 按能力合同判断。
+// dramaModelIntent 是短剧流水线对各能力的最低要求：参考图走文生图，视频的具体生成方式在提交时校验。
 func dramaModelIntent(capability string) *ModelRequestIntent {
 	switch capability {
 	case "image":
@@ -51,18 +51,7 @@ func (s *Service) resolveDramaLogicalModel(access *userGroupAccess, id, capabili
 	return routed, err
 }
 
-// dramaSegmentOperation 是剧情段视频在该衔接方式下的主要生成方式，用于报价与能力校验。
-func dramaSegmentOperation(settings DramaSettings, profile dramaVideoProfile) (string, map[string]int) {
-	if !settings.parallelVideo() {
-		return profile.tailFrameOperation(false), map[string]int{"image": 1}
-	}
-	if profile.supports("reference_to_video") {
-		return "reference_to_video", map[string]int{"image": 1}
-	}
-	return "text_to_video", nil
-}
-
-// validateDramaVideoSettings 在保存设置时确认视频模型能按作品画幅出片，并支持所选的段落衔接方式。
+// validateDramaVideoSettings 在保存设置时确认视频模型能按作品画幅出片。
 func (s *Service) validateDramaVideoSettings(settings DramaSettings) error {
 	if settings.Models.Video.Empty() {
 		return nil
@@ -72,9 +61,6 @@ func (s *Service) validateDramaVideoSettings(settings DramaSettings) error {
 		return BadAuthRequest("视频模型不可用于短剧：" + err.Error())
 	}
 	if issue := profile.screen(settings.AspectRatio, profile.effectiveResolution(settings.VideoResolution)).Issue; issue != "" {
-		return BadAuthRequest(issue)
-	}
-	if issue := profile.continuityIssue(settings); issue != "" {
 		return BadAuthRequest(issue)
 	}
 	return nil
@@ -90,7 +76,7 @@ func (s *Service) dramaModelOptions(userID string, capability string) ([]DramaMo
 	options := []DramaModelOption{}
 	unavailable := []DramaModelUnavailable{}
 	seen := map[string]bool{}
-	add := func(choice DramaModelChoice, key, label, priceLabel string, available bool) {
+	add := func(choice DramaModelChoice, key, label, priceLabel string, available bool, logical *PublicLogicalModel) {
 		if seen[key] {
 			return
 		}
@@ -105,7 +91,11 @@ func (s *Service) dramaModelOptions(userID string, capability string) ([]DramaMo
 			unavailable = append(unavailable, DramaModelUnavailable{Choice: choice, Reason: reason})
 			return
 		}
-		options = append(options, s.dramaModelOption(access, choice, capability, label, priceLabel))
+		option := s.dramaModelOption(access, choice, capability, label, priceLabel)
+		if capability == "video" && logical != nil {
+			option.VideoOperations = dramaLogicalVideoOperations(*logical)
+		}
+		options = append(options, option)
 	}
 	frontendEnabled, err := s.FeatureEnabled(FeatureFrontendModels)
 	if err != nil {
@@ -120,7 +110,7 @@ func (s *Service) dramaModelOptions(userID string, capability string) ([]DramaMo
 			if normalizeCapability(item.Capability) != capability {
 				continue
 			}
-			add(DramaModelChoice{LogicalModelID: item.ID, Label: item.Name, PriceLabel: item.PriceLabel}, "l:"+item.ID, item.Name, item.PriceLabel, item.Available)
+			add(DramaModelChoice{LogicalModelID: item.ID, Label: item.Name, PriceLabel: item.PriceLabel}, "l:"+item.ID, item.Name, item.PriceLabel, item.Available, &item)
 		}
 	}
 	catalog, err := s.ModelCatalog(access, nil)
@@ -133,10 +123,25 @@ func (s *Service) dramaModelOptions(userID string, capability string) ([]DramaMo
 				continue
 			}
 			label := firstNonEmpty(item.DisplayName, item.ModelKey)
-			add(DramaModelChoice{ChannelID: channel.ID, ModelKey: item.ModelKey, Label: label, PriceLabel: item.PriceLabel}, "c:"+channel.ID+":"+item.ModelKey, label, item.PriceLabel, item.Available)
+			add(DramaModelChoice{ChannelID: channel.ID, ModelKey: item.ModelKey, Label: label, PriceLabel: item.PriceLabel}, "c:"+channel.ID+":"+item.ModelKey, label, item.PriceLabel, item.Available, nil)
 		}
 	}
 	return options, unavailable, nil
+}
+
+func dramaLogicalVideoOperations(item PublicLogicalModel) []string {
+	supports := func(spec CapabilitySpec, operation string) bool {
+		return len(spec.Operations) == 0 || slices.Contains(spec.Operations, operation)
+	}
+	var operations []string
+	for _, operation := range dramaShotVideoOperations {
+		if supports(item.CapabilitySpec, operation) && slices.ContainsFunc(item.CapabilityProfiles, func(profile CapabilitySpec) bool {
+			return supports(profile, operation)
+		}) {
+			operations = append(operations, operation)
+		}
+	}
+	return operations
 }
 
 // dramaChoiceIssue 返回模型不能用于短剧的原因；空串表示可用。
@@ -259,8 +264,8 @@ func (s *Service) DramaModelCatalog(userID string) (DramaModelCatalog, error) {
 		}
 		result.Options[capability] = options
 		result.Unavailable[capability] = unavailable
-		// 新作品默认竖屏、尾帧续接；新建页按用户实际选的画幅与衔接方式重新挑选。
-		defaults := DramaSettings{Settings: production.Settings{AspectRatio: production.AspectRatios[0]}, VideoContinuity: DramaContinuityTailFrame}
+		// 新作品默认竖屏；新建页按用户实际选的画幅重新挑选。
+		defaults := DramaSettings{Settings: production.Settings{AspectRatio: production.AspectRatios[0]}}
 		if option, ok := preferredDramaOption(options, defaults); ok {
 			setDramaModelChoice(&result.Defaults, capability, option.Choice)
 		}
@@ -268,8 +273,8 @@ func (s *Service) DramaModelCatalog(userID string) (DramaModelCatalog, error) {
 	return result, nil
 }
 
-// preferredDramaOption 返回第一个可用的候选；视频模型还要能按作品画幅出片并支持作品的段落衔接方式。
-// 视频模型优先选不强制参考图的：没有参考设定的剧情段（如空镜）发不出参考图，强制参考图的模型会让这些段提交失败。
+// preferredDramaOption 返回第一个可用的候选；视频模型还要能按作品画幅出片。
+// 视频模型优先选不强制参考图的，方便生成空镜等没有参考素材的镜头。
 // 都不满足时不替用户挑一个开工后才失败的模型，由调用方提示没有可用模型。
 func preferredDramaOption(options []DramaModelOption, settings DramaSettings) (DramaModelOption, bool) {
 	for _, allowRequiredReference := range []bool{false, true} {
@@ -287,7 +292,7 @@ func preferredDramaOption(options []DramaModelOption, settings DramaSettings) (D
 
 // 分辨率不参与挑选：先选模型，模型给不出作品分辨率时按模型默认出片。
 func dramaVideoOptionFits(option DramaModelOption, settings DramaSettings) bool {
-	return (settings.parallelVideo() || option.TailFrameChain) && slices.Contains(option.VideoRatios, settings.AspectRatio)
+	return slices.Contains(option.VideoRatios, settings.AspectRatio)
 }
 
 // dramaVideoResolutionKey 让 720、720p、720P、4k、2160p 这类写法按同一档位比较。
@@ -308,7 +313,6 @@ func setDramaModelChoice(models *DramaModels, capability string, choice DramaMod
 }
 
 // resolveDramaModels 为未选择的能力补齐默认模型；新用户无需进入任何模型配置即可启动。
-// 视频模型按作品的段落衔接方式挑选（尾帧续接需要图生视频）。
 func (s *Service) resolveDramaModels(userID string, settings DramaSettings) (DramaModels, error) {
 	models := settings.Models
 	for _, capability := range dramaCapabilities {
@@ -502,8 +506,8 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 	if profile.maxSeconds() <= 0 {
 		return profile, errors.New("未声明可生成时长，无法按剧情段切分")
 	}
-	if !profile.supports("reference_to_video") && !profile.supports("text_to_video") {
-		return profile, errors.New("短剧需要支持参考图生视频或文生视频（开场段与并行出片）")
+	if !profile.supports("reference_to_video") && !profile.supports("text_to_video") && !profile.supports("image_to_video") {
+		return profile, errors.New("短剧需要支持文生视频、图生视频或参考图生视频")
 	}
 	return profile, nil
 }
@@ -546,15 +550,20 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 	if err != nil {
 		return DramaEstimate{}, err
 	}
-	// 一个剧情段一次视频调用；智能模式按模型上限估算，是调用次数的下限。
-	segmentSeconds := max(settings.Storyboard.SegmentLimits(profile.Durations).TargetSeconds(), 1)
+	// 剧情未切分时，用最短段长估算段提示词调用数。
+	limits := settings.Storyboard.SegmentLimits(profile.Durations)
+	segmentSeconds := limits.TargetSeconds()
+	if limits.Mode == production.SegmentStory {
+		segmentSeconds = int(limits.MinMs / 1000)
+	}
+	segmentSeconds = max(segmentSeconds, 1)
 	segmentsPerEpisode := max(1, int(math.Ceil(float64(settings.EpisodeSeconds)/float64(segmentSeconds))))
 	casts := min(60, 12+episodes/3)
 	estimate := DramaEstimate{
 		Episodes:        episodes,
 		Shots:           episodes * shotsPerEpisode,
 		Images:          casts,
-		Videos:          episodes * segmentsPerEpisode,
+		Videos:          episodes * shotsPerEpisode,
 		TextCalls:       1 + (chapters+9)/10 + episodes*(1+segmentsPerEpisode),
 		DurationMinutes: episodes * settings.EpisodeSeconds / 60,
 	}
@@ -588,15 +597,27 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 	if imagePriced > 0 {
 		imageCost = imageTotal / int64(imagePriced)
 	}
-	operation, inputs := dramaSegmentOperation(settings, profile)
-	// 与剧情段提交时的画面参数和声音开关一致，价格档可能按分辨率与是否出声区分。
-	videoOptions := map[string]any{"videoSeconds": itoa(production.SnapVideoSeconds(int64(segmentSeconds)*1000, profile.Durations)), "videoGenerateAudio": strconv.FormatBool(profile.GenerateAudio)}
+	shotSeconds := settings.Storyboard.AverageShotSeconds()
+	if settings.Storyboard.TargetShotCount > 0 {
+		shotSeconds = float64(settings.EpisodeSeconds) / float64(shotsPerEpisode)
+	}
+	videoSeconds, _ := dramaShotVideoSeconds(max(1, int(math.Ceil(shotSeconds))), profile)
+	operation := dramaShotVideoOperation(settings.Storyboard.GenerationMode)
+	if settings.Storyboard.GenerationMode == "" && profile.video != nil && (!profile.supports(operation) || profile.MinImages > 0) {
+		// 尚未选编排模式时，按模型接受的默认方式估算。
+		operation = profile.video.DefaultOperation
+	}
+	var inputs map[string]int
+	if operation == "image_to_video" || operation == "reference_to_video" {
+		inputs = map[string]int{"image": max(1, profile.MinImages)}
+	}
+	videoOptions := map[string]any{"videoSeconds": itoa(videoSeconds), "videoGenerateAudio": "false"}
 	if screen := profile.screen(settings.AspectRatio, profile.effectiveResolution(settings.VideoResolution)); screen.Issue == "" {
 		screen.apply(videoOptions)
 	}
 	videoCost, okVideo := s.quoteDramaChoice(userID, models.Video, ModelRequestIntent{Capability: "video", Operation: operation, Inputs: inputs, Options: videoOptions})
 	total := int64(estimate.TextCalls)*textCost + int64(estimate.Images)*imageCost + int64(estimate.Videos)*videoCost
-	sample := textCost*int64(2+segmentsPerEpisode) + int64(casts)*imageCost + int64(segmentsPerEpisode)*videoCost
+	sample := textCost*int64(2+segmentsPerEpisode) + int64(casts)*imageCost + int64(shotsPerEpisode)*videoCost
 	estimate.Priced = okText || okImage || okVideo
 	estimate.MinMicrocredits = total * 9 / 10
 	// 上限包含失败重试与返工的余量。
@@ -1032,6 +1053,11 @@ func (s *Service) dramaModelOption(access *userGroupAccess, choice DramaModelCho
 			option.MinReferenceImages = profile.MinImages
 			option.TailFrameChain = profile.supportsTailFrame()
 			option.VideoRatios = profile.ratios()
+			for _, operation := range dramaShotVideoOperations {
+				if profile.supports(operation) {
+					option.VideoOperations = append(option.VideoOperations, operation)
+				}
+			}
 			audio := profile.GenerateAudio
 			option.GenerateAudio = &audio
 			option.VideoResolutions, option.DefaultVideoResolution = dramaVideoResolutionsFor(profile.video)

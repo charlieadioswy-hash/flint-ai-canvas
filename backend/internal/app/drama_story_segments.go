@@ -1,0 +1,321 @@
+package app
+
+import (
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
+	"strings"
+	"time"
+
+	"yingce/backend/internal/model"
+	"yingce/backend/internal/production"
+	"yingce/backend/internal/repository"
+)
+
+type dramaStoryboardDraft struct {
+	ID       string                    `json:"id"`
+	Revision int64                     `json:"revision"`
+	Snapshot string                    `json:"snapshot"`
+	Story    bool                      `json:"story"`
+	Shots    []production.ScriptShot   `json:"shots"`
+	Groups   []production.StorySegment `json:"groups"`
+	Hints    []production.ScriptCast   `json:"hints"`
+	Info     production.ScriptEpisode  `json:"info"`
+	Imported bool                      `json:"imported"`
+}
+
+type DramaStoryboardDraftRequest struct {
+	ID                   string                    `json:"id"`
+	Groups               []production.StorySegment `json:"groups"`
+	AllowMissingDialogue bool                      `json:"allowMissingDialogue,omitempty"`
+}
+
+type DramaStoryboardDraftView struct {
+	ID            string                    `json:"id"`
+	Story         bool                      `json:"story"`
+	Groups        []production.StorySegment `json:"groups"`
+	Shots         []production.ScriptShot   `json:"shots"`
+	Durations     []int64                   `json:"durations"`
+	DialogueCheck *DramaDialogueCheck       `json:"dialogueCheck,omitempty"`
+	Stale         bool                      `json:"stale,omitempty"`
+	Error         string                    `json:"error,omitempty"`
+	Blocked       bool                      `json:"blocked,omitempty"`
+}
+
+const dramaStoryboardStaleMessage = "当前原文、分镜或视频已更新，请重新编排以预览最新影响"
+
+func dramaMissingDialogueError(check *DramaDialogueCheck) string {
+	if check == nil || check.MissingCount <= 0 {
+		return ""
+	}
+	if len(check.Missing) > 0 {
+		return fmt.Sprintf("新稿遗漏 %d 句原文台词（如「%s」），请重新生成新稿，或在核对后确认应用", check.MissingCount, truncateRunes(check.Missing[0], 40))
+	}
+	return fmt.Sprintf("新稿遗漏 %d 句原文台词，请重新生成新稿，或在核对后确认应用", check.MissingCount)
+}
+
+func dramaDraftDialogues(shots []production.ScriptShot) []string {
+	dialogues := make([]string, 0, len(shots))
+	for _, shot := range shots {
+		dialogues = append(dialogues, truncateRunes(shot.Dialogue, dramaMaxDialogueRunes))
+	}
+	return dialogues
+}
+
+func readDramaStoryboardSource(episode *model.DramaEpisode, chapters []production.Chapter) ([]production.ScriptShot, bool) {
+	if production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard {
+		return nil, false
+	}
+	texts := make([]string, 0, len(chapters))
+	for _, chapter := range chapters {
+		texts = append(texts, chapter.Text)
+	}
+	return production.ParseStoryboardSource(strings.Join(texts, "\n"))
+}
+
+func dramaStoryboardDurations(settings production.StoryboardSettings, shots []production.ScriptShot, imported bool) []int64 {
+	duration := settings.ShotMs
+	if imported {
+		duration = settings.ImportedShotMs
+	}
+	durations := make([]int64, len(shots))
+	for i, shot := range shots {
+		durations[i] = duration(shot.DurationSeconds, shot.Dialogue)
+	}
+	return durations
+}
+
+func validateFiveSecondDialogue(rules production.StoryboardSettings, shots []production.ScriptShot) error {
+	if rules.Pacing != production.PacingFiveSeconds {
+		return nil
+	}
+	for i, shot := range shots {
+		if ms := rules.SpokenMs(shot.Dialogue); ms > 5000 {
+			return fmt.Errorf("第 %d 镜台词约需 %.1f 秒，请在原文停顿处拆到连续镜头", i+1, float64(ms)/1000)
+		}
+	}
+	return nil
+}
+
+func assignDramaStorySegments(shots []model.DramaShot, groups []production.StorySegment) error {
+	durations := make([]int64, len(shots))
+	for i, shot := range shots {
+		durations[i] = shot.DurationMs
+	}
+	if err := production.ValidateStorySegments(groups, durations); err != nil {
+		return err
+	}
+	for groupIndex, group := range groups {
+		title := strings.TrimSpace(group.Title)
+		for i := group.FirstShot - 1; i < group.LastShot; i++ {
+			shots[i].StoryIndex, shots[i].StoryTitle = groupIndex+1, title
+			shots[i].SegmentIndex, shots[i].SegmentTitle = groupIndex, title
+		}
+	}
+	return nil
+}
+
+type dramaStoryboardChapterSnapshot struct {
+	ID         string `json:"id"`
+	Title      string `json:"title"`
+	SourceText string `json:"sourceText"`
+}
+
+func dramaStoryboardSnapshot(repo *repository.Repository, episode *model.DramaEpisode) (string, error) {
+	shots, err := repo.DramaShots(episode.ID)
+	if err != nil {
+		return "", err
+	}
+	segments, err := repo.DramaSegments(episode.ID)
+	if err != nil {
+		return "", err
+	}
+	units, err := repo.DramaChaptersByIDs(episode.ProjectID, decodeStringList(episode.ChapterIDsJSON))
+	if err != nil {
+		return "", err
+	}
+	chapters := make([]dramaStoryboardChapterSnapshot, 0, len(units))
+	for _, unit := range units {
+		chapters = append(chapters, dramaStoryboardChapterSnapshot{ID: unit.ID, Title: unit.Title, SourceText: unit.SourceText})
+	}
+	encoded, err := json.Marshal([]any{episode.Revision, production.NormalizeSourceFormat(episode.SourceFormat), episode.SettingsJSON, episode.ChapterIDsJSON, chapters, shots, segments})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(encoded)), nil
+}
+
+func checkDramaStoryEdit(shots []model.DramaShot, index int, delta int64) error {
+	if index == 0 {
+		return nil
+	}
+	total := delta
+	for _, shot := range shots {
+		if shot.StoryIndex == index {
+			total += shot.DurationMs
+		}
+	}
+	if total < production.MinStorySegmentMs {
+		return BadAuthRequest(fmt.Sprintf("第 %d 剧情段至少需要 10 秒，本次调整后还差 %g 秒", index, float64(production.MinStorySegmentMs-total)/1000))
+	}
+	return nil
+}
+
+func queueDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode) error {
+	jobs, err := tx.DramaJobsByStatus(episode.ProjectID, model.DramaJobQueued, model.DramaJobRunning)
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if job.Kind == model.DramaJobScript && job.EpisodeID == episode.ID {
+			return nil
+		}
+	}
+	snapshot, err := dramaStoryboardSnapshot(tx, episode)
+	if err != nil {
+		return err
+	}
+	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
+	storyMode := settings.Storyboard.SegmentMode == production.SegmentStory
+	if !storyMode && production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard {
+		units, err := tx.DramaChaptersByIDs(episode.ProjectID, decodeStringList(episode.ChapterIDsJSON))
+		if err != nil {
+			return err
+		}
+		chapters := make([]production.Chapter, 0, len(units))
+		for _, unit := range units {
+			chapters = append(chapters, production.Chapter{ID: unit.ID, Index: unit.Position + 1, Title: unit.Title, Text: unit.SourceText})
+		}
+		if scripted, ok := readDramaStoryboardSource(episode, chapters); ok {
+			encoded, err := json.Marshal(dramaStoryboardDraft{ID: newID(), Revision: episode.Revision, Snapshot: snapshot, Story: false, Shots: scripted, Groups: []production.StorySegment{}, Imported: true})
+			if err != nil {
+				return err
+			}
+			applied, err := tx.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"storyboard_draft_json": string(encoded)})
+			if err != nil {
+				return err
+			}
+			if !applied {
+				return repository.ErrDramaGuideChanged
+			}
+			return nil
+		}
+	}
+	encoded, err := json.Marshal(dramaRevisionPayload{Preview: true, Story: storyMode, Revision: episode.Revision, Snapshot: snapshot})
+	if err != nil {
+		return err
+	}
+	applied, err := tx.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"storyboard_draft_json": ""})
+	if err != nil {
+		return err
+	}
+	if !applied {
+		return repository.ErrDramaGuideChanged
+	}
+	now := time.Now()
+	return tx.CreateDramaJobs([]model.DramaJob{{ID: newID(), ProjectID: episode.ProjectID, EpisodeID: episode.ID, Kind: model.DramaJobScript, Status: model.DramaJobQueued, PayloadJSON: string(encoded), Priority: episodePriority(dramaRankScript, episode.Number), Label: fmt.Sprintf("第 %d 集 分镜新稿", episode.Number), CreatedAt: now, UpdatedAt: now}})
+}
+
+func (r *dramaRun) saveStoryboardDraft(episode *model.DramaEpisode, draft dramaStoryboardDraft) error {
+	encoded, err := json.Marshal(draft)
+	if err != nil {
+		return err
+	}
+	_, err = r.s.repo.UpdateDramaEpisodeIfRevision(episode.ID, draft.Revision, map[string]any{"storyboard_draft_json": string(encoded)})
+	return err
+}
+
+func dramaStoryboardDraftView(repo *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode, chapters []model.ProjectUnit) *DramaStoryboardDraftView {
+	var draft dramaStoryboardDraft
+	if episode.StoryboardDraftJSON == "" || json.Unmarshal([]byte(episode.StoryboardDraftJSON), &draft) != nil {
+		return nil
+	}
+	rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
+	imported := draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
+	groups := draft.Groups
+	if groups == nil {
+		groups = []production.StorySegment{}
+	}
+	view := &DramaStoryboardDraftView{ID: draft.ID, Story: draft.Story, Groups: groups, Shots: draft.Shots, Durations: dramaStoryboardDurations(rules, draft.Shots, imported)}
+	if snapshot, err := dramaStoryboardSnapshot(repo, episode); err == nil && draft.Snapshot != "" && draft.Snapshot != snapshot {
+		view.Stale = true
+		view.Blocked = true
+		view.Error = dramaStoryboardStaleMessage
+		return view
+	}
+	if check, err := dramaDialogueCheckWithRepo(repo, episode.ProjectID, episode, chapters, dramaDraftDialogues(draft.Shots)); err == nil {
+		view.DialogueCheck = check
+	}
+	if !imported && rules.HasFixedShotCount() && len(draft.Shots) != rules.TargetShotCount {
+		view.Blocked = true
+		view.Error = fmt.Sprintf("模型返回 %d 镜，未满足固定的 %d 镜；请调整镜头数或重新生成新稿", len(draft.Shots), rules.TargetShotCount)
+		return view
+	}
+	if !imported && draft.Story {
+		if err := validateFiveSecondDialogue(rules, draft.Shots); err != nil {
+			view.Blocked = true
+			view.Error = err.Error()
+			return view
+		}
+	}
+	if draft.Story {
+		if err := production.ValidateStorySegments(view.Groups, view.Durations); err != nil {
+			view.Error = err.Error()
+		}
+	}
+	if view.Error == "" && view.DialogueCheck != nil && view.DialogueCheck.MissingCount > 0 {
+		view.Error = dramaMissingDialogueError(view.DialogueCheck)
+	}
+	return view
+}
+
+func (s *Service) ApplyDramaStoryboardDraft(userID, projectID, episodeID string, request DramaStoryboardDraftRequest) (DramaEpisodeDetail, error) {
+	project, _, err := s.dramaForUser(userID, projectID)
+	if err != nil {
+		return DramaEpisodeDetail{}, err
+	}
+	release, err := s.lockDramaSchedule(projectID)
+	if err != nil {
+		return DramaEpisodeDetail{}, err
+	}
+	defer release()
+	p, err := s.repo.DramaProduction(projectID)
+	if err != nil {
+		return DramaEpisodeDetail{}, err
+	}
+	if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
+		return DramaEpisodeDetail{}, BadAuthRequest("请先确认资产文字设定，再应用分镜新稿")
+	}
+	episode, err := s.repo.DramaEpisode(projectID, episodeID)
+	if err != nil {
+		return DramaEpisodeDetail{}, dramaLookupError(err)
+	}
+	if request.ID != "" && episode.StoryboardAppliedID == request.ID {
+		return s.DramaEpisodeDetail(userID, projectID, episodeID)
+	}
+	var draft dramaStoryboardDraft
+	if request.ID == "" || json.Unmarshal([]byte(episode.StoryboardDraftJSON), &draft) != nil || draft.ID != request.ID {
+		return DramaEpisodeDetail{}, dramaGuideConflict("分镜新稿已变化，请刷新后再应用")
+	}
+	var groups []production.StorySegment
+	if draft.Story {
+		groups = draft.Groups
+		if request.Groups != nil {
+			groups = request.Groups
+		}
+		if groups == nil {
+			groups = []production.StorySegment{}
+		}
+	}
+	run := &dramaRun{s: s, project: project, production: p, settings: parseDramaSettings(p.SettingsJSON)}
+	if err := run.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, &draft, request.AllowMissingDialogue); err != nil {
+		if issue, ok := err.(*dramaResultIssue); ok {
+			return DramaEpisodeDetail{}, BadAuthRequest(issue.Error())
+		}
+		return DramaEpisodeDetail{}, dramaGuideError(err)
+	}
+	if err := s.reopenDrama(p); err != nil {
+		return DramaEpisodeDetail{}, err
+	}
+	return s.DramaEpisodeDetail(userID, projectID, episodeID)
+}

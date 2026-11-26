@@ -40,11 +40,11 @@ export function WorkflowModeDialog(props: Props) {
 }
 
 function generationConfiguration(settings: DramaSettings) {
-    return { models: { image: settings.models.image, video: settings.models.video }, aspectRatio: settings.aspectRatio, videoResolution: settings.videoResolution || "", videoContinuity: settings.videoContinuity || ("tail_frame" as const) };
+    return { models: { image: settings.models.image, video: settings.models.video }, aspectRatio: settings.aspectRatio, videoResolution: settings.videoResolution || "" };
 }
 
 function applyGenerationConfiguration(draft: DramaSettings, saved: DramaSettings): DramaSettings {
-    return { ...draft, aspectRatio: saved.aspectRatio, videoResolution: saved.videoResolution, videoContinuity: saved.videoContinuity, models: { ...draft.models, image: saved.models.image, video: saved.models.video } };
+    return { ...draft, aspectRatio: saved.aspectRatio, videoResolution: saved.videoResolution, models: { ...draft.models, image: saved.models.image, video: saved.models.video } };
 }
 
 function storyboardConfiguration(settings: DramaSettings) {
@@ -90,11 +90,9 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
     const generation = generationConfiguration(draft);
     const generationDirty = JSON.stringify(generation) !== JSON.stringify(generationConfiguration(baseline.current));
     const generationKey = JSON.stringify({ ...generation, videoResolution: fallbackResolution ?? generation.videoResolution });
-    const continuity = draft.videoContinuity || "tail_frame";
     const ratioIssue = hasVideo ? dramaVideoRatioIssue(videoModel, draft.aspectRatio) : "";
     const resolutionIssue = !hasVideo || videoResolution ? "" : !videoModel ? "请选择可用的视频模型" : "当前视频模型没有可选分辨率，请更换模型";
-    const continuityIssue = hasVideo && videoModel && continuity === "tail_frame" && !videoModel.tailFrameChain ? "不支持尾帧续接，请改为各段独立生成或更换模型" : "";
-    const configIssue = ratioIssue || resolutionIssue || continuityIssue;
+    const configIssue = ratioIssue || resolutionIssue;
     const disabled = busy || mediaSaving || stale;
     const update = (patch: Partial<DramaSettings>) => {
         latestDraft.current = { ...latestDraft.current, ...patch };
@@ -318,9 +316,7 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
                                                         const next = videoOptions.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(video));
                                                         update({
                                                             models: { ...draft.models, video },
-                                                            ...(next
-                                                                ? { videoResolution: dramaResolutionAfterModelChange(next, draft.videoResolution), ...(continuity === "tail_frame" && !next.tailFrameChain ? { videoContinuity: "parallel" as const } : {}) }
-                                                                : {}),
+                                                            ...(next ? { videoResolution: dramaResolutionAfterModelChange(next, draft.videoResolution) } : {}),
                                                         });
                                                     }}
                                                 />
@@ -351,22 +347,8 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
                                             />
                                         </label>
                                     </div>
-                                    <label>
-                                        <span>视频衔接</span>
-                                        <Select
-                                            aria-label="分镜视频衔接"
-                                            disabled={disabled}
-                                            value={continuity}
-                                            options={[
-                                                { value: "tail_frame", label: "尾帧续接", disabled: Boolean(videoModel && !videoModel.tailFrameChain) },
-                                                { value: "parallel", label: "各段独立生成" },
-                                            ]}
-                                            onChange={(videoContinuity) => update({ videoContinuity })}
-                                        />
-                                    </label>
                                     {ratioIssue ? <p role="alert">当前视频模型{ratioIssue}</p> : null}
                                     {resolutionIssue ? <p role="alert">{resolutionIssue}</p> : null}
-                                    {continuityIssue ? <p role="alert">当前视频模型{continuityIssue}</p> : null}
                                     {mode === "smart_director" || mode === "storyboard" ? <p className="drama-workflow-mode-template">分镜风格：{mode === "smart_director" ? "智能导演 · 剧集版" : "手绘故事板 · 详细分镜版"}</p> : null}
                                 </>
                             )}

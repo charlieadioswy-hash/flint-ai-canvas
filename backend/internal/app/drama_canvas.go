@@ -373,7 +373,6 @@ type dramaSegmentAdoption struct {
 	segment    model.DramaSegment
 	resource   *model.Resource
 	task       *model.Task
-	cascade    bool
 	unchanged  bool
 	takeID     string
 	durationMs int64
@@ -425,10 +424,7 @@ func (s *Service) prepareDramaSegmentAdoption(userID, projectID, episodeID strin
 	if resource.Status != model.ResourceStatusReady || !strings.HasPrefix(resource.MimeType, "video/") {
 		return nil, BadAuthRequest("请选择已完成的视频")
 	}
-	// 并行出片的段不以上一段尾帧为首帧，换掉本段不影响后续段，级联重生成只会白白计费。
-	settings := dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode)
-	cascade := req.Cascade && !settings.parallelVideo()
-	plan := &dramaSegmentAdoption{project: project, production: productionRow, episode: episode, segment: *segment, resource: resource, cascade: cascade, durationMs: resource.DurationMs}
+	plan := &dramaSegmentAdoption{project: project, production: productionRow, episode: episode, segment: *segment, resource: resource, durationMs: resource.DurationMs}
 	plan.task = s.dramaCanvasSourceTask(userID, req.TaskID, resource.ID)
 	plan.unchanged = segment.VideoResourceID == resource.ID && segment.VideoStatus == model.DramaMediaReady
 	return plan, nil
@@ -447,7 +443,7 @@ func (s *Service) AdoptDramaSegmentVideo(userID, projectID, episodeID string, in
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.applyDramaSegmentAdoption(plan, true)
+	result, err := s.applyDramaSegmentAdoption(plan)
 	if err != nil || plan.unchanged {
 		return result, err
 	}
@@ -478,7 +474,7 @@ func (s *Service) RestoreDramaSegmentTake(userID, projectID, episodeID string, i
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.applyDramaSegmentAdoption(plan, true)
+	result, err := s.applyDramaSegmentAdoption(plan)
 	if result != nil {
 		if adopted, ok := result["adopted"].(bool); ok {
 			result["restored"] = adopted
@@ -572,9 +568,8 @@ func (s *Service) prepareDramaSegmentTakeRestore(userID, projectID, episodeID st
 	return plan, nil
 }
 
-// applyDramaSegmentAdoption 写入采用结果。resume=false 用于 Agent 检查点事务：不恢复暂停的制作（恢复会解析模型目录），
-// 只唤醒调度；暂停中的作品在用户继续制作后补抽尾帧并重新合成。
-func (s *Service) applyDramaSegmentAdoption(plan *dramaSegmentAdoption, resume bool) (map[string]any, error) {
+// applyDramaSegmentAdoption 保存当前段的新视频版本，并将已有成片标记过期。
+func (s *Service) applyDramaSegmentAdoption(plan *dramaSegmentAdoption) (map[string]any, error) {
 	result := map[string]any{"adopted": false, "requeued": 0, "paused": plan.production.Status == model.DramaStatusPaused}
 	if plan.unchanged {
 		result["unchanged"] = true
@@ -599,7 +594,6 @@ func (s *Service) applyDramaSegmentAdoption(plan *dramaSegmentAdoption, resume b
 		result["adopted"] = true
 		return result, nil
 	}
-	var requeued int64
 	err := s.repo.Transaction(func(tx *repository.Repository) error {
 		if _, err := tx.DramaProductionForUpdate(plan.project.ID); err != nil {
 			return err
@@ -616,23 +610,17 @@ func (s *Service) applyDramaSegmentAdoption(plan *dramaSegmentAdoption, resume b
 			takeID = take.ID
 		}
 		fields := map[string]any{"video_resource_id": plan.resource.ID, "video_take_id": takeID, "video_seconds": seconds, "tail_frame_resource_id": "", "video_status": model.DramaMediaReady, "video_error": ""}
-		adopted, queued, err := tx.AdoptDramaSegmentVideo(plan.segment, fields, plan.cascade)
+		adopted, err := tx.AdoptDramaSegmentVideo(plan.segment, fields)
 		if err == nil && !adopted {
 			return dramaSegmentChangedError()
 		}
-		requeued = queued
 		return err
 	})
 	if err != nil {
 		return nil, err
 	}
-	result["adopted"], result["requeued"] = true, requeued
-	if requeued > 0 && resume {
-		// 后续段重新生成是用户明确要求的花费：暂停或已完成的制作直接恢复（含预算与模型校验）。
-		if err := s.requestDramaWork(plan.production); err != nil {
-			result["resumeError"] = err.Error()
-		}
-	} else if err := s.reopenDrama(plan.production); err != nil {
+	result["adopted"] = true
+	if err := s.reopenDrama(plan.production); err != nil {
 		return nil, err
 	}
 	return result, nil
@@ -644,7 +632,7 @@ func (s *Service) adoptDramaSegmentVideoDeferred(userID, projectID, episodeID st
 	if err != nil {
 		return nil, err
 	}
-	return s.applyDramaSegmentAdoption(plan, false)
+	return s.applyDramaSegmentAdoption(plan)
 }
 
 // backfillDramaSegmentTail 为已采用、尚缺尾帧的剧情段抽取尾帧并按实际时长校准进入成片的秒数。

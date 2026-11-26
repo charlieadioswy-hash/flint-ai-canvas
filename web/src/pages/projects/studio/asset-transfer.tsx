@@ -231,7 +231,7 @@ export function AssetImportModal({ open, projectId, onClose }: { open: boolean; 
                                     镜头画面与运动描述：仅分镜数量一致的集
                                 </Checkbox>
                             </div>
-                            <p className="drama-transfer-note">已生成的剧情段视频不会自动重做；提示词里的「参考图N」编号沿用原作品，导入后请核对。视频与声音样本不导入。</p>
+                            <p className="drama-transfer-note">已采用的视频不会自动重做；提示词里的「参考图N」编号沿用原作品，导入后请核对。视频与声音样本不导入。</p>
                             <div className="drama-transfer-plan" role="status">
                                 {currentPlan?.error ? (
                                     <span className="drama-transfer-problem">
@@ -357,6 +357,7 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
         }
     };
     const canDownload = Boolean(preview?.availableSegments && (!preview.missingSegments || allowIncomplete) && (!preview.staleSegments || allowStale));
+    const includesShots = preview?.segments.some((video) => video.shotNumber !== undefined);
     const submit = () => {
         if (problem || !preview || !canDownload || submitted.current || lock.current) return;
         lock.current = true;
@@ -386,7 +387,7 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
                 <header className="drama-composer-head">
                     <div className="min-w-0">
                         <strong>导出剪映草稿 · {episodeLabel}</strong>
-                        <span>先检查可用视频、缺段和旧版本，再按剧情段顺序交给剪映继续剪辑。</span>
+                        <span>核对可用视频和版本后，按剧集顺序导出到剪映。</span>
                     </div>
                     <Button type="text" icon={<X className="size-4" />} aria-label="关闭" onClick={onClose} />
                 </header>
@@ -448,7 +449,7 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
                     {preview ? (
                         <div className="drama-transfer-plan" role="status">
                             <strong>
-                                可导出 {preview.availableSegments} / {preview.totalSegments} 段 · {(preview.durationMs / 1000).toFixed(1)} 秒 · 媒体约 {formatBytes(preview.mediaBytes)}
+                                可导出 {preview.availableSegments} / {preview.totalSegments} {includesShots ? "个视频" : "段"} · {(preview.durationMs / 1000).toFixed(1)} 秒 · 媒体约 {formatBytes(preview.mediaBytes)}
                             </strong>
                             {!preview.availableSegments ? <p className="drama-transfer-problem">没有可导出的视频，请先生成或修复下列素材后重新检查。</p> : null}
                             {preview.warnings.length ? (
@@ -461,11 +462,11 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
                                 <p>已检查所选视频的资源记录与读取状态。下载时仍会再次核对。</p>
                             )}
                             <details open={preview.missingSegments > 0 || preview.staleSegments > 0}>
-                                <summary>查看剧情段清单</summary>
+                                <summary>{includesShots ? "查看视频清单" : "查看剧情段清单"}</summary>
                                 <ul>
                                     {preview.segments.map((segment) => (
-                                        <li key={segment.index}>
-                                            第 {segment.index + 1} 段 · {segment.title}：
+                                        <li key={segment.shotNumber ? `shot-${segment.shotNumber}` : `segment-${segment.index}`}>
+                                            {segment.shotNumber ? `第 ${segment.shotNumber} 镜` : `第 ${segment.index + 1} 段`} · {segment.title}：
                                             {segment.included ? `${(segment.durationMs / 1000).toFixed(1)} 秒${segment.stale ? " · 旧版本" : ""}${segment.durationEstimated ? " · 时长估算" : ""}` : segment.reason}
                                         </li>
                                     ))}
@@ -474,7 +475,7 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
                             <div className="drama-transfer-options">
                                 {preview.missingSegments > 0 ? (
                                     <Checkbox checked={allowIncomplete} disabled={requested} onChange={(event) => setAllowIncomplete(event.target.checked)}>
-                                        确认跳过 {preview.missingSegments} 个不可用剧情段，仅导出当前可用片段
+                                        确认跳过 {preview.missingSegments} 个不可用{includesShots ? "视频" : "剧情段"}，仅导出当前可用片段
                                     </Checkbox>
                                 ) : null}
                                 {preview.staleSegments > 0 ? (

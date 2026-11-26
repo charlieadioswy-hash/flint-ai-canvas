@@ -24,6 +24,7 @@ export function DramaModelPicker({
     onChange,
     placeholder,
     aspectRatio,
+    videoOperation,
     requirements,
     size = "md",
     showPrice = true,
@@ -34,6 +35,7 @@ export function DramaModelPicker({
     onChange: (choice: DramaModelChoice) => void;
     placeholder?: string;
     aspectRatio?: string;
+    videoOperation?: string;
     /** 当前剧情段实际生成规格，用于价格档匹配和服务端报价。 */
     requirements?: ModelRequirements;
     size?: "sm" | "md";
@@ -51,7 +53,15 @@ export function DramaModelPicker({
         return new Map(items.map((item) => [dramaChoiceKey(item.choice), item.reason]));
     }, [capability, catalogQuery.data]);
     // 创作端能选的模型这里都列出；短剧用不了的置灰并写明原因，不再静默隐藏。
-    const matchChoice = useCallback((model: string) => dramaChoiceKeys(config, model).find((key) => allowed.has(key)), [allowed, config]);
+    const matchChoice = useCallback(
+        (model: string) =>
+            dramaChoiceKeys(config, model).find((key) => {
+                const option = allowed.get(key);
+                return option && (!videoOperation || option.videoOperations?.includes(videoOperation));
+            }),
+        [allowed, config, videoOperation],
+    );
+    const filterByOperation = useCallback((model: string) => Boolean(matchChoice(model)), [matchChoice]);
     const modelDisabledReason = useCallback(
         (model: string) => {
             const keys = dramaChoiceKeys(config, model);
@@ -75,19 +85,21 @@ export function DramaModelPicker({
             value={current}
             capability={capability}
             requirements={requirements}
+            modelFilter={videoOperation ? filterByOperation : undefined}
             variant="creation"
             fullWidth
             showSelectedPrice={showPrice}
             showOptionPrices
             modelDisabledReason={modelDisabledReason}
             className={cn("drama-model-picker", size === "sm" && "is-sm", className)}
-            placeholder={current ? placeholder || "选择模型" : value?.label || placeholder || "选择模型"}
+            placeholder={current || videoOperation ? placeholder || "选择模型" : value?.label || placeholder || "选择模型"}
             onChange={(model) => {
                 const choice = modelToDramaChoice(config, model);
                 if (!choice) return;
                 // 以后端登记的选择为准，避免提交一个后端不认的键。
                 const matched = matchChoice(model);
                 const known = matched ? allowed.get(matched)?.choice : undefined;
+                if (videoOperation && (!known || modelDisabledReason(model))) return;
                 onChange(known ? { ...known, label: choice.label || known.label } : choice);
             }}
         />

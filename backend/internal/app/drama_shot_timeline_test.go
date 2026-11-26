@@ -84,6 +84,97 @@ func TestRenderDramaEpisodeUsesWholeShotOrderAndActualDurations(t *testing.T) {
 	}
 }
 
+func TestRenderDramaEpisodeCompletesPartialLegacyEpisodeWithShotVideos(t *testing.T) {
+	for _, entry := range []string{"render", "compose"} {
+		t.Run(entry, func(t *testing.T) {
+			svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+			segments, err := svc.repo.DramaSegments(episode.ID)
+			if err != nil || len(segments) < 2 {
+				t.Fatalf("expected several segments: %+v %v", segments, err)
+			}
+			legacy := segments[0]
+			// Only the first segment was produced before upgrading.
+			for _, segment := range segments[1:] {
+				if err := svc.repo.UpdateDramaSegmentFields(segment.ID, map[string]any{"video_status": "", "video_resource_id": "", "video_seconds": 0}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shots, rows, takes := adoptedDramaShotVideos(t, svc, fake, projectID, episode.ID)
+			wantResources := []string{legacy.VideoResourceID}
+			wantDurations := []int64{int64(legacy.VideoSeconds) * 1000}
+			for i, shot := range shots {
+				if shot.SegmentIndex == legacy.SegmentIndex {
+					if err := fake.db.Delete(&model.DramaShotMedia{}, "id = ?", rows[i].ID).Error; err != nil {
+						t.Fatal(err)
+					}
+					continue
+				}
+				wantResources = append(wantResources, rows[i].ResourceID)
+				wantDurations = append(wantDurations, takes[i].DurationMs)
+			}
+			detail, err := svc.DramaEpisodeDetail("usr-drama", projectID, episode.ID)
+			if err != nil || detail.ShotComposition == nil || detail.ShotComposition.Source != "mixed" ||
+				detail.ShotComposition.Ready != len(wantResources) || detail.ShotComposition.Total != len(wantResources) {
+				t.Fatalf("mixed composition is not ready in episode detail: %+v %v", detail.ShotComposition, err)
+			}
+			p, err := svc.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			readiness, err := dramaWorkflowEpisodeReadiness(svc.repo, p, &episode)
+			if err != nil || !readiness.CanRender || readiness.RenderSource != "mixed" || readiness.RenderReadyVideos != len(wantResources) {
+				t.Fatalf("mixed composition is not ready: %+v %v", readiness, err)
+			}
+			if summary := episodeCompletionRow(t, svc, projectID, episode.ID); !summary.VideoReady || summary.FinalResourceID != "" {
+				t.Fatalf("mixed videos must complete the summary before assembly: %+v", summary)
+			}
+			for i, shot := range shots {
+				if shot.SegmentIndex != legacy.SegmentIndex {
+					continue
+				}
+				invalid := rows[i]
+				invalid.CurrentTakeID = "missing-take"
+				if err := fake.db.Create(&invalid).Error; err != nil {
+					t.Fatal(err)
+				}
+				if summary := episodeCompletionRow(t, svc, projectID, episode.ID); summary.VideoReady {
+					t.Fatalf("an invalid adopted take must block the legacy segment fallback: %+v", summary)
+				}
+				if err := fake.db.Delete(&invalid).Error; err != nil {
+					t.Fatal(err)
+				}
+				break
+			}
+			if entry == "render" {
+				_, err = svc.RenderDramaEpisode("usr-drama", projectID, episode.ID, RenderDramaEpisodeRequest{ExpectedRevision: &episode.Revision})
+			} else {
+				_, err = svc.ComposeDramaEpisode("usr-drama", projectID, episode.ID)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			runDramaTicks(t, svc, projectID, 8)
+			if len(fake.renders) != 1 || len(fake.renders[0].Clips) != len(wantResources) {
+				t.Fatalf("unexpected render: %+v", fake.renders)
+			}
+			var elapsed int64
+			for i, clip := range fake.renders[0].Clips {
+				if clip.DirectMedia == nil || clip.DirectMedia.ID != wantResources[i] || clip.StartMs != elapsed || clip.DurationMs != wantDurations[i] {
+					t.Fatalf("wrong clip at index %d: %+v", i, clip)
+				}
+				elapsed += wantDurations[i]
+			}
+			final, err := svc.repo.DramaEpisode(projectID, episode.ID)
+			if err != nil || final.Stage != model.DramaEpisodeDone || final.DurationMs != elapsed || fake.byKind["video"] != 0 {
+				t.Fatalf("mixed composition did not finish without generating media: %+v %v %v", final, fake.byKind, err)
+			}
+			if summary := episodeCompletionRow(t, svc, projectID, episode.ID); !summary.VideoReady {
+				t.Fatalf("mixed summary must remain complete after assembly: %+v", summary)
+			}
+		})
+	}
+}
+
 func TestComposeDramaEpisodeUsesAdoptedShotsAndKeepsExplicitRender(t *testing.T) {
 	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
 	shots, rows, _ := adoptedDramaShotVideos(t, svc, fake, projectID, episode.ID)

@@ -185,7 +185,7 @@ async function mountBoard() {
     const root = createRoot(container);
     const summary = initialSummary();
     const detail = initialDetail();
-    detail.segments = detail.segments.map((segment) => ({ ...segment, durationMs: 4000, promptStatus: "ready", videoStatus: segment.index === 0 ? "running" : "ready", request: { firstFramePending: false } as typeof segment.request }));
+    detail.segments = detail.segments.map((segment) => ({ ...segment, durationMs: 4000, promptStatus: segment.index === 0 ? "running" : "ready", videoStatus: "", request: { firstFramePending: false } as typeof segment.request }));
     const update = async (value = detail) => {
         await act(async () => {
             root.render(
@@ -205,7 +205,6 @@ async function mountBoard() {
                         onEditShot: () => {},
                         onOpenCast: () => {},
                         onOpenSegment: () => {},
-                        onGenerateSegment: () => {},
                         onWriteSegmentPrompt: () => {},
                     }),
                 ),
@@ -274,7 +273,7 @@ test("真实主工作区轮询使处理中段筛选清空时，重拆弹窗保�
         expect(button(dialog, "确认并生成文字方案").disabled).toBe(false);
 
         const polled = structuredClone(fixture.detail);
-        polled.segments = polled.segments.map((segment) => ({ ...segment, videoStatus: "ready" }));
+        polled.segments = polled.segments.map((segment) => ({ ...segment, promptStatus: "ready" }));
         await fixture.update(polled);
 
         expect(navigation.querySelectorAll("button")).toHaveLength(0);

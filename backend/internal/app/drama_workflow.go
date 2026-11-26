@@ -170,7 +170,7 @@ func dramaGuideAllowsScopedJob(repo *repository.Repository, p *model.DramaProduc
 	if dramaGuideAllowsJob(p, job.Kind) {
 		return true, nil
 	}
-	if p.GuideStep != model.DramaGuideStory || !p.MediaRequestsOnly || (job.Kind != model.DramaJobSegmentVideo && job.Kind != model.DramaJobRender) {
+	if p.GuideStep != model.DramaGuideStory || !p.MediaRequestsOnly || job.Kind != model.DramaJobRender {
 		return false, nil
 	}
 	episode, err := repo.DramaEpisode(p.ProjectID, job.EpisodeID)
@@ -184,19 +184,9 @@ func dramaGuideAllowsScopedJob(repo *repository.Repository, p *model.DramaProduc
 	if err != nil || !view.TextReady {
 		return false, err
 	}
-	if job.Kind == model.DramaJobRender {
-		// The queued render itself makes CanRender false; validate its selected video source independently.
-		return episode.Stage == model.DramaEpisodeRender && view.RenderVideoCount > 0 &&
-			view.RenderReadyVideos == view.RenderVideoCount && view.RenderBlockingReason == "", nil
-	}
-	segment, err := repo.DramaSegment(p.ProjectID, job.ShotID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	return segment.EpisodeID == episode.ID && mediaBusyStatus(segment.VideoStatus), nil
+	// The queued render itself makes CanRender false; validate its selected video source independently.
+	return episode.Stage == model.DramaEpisodeRender && view.RenderVideoCount > 0 &&
+		view.RenderReadyVideos == view.RenderVideoCount && view.RenderBlockingReason == "", nil
 }
 
 func (s *Service) UpdateDramaWorkflowStyle(userID, projectID string, req UpdateDramaWorkflowStyleRequest) (DramaSummary, error) {

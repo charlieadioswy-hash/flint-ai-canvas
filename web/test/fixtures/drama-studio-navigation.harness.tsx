@@ -31,6 +31,7 @@ mock.module("@/components/layout/workspace-state", () => ({ WorkspaceLoadingStat
 mock.module("@/components/ui/base/segmented-control", () => ({ SegmentedControl: () => null }));
 mock.module("@/pages/projects/workflow", () => ({ default: () => <div data-simple-studio /> }));
 mock.module("@/pages/projects/workflow-batch", () => ({ WorkflowBatch: () => null }));
+mock.module("@/pages/projects/workflow-storyboard-draft", () => ({ WorkflowStoryboardDraft: () => null }));
 mock.module("@/pages/projects/studio/drama-media-action-dialog", () => ({ DramaMediaActionDialog: () => null }));
 mock.module("@/pages/projects/studio/use-drama-media-action", () => ({ useDramaMediaAction: () => ({ state: { submitting: false }, requestVideo() {} }) }));
 mock.module("@/pages/projects/drama-shared", () => ({
@@ -85,8 +86,12 @@ mock.module("@/pages/projects/studio/cast-editor-dialog", () => ({
 const noopRequest = async () => ({});
 let insertResult: Promise<{ shot: DramaShot }> | undefined;
 let removeResult: Promise<void> | undefined;
+const approvals: string[] = [];
 mock.module("@/services/api/drama", () => ({
-    approveDramaEpisode: noopRequest,
+    approveDramaEpisode: async (_projectId: string, episodeId: string) => {
+        approvals.push(episodeId);
+        return {};
+    },
     composeDramaEpisode: noopRequest,
     formatDramaInboxCount: String,
     deleteDramaShot: async () => {
@@ -208,6 +213,22 @@ for (const search of ["tab=script", "tab=final", "view=cast", "view=inbox", "vie
         }
     });
 }
+
+test("确认本集后进入分镜，提示用户逐镜生成", async () => {
+    summary.production.settings.reviewMode = "every";
+    const view = await fixture("tab=script");
+    try {
+        await act(() => clickLabel(view.host, "确认并进入分镜"));
+        expect(approvals).toEqual(["episode"]);
+        const params = new URLSearchParams(view.host.querySelector("[data-location]")!.textContent!);
+        expect(params.get("tab")).toBe("board");
+        expect(params.get("mode")).toBe("advanced");
+        expect(view.host.textContent).toContain("进入分镜逐镜生成视频");
+    } finally {
+        summary.production.settings.reviewMode = "auto";
+        await view.close();
+    }
+});
 
 for (const operation of ["insert", "delete"] as const) {
     test(`详细台${operation === "insert" ? "插入" : "删除"}镜头在途切回简易台后不被旧回执切回`, async () => {

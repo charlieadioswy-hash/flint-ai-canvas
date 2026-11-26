@@ -5,9 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -71,16 +69,12 @@ type dramaStudioActionPlan struct {
 	casts              []model.DramaCast
 	sourceCasts        []model.DramaCast
 	jobID              string
-	videoModelJSON     *string
 	invalidateLater    bool
 	allowPendingPrompt bool
-	pendingVideoID     string
-	previousVideo      *model.DramaSegment
 }
 
 type dramaStudioActionOptions struct {
 	pendingParents     map[string]bool
-	pendingVideos      map[string]bool
 	allowPendingPrompt bool
 }
 
@@ -124,7 +118,7 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 			v.Reason = reason
 		}
 	}
-	storyMedia := p.GuideStep == model.DramaGuideStory && (req.Action == "segment_video" || req.Action == "segment_assets" || req.Action == "segment_reprocess")
+	storyMedia := p.GuideStep == model.DramaGuideStory && (req.Action == "segment_assets" || req.Action == "segment_reprocess")
 	if dramaGuideActive(p) && req.Action != "segment_prompt" && !storyMedia && !(req.Action == "cast_image" && (p.GuideStep == model.DramaGuideAssets || p.GuideStep == model.DramaGuideStory)) {
 		blocked("请先确认剧本与分镜文字")
 	}
@@ -224,21 +218,15 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 		v.ScopeHash = hex.EncodeToString(digest[:])
 		snapshot = append(snapshot, imagePlan)
 	} else {
-		if req.Action != "segment_video" && req.Action != "segment_prompt" && req.Action != "segment_reprocess" {
+		if req.Action == "segment_video" {
+			return plan, BadAuthRequest(dramaSegmentVideoRetiredMessage)
+		}
+		if req.Action != "segment_prompt" && req.Action != "segment_reprocess" {
 			return plan, BadAuthRequest("不支持的制作操作")
 		}
 		segment, err := repo.DramaSegment(projectID, req.TargetID)
 		if err != nil {
 			return plan, err
-		}
-		if req.Action == "segment_video" && req.VideoModel != nil {
-			encoded := ""
-			if !req.VideoModel.Empty() {
-				b, _ := json.Marshal(req.VideoModel)
-				encoded = string(b)
-			}
-			plan.videoModelJSON = &encoded
-			segment.VideoModelJSON = encoded
 		}
 		if req.EpisodeID != "" && req.EpisodeID != segment.EpisodeID {
 			return plan, BadAuthRequest("剧情段不属于所选集")
@@ -247,7 +235,7 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 		if err != nil {
 			return plan, err
 		}
-		settings, meta := dramaEpisodeStyleSettings(settings, parseDramaBibleMeta(p.BibleJSON), *episode)
+		settings := dramaEpisodeSettings(settings, *episode)
 		snapshot = append(snapshot, episode.SettingsJSON)
 		plan.segment, v.EpisodeID, v.TargetRevision = segment, segment.EpisodeID, segment.Revision
 		if storyMedia {
@@ -290,9 +278,6 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 				v.Reprocessable = segment.VideoStatus == model.DramaMediaFailed && segment.VideoResourceID != "" && dramaVideoJobReplayableForSegment(job, *segment)
 				plan.jobID = job.ID
 				snapshot = append(snapshot, job.ID, job.Status, job.TaskID)
-				if req.Action == "segment_video" && (job.Status == model.DramaJobQueued || job.Status == model.DramaJobRunning) {
-					blocked("本段视频正在生成或排队")
-				}
 				break
 			}
 		}
@@ -314,121 +299,6 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 				blocked("本段视频正在生成，请完成后再改写提示词")
 			}
 			choice, intent = settings.Models.textFor(DramaStepPrompt), ModelRequestIntent{Capability: "text"}
-		case "segment_video":
-			v.Message += "的视频，不生成其他段或资产图片"
-			if mediaBusyStatus(segment.VideoStatus) {
-				blocked("本段视频正在生成或排队")
-			}
-			if !dramaPromptReady(*segment) {
-				blocked("请先撰写本段视频提示词")
-			}
-			if episode.Stage == model.DramaEpisodeDraft || episode.Stage == model.DramaEpisodeQueued || episode.Stage == model.DramaEpisodeScript || episode.Error != "" {
-				blocked("请先完成本集剧本与分镜")
-			}
-			if settings.ReviewMode == DramaReviewSample && !p.SampleApproved && episode.Number != 1 {
-				blocked("请先确认第 1 集样片")
-			}
-			rows, err := repo.DramaSegments(episode.ID)
-			if err != nil {
-				return plan, err
-			}
-			for i := range rows {
-				if rows[i].ID == segment.ID {
-					rows[i].VideoModelJSON = segment.VideoModelJSON
-				}
-			}
-			shots, err := repo.DramaShots(episode.ID)
-			if err != nil {
-				return plan, err
-			}
-			casts, err := repo.DramaCasts(projectID)
-			if err != nil {
-				return plan, err
-			}
-			castByID := map[string]model.DramaCast{}
-			for _, cast := range casts {
-				castByID[cast.ID] = cast
-			}
-			drafts := buildDramaSegmentDrafts(settings, meta, shots, castByID, rows)
-			for i, row := range rows {
-				if row.ID != segment.ID {
-					continue
-				}
-				var previous *model.DramaSegment
-				if i > 0 && !settings.parallelVideo() {
-					previous = &rows[i-1]
-					plan.previousVideo = previous
-					snapshot = append(snapshot, previous)
-					if !dramaSegmentVideoDone(*previous) {
-						if options.pendingVideos[previous.ID] || options.pendingVideos != nil && mediaBusyStatus(previous.VideoStatus) {
-							plan.pendingVideoID = previous.ID
-						} else {
-							blocked("等待上一段视频生成（需要它的最后一帧）")
-						}
-					}
-				}
-				for _, draft := range drafts {
-					if draft.view.Index != row.SegmentIndex {
-						continue
-					}
-					snapshot = append(snapshot, draft.shots)
-					request, refs, audios, prepareErr := s.prepareDramaSegment(settings, draft, row, previous, castByID)
-					v.Request = &request
-					for _, reference := range request.AudioReferences {
-						if cast, ok := castByID[reference.CastID]; ok {
-							snapshot = append(snapshot, cast)
-						}
-					}
-					for _, reference := range draft.view.Request.References {
-						if cast, ok := castByID[reference.CastID]; ok {
-							snapshot = append(snapshot, cast)
-							if cast.ImageStatus != model.DramaMediaReady || cast.ImageResourceID == "" {
-								v.MissingCasts = append(v.MissingCasts, DramaStudioMissingCast{ID: cast.ID, Name: cast.Name})
-							}
-							if mediaBusyStatus(cast.ImageStatus) {
-								blocked("等待参考图生成：" + cast.Name)
-							}
-						}
-					}
-					if prepareErr != nil {
-						blocked(prepareErr.Error())
-					}
-					if request.Warning != "" {
-						v.Warnings = append(v.Warnings, request.Warning)
-					}
-					if len(request.UnknownReferences) > 0 {
-						blocked(request.Warning)
-					}
-					if segment.PromptSeconds > 0 && segment.PromptSeconds != request.Seconds {
-						blocked("所选模型时长档位与提示词不同，请先重新撰写本段提示词")
-					}
-					if request.FirstFramePending && plan.pendingVideoID == "" {
-						blocked("等待上一段尾帧就绪")
-					}
-					if max := request.PromptMaxChars; max > 0 && utf8.RuneCountInString(strings.TrimSpace(request.Header+"\n\n"+dramaSegmentRequestPrompt(*segment, request))) > max {
-						blocked("段提示词与最新资产说明超过所选模型上限，请精简资产描述或提示词，或换用上限更大的模型；原段稿已保留")
-					}
-					for _, ref := range append(refs, audios...) {
-						resourceID := strings.TrimPrefix(ref.(map[string]any)["storageKey"].(string), "resource:")
-						if _, err := repo.ResourceForUser(userID, resourceID); err != nil {
-							return plan, err
-						}
-					}
-					v.CanUseText = prepareErr == nil && len(v.MissingCasts) > 0
-					options := map[string]any{"videoSeconds": itoa(request.Seconds), "videoGenerateAudio": strconv.FormatBool(request.GenerateAudio)}
-					dramaVideoScreen{Size: request.Size, Resolution: request.Resolution}.apply(options)
-					imageCount := len(refs)
-					if request.FirstFramePending {
-						imageCount++ // 批次中的后段等尾帧就绪再提交，报价仍须包含这张实际首帧。
-					}
-					intent = ModelRequestIntent{Capability: "video", Operation: request.Operation, Options: options, Inputs: map[string]int{"image": imageCount, "audio": len(audios)}}
-					snapshot = append(snapshot, request)
-				}
-			}
-			choice = segmentVideoChoice(*segment, settings.Models.Video)
-			if v.Request == nil {
-				blocked("本段分镜尚未就绪，请先完成本集剧本与分镜")
-			}
 		}
 	}
 	if req.TargetRevision != nil && *req.TargetRevision != v.TargetRevision {
@@ -541,8 +411,6 @@ func applyDramaStudioAction(tx *repository.Repository, action string, plan drama
 			}
 		}
 		return nil
-	case "segment_video":
-		return tx.RequestDramaSegmentVideoExact(projectID, plan.segment.ID, plan.segment.Revision, plan.videoModelJSON, plan.invalidateLater)
 	case "segment_prompt":
 		return tx.RequestDramaSegmentPromptExact(projectID, plan.segment.ID, plan.segment.Revision, plan.invalidateLater, plan.allowPendingPrompt)
 	case "segment_reprocess":

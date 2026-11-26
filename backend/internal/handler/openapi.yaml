@@ -5578,6 +5578,46 @@ paths:
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/episodes/{episodeId}/rescript:
+    post:
+      tags: [dramas]
+      summary: 重新编排本集分镜
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: path, name: episodeId, required: true, schema: {type: string}}
+        - {in: query, name: preview, schema: {type: boolean, default: true}, description: 默认为 true；已有分镜时先生成可预览新稿，当前分镜在应用新稿前继续使用。传 preview=false 强制清空重编。}
+      responses:
+        "200": {$ref: "#/components/responses/Envelope"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
+  /dramas/{id}/episodes/{episodeId}/storyboard/apply:
+    post:
+      tags: [dramas]
+      summary: 应用本集分镜新稿
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: path, name: episodeId, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string}
+                allowMissingDialogue: {type: boolean, description: 新稿遗漏原文台词时默认返回 400 拦截；用户核对后显式传 true 可继续应用。}
+                groups:
+                  type: array
+                  items: {$ref: "#/components/schemas/DramaStoryGroup"}
+      responses:
+        "200": {$ref: "#/components/responses/Envelope"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "409": {$ref: "#/components/responses/Error"}
   /dramas/{id}/episodes/{episodeId}/storyboard/ensure:
     post:
       tags: [dramas]
@@ -5599,10 +5639,10 @@ paths:
     post:
       tags: [dramas]
       summary: 使用本集已选视频合成成片
-      description: 采用逐镜视频时需要全部镜头就绪。段视频模式可使用已就绪段与保留旧视频的过期段。优先采用实测时长。作品暂停时也可以合成。部分成片标为待更新。相同时间线复用活动作业，已有其他活动合成时返回 409。
+      description: 新集按镜头顺序合成已采用的逐镜视频。旧集已有部分段视频时，可按原顺序将就绪的段视频与其余段的逐镜视频合成。优先采用实测时长。作品暂停时也可以合成。部分成片标为待更新。相同时间线复用活动作业，已有其他活动合成时返回 409。
       responses:
         "200":
-          description: data 为剧集详情。composeJob 为最近一次手动合成作业。使用逐镜视频时，shotComposition 包含 total、ready 和可选 blockingReason。
+          description: data 为剧集详情。composeJob 为最近一次手动合成作业。使用逐镜视频时，shotComposition 包含 source（shots 或 mixed）、total、ready 和可选 blockingReason。
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
@@ -5716,6 +5756,7 @@ paths:
                           type: object
                           properties:
                             index: { type: integer, description: 从 0 开始的剧情段序号 }
+                            shotNumber: { type: integer, minimum: 1, description: 逐镜视频在本集的镜号。段视频省略此字段。 }
                             title: { type: string }
                             included: { type: boolean }
                             stale: { type: boolean }
@@ -7130,6 +7171,13 @@ components:
       properties:
         episodeIds: { type: array, items: { type: string }, description: 本次新建分集 ID，按集号排序 }
         revision: { type: integer, format: int64, minimum: 1, description: 事务提交后的作品版本 }
+    DramaStoryGroup:
+      type: object
+      required: [firstShot, lastShot, title]
+      properties:
+        firstShot: {type: integer, minimum: 1}
+        lastShot: {type: integer, minimum: 1}
+        title: {type: string, minLength: 1, maxLength: 80}
     DramaEpisodeDetail:
       type: object
       required: [episode, shots, segments, chapters, jobs]
@@ -7149,6 +7197,27 @@ components:
         chapters: { type: array, items: { type: object } }
         jobs: { type: array, items: { type: object } }
         scriptJob: { type: object }
+        shotComposition:
+          type: object
+          required: [source, total, ready]
+          properties:
+            source: {type: string, enum: [shots, mixed]}
+            total: {type: integer, minimum: 0}
+            ready: {type: integer, minimum: 0}
+            blockingReason: {type: string}
+        storyboardPreview: { type: object, description: 重新编排新稿的作业状态 }
+        storyboardDraft:
+          type: object
+          required: [id, story, groups, shots, durations]
+          properties:
+            id: {type: string}
+            story: {type: boolean}
+            groups: {type: array, items: {$ref: "#/components/schemas/DramaStoryGroup"}}
+            shots: {type: array, items: {type: object}}
+            durations: {type: array, items: {type: integer, format: int64}}
+            stale: {type: boolean}
+            blocked: {type: boolean}
+            error: {type: string}
         dialogueCheck: { type: object }
     DramaCastImageSettings:
       type: object
@@ -7409,7 +7478,7 @@ components:
       type: object
       required: [action, targetId]
       properties:
-        action: { type: string, enum: [cast_image, segment_video, segment_prompt, segment_assets, segment_reprocess] }
+        action: { type: string, enum: [cast_image, segment_prompt, segment_assets, segment_reprocess], description: segment_video 已下线（调用返回 400）；视频仅支持逐镜生成后合成。 }
         targetId: { type: string, minLength: 1 }
         episodeId: { type: string, description: 可选本集配置上下文，必须属于当前作品并与段目标匹配 }
         targetRevision: { type: integer, minimum: 0 }
@@ -7450,7 +7519,7 @@ components:
       type: object
       required: [action, targetIds]
       properties:
-        action: { type: string, enum: [cast_image, segment_video, segment_prompt, segment_assets] }
+        action: { type: string, enum: [cast_image, segment_prompt, segment_assets], description: segment_video 已下线（调用返回 400）；视频仅支持逐镜生成后合成。 }
         targetIds:
           type: array
           minItems: 1

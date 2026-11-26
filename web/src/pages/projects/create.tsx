@@ -33,10 +33,9 @@ import {
     type DramaSourceFormat,
     type DramaTextThinking,
     type DramaStoryboardSettings,
-    type DramaVideoContinuity,
 } from "@/services/api/drama";
 
-import { EpisodeGroupField, formatCount, formatCredits, MEDIA_MODE_LABEL, SOURCE_FORMAT_LABEL, SourceFormatPicker, VIDEO_CONTINUITY_LABEL } from "./drama-shared";
+import { EpisodeGroupField, formatCount, formatCredits, MEDIA_MODE_LABEL, SOURCE_FORMAT_LABEL, SourceFormatPicker } from "./drama-shared";
 import { AssetSchemePicker, defaultAssetSettings, useAssetSchemes } from "./asset-scheme";
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
 import { DramaAssetImageModels, DramaTextSteps, VideoResolutionField } from "./step-settings";
@@ -59,7 +58,7 @@ const REVIEW_MODES: Array<{ value: DramaReviewMode; title: string; detail: strin
     { value: "every", title: "每集确认提示词", detail: "每集生成视频前停下来，等你审阅各剧情段的视频提示词与参考图。" },
     { value: "auto", title: "全自动", detail: "不打断，直接从小说跑到成片，可随时在制作台修改重做。" },
 ];
-const CAPABILITY_LABEL: Record<DramaCapability, string> = { text: "默认文本", image: "默认图片", video: "剧情段视频" };
+const CAPABILITY_LABEL: Record<DramaCapability, string> = { text: "默认文本", image: "默认图片", video: "镜头视频" };
 const EPISODE_MODES: Array<{ value: DramaEpisodeMode; title: string; detail: string }> = [
     { value: "chapter", title: "按章分集", detail: "全部原文章节按顺序分集，默认每章一集，也可以每 2–12 章合成一集。单章不超过 1.2 万字。" },
     { value: "auto", title: "整本导入，自动分集", detail: "由模型按剧情把章节规划成集（可合并或拆分章节），适合一次导入整本小说；章节多时耗时更长。" },
@@ -85,6 +84,7 @@ export default function DramaCreatePage() {
     const [pasteText, setPasteText] = useState("");
     // ?draft=<作品 ID>：回到创建页继续编辑草稿，保存时整体替换这个草稿而不是新建作品。
     const draftId = searchParams.get("draft") || "";
+    const draftQuery = useQuery({ queryKey: ["drama-draft", draftId], queryFn: ({ signal }) => getDramaDraft(draftId, signal), enabled: Boolean(draftId), staleTime: Infinity, gcTime: 0 });
     const [sourceText, setSourceText] = useState("");
     const [sourceFormat, setSourceFormat] = useState<DramaSourceFormat>("novel");
     const explicitSourceFormat = useRef<DramaSourceFormat>(undefined);
@@ -130,7 +130,6 @@ export default function DramaCreatePage() {
     const [reviewMode, setReviewMode] = useState<DramaReviewMode>("every");
     // 默认先只跑文本：先看剧情、镜头、设定和段提示词对不对，再决定花钱生成参考图与视频。
     const [mediaMode, setMediaMode] = useState<DramaMediaMode>("manual");
-    const [videoContinuity, setVideoContinuity] = useState<DramaVideoContinuity>("tail_frame");
     const [storyboard, setStoryboard] = useState<DramaStoryboardSettings>(DEFAULT_STORYBOARD);
     const [promptSkill, setPromptSkill] = useState<DramaSkillRef>();
     const [bibleSkill, setBibleSkill] = useState<DramaSkillRef>();
@@ -159,13 +158,13 @@ export default function DramaCreatePage() {
         const catalog = catalogQuery.data;
         if (!catalog) return undefined;
         const { defaults } = catalog;
-        // 没手动选视频模型时按当前画幅与衔接方式挑：目录默认值给不出就换第一个给得出的，都不行留空并说明原因。
+        // 没手动选视频模型时按当前画幅挑：目录默认值给不出就换第一个给得出的。
         // 分辨率不参与挑选：先选模型，模型给不出旧分辨率时按模型默认出片。
         const videoOptions = catalog.options.video || [];
-        const fitting = videoOptions.filter((option) => dramaVideoOptionFits(option, aspectRatio, videoContinuity));
+        const fitting = videoOptions.filter((option) => dramaVideoOptionFits(option, aspectRatio));
         const video = models.video || fitting.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(defaults.video))?.choice || fitting[0]?.choice || {};
         return { ...models, text: models.text || defaults.text, image: models.image || defaults.image, video };
-    }, [aspectRatio, catalogQuery.data, models, videoContinuity]);
+    }, [aspectRatio, catalogQuery.data, models]);
     const videoOption = catalogQuery.data?.options.video?.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(resolvedModels?.video));
     // 角色参考图用单独指定的模型，没有就用默认图片模型；参考图方案按它检查角色画幅。
     const characterImage = dramaChoiceKey(resolvedModels?.characterImage) ? resolvedModels?.characterImage : resolvedModels?.image;
@@ -174,12 +173,10 @@ export default function DramaCreatePage() {
     // 目录已加载时把旧项目里模型给不出的分辨率换成模型默认，报价与提交用同一个有效值。
     const effectiveVideoResolution = videoResolution && catalogQuery.data ? dramaVideoResolutionValue(videoOption, videoResolution) || undefined : videoResolution;
     const missingCapabilities = (Object.keys(CAPABILITY_LABEL) as DramaCapability[]).filter((capability) => catalogQuery.data && !dramaChoiceKey(resolvedModels?.[capability]));
-    // 目录里有视频模型、但没有一个能按当前画幅与衔接方式出片：说清原因，不笼统说“没有可用模型”。
+    // 目录里有视频模型、但没有一个能按当前画幅出片。
     const noFittingVideo = missingCapabilities.includes("video") && Boolean(catalogQuery.data?.options.video?.length);
     const unavailableCapabilities = missingCapabilities.filter((capability) => !(capability === "video" && noFittingVideo));
     const videoRatioProblem = dramaVideoRatioIssue(videoOption, aspectRatio);
-    // 服务端只在支持图生视频时下发 tailFrameChain，缺省即不支持。
-    const tailFrameProblem = videoContinuity === "tail_frame" && Boolean(videoOption) && !videoOption?.tailFrameChain;
     const settings = {
         dramaType,
         aspectRatio,
@@ -188,7 +185,7 @@ export default function DramaCreatePage() {
         language,
         reviewMode,
         mediaMode,
-        videoContinuity,
+        videoContinuity: draftQuery.data?.settings.videoContinuity,
         storyboard,
         ...(promptSkill ? { promptSkill } : {}),
         ...(bibleSkill ? { bibleSkill } : {}),
@@ -210,7 +207,6 @@ export default function DramaCreatePage() {
             chaptersPerEpisode,
             episodeSeconds,
             aspectRatio,
-            videoContinuity,
             JSON.stringify(storyboard),
             [assets?.resolution, assets?.propResolution, assets?.sceneResolution, assets?.characterRatio].join("|"),
             effectiveVideoResolution || "",
@@ -281,7 +277,6 @@ export default function DramaCreatePage() {
         // 文件与预填内容只用于首次进入，清掉路由状态避免刷新或返回时重复解析。
         navigate(".", { replace: true, state: null });
     }, [handedFile, prefill]); // eslint-disable-line react-hooks/exhaustive-deps
-    const draftQuery = useQuery({ queryKey: ["drama-draft", draftId], queryFn: ({ signal }) => getDramaDraft(draftId, signal), enabled: Boolean(draftId), staleTime: Infinity, gcTime: 0 });
     const hydratedRef = useRef("");
     useEffect(() => {
         const draft = draftQuery.data;
@@ -300,7 +295,6 @@ export default function DramaCreatePage() {
         if (saved.language) setLanguage(saved.language);
         if (saved.reviewMode) setReviewMode(saved.reviewMode);
         if (saved.mediaMode) setMediaMode(saved.mediaMode);
-        if (saved.videoContinuity) setVideoContinuity(saved.videoContinuity);
         if (saved.storyboard) setStoryboard(saved.storyboard);
         setPromptSkill(saved.promptSkill);
         setBibleSkill(saved.bibleSkill);
@@ -363,7 +357,7 @@ export default function DramaCreatePage() {
         if (!styleSettings.styleName.trim() || !styleSettings.stylePrompt.trim()) styleIssue = "请填写风格名称与风格说明";
         else if (sourceChars(styleSettings.stylePrompt) > DRAMA_STYLE_PROMPT_MAX_LENGTH) styleIssue = `风格说明最多可输入 ${DRAMA_STYLE_PROMPT_MAX_LENGTH} 字`;
     }
-    const canSaveDraft = Boolean(analysis && selectedIndexes.length && name.trim() && resolvedModels && !styleIssue && !videoRatioProblem && !tailFrameProblem && !tooLong && !create.isPending);
+    const canSaveDraft = Boolean(analysis && selectedIndexes.length && name.trim() && resolvedModels && !styleIssue && !videoRatioProblem && !tooLong && !create.isPending);
     const canStart = canSaveDraft && missingCapabilities.length === 0;
     const issues = useMemo(() => {
         if (!analysis) return [];
@@ -735,25 +729,6 @@ export default function DramaCreatePage() {
                                 ))}
                             </div>
                         </div>
-                        <div>
-                            <div className="drama-option-label">段落衔接</div>
-                            <div className="drama-media-modes" role="radiogroup" aria-label="段落衔接">
-                                {(Object.keys(VIDEO_CONTINUITY_LABEL) as DramaVideoContinuity[]).map((mode) => (
-                                    <button key={mode} type="button" role="radio" aria-checked={videoContinuity === mode} className="drama-media-mode" onClick={() => setVideoContinuity(mode)}>
-                                        <span className="drama-radio" />
-                                        <span>
-                                            <strong>{VIDEO_CONTINUITY_LABEL[mode].title}</strong>
-                                            <span>{VIDEO_CONTINUITY_LABEL[mode].detail}</span>
-                                        </span>
-                                    </button>
-                                ))}
-                            </div>
-                            {tailFrameProblem ? (
-                                <p className="drama-cfg-note" role="alert">
-                                    当前视频模型不支持图生视频，无法尾帧续接；请改用并行出片或换模型。
-                                </p>
-                            ) : null}
-                        </div>
                         <section className="drama-compose-models" aria-label="制作模型">
                             <div className="drama-compose-models-head">
                                 <Cpu className="size-4 text-[var(--workspace-accent)]" />
@@ -795,7 +770,7 @@ export default function DramaCreatePage() {
                                     当前视频模型{videoResolutionProblem}，实际按模型默认{videoOption?.defaultVideoResolution ? ` ${formatVideoResolutionLabel(videoOption.defaultVideoResolution)}` : ""}出片。
                                 </p>
                             ) : null}
-                            {videoOption?.generateAudio === false ? <p className="drama-cfg-note">当前视频模型不同步生成声音，剧情段视频没有对白与音效。</p> : null}
+                            {videoOption?.generateAudio === false ? <p className="drama-cfg-note">当前视频模型不支持同步生成声音。</p> : null}
                         </section>
                         <div className="drama-field">
                             <div className="drama-field-label">
@@ -813,7 +788,7 @@ export default function DramaCreatePage() {
                         {noFittingVideo ? (
                             <p className="flex items-start gap-2 text-[var(--fs-tiny)] leading-5 text-[var(--status-error)]">
                                 <AlertTriangle className="mt-0.5 size-3.5 shrink-0" />
-                                {videoContinuity === "tail_frame" ? `没有能按 ${aspectRatio} 尾帧续接出片的视频模型，请换画幅、改用并行出片或联系管理员。` : `没有能按 ${aspectRatio} 出片的视频模型，请换画幅或联系管理员。`}
+                                没有能按 {aspectRatio} 出片的视频模型，请换画幅或联系管理员。
                             </p>
                         ) : null}
                     </div>

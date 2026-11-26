@@ -428,11 +428,7 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
     });
 
     const videoOption = catalog.data?.options.video.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(settings?.models.video));
-    const configIssue = settings
-        ? dramaVideoRatioIssue(videoOption, settings.aspectRatio) ||
-          dramaVideoResolutionIssue(videoOption, settings.videoResolution) ||
-          (videoOption && (settings.videoContinuity || "tail_frame") === "tail_frame" && !videoOption.tailFrameChain ? "不支持尾帧续接" : "")
-        : "";
+    const configIssue = settings ? dramaVideoRatioIssue(videoOption, settings.aspectRatio) || dramaVideoResolutionIssue(videoOption, settings.videoResolution) : "";
     const episodeStyleIssue =
         episodeStyleId && settings
             ? Array.from(settings.styleName).length > 60

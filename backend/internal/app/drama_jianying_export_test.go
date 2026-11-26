@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -29,7 +30,7 @@ func jianyingExportFixture(t *testing.T) (*Service, *gorm.DB) {
 	connection, _ := db.DB()
 	connection.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = connection.Close() })
-	if err := db.AutoMigrate(&model.Project{}, &model.DramaProduction{}, &model.DramaEpisode{}, &model.DramaSegment{}, &model.DramaShot{}, &model.Resource{}); err != nil {
+	if err := db.AutoMigrate(&model.Project{}, &model.DramaProduction{}, &model.DramaEpisode{}, &model.DramaSegment{}, &model.DramaShot{}, &model.DramaShotMedia{}, &model.DramaTake{}, &model.Task{}, &model.Resource{}); err != nil {
 		t.Fatal(err)
 	}
 	svc := &Service{repo: repository.New(db), dataDir: t.TempDir()}
@@ -160,6 +161,64 @@ func TestDramaJianyingPreviewAndStreamMatchReviewedMedia(t *testing.T) {
 	}
 	if strings.Contains(srt, "未生成") || !strings.Contains(string(files[folder+"/导入说明.txt"]), "第 2 段") {
 		t.Fatal("omission not disclosed")
+	}
+}
+
+func TestDramaJianyingUsesAdoptedShotAndMixedTimelines(t *testing.T) {
+	for _, source := range []string{"shots", "mixed"} {
+		t.Run(source, func(t *testing.T) {
+			svc, db := jianyingExportFixture(t)
+			segments := db.Model(&model.DramaSegment{}).Where("episode_id = ?", "episode")
+			if source == "mixed" {
+				segments = segments.Where("segment_index <> ?", 3)
+			}
+			if err := segments.Updates(map[string]any{"video_status": "", "video_resource_id": "", "video_seconds": 0}).Error; err != nil {
+				t.Fatal(err)
+			}
+			shots, err := svc.repo.DramaShots("episode")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, shot := range shots {
+				if source == "mixed" && shot.SegmentIndex == 3 {
+					continue
+				}
+				// The resource has no measured duration. The current take supplies the duration for this shot.
+				take := model.DramaTake{ID: newID(), ProjectID: "project", OwnerID: shot.ID, Kind: "shot_video", Version: 1, ResourceID: "r3", DurationMs: 1750}
+				slot := model.DramaShotMedia{ID: newID(), ProjectID: "project", EpisodeID: "episode", ShotID: shot.ID, Kind: "video", Revision: 1, CurrentTakeID: take.ID, ResourceID: take.ResourceID, Status: model.DramaMediaReady, ScriptHash: dramaShotScriptHash(shot)}
+				for _, row := range []any{&take, &slot} {
+					if err := db.Create(row).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			timeline, err := dramaEpisodeVideoTimeline(svc.repo, "owner", "project", "episode", "9:16", false)
+			if err != nil || timeline.Source != source || timeline.Ready != len(shots) {
+				t.Fatalf("composition is not ready: %+v %v", timeline, err)
+			}
+			req := DramaJianyingDraftRequest{DraftRoot: "/Users/editor/Drafts", Captions: true}
+			plan, err := svc.planDramaJianyingDraft("owner", "project", "episode", req)
+			if err != nil || plan.Preview.AvailableSegments != timeline.Ready || plan.Preview.DurationMs != timeline.Timeline.DurationMs {
+				t.Fatalf("export differs from composition: %+v %v", plan, err)
+			}
+			for i, media := range plan.Media {
+				clip := timeline.Timeline.Clips[i]
+				item := plan.Preview.Segments[i]
+				isShot := source == "shots" || i < len(shots)-1
+				if media.Resource.ID != clip.DirectMedia.ID || media.Clip.DurationUs != clip.DurationMs*1000 ||
+					!strings.HasPrefix(media.Clip.FileName, fmt.Sprintf("%03d-", i+1)) ||
+					(isShot && item.ShotNumber != i+1) || (!isShot && item.ShotNumber != 0) {
+					t.Fatalf("video %d differs from composition: %+v %+v", i+1, item, media)
+				}
+			}
+			if len(plan.Captions) != len(shots) || plan.Captions[1].Text != "后一句" || plan.Captions[1].StartUs != 1750000 {
+				t.Fatalf("caption order or offset is wrong: %+v", plan.Captions)
+			}
+			req.Revision = plan.Preview.Revision
+			if _, err := svc.PrepareDramaJianyingDraft("owner", "project", "episode", req); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

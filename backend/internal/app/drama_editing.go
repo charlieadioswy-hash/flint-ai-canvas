@@ -443,40 +443,47 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 	if err := requireDramaGuideComplete(productionRow); err != nil {
 		return model.DramaShot{}, err
 	}
-	anchor, err := s.repo.DramaShot(project.ID, shotID)
-	if err != nil {
-		return model.DramaShot{}, err
-	}
-	position := anchor.Position
-	switch req.Position {
-	case "after":
-		position++
-	case "before":
-	default:
+	if req.Position != "after" && req.Position != "before" {
 		return model.DramaShot{}, BadAuthRequest("请选择插入到镜头之前还是之后")
 	}
-	shots, err := s.repo.DramaShots(anchor.EpisodeID)
-	if err != nil {
-		return model.DramaShot{}, err
-	}
-	if len(shots) >= production.MaxScriptShots {
-		return model.DramaShot{}, BadAuthRequest(fmt.Sprintf("单集最多 %d 个镜头", production.MaxScriptShots))
-	}
-	episode, err := s.repo.DramaEpisode(project.ID, anchor.EpisodeID)
-	if err != nil {
-		return model.DramaShot{}, err
-	}
-	settings := dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode)
-	now := time.Now()
-	shot := model.DramaShot{
-		ID: newID(), ProjectID: project.ID, EpisodeID: anchor.EpisodeID, Position: position, SegmentIndex: anchor.SegmentIndex, SegmentTitle: anchor.SegmentTitle,
-		Scene: anchor.Scene, SceneCastID: anchor.SceneCastID, CastIDsJSON: firstNonEmpty(anchor.CastIDsJSON, "[]"), PropIDsJSON: "[]",
-		ShotSize: anchor.ShotSize, Camera: "固定", Transition: production.TransitionCut, DurationMs: settings.Storyboard.ShotMs(0, ""), CreatedAt: now, UpdatedAt: now,
-	}
-	if err := s.checkDramaSegmentDuration(project.ID, productionRow, shot, shot.DurationMs); err != nil {
-		return model.DramaShot{}, err
-	}
-	if err := s.repo.InsertDramaShot(shot); err != nil {
+	var shot model.DramaShot
+	if err := s.repo.Transaction(func(tx *repository.Repository) error {
+		currentProduction, err := tx.DramaProductionForUpdate(project.ID)
+		if err != nil {
+			return err
+		}
+		if err := requireDramaGuideComplete(currentProduction); err != nil {
+			return err
+		}
+		anchor, err := tx.DramaShot(project.ID, shotID)
+		if err != nil {
+			return err
+		}
+		position := anchor.Position
+		if req.Position == "after" {
+			position++
+		}
+		shots, err := tx.DramaShots(anchor.EpisodeID)
+		if err != nil {
+			return err
+		}
+		if len(shots) >= production.MaxScriptShots {
+			return BadAuthRequest(fmt.Sprintf("单集最多 %d 个镜头", production.MaxScriptShots))
+		}
+		episode, err := tx.DramaEpisode(project.ID, anchor.EpisodeID)
+		if err != nil {
+			return err
+		}
+		settings := dramaEpisodeSettings(parseDramaSettings(currentProduction.SettingsJSON), *episode)
+		now := time.Now()
+		shot = model.DramaShot{
+			ID: newID(), ProjectID: project.ID, EpisodeID: anchor.EpisodeID, Position: position, SegmentIndex: anchor.SegmentIndex, SegmentTitle: anchor.SegmentTitle,
+			StoryIndex: anchor.StoryIndex, StoryTitle: anchor.StoryTitle,
+			Scene: anchor.Scene, SceneCastID: anchor.SceneCastID, CastIDsJSON: firstNonEmpty(anchor.CastIDsJSON, "[]"), PropIDsJSON: "[]",
+			ShotSize: anchor.ShotSize, Camera: "固定", Transition: production.TransitionCut, DurationMs: settings.Storyboard.ShotMs(0, ""), CreatedAt: now, UpdatedAt: now,
+		}
+		return tx.InsertDramaShot(shot)
+	}); err != nil {
 		return model.DramaShot{}, err
 	}
 	return shot, s.reopenDrama(productionRow)
@@ -491,24 +498,32 @@ func (s *Service) DeleteDramaShot(userID, projectID, shotID string) error {
 	if err := requireDramaGuideComplete(productionRow); err != nil {
 		return err
 	}
-	shot, err := s.repo.DramaShot(project.ID, shotID)
-	if err != nil {
-		return err
-	}
-	shots, err := s.repo.DramaShots(shot.EpisodeID)
-	if err != nil {
-		return err
-	}
-	inSegment := 0
-	for _, item := range shots {
-		if item.SegmentIndex == shot.SegmentIndex {
-			inSegment++
+	if err := s.repo.Transaction(func(tx *repository.Repository) error {
+		if _, err := tx.DramaProductionForUpdate(project.ID); err != nil {
+			return err
 		}
-	}
-	if inSegment <= 1 {
-		return BadAuthRequest("这是本剧情段唯一的镜头，删除会改变分段；可以改写它的内容，或重新改编本集")
-	}
-	if err := s.repo.DeleteDramaShot(*shot); err != nil {
+		shot, err := tx.DramaShot(project.ID, shotID)
+		if err != nil {
+			return err
+		}
+		shots, err := tx.DramaShots(shot.EpisodeID)
+		if err != nil {
+			return err
+		}
+		inSegment := 0
+		for _, item := range shots {
+			if item.SegmentIndex == shot.SegmentIndex {
+				inSegment++
+			}
+		}
+		if inSegment <= 1 {
+			return BadAuthRequest("这是当前剧情段唯一的镜头，可以修改镜头，或重新编排本集")
+		}
+		if err := checkDramaStoryEdit(shots, shot.StoryIndex, -shot.DurationMs); err != nil {
+			return err
+		}
+		return tx.DeleteDramaShot(*shot)
+	}); err != nil {
 		return err
 	}
 	return s.reopenDrama(productionRow)
@@ -745,10 +760,21 @@ func invalidateDramaCastImageTakeVideos(tx *repository.Repository, projectID, ca
 
 // dramaDialogueCheck 逐句核对原文台词是否出现在镜头台词里。章节被多集共用时无法确定哪些台词属于本集，不做核对。
 func (s *Service) dramaDialogueCheck(projectID string, episode *model.DramaEpisode, chapters []model.ProjectUnit, shots []model.DramaShot) (*DramaDialogueCheck, error) {
-	if len(shots) == 0 || len(chapters) == 0 {
+	if len(shots) == 0 {
 		return nil, nil
 	}
-	episodes, err := s.repo.DramaEpisodes(projectID)
+	dialogues := make([]string, 0, len(shots))
+	for _, shot := range shots {
+		dialogues = append(dialogues, shot.Dialogue)
+	}
+	return dramaDialogueCheckWithRepo(s.repo, projectID, episode, chapters, dialogues)
+}
+
+func dramaDialogueCheckWithRepo(repo *repository.Repository, projectID string, episode *model.DramaEpisode, chapters []model.ProjectUnit, dialogues []string) (*DramaDialogueCheck, error) {
+	if len(chapters) == 0 {
+		return nil, nil
+	}
+	episodes, err := repo.DramaEpisodes(projectID)
 	if err != nil {
 		return nil, err
 	}
@@ -769,10 +795,6 @@ func (s *Service) dramaDialogueCheck(projectID string, episode *model.DramaEpiso
 	lines := []string{}
 	for _, chapter := range chapters {
 		lines = append(lines, production.SourceDialogueLines(truncateRunes(chapter.SourceText, production.ScriptSourceChapterRunes), episode.SourceFormat)...)
-	}
-	dialogues := make([]string, 0, len(shots))
-	for _, shot := range shots {
-		dialogues = append(dialogues, shot.Dialogue)
 	}
 	missing := production.MissingDialogue(lines, dialogues)
 	check := &DramaDialogueCheck{SourceLines: len(lines), MissingCount: len(missing), Missing: missing}

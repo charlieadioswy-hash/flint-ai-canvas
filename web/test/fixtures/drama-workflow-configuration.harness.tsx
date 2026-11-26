@@ -133,14 +133,14 @@ test("画幅错误自动展开外层但保留原焦点，用户定位后才聚�
     }
 });
 
-test("尾帧能力错误展开两层不抢焦点，点击对应错误定位视频衔接", async () => {
+test("逐镜视频模型缺少尾帧能力时不触发配置错误", async () => {
     const view = await mount({ ...baseSettings, videoContinuity: "tail_frame" }, { tailFrameChain: false });
     try {
-        expect(parameterSections(view.host).map((item) => item.open)).toEqual([true, true]);
+        expect(parameterSections(view.host).map((item) => item.open)).toEqual([false, false]);
         expect(document.activeElement).toBe(view.sentinel);
         const alert = [...view.host.querySelectorAll('[role="alert"]')].find((item) => item.textContent?.includes("尾帧续接"));
-        await click(alert!.querySelector<HTMLButtonElement>("button")!);
-        expect(document.activeElement?.getAttribute("aria-label")).toBe("视频衔接");
+        expect(alert).toBeUndefined();
+        expect(view.host.querySelector('[aria-label="视频衔接"]')).toBeNull();
     } finally {
         await view.close();
     }

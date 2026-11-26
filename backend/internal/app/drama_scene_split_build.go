@@ -1,7 +1,6 @@
 package app
 
 import (
-	"fmt"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -109,6 +108,7 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 			shot.ID, shot.CreatedAt = before[i].ID, before[i].CreatedAt
 		}
 		shot.Position, shot.SegmentIndex, shot.SegmentTitle, shot.UpdatedAt = before[0].Position+i, before[0].SegmentIndex, before[0].SegmentTitle, now
+		shot.StoryIndex, shot.StoryTitle = before[0].StoryIndex, before[0].StoryTitle
 		shot.Scene, shot.SceneCastID = scene.Scene, scene.SceneCastID
 		shot.CastIDsJSON, shot.LookCastIDsJSON, shot.PropIDsJSON = encodeStringList(castIDs), encodeStringList(lookIDs), encodeStringList(propIDs)
 		shot.Speaker, shot.Dialogue, shot.Action, shot.ShotSize, shot.Camera = item.Speaker, item.Dialogue, item.Action, item.ShotSize, item.Camera
@@ -119,27 +119,17 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 	if dramaSceneDialogue(before) != dramaSceneDialogue(after) {
 		return nil, nil, BadAuthRequest("重拆结果改写、增减了台词或说话人，已保留原分镜，请重新生成")
 	}
-	profile, err := s.dramaVideoProfile(settings.Models.Video)
-	if err != nil {
-		return nil, nil, err
-	}
-	limit := settings.Storyboard.SegmentLimits(profile.Durations).MaxMs
-	totals, selected := map[int]int64{}, map[string]bool{}
+	var storyDelta int64
 	for _, shot := range before {
-		selected[shot.ID] = true
-	}
-	for _, shot := range all {
-		if !selected[shot.ID] {
-			totals[shot.SegmentIndex] += shot.DurationMs
-		}
+		storyDelta -= shot.DurationMs
 	}
 	for _, shot := range after {
-		totals[shot.SegmentIndex] += shot.DurationMs
+		storyDelta += shot.DurationMs
+	}
+	if err := checkDramaStoryEdit(all, before[0].StoryIndex, storyDelta); err != nil {
+		return nil, nil, err
 	}
 	index := before[0].SegmentIndex
-	if limit > 0 && totals[index] > limit {
-		return nil, nil, BadAuthRequest(fmt.Sprintf("重拆后第%d段超过视频模型单段上限，请减少时长或调整镜头数", index+1))
-	}
 	for _, segment := range segments {
 		if segment.SegmentIndex == index {
 			return after, []model.DramaSegment{segment}, nil

@@ -161,8 +161,9 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
                     return episode.finalResourceId ? { ...base, status: "ready", resourceId: episode.finalResourceId, note: episode.finalStale ? "当前为旧版成片，将下载这一版本" : "成片可下载" } : { ...base, status: "blocked", note: "尚无成片" };
                 const ready = readiness?.episodes.find((item) => item.episodeId === episode.id);
                 if (episode.finalResourceId && !episode.finalStale && episode.stage === "done") return { ...base, status: "blocked", note: "已有最新成片，无需重复合成" };
-                if (!ready?.canRender || !Number.isSafeInteger(ready.revision) || ready.revision < 0) return { ...base, status: "blocked", note: ready?.blockingReason || "本集全部段视频尚未就绪，或正在制作中" };
-                return { ...base, status: "ready", revision: ready.revision, note: `${ready.readyVideos} 段视频已就绪，可合成` };
+                if (!ready?.canRender || !Number.isSafeInteger(ready.revision) || ready.revision < 0) return { ...base, status: "blocked", note: ready?.renderBlockingReason || ready?.blockingReason || "本集分镜视频尚未就绪，或正在制作中" };
+                const unit = ready.renderSource === "segments" ? "段" : ready.renderSource === "mixed" ? "个" : "镜";
+                return { ...base, status: "ready", revision: ready.revision, note: `${ready.renderReadyVideos} ${unit}视频已就绪，可合成` };
             });
             setResult({ kind, phase: "ready", items });
         } catch (error) {
@@ -346,7 +347,7 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
                 <section className="drama-workflow-episodes-batch" aria-label="已选分集批量制作" key={scopeSignature}>
                     <div>
                         <strong>范围：已选 {selected.length} 集的剧情段</strong>
-                        <p>主体按镜头引用。批量生成以剧情段为单位；镜头独立素材请进入本集编辑。</p>
+                        <p>主体按镜头引用。批量操作支持补充缺失资产与撰写提示词；视频请进入本集逐镜生成。</p>
                     </div>
                     {scopeLoading ? (
                         <p role="status">正在读取所选分集的剧情段与主体引用…</p>
@@ -374,7 +375,7 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
                             revision={summary.production.revision}
                             targetIds={segmentIds}
                             targetLabels={targetLabels}
-                            actions={["segment_assets", "segment_prompt", "segment_video"]}
+                            actions={["segment_assets", "segment_prompt"]}
                             disabled={viewLocked}
                             onBusyChange={setBatchBusy}
                             onChanged={() => refresh(operation.capture())}

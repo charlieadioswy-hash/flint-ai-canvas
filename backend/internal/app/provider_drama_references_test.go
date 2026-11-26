@@ -518,33 +518,8 @@ func TestDramaReferenceSubmissionCarriesBindingsAndRejectsMissingImages(t *testi
 	svc, fake := newDramaTestService(t)
 	project := createTestDrama(t, svc, DramaReviewAuto).Project.ID
 	runDramaTicks(t, svc, project, 24)
-	requests := dramaVideoRequests(fake)
-	if len(requests) == 0 {
-		t.Fatal("fixture did not submit any video")
-	}
-	for _, request := range requests {
-		metadata := request.Input["metadata"].(map[string]any)
-		data, err := json.Marshal(metadata[dramaReferenceBindingsKey])
-		if err != nil {
-			t.Fatal(err)
-		}
-		var bindings []dramaReferenceBinding
-		if err := json.Unmarshal(data, &bindings); err != nil || len(bindings) == 0 {
-			t.Fatalf("submission lost reference bindings: %s %v", data, err)
-		}
-		images := request.Input["referenceImages"].([]any)
-		for _, binding := range bindings {
-			found := false
-			for _, raw := range images {
-				image := raw.(map[string]any)
-				if image["id"] == binding.MediaID && image["name"] == binding.Label && strings.HasPrefix(binding.MediaID, "cast:") {
-					found = true
-				}
-			}
-			if !found {
-				t.Fatalf("binding does not follow submitted media identity: %+v %+v", binding, images)
-			}
-		}
+	if requests := dramaVideoRequests(fake); len(requests) != 0 {
+		t.Fatalf("retired segment video must not auto-submit, got %d", len(requests))
 	}
 	summary, err := svc.DramaSummary("usr-drama", project)
 	if err != nil {
@@ -555,6 +530,12 @@ func TestDramaReferenceSubmissionCarriesBindingsAndRejectsMissingImages(t *testi
 	if err != nil {
 		t.Fatal(err)
 	}
+	metadata := map[string]any{}
+	detail.Segments[0].Request.bindVideoReferences(metadata)
+	bindings, _ := metadata[dramaReferenceBindingsKey].([]dramaReferenceBinding)
+	if len(bindings) == 0 || !strings.HasPrefix(bindings[0].MediaID, "cast:") {
+		t.Fatalf("reference bindings missing: %+v", bindings)
+	}
 	reference := detail.Segments[0].Request.References[0]
 	if err := fake.db.Model(&model.DramaCast{}).Where("id = ?", reference.CastID).Updates(map[string]any{"image_status": model.DramaMediaFailed, "image_resource_id": ""}).Error; err != nil {
 		t.Fatal(err)
@@ -563,17 +544,15 @@ func TestDramaReferenceSubmissionCarriesBindingsAndRejectsMissingImages(t *testi
 	if err := svc.UpdateDramaSegment("usr-drama", project, episode, 0, UpdateDramaSegmentRequest{VideoPromptOverride: &prompt}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.GenerateDramaSegments("usr-drama", project, episode, GenerateDramaSegmentsRequest{Segments: []int{0}}); err != nil {
-		t.Fatal(err)
+	if _, err := svc.GenerateDramaSegments("usr-drama", project, episode, GenerateDramaSegmentsRequest{Segments: []int{0}}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("retired GenerateDramaSegments must return 400, got %v", err)
 	}
-	before := fake.byKind["video"]
-	runDramaTicks(t, svc, project, 4)
 	detail, err = svc.DramaEpisodeDetail("usr-drama", project, episode)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fake.byKind["video"] != before || !strings.Contains(detail.Segments[0].Request.Warning, reference.Label+"（"+reference.Name+"）") {
-		t.Fatalf("missing image was silently submitted: before=%d after=%d warning=%q", before, fake.byKind["video"], detail.Segments[0].Request.Warning)
+	if fake.byKind["video"] != 0 || !strings.Contains(detail.Segments[0].Request.Warning, reference.Label+"（"+reference.Name+"）") {
+		t.Fatalf("missing image was silently submitted: videos=%d warning=%q", fake.byKind["video"], detail.Segments[0].Request.Warning)
 	}
 }
 

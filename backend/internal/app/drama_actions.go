@@ -353,6 +353,14 @@ func (s *Service) ApproveDramaEpisode(userID, projectID, episodeID string) (Dram
 
 // RescriptDramaEpisode 重新改编一集；旧镜头的产物版本保留在版本库中。
 func (s *Service) RescriptDramaEpisode(userID string, projectID string, episodeID string) (DramaEpisodeDetail, error) {
+	return s.rescriptDramaEpisode(userID, projectID, episodeID, false)
+}
+
+func (s *Service) PreviewDramaEpisodeStoryboard(userID, projectID, episodeID string) (DramaEpisodeDetail, error) {
+	return s.rescriptDramaEpisode(userID, projectID, episodeID, true)
+}
+
+func (s *Service) rescriptDramaEpisode(userID, projectID, episodeID string, preview bool) (DramaEpisodeDetail, error) {
 	project, _, err := s.dramaForUser(userID, projectID)
 	if err != nil {
 		return DramaEpisodeDetail{}, err
@@ -396,7 +404,7 @@ func (s *Service) RescriptDramaEpisode(userID string, projectID string, episodeI
 		if err != nil {
 			return err
 		}
-		if current.Stage == model.DramaEpisodeDraft {
+		if current.Stage == model.DramaEpisodeDraft || preview {
 			if err := validateDramaEpisodeStoryboardSource(tx, project.ID, current); err != nil {
 				return err
 			}
@@ -404,8 +412,14 @@ func (s *Service) RescriptDramaEpisode(userID string, projectID string, episodeI
 		if err := deferUnstartedDramaStoryboards(tx, currentProduction, episodeID); err != nil {
 			return err
 		}
-		if err := resetDramaEpisodeStoryboard(tx, current); err != nil {
-			return err
+		if preview && current.ShotCount > 0 {
+			if err := queueDramaStoryboardDraft(tx, currentProduction, current); err != nil {
+				return err
+			}
+		} else {
+			if err := resetDramaEpisodeStoryboard(tx, current); err != nil {
+				return err
+			}
 		}
 		if resumeFields != nil {
 			if dramaGuideActive(currentProduction) {
@@ -574,6 +588,15 @@ func (s *Service) UpdateDramaShot(userID, projectID, shotID string, req UpdateDr
 		}
 	}
 	if err := s.withDramaTextEdit(projectID, req.ExpectedRevision, false, func(tx *repository.Repository) error {
+		if next, ok := plan.Fields["duration_ms"].(int64); ok && plan.Before.StoryIndex > 0 {
+			shots, err := tx.DramaShots(plan.Before.EpisodeID)
+			if err != nil {
+				return err
+			}
+			if err := checkDramaStoryEdit(shots, plan.Before.StoryIndex, next-plan.Before.DurationMs); err != nil {
+				return err
+			}
+		}
 		return tx.UpdateDramaShotScript(plan.Before, plan.Fields, *segment, promptFields)
 	}); err != nil {
 		if errors.Is(err, repository.ErrDramaSegmentChanged) {
@@ -638,10 +661,6 @@ func (s *Service) prepareDramaShotUpdate(userID, projectID, shotID string, req U
 		}
 		duration := int64(value * 1000)
 		if duration != shot.DurationMs {
-			// 一个剧情段一次生成，段总时长不能超过该段视频模型的单次上限。
-			if err := s.checkDramaSegmentDuration(project.ID, p, *shot, duration); err != nil {
-				return nil, err
-			}
 			shot.DurationMs = duration
 			fields["duration_ms"] = duration
 		}
@@ -1276,6 +1295,12 @@ func (s *Service) RetryFailedDrama(userID, projectID string) (map[string]any, er
 	if err != nil {
 		return nil, err
 	}
+	release, err := s.lockDramaSchedule(projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+
 	segmentCount, castCount := 0, 0
 	err = s.repo.Transaction(func(tx *repository.Repository) error {
 		var err error
@@ -1287,20 +1312,12 @@ func (s *Service) RetryFailedDrama(userID, projectID string) (map[string]any, er
 		if err != nil {
 			return err
 		}
-		segmentCount = len(segments)
 		for _, seg := range segments {
-			fields := map[string]any{}
-			if seg.PromptStatus == model.DramaMediaFailed {
-				fields["prompt_status"] = ""
-				fields["prompt_error"] = ""
+			if seg.PromptStatus != model.DramaMediaFailed {
+				continue
 			}
-			if seg.VideoStatus == model.DramaMediaFailed {
-				fields["video_error"] = ""
-				// 保留的旧视频不代表本次失败任务可恢复。可用的新结果由下方原作业重放，
-				// 其余失败槽位重新排队；同一事务恢复作业，避免调度器重复提交模型。
-				fields["video_status"] = model.DramaMediaQueued
-			}
-			if err := tx.UpdateDramaSegmentFields(seg.ID, fields); err != nil {
+			segmentCount++
+			if err := tx.UpdateDramaSegmentFields(seg.ID, map[string]any{"prompt_status": "", "prompt_error": ""}); err != nil {
 				return err
 			}
 		}
@@ -1336,19 +1353,51 @@ func (s *Service) RetryFailedDrama(userID, projectID string) (map[string]any, er
 			return err
 		}
 		for _, episode := range episodes {
-			if episode.Error != "" {
-				if err := tx.UpdateDramaEpisodeUser(episode.ID, map[string]any{"error": ""}); err != nil {
-					return err
-				}
+			if episode.Error == "" {
+				continue
+			}
+			fields := map[string]any{"error": ""}
+			failedDraft, err := dramaFailedFirstStoryboardDraft(tx, episode)
+			if err != nil {
+				return err
+			}
+			if failedDraft {
+				fields["storyboard_draft_json"] = ""
+			}
+			// Retry changes status only. Compatible results must still match the episode revision.
+			if updated, err := tx.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, fields); err != nil {
+				return err
+			} else if !updated {
+				return repository.ErrDramaGuideChanged
 			}
 		}
 		return nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, dramaGuideError(err)
 	}
 	s.wakeTaskDispatcher()
 	return map[string]any{"segments": segmentCount, "casts": castCount}, s.requestDramaWork(p)
+}
+
+func dramaFailedFirstStoryboardDraft(tx *repository.Repository, episode model.DramaEpisode) (bool, error) {
+	if episode.Stage != model.DramaEpisodeScript || episode.ShotCount != 0 || episode.StoryboardDraftJSON == "" {
+		return false, nil
+	}
+	var draft dramaStoryboardDraft
+	if json.Unmarshal([]byte(episode.StoryboardDraftJSON), &draft) != nil || draft.ID == "" {
+		return false, nil
+	}
+	job, err := tx.DramaJob(episode.ProjectID, draft.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	var payload dramaRevisionPayload
+	return job.EpisodeID == episode.ID && job.Kind == model.DramaJobScript && job.ResultUnusable() &&
+		json.Unmarshal([]byte(job.PayloadJSON), &payload) == nil && !payload.Preview, nil
 }
 
 type GenerateDramaSegmentsRequest struct {
@@ -1356,86 +1405,12 @@ type GenerateDramaSegmentsRequest struct {
 	VideoModel *DramaModelChoice `json:"videoModel"`
 }
 
-// GenerateDramaSegments 显式请求剧情段视频重生成，所有段先校验再统一写入。
+// GenerateDramaSegments 已下线剧情段视频生成；视频仅支持逐镜生成后合成。
 func (s *Service) GenerateDramaSegments(userID, projectID, episodeID string, req GenerateDramaSegmentsRequest) (map[string]any, error) {
-	project, p, err := s.dramaForUser(userID, projectID)
-	if err != nil {
+	if _, _, err := s.dramaForUser(userID, projectID); err != nil {
 		return nil, err
 	}
-	if err := requireDramaGuideComplete(p); err != nil {
-		return nil, err
-	}
-	if len(req.Segments) == 0 || len(req.Segments) > 200 {
-		return nil, BadAuthRequest("请选择剧情段")
-	}
-	episode, err := s.repo.DramaEpisode(project.ID, episodeID)
-	if err != nil {
-		return nil, err
-	}
-	if parseDramaSettings(p.SettingsJSON).ReviewMode == DramaReviewSample && episode.Number != 1 && !p.SampleApproved {
-		return nil, BadAuthRequest("请先确认第 1 集样片")
-	}
-	var modelJSON *string
-	if req.VideoModel != nil {
-		encoded := ""
-		if !req.VideoModel.Empty() {
-			if err := s.requireDramaModelOption(userID, "video", *req.VideoModel); err != nil {
-				return nil, err
-			}
-			b, _ := json.Marshal(req.VideoModel)
-			encoded = string(b)
-		}
-		modelJSON = &encoded
-	}
-	rows, err := s.repo.DramaSegments(episode.ID)
-	if err != nil {
-		return nil, err
-	}
-	known := map[int]model.DramaSegment{}
-	for _, row := range rows {
-		known[row.SegmentIndex] = row
-	}
-	indexes := []int{}
-	seen := map[int]bool{}
-	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
-	for _, index := range req.Segments {
-		seg, ok := known[index]
-		if !ok {
-			return nil, BadAuthRequest("剧情段不存在")
-		}
-		if !dramaPromptReady(seg) {
-			return nil, BadAuthRequest("请先核对并保存完整视频提示词，也可选择 AI 撰写")
-		}
-		if mediaBusyStatus(seg.VideoStatus) {
-			return nil, BadAuthRequest("剧情段视频正在生成或排队")
-		}
-		choice := segmentVideoChoice(seg, settings.Models.Video)
-		if req.VideoModel != nil && !req.VideoModel.Empty() {
-			choice = *req.VideoModel
-		}
-		profile, err := s.dramaVideoProfile(choice)
-		if err != nil {
-			return nil, err
-		}
-		if issue := profile.screen(settings.AspectRatio, profile.effectiveResolution(settings.VideoResolution)).Issue; issue != "" {
-			return nil, BadAuthRequest(issue)
-		}
-		// 第 1 段总用参考图或文生视频；尾帧续接的后续段才需要图生视频。
-		if issue := profile.continuityIssue(settings); issue != "" && index > 0 {
-			return nil, BadAuthRequest(issue)
-		}
-		if !seen[index] {
-			seen[index] = true
-			indexes = append(indexes, index)
-		}
-	}
-	if err := s.repo.RequestDramaSegmentVideos(project.ID, episode.ID, indexes, modelJSON); err != nil {
-		return nil, err
-	}
-	if err := s.releaseDramaEpisodes(project.ID, []string{episode.ID}); err != nil {
-		return nil, err
-	}
-	return map[string]any{"queued": len(indexes)}, s.requestDramaWork(p)
+	return nil, BadAuthRequest(dramaSegmentVideoRetiredMessage)
 }
 
 func mediaBusyStatus(status string) bool {
@@ -1634,39 +1609,4 @@ func (s *Service) ReleaseDramaMedia(userID string, projectID string, req Release
 		return DramaSummary{}, err
 	}
 	return s.DramaSummary(userID, projectID)
-}
-
-func (s *Service) checkDramaSegmentDuration(projectID string, p *model.DramaProduction, shot model.DramaShot, nextMs int64) error {
-	shots, err := s.repo.DramaShots(shot.EpisodeID)
-	if err != nil {
-		return err
-	}
-	total := nextMs
-	for _, item := range shots {
-		if item.SegmentIndex == shot.SegmentIndex && item.ID != shot.ID {
-			total += item.DurationMs
-		}
-	}
-	segments, err := s.repo.DramaSegments(shot.EpisodeID)
-	if err != nil {
-		return err
-	}
-	episode, err := s.repo.DramaEpisode(projectID, shot.EpisodeID)
-	if err != nil {
-		return err
-	}
-	choice := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Models.Video
-	for _, segment := range segments {
-		if segment.SegmentIndex == shot.SegmentIndex {
-			choice = segmentVideoChoice(segment, choice)
-		}
-	}
-	profile, err := s.dramaVideoProfile(choice)
-	if err != nil {
-		return err
-	}
-	if limit := int64(profile.maxSeconds()) * 1000; total > limit {
-		return BadAuthRequest(fmt.Sprintf("本段合计 %.1f 秒，超过视频模型单次最长 %d 秒；请缩短镜头或重新改编本集", float64(total)/1000, profile.maxSeconds()))
-	}
-	return nil
 }

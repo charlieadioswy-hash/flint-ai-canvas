@@ -206,7 +206,7 @@ func TestDramaCastImageTakeAdoptionUsesSegmentImageBindings(t *testing.T) {
 	}
 }
 
-func TestDramaCastImageTakeAdoptionRequeuesExplicitVideo(t *testing.T) {
+func TestDramaCastImageTakeAdoptionCancelsLegacyQueuedSegmentVideo(t *testing.T) {
 	svc, fake, projectID, detail := dramaStudioFixture(t)
 	segment := detail.Segments[0]
 	if len(segment.Request.References) == 0 {
@@ -220,13 +220,6 @@ func TestDramaCastImageTakeAdoptionRequeuesExplicitVideo(t *testing.T) {
 	if err := fake.db.Create(&take).Error; err != nil {
 		t.Fatal(err)
 	}
-	quote, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_video", TargetID: segment.ID, EpisodeID: detail.Episode.ID})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(quote)); err != nil {
-		t.Fatal(err)
-	}
 	queued := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: detail.Episode.ID, ShotID: segment.ID, Kind: model.DramaJobSegmentVideo, Status: model.DramaJobQueued}
 	if err := fake.db.Create(&queued).Error; err != nil {
 		t.Fatal(err)
@@ -238,22 +231,10 @@ func TestDramaCastImageTakeAdoptionRequeuesExplicitVideo(t *testing.T) {
 	if err != nil || job.Status != model.DramaJobCanceled {
 		t.Fatalf("old queued job not discarded: %+v err=%v", job, err)
 	}
-	runDramaTicks(t, svc, projectID, 10)
-	current, err := svc.repo.DramaSegment(projectID, segment.ID)
-	if err != nil || current.VideoStatus != model.DramaMediaReady || fake.byKind["video"] != 1 {
-		t.Fatalf("explicit request not fulfilled once: %+v videos=%d err=%v", current, fake.byKind["video"], err)
+	updated, err := svc.DramaEpisodeDetail("usr-drama", projectID, detail.Episode.ID)
+	if err != nil || len(updated.Segments[0].Request.References) == 0 || updated.Segments[0].Request.References[0].ResourceID != take.ResourceID {
+		t.Fatalf("updated preview must reflect adopted cast image: %+v %v", updated.Segments[0].Request.References, err)
 	}
-	for _, request := range fake.requests {
-		if request.Type == "canvas_video" {
-			images, _ := request.Input["referenceImages"].([]any)
-			for _, image := range images {
-				if image.(map[string]any)["storageKey"] == "resource:"+take.ResourceID {
-					return
-				}
-			}
-		}
-	}
-	t.Fatal("regenerated job did not submit the adopted image")
 }
 
 func TestDramaCastImageTakeAdoptionTailFrameImpact(t *testing.T) {

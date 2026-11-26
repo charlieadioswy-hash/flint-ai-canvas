@@ -115,3 +115,63 @@ func TestDramaRetryRouteKeepsExplicitEpisodeScope(t *testing.T) {
 		})
 	}
 }
+
+func TestDramaRescriptRouteDefaultsToPreviewPreservingExistingShots(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	for _, tc := range []struct {
+		name        string
+		query       string
+		wantPreserv bool
+	}{
+		{name: "legacy-no-preview-query-preserves-shots", query: "", wantPreserv: true},
+		{name: "explicit-preview-true-preserves-shots", query: "?preview=true", wantPreserv: true},
+		{name: "explicit-preview-false-resets-shots", query: "?preview=false", wantPreserv: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sqlDB, _ := db.DB()
+			sqlDB.SetMaxOpenConns(1)
+			t.Cleanup(func() { _ = sqlDB.Close() })
+			if err := db.AutoMigrate(&model.User{}, &model.AuthSession{}, &model.Project{}, &model.ProjectUnit{}, &model.DramaProduction{}, &model.DramaEpisode{}, &model.DramaShot{}, &model.DramaSegment{}, &model.DramaCast{}, &model.DramaJob{}, &model.DramaShotMedia{}, &model.DramaTake{}, &model.Task{}, &model.SystemSetting{}, &model.ChannelModel{}, &model.Resource{}); err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range []any{
+				&model.User{ID: "owner", Username: "owner", Email: "owner@example.invalid", Role: model.UserRoleUser, Status: model.UserStatusActive},
+				&model.AuthSession{ID: "owner", UserID: "owner", TokenHash: auth.HashToken("test-token"), ExpiresAt: time.Now().Add(time.Hour)},
+				&model.Project{ID: "project", UserID: "owner", Name: "作品"},
+				&model.ProjectUnit{ID: "ch-1", ProjectID: "project", Kind: model.ProjectUnitKindChapter, Position: 0, Title: "第一章", SourceText: "她把信交给哥哥。"},
+				&model.DramaProduction{ProjectID: "project", UserID: "owner", Status: model.DramaStatusRunning, Stage: model.DramaStageProduce, GuideStep: model.DramaGuideStory, Revision: 1, PlanDone: true},
+				&model.DramaEpisode{ID: "episode", ProjectID: "project", Number: 1, Title: "第一集", Stage: model.DramaEpisodeReview, ShotCount: 1, ChapterIDsJSON: `["ch-1"]`, Revision: 1},
+				&model.DramaShot{ID: "existing-shot", ProjectID: "project", EpisodeID: "episode", Position: 0, SegmentIndex: 0, DurationMs: 5000, Scene: "客厅", Action: "已有镜头"},
+				&model.DramaSegment{ID: "existing-seg", ProjectID: "project", EpisodeID: "episode", SegmentIndex: 0, PromptStatus: model.DramaMediaReady, VideoPrompt: "已有提示词"},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			svc := service.New(repository.New(db), t.TempDir())
+			router := gin.New()
+			registerDramaRoutes(router.Group("/api"), svc)
+			req := httptest.NewRequest(http.MethodPost, "/api/dramas/project/episodes/episode/rescript"+tc.query, nil)
+			req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "owner.test-token"})
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, req)
+			if response.Code != http.StatusOK {
+				t.Fatalf("got %d: %s", response.Code, response.Body.String())
+			}
+			var shotCount int64
+			if err := db.Model(&model.DramaShot{}).Where("episode_id = ?", "episode").Count(&shotCount).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantPreserv && shotCount != 1 {
+				t.Fatalf("expected existing shots preserved, got count=%d", shotCount)
+			}
+			if !tc.wantPreserv && shotCount != 0 {
+				t.Fatalf("expected preview=false to reset shots, got count=%d", shotCount)
+			}
+		})
+	}
+}

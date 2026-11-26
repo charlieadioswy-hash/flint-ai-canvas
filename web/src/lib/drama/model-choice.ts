@@ -2,7 +2,7 @@
 // 短剧由服务端无人值守执行，只能使用平台模型；个人渠道的密钥在浏览器里，不能进入这里。
 
 import { logicalModelIDForConfig, modelDisplayName, modelOptionName, resolveModelChannel, selectableModelsByCapability, type AiConfig, type ModelCapability } from "@/stores/use-config-store";
-import type { DramaModelChoice, DramaModelOption, DramaVideoContinuity } from "@/services/api/drama";
+import type { DramaModelChoice, DramaModelOption } from "@/services/api/drama";
 import { formatVideoResolutionLabel, videoResolutionComparisonKey } from "@/lib/video-generation-options";
 
 export function dramaChoiceKey(choice?: DramaModelChoice) {
@@ -120,7 +120,7 @@ export function dramaResolutionAfterModelChange(option: DramaModelOption | undef
     return dramaVideoResolutionValue(option, current) || undefined;
 }
 
-/** 视频模型能否用于作品：给得出作品画幅，尾帧续接时还要支持图生视频（tailFrameChain 为 false 时服务端不下发该字段）。 */
-export function dramaVideoOptionFits(option: DramaModelOption, aspectRatio: string, continuity: DramaVideoContinuity) {
-    return !dramaVideoRatioIssue(option, aspectRatio) && (continuity === "parallel" || Boolean(option.tailFrameChain));
+/** 视频模型能否按作品画幅出片。 */
+export function dramaVideoOptionFits(option: DramaModelOption, aspectRatio: string) {
+    return !dramaVideoRatioIssue(option, aspectRatio);
 }

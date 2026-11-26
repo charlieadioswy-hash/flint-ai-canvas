@@ -1984,7 +1984,7 @@ func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string) (int, er
 			if episode.Stage != model.DramaEpisodeScript || episode.Error == "" || payload.Revision != episode.Revision {
 				continue
 			}
-			if applied, err := r.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"error": ""}); err != nil {
+			if applied, err := r.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"error": "", "storyboard_draft_json": ""}); err != nil {
 				return 0, err
 			} else if !applied {
 				return 0, ErrDramaGuideChanged

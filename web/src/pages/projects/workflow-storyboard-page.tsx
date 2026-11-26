@@ -9,11 +9,9 @@ import { insertDramaShot, updateDramaShot, type DramaCast, type DramaEpisodeDeta
 import { getDramaShotMedia, type DramaShotMedia } from "@/services/api/drama-shot-media";
 import { useUserStore } from "@/stores/use-user-store";
 
-import { MediaThumb, mediaBusy, useResourceMediaUrl } from "./drama-shared";
+import { MediaThumb, useResourceMediaUrl } from "./drama-shared";
 import { SegmentStatus, SegmentVideo, secondsLabel, segmentState } from "./studio/segment-parts";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
-import { QuotedMediaButton } from "./studio/drama-media-action-context";
-import { dramaVideoAction } from "./studio/drama-media-action-request";
 import { WorkflowSceneSplits } from "./workflow-scene-splits";
 import { WorkflowStoryboardDialog } from "./workflow-storyboard-dialog";
 import "./workflow-storyboard-page.css";
@@ -27,7 +25,6 @@ type Props = {
     segmentIndex?: number;
     onSegmentChange?: (index: number) => void;
     onOpenSegment: (index: number) => void;
-    onGenerateSegment: (segment: DramaSegment) => void;
     onWriteSegmentPrompt: (segment: DramaSegment) => void;
     selectedSegmentIds: ReadonlySet<string>;
     onSelectSegments: (ids: string[], checked: boolean) => void;
@@ -39,29 +36,12 @@ type Props = {
 
 const MEDIA_STATE: Record<string, string> = { idle: "待生成", ready: "已就绪", succeeded: "已就绪", queued: "排队中", running: "生成中", failed: "生成失败", cancelled: "已取消", stale: "待更新" };
 
-export function WorkflowStoryboardPage({
-    summary,
-    detail,
-    castById,
-    status,
-    videoAllowed,
-    segmentIndex,
-    onSegmentChange,
-    onOpenSegment,
-    onGenerateSegment,
-    onWriteSegmentPrompt,
-    selectedSegmentIds,
-    onSelectSegments,
-    onChanged,
-    onOpenShot,
-    onEditShot,
-    onOpenCast,
-}: Props) {
+export function WorkflowStoryboardPage({ summary, detail, castById, status, videoAllowed, segmentIndex, onSegmentChange, onOpenSegment, onWriteSegmentPrompt, selectedSegmentIds, onSelectSegments, onChanged, onOpenShot, onEditShot, onOpenCast }: Props) {
     const { message } = App.useApp();
     const operation = useDramaOperationScope(summary.project.id);
     const queryClient = useQueryClient();
     const segments = detail.segments.toSorted((left, right) => left.index - right.index);
-    const phase = videoAllowed ? "video" : "prompt";
+    const phase = "prompt" as const;
     const visibleSegments = segments.filter((item) => status === "all" || segmentState(item, phase).tone === status);
     const [selectedSegmentId, setSelectedSegmentId] = useState("");
     const [collapsed, setCollapsed] = useState(false);
@@ -73,8 +53,17 @@ export function WorkflowStoryboardPage({
     const boardLabel = mode === "grid_image" ? "生成宫格图" : "生成故事板";
     const defaultKind = mode === "grid_image" || mode === "storyboard" ? "image" : "video";
     const segment = visibleSegments.find((item) => (segmentIndex === undefined ? item.id === selectedSegmentId : item.index === segmentIndex)) || visibleSegments[0];
-    const shots = segment ? detail.shots.filter((shot) => shot.segmentIndex === segment.index) : [];
+    const storyOf = (shot?: DramaShot) => (shot?.storyIndex && shot.storyIndex > 0 ? shot.storyIndex : undefined);
+    const shotsBySegment = Map.groupBy(detail.shots, (shot) => shot.segmentIndex);
+    const shots = segment ? shotsBySegment.get(segment.index) || [] : [];
+    const storyIndex = storyOf(shots[0]);
     const first = shots[0];
+    const selectSegment = (item: DramaSegment) => {
+        setSelectedSegmentId(item.id);
+        onSegmentChange?.(item.index);
+        setCollapsed(false);
+        setPreviewSegmentId(undefined);
+    };
     const activeSegment = useRef(segment?.id);
     activeSegment.current = segment?.id;
     const insertLock = useRef(false);
@@ -121,10 +110,8 @@ export function WorkflowStoryboardPage({
     };
 
     if (!segments.length) return <p role="status">本集暂无剧情段，请先完成剧本与分镜。</p>;
-    const generating = Boolean(segment && mediaBusy(segment.videoStatus));
     const writing = segment?.promptStatus === "queued" || segment?.promptStatus === "running";
-    const currentBusy = insert.isPending || writing || generating;
-    const videoLabel = generating ? "生成中" : segment?.videoReprocessable ? "重试本段后处理" : segment?.videoStatus === "failed" ? "重试本段视频" : segment?.videoResourceId ? "重新生成本段视频" : "生成本段视频";
+    const currentBusy = insert.isPending || writing;
     return (
         <div className="drama-storyboard-page">
             <nav className="drama-storyboard-segments thin-scrollbar" aria-label={`第 ${detail.episode.number} 集段列表`}>
@@ -147,47 +134,44 @@ export function WorkflowStoryboardPage({
                     />
                     选择当前列表
                 </label>
-                {visibleSegments.map((item) => (
-                    <div key={item.id} className="drama-storyboard-segment-row" data-selected={item.id === segment?.id}>
-                        <input type="checkbox" aria-label={`选择第 ${detail.episode.number} 集第 ${item.index + 1} 段`} checked={selectedSegmentIds.has(item.id)} onChange={(event) => onSelectSegments([item.id], event.target.checked)} />
-                        <button
-                            type="button"
-                            aria-pressed={item.id === segment?.id}
-                            aria-label={`查看第 ${item.index + 1} 段${item.title ? `：${item.title}` : ""}`}
-                            disabled={insert.isPending || boardOpen}
-                            onClick={() => {
-                                setSelectedSegmentId(item.id);
-                                onSegmentChange?.(item.index);
-                                setCollapsed(false);
-                                setPreviewSegmentId(undefined);
-                            }}
-                        >
-                            <span>
-                                <strong>
-                                    第 {item.index + 1} 段{item.title ? ` · ${item.title}` : ""}
-                                </strong>
-                                <small>
-                                    {detail.shots.filter((shot) => shot.segmentIndex === item.index).length} 镜 · {secondsLabel(item.durationMs)}
-                                </small>
-                                <SegmentStatus segment={item} phase={phase} />
-                            </span>
-                        </button>
-                    </div>
-                ))}
+                {visibleSegments.map((item) => {
+                    const itemShots = shotsBySegment.get(item.index) || [];
+                    const itemStory = storyOf(itemShots[0]);
+                    const labelNumber = itemStory || item.index + 1;
+                    const title = itemShots[0]?.storyTitle || item.title;
+                    return (
+                        <div key={item.id} className="drama-storyboard-segment-row" data-selected={item.id === segment?.id}>
+                            <input type="checkbox" aria-label={`选择第 ${detail.episode.number} 集第 ${labelNumber} 段`} checked={selectedSegmentIds.has(item.id)} onChange={(event) => onSelectSegments([item.id], event.target.checked)} />
+                            <button type="button" aria-pressed={item.id === segment?.id} aria-label={`查看第 ${labelNumber} 段${title ? `：${title}` : ""}`} disabled={insert.isPending || boardOpen} onClick={() => selectSegment(item)}>
+                                <span>
+                                    <strong>
+                                        第 {labelNumber} 段{title ? ` · ${title}` : ""}
+                                    </strong>
+                                    <small>
+                                        {itemShots.length
+                                            ? `第 ${itemShots[0].position + 1}–${itemShots.at(-1)!.position + 1} 镜 · ${secondsLabel(itemShots.reduce((total, shot) => total + shot.durationMs, 0))}`
+                                            : `0 镜 · ${secondsLabel(item.durationMs)}`}
+                                    </small>
+                                    <SegmentStatus segment={item} phase={phase} />
+                                </span>
+                            </button>
+                        </div>
+                    );
+                })}
                 {!visibleSegments.length ? (
                     <p className="drama-storyboard-filter-note" role="status">
                         没有符合筛选条件的段
                     </p>
                 ) : null}
             </nav>
-            <section className="drama-storyboard-segment" aria-label={segment ? `第 ${segment.index + 1} 段分镜` : undefined}>
+            <section className="drama-storyboard-segment" aria-label={segment ? `第 ${storyIndex || segment.index + 1} 段分镜` : undefined}>
                 <header className="drama-storyboard-segment-toolbar" hidden={!segment}>
                     {segment ? (
                         <div>
                             <h4>
-                                第 {segment.index + 1} 段{segment.title ? ` · ${segment.title}` : ""}{" "}
+                                第 {storyIndex || segment.index + 1} 段{shots[0]?.storyTitle || segment.title ? ` · ${shots[0]?.storyTitle || segment.title}` : ""}{" "}
                                 <span>
-                                    {shots.length} 镜 · {secondsLabel(segment.durationMs)}
+                                    {shots.length} 镜 · {secondsLabel(shots.reduce((total, shot) => total + shot.durationMs, 0))}
                                 </span>
                             </h4>
                             <SegmentStatus segment={segment} phase={phase} />
@@ -195,26 +179,17 @@ export function WorkflowStoryboardPage({
                     ) : null}
                     <div className="drama-storyboard-segment-actions">
                         {segment ? (
-                            <>
-                                <div className="drama-storyboard-action-group" role="group" aria-label="本段制作">
-                                    <span>制作</span>
-                                    <Button size="small" icon={<RefreshCw className="size-4" />} disabled={currentBusy} onClick={() => onWriteSegmentPrompt(segment)}>
-                                        {writing ? "撰写中" : segment.promptStatus === "failed" ? "重试本段提示词" : "重新撰写本段提示词"}
-                                    </Button>
-                                    <QuotedMediaButton
-                                        size="small"
-                                        icon={<Play className="size-4" />}
-                                        disabled={currentBusy || !videoAllowed}
-                                        title={!videoAllowed ? "请先确认文字与提示词" : undefined}
-                                        request={segment.videoReprocessable ? { ...dramaVideoAction(detail.episode, segment), action: "segment_reprocess" } : dramaVideoAction(detail.episode, segment)}
-                                        label={videoLabel}
-                                        onClick={() => onGenerateSegment(segment)}
-                                    />
+                            <div className="drama-storyboard-action-group" role="group" aria-label="本段制作">
+                                <span>制作</span>
+                                <Button size="small" icon={<RefreshCw className="size-4" />} disabled={currentBusy} onClick={() => onWriteSegmentPrompt(segment)}>
+                                    {writing ? "撰写中" : segment.promptStatus === "failed" ? "重试本段提示词" : "重新撰写本段提示词"}
+                                </Button>
+                                {segment.videoResourceId ? (
                                     <Button size="small" icon={<Play className="size-4" />} aria-expanded={previewSegmentId === segment.id} onClick={() => setPreviewSegmentId(previewSegmentId === segment.id ? undefined : segment.id)}>
-                                        预览本段
+                                        预览旧版段视频
                                     </Button>
-                                </div>
-                            </>
+                                ) : null}
+                            </div>
                         ) : null}
                         <div className="drama-storyboard-action-group" role="group" aria-label="本段调整">
                             {segment ? (
@@ -258,14 +233,14 @@ export function WorkflowStoryboardPage({
                         ) : null}
                     </div>
                 </header>
-                {segment && previewSegmentId === segment.id ? (
-                    <section className="drama-storyboard-segment-preview" aria-label={`第 ${segment.index + 1} 段视频预览`}>
+                {segment && segment.videoResourceId && previewSegmentId === segment.id ? (
+                    <section className="drama-storyboard-segment-preview" aria-label={`第 ${storyIndex || segment.index + 1} 段视频预览`}>
                         <SegmentVideo segment={segment} aspectRatio={summary.production.settings.aspectRatio} />
                     </section>
                 ) : null}
-                {segment && (segment.videoError || segment.promptError) ? (
+                {segment && segment.promptError ? (
                     <p className="drama-storyboard-shot-error" role="status">
-                        {segment.promptError || segment.videoError}
+                        {segment.promptError}
                     </p>
                 ) : null}
                 {segment && !collapsed ? (

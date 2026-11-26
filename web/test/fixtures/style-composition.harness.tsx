@@ -281,6 +281,7 @@ test("opening a historical draft preserves its style and adopting a preset write
     expect(input.settings.stylePrompt).toBe(preset.prompt);
     expect(input.settings.styleSelection).toEqual({ mode: "preset", presetId: preset.id });
     expect(input.settings.aspectRatio).toBe("16:9");
+    expect(input.settings.videoContinuity).toBe("parallel");
     const stored = JSON.parse(JSON.stringify(input)) as CreateDramaInput;
     await act(async () => root.unmount());
     client.clear();

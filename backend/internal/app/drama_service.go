@@ -658,18 +658,7 @@ func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID 
 			views = append(views, dramaJobView(job))
 		}
 	}
-	detail := DramaEpisodeDetail{Episode: *episode, Shots: shots, Chapters: refs, Jobs: views}
-	if len(shots) > 0 {
-		videos, err := dramaShotVideoTimeline(s.repo, userID, project.ID, episode.ID, "", shots, false)
-		if videos.Source == "shots" {
-			detail.ShotComposition = &DramaShotComposition{Total: videos.Total, Ready: videos.Ready}
-			if err != nil {
-				detail.ShotComposition.BlockingReason = err.Error()
-			}
-		} else if err != nil {
-			return DramaEpisodeDetail{}, err
-		}
-	}
+	detail := DramaEpisodeDetail{Episode: *episode, Shots: shots, Chapters: refs, Jobs: views, StoryboardDraft: dramaStoryboardDraftView(s.repo, productionRow, episode, chapters)}
 	casts, err := s.repo.DramaCasts(project.ID)
 	if err != nil {
 		return DramaEpisodeDetail{}, err
@@ -677,7 +666,18 @@ func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID 
 	detail.SourceAssetIDs = dramaSourceAssetIDs(chapters, casts)
 	if job, jobErr := s.repo.LatestDramaJob(project.ID, model.DramaJobScript, episode.ID); jobErr == nil {
 		view := dramaJobView(*job)
-		detail.ScriptJob = &view
+		var payload dramaRevisionPayload
+		hasPayload := json.Unmarshal([]byte(job.PayloadJSON), &payload) == nil
+		if hasPayload && payload.Preview {
+			if payload.Revision == episode.Revision {
+				detail.StoryboardPreview = &view
+			}
+			if job.Status == model.DramaJobSucceeded {
+				detail.ScriptJob = &view
+			}
+		} else if !hasPayload || job.Status != model.DramaJobFailed || payload.Revision == episode.Revision {
+			detail.ScriptJob = &view
+		}
 	}
 	if job, jobErr := s.repo.LatestDramaJob(project.ID, model.DramaJobCompose, episode.ID); jobErr == nil {
 		view := dramaJobView(*job)
@@ -976,7 +976,7 @@ func encodeStringList(values []string) string {
 	return string(encoded)
 }
 
-// fillDramaSegmentViews 按当前设置预演每个镜头会发给模型的首帧与视频提示词、视频秒数和转场。
+// fillDramaSegmentViews 补齐剧情段的参考资产、提示词预览和历史作业状态。
 func (s *Service) fillDramaSegmentViews(projectID string, p *model.DramaProduction, detail *DramaEpisodeDetail) error {
 	settings, meta := dramaEpisodeStyleSettings(parseDramaSettings(p.SettingsJSON), parseDramaBibleMeta(p.BibleJSON), detail.Episode)
 	casts, err := s.repo.DramaCasts(projectID)
@@ -990,6 +990,17 @@ func (s *Service) fillDramaSegmentViews(projectID string, p *model.DramaProducti
 	rows, err := s.repo.DramaSegments(detail.Episode.ID)
 	if err != nil {
 		return err
+	}
+	if len(detail.Shots) > 0 {
+		videos, err := dramaShotVideoTimeline(s.repo, p.UserID, projectID, detail.Episode.ID, "", detail.Shots, rows, false)
+		if videos.Source != "segments" {
+			detail.ShotComposition = &DramaShotComposition{Source: videos.Source, Total: videos.Total, Ready: videos.Ready}
+			if err != nil {
+				detail.ShotComposition.BlockingReason = err.Error()
+			}
+		} else if err != nil {
+			return err
+		}
 	}
 	detail.Segments = buildDramaSegmentViews(settings, meta, detail.Shots, castByID, rows)
 	jobs, err := s.repo.RecentDramaSegmentJobs(projectID, detail.Episode.ID)
@@ -1037,11 +1048,7 @@ func (s *Service) fillDramaSegmentViews(projectID string, p *model.DramaProducti
 		if i >= len(rows) || rows[i].SegmentIndex != draft.view.Index {
 			return errors.New("剧情段记录与镜头分组不一致")
 		}
-		var previous *model.DramaSegment
-		if i > 0 {
-			previous = &rows[i-1]
-		}
-		request, _, _, prepareErr := s.prepareDramaSegment(settings, draft, rows[i], previous, castByID)
+		request, _, _, prepareErr := s.prepareDramaSegment(settings, draft, rows[i], nil, castByID)
 		if prepareErr != nil {
 			request.Warning = prepareErr.Error()
 			// 视频模型下线、时长超限等会让预演在列参考素材前返回。完整的图片和音色选择仍须列出并标为未发送；
@@ -1171,7 +1178,7 @@ func buildDramaSegmentDrafts(settings DramaSettings, meta dramaBibleMeta, shots 
 	direction := dramaVisualDirection(settings, "", "")
 	for position, group := range groups {
 		view := DramaSegmentView{Index: group[0].SegmentIndex, Title: firstNonEmpty(group[0].SegmentTitle, group[0].Scene, "剧情段"), ShotIDs: []string{}, Request: DramaSegmentRequest{References: []DramaSegmentReference{}}}
-		input := production.SegmentPromptInput{Index: position, Count: len(groups), Title: view.Title, AspectRatio: settings.AspectRatio, Style: settings.StylePrompt, VisualDirection: direction, VisualRules: meta.VisualRules, Language: settings.Language, PauseMs: settings.Storyboard.DialoguePauseMs(), CharsPerSecond: settings.Storyboard.CharsPerSecond(), Independent: settings.parallelVideo(), Performance: settings.Storyboard.Performance, CameraMotion: settings.Storyboard.CameraMotion}
+		input := production.SegmentPromptInput{Index: position, Count: len(groups), Title: view.Title, AspectRatio: settings.AspectRatio, Style: settings.StylePrompt, VisualDirection: direction, VisualRules: meta.VisualRules, Language: settings.Language, PauseMs: settings.Storyboard.DialoguePauseMs(), CharsPerSecond: settings.Storyboard.CharsPerSecond(), Independent: true, Performance: settings.Storyboard.Performance, CameraMotion: settings.Storyboard.CameraMotion}
 		for _, shot := range group {
 			view.ShotIDs = append(view.ShotIDs, shot.ID)
 			view.DurationMs += shot.DurationMs

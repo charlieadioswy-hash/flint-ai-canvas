@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 135
+const CurrentSchemaVersion int64 = 136
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -496,6 +496,22 @@ var schemaMigrations = []migration{
 				AND t.kind = 'video' AND t.resource_id = drama_segments.video_resource_id
 			ORDER BY t.version DESC, t.id DESC LIMIT 1
 		), '') WHERE video_take_id = '' AND video_resource_id <> ''`).Error
+	}},
+	{version: 136, name: "drama_story_segments", checksum: "sha256:drama-story-segments-v1", apply: func(tx *gorm.DB) error {
+		for _, column := range []struct {
+			entity any
+			name   string
+		}{{&model.DramaEpisode{}, "StoryboardDraftJSON"}, {&model.DramaEpisode{}, "StoryboardAppliedID"}, {&model.DramaShot{}, "StoryIndex"}, {&model.DramaShot{}, "StoryTitle"}} {
+			if tx.Migrator().HasTable(column.entity) && !tx.Migrator().HasColumn(column.entity, column.name) {
+				if err := tx.Migrator().AddColumn(column.entity, column.name); err != nil {
+					return err
+				}
+			}
+		}
+		if err := migrateDramaStoryDefaults(tx); err != nil {
+			return err
+		}
+		return retireQueuedDramaSegmentVideos(tx)
 	}},
 }
 

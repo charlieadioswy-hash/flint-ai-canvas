@@ -4,7 +4,7 @@ import { AlertTriangle, ImageOff, Loader2 } from "lucide-react";
 
 import { CachedResourceImage } from "@/components/cached-resource-image";
 import { getResourceAccess, resolveResourceAccessURL, resourceFileUrl, type ResourceAccessVariant } from "@/services/api/resources";
-import type { DramaEpisodeRow, DramaEpisodeStage, DramaMediaMode, DramaMediaStatus, DramaSourceFormat, DramaVideoContinuity } from "@/services/api/drama";
+import type { DramaEpisodeRow, DramaEpisodeStage, DramaMediaMode, DramaMediaStatus, DramaSourceFormat } from "@/services/api/drama";
 
 export const PIPELINE_STEPS: Array<{ key: Exclude<DramaEpisodeStage, "draft" | "queued" | "review" | "done">; label: string }> = [
     { key: "script", label: "剧本" },
@@ -27,12 +27,6 @@ export const STAGE_LABEL: Record<DramaEpisodeStage, string> = {
 };
 
 export { DRAMA_CAST_KIND_LABEL as CAST_KIND_LABEL, DRAMA_STATUS_LABEL as STATUS_LABEL, formatDramaCredits as formatCredits } from "@/lib/drama/drama-format";
-
-/** 段落衔接方式的文案：新建页与设置页共用。 */
-export const VIDEO_CONTINUITY_LABEL: Record<DramaVideoContinuity, { title: string; detail: string }> = {
-    tail_frame: { title: "尾帧续接", detail: "第 2 段起用上一段最后一帧做首帧，同集按顺序逐段生成，画面衔接更稳" },
-    parallel: { title: "并行出片", detail: "每段只按角色与场景参考图独立生成，同集各段一起提交，适合按班次批量出片的渠道" },
-};
 
 /** 生成节奏的文案：新建页与设置页共用。 */
 export const MEDIA_MODE_LABEL: Record<DramaMediaMode, { title: string; detail: string }> = {

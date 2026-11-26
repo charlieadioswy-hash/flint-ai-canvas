@@ -44,11 +44,17 @@ func dialogueKey(value string) string {
 
 var quotePairs = map[rune]rune{'“': '”', '「': '」', '『': '』', '"': '"'}
 
-// quotedLines 返回引号内的话。不足 4 个字且不带句读的引号多是专有名词或强调（所谓的“天才”），不算台词。
+var writtenQuote = regexp.MustCompile(`(?:匾额|牌匾|招牌|门牌|路牌|牌子|标牌|告示|海报|横幅|纸条|字条|信纸|信件|屏幕|字幕|石碑|碑文|墙上|信上)(?:上|里|中)?\s*(?:赫然)?(?:(?:写|刻|印|标)(?:着|有|道)?|显示着?|[：:])\s*[：:]?\s*$`)
+
+// quotedLines 提取引号内的对白。明确标注的画面文字和不带句读的短引语不参与台词核对。
 func quotedLines(text string) []string {
 	lines := []string{}
 	runes := []rune(text)
+	clauseStart := 0
 	for i := 0; i < len(runes); i++ {
+		if strings.ContainsRune("，。！？；,.!?;\n", runes[i]) {
+			clauseStart = i + 1
+		}
 		closing, ok := quotePairs[runes[i]]
 		if !ok {
 			continue
@@ -64,7 +70,12 @@ func quotedLines(text string) []string {
 			continue
 		}
 		content := strings.TrimSpace(string(runes[i+1 : end]))
+		written := writtenQuote.MatchString(string(runes[clauseStart:i]))
 		i = end
+		clauseStart = i + 1
+		if written {
+			continue
+		}
 		key := dialogueKey(content)
 		if len([]rune(key)) < 2 {
 			continue
@@ -83,7 +94,7 @@ func speakerLines(text string) []string {
 	for _, raw := range strings.Split(text, "\n") {
 		line := listMarker.ReplaceAllString(strings.TrimSpace(raw), "")
 		match := speakerPrefix.FindStringSubmatch(line)
-		if match == nil || isStoryboardMetaKey(match[1]) {
+		if match == nil || isStoryboardMetaKey(match[1]) || writtenQuote.MatchString(match[1]+"：") {
 			continue
 		}
 		content := strings.TrimSpace(parenthetical.ReplaceAllString(match[2], ""))

@@ -399,7 +399,7 @@ func TestDramaEpisodeStyleKeepsSavedCompleteVideoPromptAndInvalidatesOldConfirma
 	if err := fake.db.Model(&model.DramaSegment{}).Where("id = ?", detail.Segments[0].ID).Update("video_prompt_override", saved).Error; err != nil {
 		t.Fatal(err)
 	}
-	preflight, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_video", TargetID: detail.Segments[0].ID})
+	preflight, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_prompt", TargetID: detail.Segments[0].ID})
 	if err != nil || !preflight.Ready {
 		t.Fatalf("preflight: %+v %v", preflight, err)
 	}
@@ -407,17 +407,9 @@ func TestDramaEpisodeStyleKeepsSavedCompleteVideoPromptAndInvalidatesOldConfirma
 	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(preflight)); err == nil {
 		t.Fatal("style save left old generation confirmation valid")
 	}
-	preflight, err = svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_video", TargetID: detail.Segments[0].ID})
-	if err != nil || !preflight.Ready {
-		t.Fatalf("fresh preflight: %+v %v", preflight, err)
-	}
-	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(preflight)); err != nil {
-		t.Fatal(err)
-	}
-	runDramaTicks(t, svc, projectID, 10)
-	requests := dramaVideoRequests(fake)
-	if len(requests) != 1 || !strings.Contains(requests[0].Prompt, saved) || strings.Contains(requests[0].Prompt, "只用于后续明确撰写的新风格标记") {
-		t.Fatalf("explicit generation rewrote saved complete prompt: %+v", requests)
+	stored, err := svc.repo.DramaSegment(projectID, detail.Segments[0].ID)
+	if err != nil || stored.VideoPromptOverride != saved {
+		t.Fatalf("saving episode style must preserve saved complete video prompt: %+v %v", stored, err)
 	}
 }
 

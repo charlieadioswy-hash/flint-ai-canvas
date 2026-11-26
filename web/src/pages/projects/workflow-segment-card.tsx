@@ -1,12 +1,11 @@
 import { Button } from "antd";
-import { Clapperboard, Film, Pencil, Play, RefreshCw } from "lucide-react";
+import { Clapperboard, Film, Pencil, RefreshCw } from "lucide-react";
 
 import type { DramaSegment, DramaShot } from "@/services/api/drama";
 
-import { MediaThumb, mediaBusy, useResourceMediaUrl } from "./drama-shared";
+import { MediaThumb, useResourceMediaUrl } from "./drama-shared";
 import { SegmentStatus, secondsLabel } from "./studio/segment-parts";
 import { displaySegmentPrompt } from "@/lib/drama/segment-prompt";
-import { QuotedMediaButton } from "./studio/drama-media-action-context";
 
 function VideoCover({ resourceId }: { resourceId: string }) {
     const url = useResourceMediaUrl(resourceId, "playback");
@@ -45,12 +44,9 @@ export function WorkflowSegmentCard({
 }) {
     const description = segmentCopy(segment, shots);
     const prompt = segmentPromptText(segment);
-    const generating = mediaBusy(segment.videoStatus);
     const writing = segment.promptStatus === "queued" || segment.promptStatus === "running";
     const title = segment.title || shots[0]?.scene || "未命名场景";
     const label = `第 ${episodeNumber} 集第 ${segment.index + 1} 段`;
-    const videoLabel = generating ? "生成中" : segment.videoReprocessable ? "重新处理" : segment.videoResourceId ? "重新生成" : "生成视频";
-    const videoTitle = textConfirmed ? undefined : "需要先确认文字";
     return (
         <article className="drama-workflow-segment" data-segment-id={segment.id}>
             <button className="drama-workflow-segment-cover" type="button" onClick={onOpen} aria-label={`编辑${label}：${title}`}>
@@ -61,7 +57,7 @@ export function WorkflowSegmentCard({
                 ) : (
                     <span className="drama-workflow-segment-empty">
                         <Clapperboard className="size-6" />
-                        <span>{generating ? "视频生成中" : "待生成画面"}</span>
+                        <span>进入逐镜制作</span>
                     </span>
                 )}
                 <span className="drama-workflow-segment-duration">{secondsLabel(segment.durationMs)}</span>
@@ -84,23 +80,16 @@ export function WorkflowSegmentCard({
                 <p className="drama-workflow-segment-prompt is-empty">还没有视频提示词</p>
             )}
             <div className="drama-workflow-segment-state">
-                <SegmentStatus segment={segment} phase={textConfirmed ? "video" : "prompt"} />
+                <SegmentStatus segment={segment} phase="prompt" />
                 <span>{shots.length} 镜</span>
             </div>
             <footer>
-                <Button size="small" icon={<RefreshCw className="size-3" />} disabled={writing || generating} aria-label={`重新撰写${label}提示词`} onClick={onWritePrompt}>
+                <Button size="small" icon={<RefreshCw className="size-3" />} disabled={writing} aria-label={`重新撰写${label}提示词`} onClick={onWritePrompt}>
                     {writing ? "撰写中" : prompt ? "重新撰写" : "撰写提示词"}
                 </Button>
-                <QuotedMediaButton
-                    size="small"
-                    icon={<Play className="size-3" />}
-                    disabled={generating || writing || !textConfirmed}
-                    title={videoTitle}
-                    aria-label={`${videoLabel}${label}`}
-                    request={{ action: segment.videoReprocessable ? "segment_reprocess" : "segment_video", targetId: segment.id, episodeId: shots[0]?.episodeId, targetRevision: segment.revision }}
-                    label={videoLabel}
-                    onClick={onGenerate}
-                />
+                <Button size="small" icon={<Pencil className="size-3" />} onClick={onOpen}>
+                    编辑分镜
+                </Button>
             </footer>
         </article>
     );

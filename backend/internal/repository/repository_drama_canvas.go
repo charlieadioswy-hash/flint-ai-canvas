@@ -124,13 +124,9 @@ func (r *Repository) SwitchDramaSegmentVideoTake(segment model.DramaSegment, tak
 
 // AdoptDramaSegmentVideo 在一个事务里把外部视频写成剧情段当前视频。
 //   - 段版本按 segment.Revision 做 CAS 并递增：调度中在途的生成结果因版本不符只进版本库，不会覆盖采用的视频。
-//   - cascade 时后续已有视频的段重新排队（版本递增），首帧换成新视频的尾帧；否则后续段保持不变。
 //   - 已有成片标记过期；已完成或正在合成的集退回视频阶段，由调度重新合成。
-//
-// 返回是否写入，以及重新排队的后续段数量。
-func (r *Repository) AdoptDramaSegmentVideo(segment model.DramaSegment, fields map[string]any, cascade bool) (bool, int64, error) {
+func (r *Repository) AdoptDramaSegmentVideo(segment model.DramaSegment, fields map[string]any) (bool, error) {
 	adopted := false
-	var requeued int64
 	err := r.db.Transaction(func(tx *gorm.DB) error {
 		now := time.Now()
 		fields["revision"] = gorm.Expr("revision + 1")
@@ -141,15 +137,6 @@ func (r *Repository) AdoptDramaSegmentVideo(segment model.DramaSegment, fields m
 		}
 		if result.RowsAffected != 1 {
 			return nil
-		}
-		if cascade {
-			later := tx.Model(&model.DramaSegment{}).
-				Where("episode_id = ? AND segment_index > ? AND video_resource_id <> ''", segment.EpisodeID, segment.SegmentIndex).
-				Updates(map[string]any{"video_status": model.DramaMediaQueued, "video_error": "", "revision": gorm.Expr("revision + 1"), "updated_at": now})
-			if later.Error != nil {
-				return later.Error
-			}
-			requeued = later.RowsAffected
 		}
 		var episode model.DramaEpisode
 		if err := tx.First(&episode, "id = ?", segment.EpisodeID).Error; err != nil {
@@ -173,7 +160,7 @@ func (r *Repository) AdoptDramaSegmentVideo(segment model.DramaSegment, fields m
 		adopted = true
 		return nil
 	})
-	return adopted, requeued, err
+	return adopted, err
 }
 
 // DramaSegmentsAwaitingTail 返回已采用外部视频、尚未抽取尾帧的剧情段（视频已就绪但缺尾帧）。

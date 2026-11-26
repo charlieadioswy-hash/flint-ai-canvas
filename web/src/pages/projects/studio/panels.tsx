@@ -63,10 +63,9 @@ import {
     type DramaSummary,
     type DramaTake,
     type DramaTextThinking,
-    type DramaVideoContinuity,
 } from "@/services/api/drama";
 
-import { aspectRatioValue, CAST_KIND_LABEL, EpisodeGroupField, formatCredits, MEDIA_MODE_LABEL, mediaBusy, MediaThumb, parseList, VIDEO_CONTINUITY_LABEL } from "../drama-shared";
+import { aspectRatioValue, CAST_KIND_LABEL, EpisodeGroupField, formatCredits, MEDIA_MODE_LABEL, mediaBusy, MediaThumb, parseList } from "../drama-shared";
 import { AssetSchemePicker } from "../asset-scheme";
 import { DramaModelPicker, useDramaModelCatalog } from "../drama-model-picker";
 import { DramaAssetImageModels, DramaTextSteps, VideoResolutionField } from "../step-settings";
@@ -1322,7 +1321,7 @@ export function InboxPanel({
     retrying: boolean;
     retryingGroup: string;
     onRetryAll: () => void;
-    onRetryGroup: (key: string, items: DramaInboxItem[]) => void;
+    onRetryGroup: (key: string) => void;
     onOpen: (item: DramaInboxItem) => void;
     onOpenSettings: () => void;
     releasing: boolean;
@@ -1353,7 +1352,7 @@ export function InboxPanel({
                                 </span>
                             ) : null}
                             <span>共 {groups.length} 类</span>
-                            {failures > listedFailures ? <span>将重试全部失败项，不只是下列已列出的</span> : null}
+                            {failures > listedFailures ? <span>还有未列出的失败项</span> : null}
                         </div>
                     ) : null}
                     {textFailures ? (
@@ -1366,9 +1365,9 @@ export function InboxPanel({
                     {groups.length ? (
                         <div className="drama-inbox">
                             {groups.map((group) => {
-                                const mediaAction = group.kind === "cast_failed" ? "cast_image" : group.kind === "segment_failed" && group.items[0].media === "video" ? "segment_video" : undefined;
+                                const mediaAction = group.kind === "cast_failed" ? "cast_image" : undefined;
                                 const mediaTargets = group.items.map((item) => (mediaAction === "cast_image" ? item.castId : item.segmentId)).filter((id): id is string => Boolean(id));
-                                const retryable = group.kind === "segment_failed" && !mediaAction;
+                                const retryable = group.kind === "segment_failed" && group.items[0].media === "prompt";
                                 return (
                                     <article key={group.key} className={`drama-inbox-card is-${group.severity}`}>
                                         <header className="drama-inbox-card-head">
@@ -1406,8 +1405,8 @@ export function InboxPanel({
                                                     />
                                                 ) : null}
                                                 {retryable ? (
-                                                    <Button size="small" icon={<RotateCcw className="size-3.5" />} loading={retryingGroup === group.key} onClick={() => onRetryGroup(group.key, group.items)}>
-                                                        重试{group.items.length > 1 ? ` ${group.items.length} 项` : ""}
+                                                    <Button size="small" icon={<RotateCcw className="size-3.5" />} disabled={retrying && retryingGroup !== group.key} loading={retryingGroup === group.key} onClick={() => onRetryGroup(group.key)}>
+                                                        重试失败文字
                                                     </Button>
                                                 ) : null}
                                                 {group.items.length === 1 && group.kind !== "paused" && group.kind !== "media_ready" ? (
@@ -1486,7 +1485,7 @@ function InboxChip({ item, cast, onOpen }: { item: DramaInboxItem; cast?: DramaC
 const CAPABILITY_META: Record<DramaCapability, { label: string; hint: string }> = {
     text: { label: "默认文本", hint: "分集规划，及没有单独指定模型的文字步骤" },
     image: { label: "默认图片", hint: "没有单独指定模型的参考图" },
-    video: { label: "剧情段视频", hint: "每段一个带对白与音效的视频，可按段换模型" },
+    video: { label: "镜头视频", hint: "新镜头使用的默认模型，可在镜头编辑器里更换" },
 };
 const REVIEW_LABEL: Record<DramaReviewMode, { title: string; detail: string }> = {
     sample: { title: "先看样片", detail: "第 1 集成片确认后继续其余集" },
@@ -1559,7 +1558,7 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                 // 媒体配置以当前页面为准，其他设置与预算继续保留服务端最新值。
                 const next = applyDramaGenerationConfiguration(fresh.production.settings, target);
                 const saved = await updateDramaSettings(projectId, {
-                    generation: { ...dramaGenerationConfiguration(next), videoResolution: next.videoResolution || "", videoContinuity: next.videoContinuity || "tail_frame" },
+                    generation: { ...dramaGenerationConfiguration(next), videoResolution: next.videoResolution || "" },
                     expectedRevision: fresh.production.revision,
                 });
                 if (!operation.isCurrent(ticket) || !sameAccount()) return;
@@ -1646,7 +1645,6 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
         const next = videoOptionFor(choice);
         setSettings({ ...settings, models: { ...settings.models, video: choice }, ...(next ? { videoResolution: dramaResolutionAfterModelChange(next, settings.videoResolution) } : {}) });
     };
-    const continuity: DramaVideoContinuity = settings.videoContinuity || "tail_frame";
     const sampleCharacter = cast.find((item) => item.kind === "character" && item.appearance);
     const sampleScene = cast.find((item) => item.kind === "scene" && item.appearance);
     const sampleProp = cast.find((item) => item.kind === "prop" && item.appearance);
@@ -1713,7 +1711,7 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                                 />
                             </section>
                             <section className="drama-cfg-card">
-                                <SettingsTitle title="参考图" detail="参考图随剧情段视频请求一起发送，是人物与道具保持一致的锚点；角色、道具、场景可以用不同的图片模型与分辨率，修改只影响之后生成的参考图" icon={<UsersRound className="size-4" />} />
+                                <SettingsTitle title="参考图" detail="供镜头参考生视频使用。角色、道具、场景可以用不同的图片模型与分辨率，修改只影响之后生成的参考图。" icon={<UsersRound className="size-4" />} />
                                 <DramaAssetImageModels models={settings.models} onModelsChange={setModels} assets={settings.assets} onAssetsChange={(assets) => setSettings({ ...settings, assets })} />
                                 <AssetSchemePicker
                                     value={settings.assets}
@@ -1777,18 +1775,18 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                                     <div className="drama-cfg-model">
                                         <div className="drama-cfg-model-label">
                                             <strong>视频分辨率</strong>
-                                            <small>对之后提交的剧情段视频生效</small>
+                                            <small>新镜头的默认分辨率</small>
                                         </div>
                                         <VideoResolutionField option={videoOption} value={settings.videoResolution} onChange={(videoResolution) => setSettings({ ...settings, videoResolution })} />
                                     </div>
                                 </div>
-                                {videoRatioProblem ? <p className="drama-cfg-note">当前视频模型{videoRatioProblem}，剧情段视频无法提交，请换模型。</p> : null}
+                                {videoRatioProblem ? <p className="drama-cfg-note">当前视频模型{videoRatioProblem}，请换模型。</p> : null}
                                 {videoResolutionProblem ? (
                                     <p className="drama-cfg-note">
                                         当前视频模型{videoResolutionProblem}，实际按模型默认{videoOption?.defaultVideoResolution ? ` ${formatVideoResolutionLabel(videoOption.defaultVideoResolution)}` : ""}出片。
                                     </p>
                                 ) : null}
-                                {videoOption?.generateAudio === false ? <p className="drama-cfg-note">当前视频模型不同步生成声音，剧情段视频没有对白与音效。</p> : null}
+                                {videoOption?.generateAudio === false ? <p className="drama-cfg-note">当前视频模型不支持同步生成声音。</p> : null}
                             </section>
                         </div>
                         <aside className="drama-cfg-side">
@@ -1829,18 +1827,7 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                                 {settings.mediaMode !== current.mediaMode && settings.mediaMode === "manual" ? <p className="drama-cfg-note">改为手动后，未放行的集停在当前阶段，已提交的任务会做完。</p> : null}
                             </section>
                             <section className="drama-cfg-card">
-                                <SettingsTitle title="段落衔接" detail="决定同一集的剧情段能否同时生成" />
-                                <CompactRadios
-                                    label="段落衔接"
-                                    value={continuity}
-                                    options={(Object.keys(VIDEO_CONTINUITY_LABEL) as DramaVideoContinuity[]).map((mode) => ({ value: mode, ...VIDEO_CONTINUITY_LABEL[mode] }))}
-                                    onChange={(videoContinuity) => setSettings({ ...settings, videoContinuity })}
-                                />
-                                {continuity === "tail_frame" && videoOption && !videoOption.tailFrameChain ? <p className="drama-cfg-note">当前视频模型不支持图生视频，无法尾帧续接，请改用并行出片或换模型。</p> : null}
-                                {continuity !== (current.videoContinuity || "tail_frame") ? <p className="drama-cfg-note">已写好的段视频提示词按原方式撰写，切换后可在剧情段里重新撰写；已提交的视频会做完。</p> : null}
-                            </section>
-                            <section className="drama-cfg-card">
-                                <SettingsTitle title="同时生成数" detail="文字、参考图、段视频分别计算，受账号并发上限约束" />
+                                <SettingsTitle title="同时生成数" detail="文字和参考图分别计算，受账号并发上限约束" />
                                 <div className="drama-tabs drama-cfg-seg" role="radiogroup" aria-label="同时生成数">
                                     {CONCURRENCY.map((value) => (
                                         <button key={value} type="button" role="radio" className="drama-tab" aria-checked={settings.concurrency === value} onClick={() => setSettings({ ...settings, concurrency: value })}>

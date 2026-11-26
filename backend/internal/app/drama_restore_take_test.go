@@ -8,15 +8,24 @@ import (
 )
 
 func TestRestoreDramaSegmentTakeSwitchesCurrentWithoutDuplicatingTakes(t *testing.T) {
-	svc, fake := newDramaTestService(t)
-	project := createTestDrama(t, svc, DramaReviewAuto).Project.ID
-	runDramaTicks(t, svc, project, 24)
-
-	summary, err := svc.DramaSummary("usr-drama", project)
+	svc, fake, project, episode := readyDramaEpisodeForRender(t)
+	episodeID := episode.ID
+	segments, err := svc.repo.DramaSegments(episodeID)
+	if err != nil || len(segments) < 2 {
+		t.Fatalf("need several segments with legacy videos: %+v %v", segments, err)
+	}
+	currentTake := &model.DramaTake{ID: newID(), ProjectID: project, OwnerID: segments[0].ID, Kind: "video", ResourceID: segments[0].VideoResourceID}
+	if err := svc.repo.CreateDramaTake(currentTake); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.UpdateDramaSegmentFields(segments[0].ID, map[string]any{"video_take_id": currentTake.ID}); err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.RenderDramaEpisode("usr-drama", project, episodeID, RenderDramaEpisodeRequest{ExpectedRevision: &episode.Revision})
 	if err != nil {
 		t.Fatal(err)
 	}
-	episodeID := summary.Episodes[0].ID
+	runDramaTicks(t, svc, project, 8)
 	detail, err := svc.DramaEpisodeDetail("usr-drama", project, episodeID)
 	if err != nil {
 		t.Fatal(err)
@@ -174,11 +183,11 @@ func TestRestoreDramaSegmentTakeSwitchesCurrentWithoutDuplicatingTakes(t *testin
 		t.Fatalf("tail frame should be re-extracted: before=%s after=%s", segment.TailFrameResourceID, updated.TailFrameResourceID)
 	}
 
-	episode, err := svc.repo.DramaEpisode(project, episodeID)
+	currentEpisode, err := svc.repo.DramaEpisode(project, episodeID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !episode.FinalStale {
+	if !currentEpisode.FinalStale {
 		t.Fatal("compiled episode must be marked stale")
 	}
 

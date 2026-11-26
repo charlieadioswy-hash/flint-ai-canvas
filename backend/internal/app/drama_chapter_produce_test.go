@@ -14,7 +14,7 @@ func dramaChapterProduceFixture(t *testing.T, step string) (*Service, *fakeDrama
 	t.Helper()
 	svc, fake := newDramaTestService(t)
 	settings := DramaSettings{ReviewMode: DramaReviewAuto, MediaMode: DramaMediaManual, Concurrency: 16, Models: fakeDramaModels, EpisodeMode: DramaEpisodeModeChapter, ChaptersPerEpisode: 1}
-	input := []DramaChapterInput{{Title: "序章", Text: "萧炎在萧家大厅起身。"}, {Title: "第一章", Text: "预留章节甲：少年走向后山。"}, {Title: "第二章", Text: "预留章节乙：药老现身。"}}
+	input := []DramaChapterInput{{Title: "序章", Text: "萧炎在萧家大厅起身。"}, {Title: "第一章", Text: "少年走向后山。"}, {Title: "第二章", Text: "药老现身。"}}
 	if step != "" {
 		input = input[:1]
 	}
@@ -40,7 +40,7 @@ func dramaChapterProduceFixture(t *testing.T, step string) (*Service, *fakeDrama
 	}
 	if step != "" {
 		// 模拟升级前留下的原文，不通过已经取消选章的新建入口制造预留章。
-		for i, item := range []DramaChapterInput{{Title: "第一章", Text: "预留章节甲：少年走向后山。"}, {Title: "第二章", Text: "预留章节乙：药老现身。"}} {
+		for i, item := range []DramaChapterInput{{Title: "第一章", Text: "少年走向后山。"}, {Title: "第二章", Text: "药老现身。"}} {
 			chapter := model.ProjectUnit{ID: newID(), ProjectID: summary.Project.ID, Kind: model.ProjectUnitKindChapter, Title: item.Title, SourceText: item.Text, WordCount: len([]rune(item.Text)), Status: model.ProjectUnitStatusReserved, Position: i + 1, CreatedAt: time.Now(), UpdatedAt: time.Now()}
 			if err := fake.db.Create(&chapter).Error; err != nil {
 				t.Fatal(err)

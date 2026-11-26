@@ -2,7 +2,7 @@ import { afterAll, expect, mock, spyOn, test } from "bun:test";
 import { Window } from "happy-dom";
 import { createElement, type KeyboardEvent, type ReactNode } from "react";
 import { create } from "zustand";
-import type { DramaCast, DramaModelChoice, DramaModelOption, DramaShot, DramaTake } from "@/services/api/drama";
+import type { DramaCast, DramaModelOption, DramaShot, DramaTake } from "@/services/api/drama";
 import type { CastView } from "@/services/api/drama-cast-views";
 import type { ImageCropRect } from "@/components/image-crop-dialog";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
@@ -49,8 +49,9 @@ let quoteConfig: ((config: DramaShotMediaConfig) => DramaShotMediaConfig) | unde
 let preflightConfig: ((config: DramaShotMediaConfig) => DramaShotMediaConfig) | undefined;
 const executions: ExecuteCall[] = [];
 const adoptions: { expectedRevision: number; takeId: string }[] = [];
-let confirmations: { onOk: () => void }[] = [];
+let confirmations: { onOk: () => void; onCancel?: () => void; cancelText?: string }[] = [];
 let readsFail = false;
+let modelCatalogFails = false;
 let nextMediaRead: Deferred<void> | undefined;
 const mediaReads: { projectId: string; shotId: string; kind: DramaShotMediaKind }[] = [];
 const videoSummaryReads: { projectId: string; episodeId: string; segmentIndex: number }[] = [];
@@ -89,11 +90,31 @@ const Input = Object.assign(
 const rangeVideoChoice = { channelId: "channel", modelKey: "model" };
 const enumVideoChoice = { channelId: "channel", modelKey: "enum-model" };
 const videoModels: DramaModelOption[] = [
-    { choice: rangeVideoChoice, label: "范围模型", capability: "video", priceLabel: "", videoResolutions: ["720p", "1080p"], defaultVideoResolution: "720p", maxVideoSeconds: 11, videoDuration: { min: 5, max: 12, step: 2 } },
-    { choice: enumVideoChoice, label: "档位模型", capability: "video", priceLabel: "", videoResolutions: ["720p"], defaultVideoResolution: "720p", maxVideoSeconds: 12, videoDuration: { values: [6, 10, 12] } },
+    {
+        choice: rangeVideoChoice,
+        label: "范围模型",
+        capability: "video",
+        priceLabel: "",
+        videoOperations: ["text_to_video", "reference_to_video", "image_to_video"],
+        videoResolutions: ["720p", "1080p"],
+        defaultVideoResolution: "720p",
+        maxVideoSeconds: 11,
+        videoDuration: { min: 5, max: 12, step: 2 },
+    },
+    {
+        choice: enumVideoChoice,
+        label: "档位模型",
+        capability: "video",
+        priceLabel: "",
+        videoOperations: ["text_to_video", "image_to_video"],
+        videoResolutions: ["720p"],
+        defaultVideoResolution: "720p",
+        maxVideoSeconds: 12,
+        videoDuration: { values: [6, 10, 12] },
+    },
 ];
 mock.module("antd", () => ({
-    App: { useApp: () => ({ modal: { confirm: (props: { onOk: () => void }) => confirmations.push(props) } }) },
+    App: { useApp: () => ({ modal: { confirm: (props: (typeof confirmations)[number]) => confirmations.push(props) } }) },
     Button: ({ children, loading: _loading, type: _type, size: _size, icon: _icon, ...props }: Record<string, unknown>) => createElement("button", props, children as ReactNode),
     Input,
     Tooltip: ({ children }: { children: ReactNode }) => children,
@@ -188,6 +209,10 @@ mock.module("@/services/browser-download", () => ({
 const dramaApi = await import("@/services/api/drama");
 mock.module("@/services/api/drama", () => ({
     ...dramaApi,
+    getDramaModels: async () => {
+        if (modelCatalogFails) throw new Error("模型目录暂不可用");
+        return { options: { image: [], video: videoModels } };
+    },
     listDramaCast: async () => ({ cast: structuredClone(casts) }),
     listDramaTakes: async () => ({ takes: structuredClone(castTakes), currentResourceId: "" }),
 }));
@@ -218,16 +243,39 @@ mock.module("@/services/api/resources", () => ({
 mock.module("@/stores/use-user-store", () => ({ useUserStore: userStore }));
 const userScope = await import("@/lib/user-scope");
 mock.module("@/lib/user-scope", () => ({ ...userScope, getActiveUserScope: () => userStore.getState().user.id }));
-mock.module("@/pages/projects/drama-model-picker", () => ({
-    useDramaModelCatalog: () => ({ data: { options: { image: [], video: videoModels } } }),
-    DramaModelPicker: ({ capability, value, onChange }: { capability: string; value: DramaModelChoice; onChange: (choice: DramaModelChoice) => void }) =>
+const configStore = await import("@/stores/use-config-store");
+const fixtureConfig = {
+    channels: [
+        {
+            id: "channel",
+            name: "测试渠道",
+            scope: "system",
+            enabled: true,
+            models: videoModels.map(({ choice }) => choice.modelKey),
+            modelCosts: videoModels.map((option) => ({ model: option.choice.modelKey, capability: option.capability, unitPriceMicrocredits: 1_000_000 })),
+        },
+    ],
+} as ReturnType<typeof configStore.useEffectiveConfig>;
+mock.module("@/stores/use-config-store", () => ({ ...configStore, useEffectiveConfig: () => fixtureConfig }));
+mock.module("@/components/model-picker", () => ({
+    ModelPicker: ({ capability, value, onChange, modelFilter, modelDisabledReason }: { capability: "video"; value: string; onChange: (model: string) => void; modelFilter?: (model: string) => boolean; modelDisabledReason: (model: string) => string }) =>
         capability === "video" ? (
-            <select aria-label="镜头视频模型" value={value.modelKey} onChange={(event) => onChange(videoModels.find((item) => item.choice.modelKey === event.currentTarget.value)!.choice)}>
-                {videoModels.map((item) => (
-                    <option key={item.choice.modelKey} value={item.choice.modelKey}>
-                        {item.label}
-                    </option>
-                ))}
+            <select
+                aria-label="镜头视频模型"
+                value={configStore.modelOptionName(value)}
+                onChange={(event) => onChange(configStore.selectableModelsByCapability(fixtureConfig, capability).find((option) => configStore.modelOptionName(option) === event.currentTarget.value)!)}
+            >
+                <option value="" disabled>
+                    选择模型
+                </option>
+                {configStore
+                    .selectableModelsByCapability(fixtureConfig, capability)
+                    .filter((option) => !modelFilter || modelFilter(option))
+                    .map((option) => (
+                        <option key={option} value={configStore.modelOptionName(option)} disabled={Boolean(modelDisabledReason(option))}>
+                            {configStore.modelOptionName(option)}
+                        </option>
+                    ))}
             </select>
         ) : (
             <button>模型选择器</button>
@@ -360,7 +408,7 @@ function media(kind: DramaShotMediaKind): DramaShotMedia {
         },
     };
 }
-async function mount(page = false, configure?: () => void, initialKind?: DramaShotMediaKind, canOpenVideo?: (shot: DramaShot) => boolean, shotOverrides?: Partial<DramaShot>) {
+async function mount(page = false, configure?: () => void, initialKind?: DramaShotMediaKind, canOpenVideo?: (shot: DramaShot) => boolean, shotOverrides?: Partial<DramaShot>, expectInitialPrice = true) {
     saves.length = checks.length = executions.length = adoptions.length = draftChecks.length = 0;
     uploads.length = downloads.length = blobReads.length = crops.length = deletions.length = 0;
     mediaReads.length = videoSummaryReads.length = playbackRefreshes.length = 0;
@@ -380,6 +428,7 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
     quoteConfig = preflightConfig = undefined;
     confirmations = [];
     readsFail = false;
+    modelCatalogFails = false;
     nextMediaRead = undefined;
     closes = changed = 0;
     selectedShots = [];
@@ -430,7 +479,7 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
         await settle();
     });
     await act(settle);
-    await waitPrice(host);
+    if (expectInitialPrice) await waitPrice(host);
     return {
         host,
         client,
@@ -649,10 +698,130 @@ test("镜头视频秒数在失焦或回车时按模型上下限和步长校正",
     }
 });
 
-test("切换镜头视频模型时在同一次保存中校正秒数，档位模型仅显示可用秒数", async () => {
-    const view = await mount(false, () => (server.video.config.seconds = 7), "video");
+test("镜头视频按模式筛选模型，切换到参考生视频时改选兼容模型", async () => {
+    const view = await mount(
+        false,
+        () => {
+            server.video.config.model = enumVideoChoice;
+            server.video.config.seconds = 6;
+        },
+        "video",
+    );
+    const model = () => view.host.querySelector<HTMLSelectElement>('[aria-label="镜头视频模型"]')!;
+    const availableModels = () =>
+        Array.from(model().options)
+            .filter((option) => !option.disabled)
+            .map((option) => option.value);
+    try {
+        expect(availableModels()).toEqual([rangeVideoChoice.modelKey, enumVideoChoice.modelKey]);
+        expect(model().value).toBe(enumVideoChoice.modelKey);
+        await click(view.host, "参考生视频");
+        expect(availableModels()).toEqual([rangeVideoChoice.modelKey]);
+        expect(model().value).toBe(rangeVideoChoice.modelKey);
+        await waitPrice(view.host);
+        expect(saves).toHaveLength(1);
+        expect(saves[0].input.config).toMatchObject({ operation: "reference_to_video", model: rangeVideoChoice, seconds: 7 });
+        await click(view.host, "首尾帧");
+        expect(availableModels()).toEqual([rangeVideoChoice.modelKey, enumVideoChoice.modelKey]);
+        expect(model().value).toBe(rangeVideoChoice.modelKey);
+    } finally {
+        await view.close();
+    }
+});
+
+test("新镜头遇到模型目录错误时可重试，恢复后自动保存并报价", async () => {
+    const view = await mount(
+        false,
+        () => {
+            server.video = { ...server.video, id: "", revision: 0 };
+            modelCatalogFails = true;
+        },
+        "video",
+        undefined,
+        undefined,
+        false,
+    );
+    try {
+        const catalogError = () => view.host.querySelector('[role="alert"]')?.textContent || "";
+        for (let attempt = 0; attempt < 80 && !catalogError().includes("视频模型列表加载失败"); attempt++) await act(settle);
+        expect(catalogError()).toContain("视频模型列表加载失败");
+        expect(button(view.host, "参考生视频").disabled).toBe(true);
+        expect(saves).toHaveLength(0);
+
+        modelCatalogFails = false;
+        await click(view.host, "重新加载模型");
+        await waitPrice(view.host);
+        expect(view.host.textContent).not.toContain("视频模型列表加载失败");
+        expect(button(view.host, "参考生视频").disabled).toBe(false);
+        expect(saves).toHaveLength(1);
+        expect(saves[0].input.expectedRevision).toBe(0);
+        expect(draftChecks.at(-1)?.expectedRevision).toBe(1);
+    } finally {
+        await view.close();
+    }
+});
+
+test("已有镜头缺少兼容模型时保留提示词编辑，选好模型后保存和报价", async () => {
+    const view = await mount(
+        false,
+        () => {
+            server.video.config.model = enumVideoChoice;
+            server.video.config.operation = "reference_to_video";
+        },
+        "video",
+        undefined,
+        undefined,
+        false,
+    );
+    try {
+        expect(view.host.textContent).toContain("请选择支持当前视频模式的模型");
+        const model = view.host.querySelector<HTMLSelectElement>('[aria-label="镜头视频模型"]')!;
+        expect(model.value).toBe("");
+        expect(view.host.querySelector<HTMLButtonElement>(".drama-shot-media-generate")?.disabled).toBe(true);
+        expect(saves).toHaveLength(0);
+        expect(draftChecks).toHaveLength(0);
+
+        await prompt(view.host, "待选兼容模型时编辑的提示词");
+        await click(view.host, "关闭媒体");
+        await act(async () => new Promise((resolve) => setTimeout(resolve, 350)));
+        expect(closes).toBe(0);
+        expect(saves).toHaveLength(0);
+        expect(confirmations).toHaveLength(1);
+        expect(confirmations[0].cancelText).toBe("继续编辑");
+        await act(async () => confirmations[0].onCancel?.());
+        expect(view.host.textContent).toContain("请选择支持当前视频模式的模型");
+        expect(view.host.querySelector<HTMLTextAreaElement>('[aria-label="镜头媒体提示词"]')?.value).toBe("待选兼容模型时编辑的提示词");
+
+        await act(async () => {
+            model.value = rangeVideoChoice.modelKey;
+            model.dispatchEvent(new Event("change", { bubbles: true }));
+            await settle();
+        });
+        await waitPrice(view.host);
+        expect(saves).toHaveLength(1);
+        expect(saves[0].input.config).toMatchObject({ model: rangeVideoChoice, prompt: "待选兼容模型时编辑的提示词" });
+        await click(view.host, "关闭媒体");
+        expect(closes).toBe(1);
+    } finally {
+        await view.close();
+    }
+});
+
+test("切换镜头视频模型时在同一次保存中校正秒数和分辨率", async () => {
+    const rangeModel = videoModels[0];
+    const view = await mount(
+        false,
+        () => {
+            videoModels[0] = { ...rangeModel, defaultVideoResolution: "1080p" };
+            server.video.config.seconds = 7;
+            server.video.config.resolution = "1080p";
+        },
+        "video",
+    );
     try {
         const model = view.host.querySelector<HTMLSelectElement>('[aria-label="镜头视频模型"]')!;
+        const resolution = () => view.host.querySelector<HTMLSelectElement>('[aria-label="镜头分辨率"]')?.value;
+        expect(resolution()).toBe("1080p");
         await act(async () => {
             model.value = enumVideoChoice.modelKey;
             model.dispatchEvent(new Event("change", { bubbles: true }));
@@ -663,8 +832,9 @@ test("切换镜头视频模型时在同一次保存中校正秒数，档位模�
         expect(duration.value).toBe("10");
         await waitPrice(view.host);
         expect(saves).toHaveLength(1);
-        expect(saves[0].input.config).toMatchObject({ model: enumVideoChoice, seconds: 10 });
-        expect(draftChecks.at(-1)?.config).toMatchObject({ model: enumVideoChoice, seconds: 10 });
+        expect(resolution()).toBe("720p");
+        expect(saves[0].input.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p" });
+        expect(draftChecks.at(-1)?.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p" });
 
         await act(async () => {
             duration.value = "12";
@@ -683,10 +853,12 @@ test("切换镜头视频模型时在同一次保存中校正秒数，档位模�
         expect(view.host.querySelector<HTMLInputElement>('input[aria-label="镜头视频秒数"]')?.value).toBe("11");
         await waitPrice(view.host);
         expect(saves).toHaveLength(3);
-        expect(saves[2].input.config).toMatchObject({ model: rangeVideoChoice, seconds: 11 });
-        expect(draftChecks.at(-1)?.config).toMatchObject({ model: rangeVideoChoice, seconds: 11 });
+        expect(resolution()).toBe("720p");
+        expect(saves[2].input.config).toMatchObject({ model: rangeVideoChoice, seconds: 11, resolution: "720p" });
+        expect(draftChecks.at(-1)?.config).toMatchObject({ model: rangeVideoChoice, seconds: 11, resolution: "720p" });
         expect(executions).toHaveLength(0);
     } finally {
+        videoModels[0] = rangeModel;
         await view.close();
     }
 });

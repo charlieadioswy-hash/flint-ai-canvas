@@ -5,7 +5,6 @@ export function dramaGenerationConfiguration(settings: DramaSettings) {
         assets: settings.assets,
         aspectRatio: settings.aspectRatio,
         videoResolution: settings.videoResolution,
-        videoContinuity: settings.videoContinuity,
         referenceLimit: settings.referenceLimit,
         models: {
             image: settings.models.image,

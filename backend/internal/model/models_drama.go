@@ -158,7 +158,9 @@ type DramaEpisode struct {
 	// SourceFormat 是本集原文的素材类型（novel / script / storyboard），空串按小说处理。
 	SourceFormat string `json:"sourceFormat" gorm:"size:16"`
 	// 首次制作配置的独立快照；后续只修改本集，不跟随作品配置变化。
-	SettingsJSON string `json:"-" gorm:"type:text;not null;default:''"`
+	SettingsJSON        string `json:"-" gorm:"type:text;not null;default:''"`
+	StoryboardDraftJSON string `json:"-" gorm:"type:text;not null;default:''"`
+	StoryboardAppliedID string `json:"-" gorm:"size:36;not null;default:''"`
 	// Schema 116 的旧字段只供 117 迁移读取，运行时以 SettingsJSON 为准。
 	StyleMode   string `json:"-" gorm:"size:16;not null;default:''"`
 	StyleName   string `json:"-" gorm:"size:60;not null;default:''"`
@@ -198,6 +200,8 @@ type DramaShot struct {
 	// SegmentIndex/SegmentTitle 把一集切成剧情段；一段总时长不超过视频模型单次上限，一段生成一个视频。
 	SegmentIndex int    `json:"segmentIndex"`
 	SegmentTitle string `json:"segmentTitle" gorm:"size:240"`
+	StoryIndex   int    `json:"storyIndex,omitempty" gorm:"not null;default:0"`
+	StoryTitle   string `json:"storyTitle,omitempty" gorm:"size:240;not null;default:''"`
 	Scene        string `json:"scene" gorm:"size:240"`
 	SceneCastID  string `json:"sceneCastId,omitempty" gorm:"size:36"`
 	CastIDsJSON  string `json:"castIdsJson" gorm:"type:text"`

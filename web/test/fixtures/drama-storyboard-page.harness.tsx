@@ -129,6 +129,8 @@ mock.module("@/pages/projects/drama-model-picker", () => ({
         ),
 }));
 const inserted: string[] = [];
+const draftApplies: Array<{ id: string; groups?: Array<{ firstShot: number; lastShot: number; title: string }>; allowMissingDialogue?: boolean }> = [];
+const draftRescripts: string[] = [];
 const shotWrites: Array<{ projectId: string; shotId: string; patch: { name?: string; expectedRevision?: number } }> = [];
 const generationWrites: Array<{ expectedRevision?: number; generation?: DramaGenerationConfigurationPatch }> = [];
 const episodeWrites: Array<{ projectId: string; episodeId: string; input: UpdateDramaEpisodeStyleRequest }> = [];
@@ -140,6 +142,14 @@ mock.module("@/services/api/drama", () => ({
     insertDramaShot: async (_projectId: string, shotId: string) => {
         inserted.push(shotId);
         return { shot: { ...shots[0], id: "inserted", position: 3 } };
+    },
+    rescriptDramaEpisode: async (_projectId: string, episodeId: string) => {
+        draftRescripts.push(episodeId);
+        return detail;
+    },
+    applyDramaStoryboardDraft: async (_projectId: string, _episodeId: string, id: string, groups?: Array<{ firstShot: number; lastShot: number; title: string }>, options?: { allowMissingDialogue?: boolean }) => {
+        draftApplies.push({ id, groups: groups ? structuredClone(groups) : undefined, ...(options?.allowMissingDialogue ? { allowMissingDialogue: true } : {}) });
+        return detail;
     },
     updateDramaShot: async (projectId: string, shotId: string, patch: { name?: string; expectedRevision?: number }) => {
         shotWrites.push({ projectId, shotId, patch: structuredClone(patch) });
@@ -171,6 +181,7 @@ mock.module("@/services/api/drama", () => ({
 const mediaStates = new Map<string, { status: string; resourceId?: string }>();
 mock.module("@/services/api/drama-shot-media", () => ({ getDramaShotMedia: async (_projectId: string, shotId: string, kind: string) => ({ id: "", status: "idle", shotId, kind, takes: [], ...mediaStates.get(`${shotId}:${kind}`) }) }));
 const { WorkflowStoryboardPage } = await import("@/pages/projects/workflow-storyboard-page");
+const { WorkflowStoryboardDraft } = await import("@/pages/projects/workflow-storyboard-draft");
 const { WorkflowModeDialog } = await import("@/pages/projects/workflow-mode-dialog");
 const { dramaKeys } = await import("@/lib/drama/drama-query-keys");
 afterAll(() => browser.happyDOM.abort());
@@ -198,7 +209,187 @@ const detail = {
         { id: "segment2", index: 1, title: "打开灯", durationMs: 4000, shotIds: ["s3"], promptStatus: "ready", videoStatus: "idle", videoPrompt: "后续段提示词", generated: "", request: { references: [] } },
     ],
 } as DramaEpisodeDetail;
-const segmentActions = { onOpenSegment: () => undefined, onGenerateSegment: () => undefined, onWriteSegmentPrompt: () => undefined, selectedSegmentIds: new Set<string>(), onSelectSegments: () => undefined };
+const segmentActions = { onOpenSegment: () => undefined, onWriteSegmentPrompt: () => undefined, selectedSegmentIds: new Set<string>(), onSelectSegments: () => undefined };
+
+test("同一剧情段直接展示全部镜头且不再提供段视频生成入口", async () => {
+    const episode = {
+        ...detail,
+        shots: shots.map((shot) => ({ ...shot, segmentIndex: 0, durationMs: 5000, storyIndex: 1, storyTitle: "退回卧室" })),
+        segments: [{ ...detail.segments[0], durationMs: 15000, shotIds: ["s1", "s2", "s3"], request: { ...detail.segments[0].request, seconds: 15 } }],
+    };
+    const edited: string[] = [];
+    const view = await mount(
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={episode}
+            castById={new Map()}
+            status="all"
+            videoAllowed
+            onChanged={() => undefined}
+            onOpenShot={() => undefined}
+            onEditShot={(shot) => edited.push(shot.id)}
+            onOpenCast={() => undefined}
+        />,
+    );
+    try {
+        expect(view.host.querySelector("nav")?.textContent).toContain("共 1 段");
+        expect(view.host.querySelector("nav")?.textContent).toContain("第 1–3 镜");
+        expect(view.host.querySelectorAll(".drama-storyboard-shot")).toHaveLength(3);
+        expect(view.host.textContent).not.toContain("视频片段");
+        expect(view.host.textContent).not.toContain("生成本段视频");
+        await click(view.host, "新增镜头");
+        expect(inserted.at(-1)).toBe("s3");
+        expect(edited).toEqual(["inserted"]);
+    } finally {
+        inserted.length = 0;
+        await view.close();
+    }
+});
+
+test("旧稿 storyIndex=0 正常展示，多段按真实段号切换", async () => {
+    const legacy = {
+        ...detail,
+        shots: shots.map((shot) => ({ ...shot, storyIndex: 0, storyTitle: "" })),
+    };
+    const legacyView = await mount(
+        <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={legacy} castById={new Map()} status="all" videoAllowed onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />,
+    );
+    try {
+        expect(legacyView.host.querySelector("nav")?.textContent).toContain("共 2 段");
+        expect(legacyView.host.querySelector("nav")?.textContent).toContain("第 1 段");
+        expect(legacyView.host.querySelector("nav")?.textContent).toContain("第 2 段");
+    } finally {
+        await legacyView.close();
+    }
+});
+
+test("分镜新稿遗漏原文台词时预览展示具体句子，需勾选确认后才允许应用", async () => {
+    const missingDraft: DramaEpisodeDetail = {
+        ...detail,
+        storyboardDraft: {
+            id: "draft-missing",
+            story: true,
+            groups: [{ firstShot: 1, lastShot: 2, title: "交付信件" }],
+            shots: [
+                { scene: "厅", action: "伸手", dialogue: "" },
+                { scene: "厅", action: "沉默", dialogue: "" },
+            ],
+            durations: [5000, 5000],
+            dialogueCheck: { sourceLines: 1, missingCount: 1, missing: ["请把最后一封信交给我。"] },
+            error: "新稿遗漏 1 句原文台词（如「请把最后一封信交给我。」），请重新生成新稿，或在核对后确认应用",
+        },
+    };
+    const view = await mount(<WorkflowStoryboardDraft projectId="p" detail={missingDraft} onChanged={() => undefined} />);
+    try {
+        expect(view.host.textContent).toContain("分镜新稿遗漏原文台词");
+        await click(view.host, "预览新稿");
+        expect(view.host.textContent).toContain("请把最后一封信交给我。");
+        const applyBtn = () => Array.from(view.host.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent?.trim() === "应用新稿");
+        expect(applyBtn()?.disabled).toBe(true);
+        const checkbox = view.host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+        expect(checkbox).not.toBeNull();
+        await act(async () => {
+            checkbox?.click();
+            await settle();
+        });
+        expect(applyBtn()?.disabled).toBe(false);
+        await click(view.host, "应用新稿");
+        expect(draftApplies).toEqual([{ id: "draft-missing", groups: missingDraft.storyboardDraft!.groups, allowMissingDialogue: true }]);
+    } finally {
+        draftApplies.length = 0;
+        await view.close();
+    }
+});
+
+test("分镜新稿弹窗拒绝非整数尾镜，阻塞态禁用应用并提供重新生成", async () => {
+    const draftDetail: DramaEpisodeDetail = {
+        ...detail,
+        storyboardDraft: {
+            id: "draft-1",
+            story: true,
+            groups: [
+                { firstShot: 1, lastShot: 2, title: "前半段" },
+                { firstShot: 3, lastShot: 4, title: "后半段" },
+            ],
+            shots: [
+                { scene: "厅", action: "一", dialogue: "" },
+                { scene: "厅", action: "二", dialogue: "" },
+                { scene: "院", action: "三", dialogue: "" },
+                { scene: "院", action: "四", dialogue: "" },
+            ],
+            durations: [5000, 5000, 5000, 5000],
+        },
+    };
+    const view = await mount(<WorkflowStoryboardDraft projectId="p" detail={draftDetail} onChanged={() => undefined} />);
+    try {
+        await click(view.host, "预览新稿");
+        const tailInput = view.host.querySelector<HTMLInputElement>('input[aria-label="第 1 段尾镜"]');
+        expect(tailInput?.value).toBe("2");
+        await act(async () => {
+            if (!tailInput) return;
+            tailInput.value = "1.5";
+            tailInput.dispatchEvent(new Event("input", { bubbles: true }));
+            tailInput.value = "99";
+            tailInput.dispatchEvent(new Event("input", { bubbles: true }));
+        });
+        expect(view.host.textContent).toContain("第 3 镜至第");
+        await click(view.host, "应用新稿");
+        expect(draftApplies).toEqual([{ id: "draft-1", groups: draftDetail.storyboardDraft!.groups }]);
+    } finally {
+        draftApplies.length = 0;
+        await view.close();
+    }
+
+    const blockedDetail: DramaEpisodeDetail = {
+        ...detail,
+        storyboardDraft: {
+            ...draftDetail.storyboardDraft!,
+            id: "draft-stale",
+            stale: true,
+            blocked: true,
+            error: "当前分镜或视频已更新，请重新编排以预览最新影响",
+        },
+    };
+    const blockedView = await mount(<WorkflowStoryboardDraft projectId="p" detail={blockedDetail} onChanged={() => undefined} />);
+    try {
+        expect(blockedView.host.textContent).toContain("分镜新稿已过期");
+        await click(blockedView.host, "预览新稿");
+        const applyBtn = Array.from(blockedView.host.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent?.trim() === "应用新稿");
+        expect(applyBtn?.disabled).toBe(true);
+        await click(blockedView.host, "重新生成新稿");
+        expect(draftRescripts).toEqual(["e"]);
+    } finally {
+        draftRescripts.length = 0;
+        await blockedView.close();
+    }
+});
+
+test("非剧情切段模式的分镜新稿可直接预览并应用", async () => {
+    const fixedDraft: DramaEpisodeDetail = {
+        ...detail,
+        storyboardDraft: {
+            id: "draft-fixed",
+            story: false,
+            groups: [],
+            shots: [
+                { scene: "厅", action: "推门", dialogue: "" },
+                { scene: "院", action: "回头", dialogue: "" },
+            ],
+            durations: [5000, 5000],
+        },
+    };
+    const view = await mount(<WorkflowStoryboardDraft projectId="p" detail={fixedDraft} onChanged={() => undefined} />);
+    try {
+        await click(view.host, "预览新稿");
+        expect(view.host.textContent).toContain("新稿共 2 镜 · 10 秒");
+        await click(view.host, "应用新稿");
+        expect(draftApplies).toEqual([{ id: "draft-fixed", groups: undefined }]);
+    } finally {
+        draftApplies.length = 0;
+        await view.close();
+    }
+});
 async function settle() {
     await new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -473,23 +664,23 @@ test("段视频就绪筛选保留段内全部镜头，不受单镜图片或视�
     }
 });
 
-test("失败、处理中、过期与待生成筛选依据段状态，独立镜头状态保持各自标注", async () => {
-    for (const [videoStatus, tone, videoAllowed] of [
-        ["failed", "failed", true],
-        ["queued", "busy", true],
-        ["running", "busy", true],
-        ["stale", "stale", true],
-        ["idle", "idle", true],
-        ["idle", "ready", false],
+test("失败、处理中、过期与待生成筛选依据段提示词状态，独立镜头状态保持各自标注", async () => {
+    for (const [promptStatus, shotStatus, tone, videoAllowed] of [
+        ["failed", "failed", "failed", true],
+        ["queued", "queued", "busy", true],
+        ["running", "running", "busy", true],
+        ["stale", "stale", "stale", true],
+        ["none", "idle", "idle", true],
+        ["ready", "idle", "ready", false],
     ] as const) {
         mediaStates.set("s1:image", { status: "ready", resourceId: "image-1" });
-        mediaStates.set("s1:video", { status: videoStatus });
+        mediaStates.set("s1:video", { status: shotStatus });
         mediaStates.set("s2:video", { status: "ready", resourceId: "video-2" });
         const view = await mountVideoFilter(tone, videoAllowed, {
             ...detail,
             segments: [
-                { ...detail.segments[0], videoStatus, request: { ...detail.segments[0].request, firstFramePending: false }, videoJob: videoStatus === "queued" ? { status: "running" } : undefined },
-                { ...detail.segments[1], promptStatus: "none", videoStatus: "ready" },
+                { ...detail.segments[0], promptStatus, request: { ...detail.segments[0].request, firstFramePending: false } },
+                { ...detail.segments[1], promptStatus: promptStatus === "none" ? "ready" : "none" },
             ],
         });
         try {
@@ -504,8 +695,7 @@ test("失败、处理中、过期与待生成筛选依据段状态，独立镜�
     }
 });
 
-test("段生成、失败重试、提示词与预览只操作定位的真实段，勾选传真实段ID", async () => {
-    const generated: string[] = [];
+test("提示词重试与旧版段视频预览只操作定位的真实段，勾选传真实段ID且不展示段视频生成按钮", async () => {
     const written: string[] = [];
     const edited: number[] = [];
     const navigated: number[] = [];
@@ -524,7 +714,6 @@ test("段生成、失败重试、提示词与预览只操作定位的真实段�
             onOpenShot={() => undefined}
             onEditShot={() => undefined}
             onOpenCast={() => undefined}
-            onGenerateSegment={(segment) => generated.push(segment.id)}
             onWriteSegmentPrompt={(segment) => written.push(segment.id)}
             onOpenSegment={(index) => edited.push(index)}
             onSegmentChange={(index) => navigated.push(index)}
@@ -535,17 +724,16 @@ test("段生成、失败重试、提示词与预览只操作定位的真实段�
         expect(view.host.textContent).toContain("主角打开灯");
         expect(view.host.textContent).not.toContain("主角推门");
         for (const group of ["本段制作", "本段调整", "本段视图"]) expect(view.host.querySelector(`[role="group"][aria-label="${group}"]`)).not.toBeNull();
-        expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).toContain("重试本段视频");
+        expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).not.toContain("重试本段视频");
+        expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).not.toContain("生成本段视频");
         expect(view.host.querySelector('[aria-label="本段调整"]')?.textContent).toContain("编辑本段");
-        expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).toContain("预览本段");
+        expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).toContain("预览旧版段视频");
         expect(view.host.querySelector('[aria-label="本段视图"]')?.textContent).toContain("收起");
-        await click(view.host, "重试本段视频");
         await click(view.host, "重试本段提示词");
         await click(view.host, "编辑本段");
-        expect(generated).toEqual(["segment2"]);
         expect(written).toEqual(["segment2"]);
         expect(edited).toEqual([1]);
-        await click(view.host, "预览本段");
+        await click(view.host, "预览旧版段视频");
         expect(view.host.querySelector("[aria-label='第 2 段视频预览'] video")?.getAttribute("src")).toBe("/resources/previous-segment-video");
         await act(async () => {
             view.host.querySelector<HTMLInputElement>("[aria-label='选择第 1 集第 2 段']")!.click();
@@ -583,7 +771,7 @@ test("没有真实段或筛选无匹配时不退回场景分组，也不显示�
 
 test("筛选下轮询使当前段状态变化时，已打开的宫格保留原段镜头快照", async () => {
     const value = { ...summary, production: { ...summary.production, settings: { ...settings, storyboard: { ...settings.storyboard, generationMode: "grid_image" as const } } } };
-    const data = { ...detail, segments: detail.segments.map((segment) => ({ ...segment, videoStatus: "running" })) } as DramaEpisodeDetail;
+    const data = { ...detail, segments: detail.segments.map((segment) => ({ ...segment, promptStatus: "running" })) } as DramaEpisodeDetail;
     const page = (current: DramaEpisodeDetail) => (
         <WorkflowStoryboardPage {...segmentActions} summary={value} detail={current} castById={new Map()} status="busy" videoAllowed onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />
     );
@@ -591,7 +779,7 @@ test("筛选下轮询使当前段状态变化时，已打开的宫格保留原�
     try {
         await click(view.host, "生成宫格图");
         expect(view.host.querySelector("[data-board-shots='s1,s2']")).toBeTruthy();
-        await view.render(page({ ...data, segments: [{ ...data.segments[0], videoStatus: "ready" }, data.segments[1]] }));
+        await view.render(page({ ...data, segments: [{ ...data.segments[0], promptStatus: "ready" }, data.segments[1]] }));
         expect(view.host.querySelector("[aria-label='第 2 段分镜']")).toBeTruthy();
         expect(view.host.querySelector("[data-board-shots='s1,s2']")).toBeTruthy();
         expect(view.host.querySelector("[data-board-shots='s3']")).toBeNull();
@@ -692,7 +880,7 @@ test("模式同帧重复确认只提交一次，提交未结束不能取消", as
     }
 });
 
-test("分镜模式更换视频模型协调分辨率与衔接，保留比例并阻止不兼容确认", async () => {
+test("分镜模式允许更换为无尾帧模型，仍阻止不兼容画幅", async () => {
     catalogVideoOptions = [
         { choice: { logicalModelId: "old" }, capability: "video", label: "旧模型", priceLabel: "", tailFrameChain: true, videoRatios: ["16:9"], videoResolutions: ["1080p"] },
         { choice: { logicalModelId: "new" }, capability: "video", label: "新模型", priceLabel: "", tailFrameChain: false, videoRatios: ["9:16"], videoResolutions: ["720p"] },
@@ -721,14 +909,14 @@ test("分镜模式更换视频模型协调分辨率与衔接，保留比例并�
         await choose("选择分镜视频模型", "new");
         expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频与生图比例']")!.value).toBe("16:9");
         expect(Array.from(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频分辨率']")!.options, (option) => option.value)).toEqual(["720p"]);
-        expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频衔接']")!.value).toBe("parallel");
+        expect(view.host.querySelector("[aria-label='分镜视频衔接']")).toBeNull();
         expect(view.host.textContent).toContain("不支持 16:9 画幅");
         expect([...view.host.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent === "确认并进入分镜")!.disabled).toBe(true);
         await choose("分镜视频与生图比例", "9:16");
         await waitGeneration();
         await click(view.host, "确认并进入分镜");
         expect(saved).toHaveLength(1);
-        expect(saved[0]).toMatchObject({ aspectRatio: "9:16", videoResolution: "720p", videoContinuity: "parallel", models: { video: { logicalModelId: "new" } } });
+        expect(saved[0]).toMatchObject({ aspectRatio: "9:16", videoResolution: "720p", videoContinuity: "tail_frame", models: { video: { logicalModelId: "new" } } });
     } finally {
         await view.close();
         catalogVideoOptions = [];
@@ -815,15 +1003,14 @@ test("参考生视频窗口的生成配置自动生效，镜头数量仍待确�
         await choose(view.host, "分镜数量方式", "fixed");
         await click(view.host, "选择分镜视频模型");
         await choose(view.host, "分镜视频与生图比例", "9:16");
-        await choose(view.host, "分镜视频衔接", "parallel");
         await waitGeneration();
         expect(generationWrites).toHaveLength(1);
-        expect(generationWrites[0]).toEqual({ expectedRevision: 2, generation: { models: { image: settings.models.image, video: videoChoice("video-new") }, aspectRatio: "9:16", videoResolution: "720p", videoContinuity: "parallel" } });
+        expect(generationWrites[0]).toEqual({ expectedRevision: 2, generation: { models: { image: settings.models.image, video: videoChoice("video-new") }, aspectRatio: "9:16", videoResolution: "720p" } });
         expect(saved).toHaveLength(0);
         expect(view.host.textContent).not.toContain("作品设置已有更新");
         await click(view.host, "确认并进入分镜");
         expect(saved).toHaveLength(1);
-        expect(saved[0]).toMatchObject({ storyboard: { generationMode: "reference_video", directorTemplate: "", shotCountMode: "fixed", targetShotCount: 30 }, models: { video: { modelKey: "video-new" } }, aspectRatio: "9:16" });
+        expect(saved[0]).toMatchObject({ storyboard: { generationMode: "reference_video", directorTemplate: "", shotCountMode: "fixed", targetShotCount: 12 }, models: { video: { modelKey: "video-new" } }, aspectRatio: "9:16" });
     } finally {
         await view.close();
     }
@@ -866,7 +1053,7 @@ test("重编窗口带入本集参数，媒体自动保存时保留旧模式，�
         expect(view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")?.value).toBe("32");
         expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频与生图比例']")?.value).toBe("9:16");
         expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频分辨率']")?.value).toBe("1080p");
-        expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频衔接']")?.value).toBe("parallel");
+        expect(view.host.querySelector("[aria-label='分镜视频衔接']")).toBeNull();
         await click(view.host, "选择分镜视频模型");
         await choose(view.host, "分镜数量方式", "smart");
         await waitGeneration();
@@ -996,10 +1183,10 @@ test("模式窗口自动同步失败保留配置，可原位重试", async () =>
     generationFailure = true;
     const view = await mount(<WorkflowModeDialog open summary={summary} onCancel={() => undefined} onConfirm={() => undefined} />);
     try {
-        await choose(view.host, "分镜视频衔接", "parallel");
+        await choose(view.host, "分镜视频与生图比例", "9:16");
         await waitGeneration();
         expect(view.host.textContent).toContain("生成配置写入失败");
-        expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频衔接']")!.value).toBe("parallel");
+        expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频与生图比例']")!.value).toBe("9:16");
         await waitGeneration();
         expect(generationWrites).toHaveLength(1);
         generationFailure = false;
@@ -1031,7 +1218,7 @@ test("模式窗口配置回执晚于其他更新时不覆盖更新，关闭后�
     );
     const view = await mount(content(summary));
     try {
-        await choose(view.host, "分镜视频衔接", "parallel");
+        await choose(view.host, "分镜视频与生图比例", "9:16");
         await waitGeneration();
         const newer = { ...summary, production: { ...summary.production, revision: 4 } };
         await view.render(content(newer));

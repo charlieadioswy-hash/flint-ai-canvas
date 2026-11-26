@@ -56,7 +56,7 @@ mock.module("@/pages/projects/asset-scheme", () => ({
     AssetSchemePicker: () => null,
 }));
 const model = { channelId: "fixture", modelKey: "fixture", label: "测试模型" };
-const catalog = { defaults: { text: model, image: model, video: model }, options: { text: [], image: [], video: [{ choice: model, videoRatios: ["9:16"], tailFrameChain: true }] } } as unknown as DramaModelCatalog;
+const catalog = { defaults: { text: model, image: model, video: model }, options: { text: [], image: [], video: [{ choice: model, videoRatios: ["9:16"], tailFrameChain: false }] } } as unknown as DramaModelCatalog;
 mock.module("@/pages/projects/drama-model-picker", () => ({ DramaModelPicker: () => null, useDramaModelCatalog: () => ({ data: catalog }) }));
 mock.module("@/pages/projects/step-settings", () => ({ DramaAssetImageModels: () => null, DramaTextSteps: () => null, VideoResolutionField: () => null }));
 mock.module("@/pages/projects/storyboard-rules", () => ({ EpisodeDurationInput: () => null, StoryboardRules: () => null }));
@@ -73,7 +73,6 @@ mock.module("@/pages/projects/drama-shared", () => ({
     formatCredits: (value: number) => String(value / 1_000_000),
     MEDIA_MODE_LABEL: { manual: { title: "手动生成", detail: "" }, auto: { title: "自动生成", detail: "" } },
     SOURCE_FORMAT_LABEL: { novel: { title: "小说" }, script: { title: "剧本" }, storyboard: { title: "分镜" } },
-    VIDEO_CONTINUITY_LABEL: { tail_frame: { title: "尾帧续接", detail: "" }, parallel: { title: "并行出片", detail: "" } },
     SourceFormatPicker: () => null,
     EpisodeGroupField: () => null,
     StagePips: () => null,

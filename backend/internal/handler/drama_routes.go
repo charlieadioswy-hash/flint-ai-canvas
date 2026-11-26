@@ -312,7 +312,17 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 		return svc.ApproveDramaEpisode(userID, c.Param("id"), c.Param("episodeId"))
 	}))
 	r.POST("/dramas/:id/episodes/:episodeId/rescript", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
-		return svc.RescriptDramaEpisode(userID, c.Param("id"), c.Param("episodeId"))
+		if c.Query("preview") == "false" {
+			return svc.RescriptDramaEpisode(userID, c.Param("id"), c.Param("episodeId"))
+		}
+		return svc.PreviewDramaEpisodeStoryboard(userID, c.Param("id"), c.Param("episodeId"))
+	}))
+	r.POST("/dramas/:id/episodes/:episodeId/storyboard/apply", dramaRoute(svc, 64<<10, func(c *gin.Context, userID string) (any, error) {
+		var req service.DramaStoryboardDraftRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			return nil, service.BadAuthRequest("分镜新稿参数无效")
+		}
+		return svc.ApplyDramaStoryboardDraft(userID, c.Param("id"), c.Param("episodeId"), req)
 	}))
 	r.POST("/dramas/:id/episodes/:episodeId/storyboard/ensure", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
 		return svc.EnsureDramaEpisodeStoryboard(userID, c.Param("id"), c.Param("episodeId"))
@@ -359,7 +369,7 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		return gin.H{"saved": true}, svc.UpdateDramaSegment(userID, c.Param("id"), c.Param("episodeId"), index, req)
 	}))
-	// 把精修画布上的视频采用为本段当前视频：默认只换本段，cascade 时后续已生成的段重新排队。
+	// 把精修画布上的视频采用为选中段的当前视频。
 	r.PUT("/dramas/:id/episodes/:episodeId/segments/:index/video", dramaRoute(svc, 4<<10, func(c *gin.Context, userID string) (any, error) {
 		index, err := strconv.Atoi(c.Param("index"))
 		if err != nil || index < 0 {

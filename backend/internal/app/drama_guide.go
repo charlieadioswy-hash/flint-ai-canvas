@@ -40,6 +40,9 @@ func dramaGuideActive(p *model.DramaProduction) bool {
 }
 
 func dramaGuideAllowsJob(p *model.DramaProduction, kind string) bool {
+	if kind == model.DramaJobSegmentVideo {
+		return false
+	}
 	if !dramaGuideActive(p) {
 		return true
 	}

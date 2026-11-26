@@ -373,13 +373,12 @@ func cloudAgentAllToolSchemas() []map[string]any {
 		"expectedRevision":           map[string]any{"type": "integer", "minimum": 0, "description": "最近一次 drama_shot_read 返回的 revision"},
 		"expectedProductionRevision": map[string]any{"type": "integer", "minimum": 0, "description": "最近一次 drama_shot_read 返回的 productionRevision"},
 	}, "fields", "expectedRevision", "expectedProductionRevision")
-	add("drama_adopt_canvas_media", "把画布上已就绪的图片或视频节点采用到关联短剧：图片设为某个设定（角色/道具/场景）的参考图并锁定；视频设为某集某剧情段的当前视频，默认只换本段。节点带短剧绑定时可省略目标；否则先用 drama_get_context 取 castId 或 episodeId+segmentIndex。总是先经用户审批，不提交收费任务。", map[string]any{
+	add("drama_adopt_canvas_media", "把画布上已就绪的图片或视频节点采用到关联短剧。图片设为某个设定的参考图并锁定，视频设为选中剧情段的当前视频。节点带短剧绑定时可省略目标，否则先用 drama_get_context 取 castId 或 episodeId+segmentIndex。总是先经用户审批。", map[string]any{
 		"nodeId":          str("画布图片或视频节点 ID"),
 		"castId":          str("图片的目标设定 ID"),
 		"episodeId":       str("视频的目标集 ID"),
 		"segmentIndex":    map[string]any{"type": "integer", "minimum": 0, "description": "视频的目标剧情段序号，从 0 开始"},
 		"restyleSegments": map[string]any{"type": "boolean", "description": "图片：让引用该设定、已生成的剧情段视频过期待重做，默认 false"},
-		"cascade":         map[string]any{"type": "boolean", "description": "视频：后续已生成的剧情段重新排队生成以保证衔接（会产生费用），默认 false"},
 	}, "nodeId")
 	return tools
 }

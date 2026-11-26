@@ -101,9 +101,8 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
         const assetSettings = defaultAssetSettings(assets.data);
         if (!assetSettings) return undefined;
         const { defaults, options } = catalog.data;
-        const fitting = options.video.filter((item) => dramaVideoOptionFits(item, "9:16", "tail_frame"));
-        const tailVideo = fitting.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(defaults.video)) || fitting[0];
-        const parallel = options.video.find((item) => dramaVideoOptionFits(item, "9:16", "parallel"));
+        const fitting = options.video.filter((item) => dramaVideoOptionFits(item, "9:16"));
+        const video = fitting.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(defaults.video)) || fitting[0];
         const style = defaultDramaStyleForType(dramaType);
         return {
             dramaType,
@@ -113,12 +112,11 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
             ...dramaPresetSettings(style),
             mediaMode: "manual" as const,
             reviewMode: "sample" as const,
-            videoContinuity: tailVideo ? ("tail_frame" as const) : ("parallel" as const),
             storyboard: DEFAULT_STORYBOARD,
             concurrency: 4,
             episodeMode: "chapter" as const,
             chaptersPerEpisode: 1,
-            models: { ...defaults, video: tailVideo?.choice || parallel?.choice || defaults.video },
+            models: { ...defaults, video: video?.choice || defaults.video },
             assets: assetSettings,
         };
     }, [catalog.data, assets.data, dramaType]);

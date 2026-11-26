@@ -1,9 +1,25 @@
 package production
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestSourceDialogueLinesDistinguishesWrittenText(t *testing.T) {
+	for _, tc := range []struct {
+		format string
+		source string
+		want   []string
+	}{
+		{SourceNovel, "招牌上写着“今日歇业”，她说：“明天再来吧。”", []string{"明天再来吧。"}},
+		{SourceScript, "匾额：太平客栈\n字幕：「十年以后」\n小林：记得回家吃饭。", []string{"记得回家吃饭。"}},
+	} {
+		if got := SourceDialogueLines(tc.source, tc.format); !slices.Equal(got, tc.want) {
+			t.Errorf("%s dialogue = %q, want %q", tc.format, got, tc.want)
+		}
+	}
+}
 
 func TestExtractJSONObjectToleratesFences(t *testing.T) {
 	raw := "好的，结果如下：\n```json\n{\"a\":1}\n```"
@@ -108,14 +124,13 @@ func TestParseScriptDropsEmptyShotsAndClearsSpeaker(t *testing.T) {
 }
 
 func TestShotDurationFollowsDialogue(t *testing.T) {
-	if got := ShotDurationMs(3, "台词"); got != 3000 {
+	if got := ShotDurationMs(3, "台词"); got != 5000 {
 		t.Fatalf("script hint wins over a short line, got %d", got)
 	}
-	if got := ShotDurationMs(0, ""); got != DefaultShotMs {
+	if got := ShotDurationMs(0, ""); got != 5000 {
 		t.Fatalf("default duration, got %d", got)
 	}
-	// 默认极快节奏，单镜上限 3 秒。
-	if got := ShotDurationMs(40, ""); got != 3000 {
+	if got := ShotDurationMs(40, ""); got != 5000 {
 		t.Fatalf("script hints are clamped to the pacing max, got %d", got)
 	}
 	// 台词比上限更长时以说完为准，不截断台词；仍受单镜绝对上限约束（默认对白密集气口 300ms）。
@@ -161,8 +176,8 @@ func TestStoryboardRules(t *testing.T) {
 	if got := (StoryboardSettings{SegmentMode: SegmentFixed, SegmentSeconds: 30}).SegmentLimits(upTo15); got.MaxMs != 15000 {
 		t.Fatalf("fixed segment is capped by the model max: %+v", got)
 	}
-	if got := (StoryboardSettings{}).SegmentLimits(upTo15); got != (SegmentLimits{Mode: SegmentFixed, MinMs: 10000, MaxMs: 10000}) {
-		t.Fatalf("default fixed 10s segment under model max: %+v", got)
+	if got := (StoryboardSettings{}).SegmentLimits(upTo15); got != (SegmentLimits{Mode: SegmentStory, MinMs: 10000}) {
+		t.Fatalf("default story segment should have only a 10s minimum: %+v", got)
 	}
 	if got := (StoryboardSettings{SegmentMode: SegmentRange, SegmentMinSeconds: 20, SegmentMaxSeconds: 8}).SegmentLimits(upTo15); got != (SegmentLimits{Mode: SegmentRange, MinMs: 8000, MaxMs: 15000}) {
 		t.Fatalf("range is ordered and capped by the model max: %+v", got)

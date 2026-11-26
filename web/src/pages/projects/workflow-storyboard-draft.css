@@ -1,0 +1,87 @@
+.drama-storyboard-draft-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-bottom: var(--space-3);
+    padding: var(--space-3) var(--space-4);
+    border: 1px solid var(--drama-line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    color: var(--drama-muted);
+    font-size: var(--fs-label);
+}
+
+.drama-storyboard-draft-banner.is-error {
+    border-color: color-mix(in oklab, var(--drama-err) 28%, var(--drama-line));
+    background: color-mix(in oklab, var(--drama-err) 7%, var(--surface));
+    color: var(--drama-err);
+}
+
+.drama-storyboard-draft-banner p {
+    margin: var(--space-1) 0 0;
+}
+
+.drama-storyboard-draft-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+}
+
+.drama-storyboard-draft-group {
+    margin: var(--space-3) 0 0;
+    padding: var(--space-3);
+    border: 1px solid var(--drama-line);
+    border-radius: var(--radius-md);
+}
+
+.drama-storyboard-draft-group legend {
+    padding-inline: var(--space-1);
+    font-weight: 500;
+}
+
+.drama-storyboard-draft-controls {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+}
+
+.drama-storyboard-draft-shots {
+    margin-top: var(--space-2);
+    font-size: var(--fs-tiny);
+    color: var(--drama-muted);
+}
+
+.drama-storyboard-draft-shots p {
+    margin: var(--space-1) 0;
+}
+
+.drama-storyboard-draft-missing {
+    margin: var(--space-3) 0;
+    padding: var(--space-3);
+    border: 1px solid color-mix(in oklab, var(--drama-err) 28%, var(--drama-line));
+    border-radius: var(--radius-md);
+    background: color-mix(in oklab, var(--drama-err) 7%, var(--surface));
+    color: var(--drama-err);
+    font-size: var(--fs-label);
+}
+
+.drama-storyboard-draft-missing ul {
+    margin: var(--space-2) 0;
+    padding-left: var(--space-4);
+    max-height: 160px;
+    overflow: auto;
+}
+
+.drama-storyboard-draft-confirm {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-top: var(--space-2);
+    color: var(--foreground);
+    cursor: pointer;
+}

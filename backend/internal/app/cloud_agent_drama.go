@@ -197,7 +197,8 @@ type cloudAgentDramaAdoptArgs struct {
 	EpisodeID       string `json:"episodeId"`
 	SegmentIndex    *int   `json:"segmentIndex"`
 	RestyleSegments bool   `json:"restyleSegments"`
-	Cascade         bool   `json:"cascade"`
+	// 已生成的审批可能带此旧参数。采用时只更新选中的段。
+	Cascade bool `json:"cascade"`
 }
 
 type cloudAgentDramaAdoptPlan struct {
@@ -215,7 +216,7 @@ type cloudAgentDramaAdoptPlan struct {
 func prepareCloudAgentDramaAdopt(repo *repository.Repository, userID, canvasID string, call cloudAgentCall) (*cloudAgentDramaAdoptPlan, error) {
 	var args cloudAgentDramaAdoptArgs
 	if err := decodeCloudAgentJSONObject(call.Function.Arguments, &args); err != nil {
-		return nil, &cloudAgentArgumentError{BadAuthRequest("采用参数无效：仅允许 nodeId、castId、episodeId、segmentIndex、restyleSegments、cascade")}
+		return nil, &cloudAgentArgumentError{BadAuthRequest("采用参数无效：仅允许 nodeId、castId、episodeId、segmentIndex、restyleSegments")}
 	}
 	if err := validateCloudAgentID(args.NodeID, "节点ID", 80); err != nil {
 		return nil, &cloudAgentArgumentError{err}
@@ -291,12 +292,11 @@ func prepareCloudAgentDramaAdopt(repo *repository.Repository, userID, canvasID s
 		if err != nil {
 			return nil, err
 		}
-		found, later := false, 0
+		found := false
 		for _, segment := range segments {
 			if segment.SegmentIndex == plan.SegmentIndex {
 				found = true
-			} else if segment.SegmentIndex > plan.SegmentIndex && segment.VideoResourceID != "" {
-				later++
+				break
 			}
 		}
 		if !found {
@@ -304,17 +304,7 @@ func prepareCloudAgentDramaAdopt(repo *repository.Repository, userID, canvasID s
 		}
 		item.TargetNodeTitle = fmt.Sprintf("第 %d 集第 %d 段", episode.Number, plan.SegmentIndex+1)
 		item.Summary = fmt.Sprintf("把视频《%s》设为第 %d 集第 %d 段的当前视频", nodeTitle, episode.Number, plan.SegmentIndex+1)
-		item.Details = []string{"旧视频保留在版本记录中；已有成片会重新合成"}
-		productionRow, err := repo.DramaProduction(drama.ID)
-		if err != nil {
-			return nil, err
-		}
-		settings := dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode)
-		if args.Cascade && later > 0 && !settings.parallelVideo() {
-			item.Details = append(item.Details, fmt.Sprintf("后续 %d 段已生成的视频会重新排队生成以保证衔接，按实际用量计费", later))
-		} else {
-			item.Details = append(item.Details, "只换本段，后续段保持不变")
-		}
+		item.Details = []string{"原视频保留在版本记录中，已有成片会标记为待更新"}
 	}
 	plan.Preview = cloudAgentApprovalPreview{
 		Kind: "canvas_mutation", Title: "确认采用到短剧",
@@ -344,7 +334,7 @@ func applyCloudAgentDramaAdopt(repo *repository.Repository, userID, canvasID str
 	if plan.CastID != "" {
 		outcome, err = service.SetDramaCastImage(userID, plan.DramaID, plan.CastID, SetDramaCastImageRequest{ResourceID: plan.ResourceID, RestyleSegments: plan.Args.RestyleSegments, Source: "canvas", TaskID: plan.TaskID})
 	} else {
-		outcome, err = service.adoptDramaSegmentVideoDeferred(userID, plan.DramaID, plan.EpisodeID, plan.SegmentIndex, AdoptDramaSegmentVideoRequest{ResourceID: plan.ResourceID, TaskID: plan.TaskID, Cascade: plan.Args.Cascade})
+		outcome, err = service.adoptDramaSegmentVideoDeferred(userID, plan.DramaID, plan.EpisodeID, plan.SegmentIndex, AdoptDramaSegmentVideoRequest{ResourceID: plan.ResourceID, TaskID: plan.TaskID})
 	}
 	if err != nil {
 		return nil, err
@@ -353,7 +343,7 @@ func applyCloudAgentDramaAdopt(repo *repository.Repository, userID, canvasID str
 	applied.Status, applied.Title = "applied", "已采用到短剧"
 	applied.Description = strings.TrimSuffix(plan.Preview.Items[0].Summary, "。") + "。"
 	receipt := map[string]any{"dramaProjectId": plan.DramaID, "nodeId": plan.Args.NodeID, "summary": applied.Description, "preview": applied}
-	for _, key := range []string{"affectedSegments", "requeued", "paused", "unchanged"} {
+	for _, key := range []string{"affectedSegments", "paused", "unchanged"} {
 		if value, ok := outcome[key]; ok {
 			receipt[key] = value
 		}
