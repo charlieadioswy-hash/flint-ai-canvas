@@ -254,6 +254,92 @@ paths:
         "401": {$ref: "#/components/responses/Error"}
         "404": {$ref: "#/components/responses/Error"}
         "409": {$ref: "#/components/responses/Error"}
+  /dramas/{id}/cast/batch/preview:
+    post:
+      tags: [dramas]
+      summary: 从独立文本提取同类资产候选
+      description: 按当前作品文字模型和预算执行。输入独立用于提取，最多返回 100 项。
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, text]
+              properties:
+                kind: { type: string, enum: [character, scene, prop] }
+                text: { type: string, minLength: 1, maxLength: 200000 }
+                episodeId: { type: string }
+                previewId: { type: string, maxLength: 128, description: 重试同一份资料时复用的标识 }
+      responses:
+        "200":
+          description: 候选资产预览
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [assets]
+                        properties:
+                          assets:
+                            type: array
+                            maxItems: 100
+                            items: { $ref: "#/components/schemas/DramaAssetBatchItem" }
+                          truncated: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+        "504": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/cast/batch:
+    post:
+      tags: [dramas]
+      summary: 批量新增已确认的文字资产
+      description: 所有候选必须与所选类型一致。事务内跳过同类型同名资产，可将新增资产关联到指定剧集。
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, assets]
+              properties:
+                kind: { type: string, enum: [character, scene, prop] }
+                assets:
+                  type: array
+                  minItems: 1
+                  maxItems: 100
+                  items: { $ref: "#/components/schemas/DramaAssetBatchItem" }
+                episodeId: { type: string }
+                expectedRevision: { type: integer, format: int64 }
+      responses:
+        "200":
+          description: 新增和跳过的数量
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [created, skipped]
+                        properties:
+                          created: { type: integer, minimum: 0 }
+                          skipped: { type: integer, minimum: 0 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
   /dramas/{id}/cast/{castId}:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string } }
@@ -7227,6 +7313,14 @@ components:
         imageStyleId: { type: string, maxLength: 64 }
         imageStyleName: { type: string, maxLength: 120 }
         imageStylePrompt: { type: string, maxLength: 4000 }
+    DramaAssetBatchItem:
+      type: object
+      required: [kind, name]
+      properties:
+        kind: { type: string, enum: [character, scene, prop] }
+        name: { type: string, minLength: 1, maxLength: 60 }
+        description: { type: string, maxLength: 1000 }
+        visual: { type: string, maxLength: 1000 }
     CreateDramaCastRequest:
       allOf:
         - { $ref: "#/components/schemas/DramaCastImageSettings" }

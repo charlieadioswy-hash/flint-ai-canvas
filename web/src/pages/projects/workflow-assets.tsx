@@ -12,6 +12,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { CAST_KIND_LABEL } from "./drama-shared";
 import { GuideAssets } from "./guide-panels";
 import { DramaMediaEpisodeScope } from "./studio/drama-media-action-context";
+import { WorkflowAssetBatchImport } from "./workflow-asset-batch-import";
 import { WorkflowAssetScope } from "./workflow-asset-scope";
 import { WorkflowAssetLibrary } from "./workflow-asset-library";
 import { WorkflowBatch } from "./workflow-batch";
@@ -89,6 +90,8 @@ function WorkflowAssetsSession({
     const [kind, setKind] = useState<DramaCastKind>("character");
     const [localEpisodeId, setLocalEpisodeId] = useState(() => summary.episodes.toSorted((left, right) => left.number - right.number)[0]?.id || "");
     const [addOpen, setAddOpen] = useState(false);
+    const [batchAddOpen, setBatchAddOpen] = useState(false);
+    const [batchAddState, setBatchAddState] = useState({ dirty: false, busy: false });
     const [addKind, setAddKind] = useState<DramaCastKind>("character");
     const [addDraft, setAddDraft] = useState<AddDraft>({ name: "" });
     const [created, setCreated] = useState<DramaCast>();
@@ -234,12 +237,12 @@ function WorkflowAssetsSession({
     const batchBusy = KINDS.some((kind) => batchActivity[kind]);
     const editingFrozen = locked || pending || Boolean(deleteDraft) || libraryState.busy || editorState.busy || batchBusy;
     const frozen = editingFrozen || extractionSubmitting;
-    const assetFrozen = frozen || assetEditBlocked;
+    const assetFrozen = frozen || assetEditBlocked || batchAddOpen;
     latest.current = { onChanged, onGenerate, onDirtyChange };
-    const dirty = Boolean(addDraft.name.trim()) || libraryState.dirty || editorState.dirty;
+    const dirty = Boolean(addDraft.name.trim()) || batchAddState.dirty || libraryState.dirty || editorState.dirty;
     useEffect(() => {
-        latest.current.onDirtyChange?.(dirty, pending || extractionSubmitting || locked || Boolean(deleteDraft) || libraryState.busy || editorState.busy || batchBusy);
-    }, [dirty, pending, extractionSubmitting, locked, deleteDraft, libraryState.busy, editorState.busy, batchBusy]);
+        latest.current.onDirtyChange?.(dirty, pending || batchAddState.busy || extractionSubmitting || locked || Boolean(deleteDraft) || libraryState.busy || editorState.busy || batchBusy);
+    }, [dirty, pending, batchAddState.busy, extractionSubmitting, locked, deleteDraft, libraryState.busy, editorState.busy, batchBusy]);
     useEffect(() => () => latest.current.onDirtyChange?.(false, false), []);
     const reportLibraryState = (kind: DramaCastKind, dirty: boolean, busy: boolean) => setLibraryStates((previous) => (previous[kind]?.dirty === dirty && previous[kind]?.busy === busy ? previous : { ...previous, [kind]: { dirty, busy } }));
     const libraryBlocked = (kind: DramaCastKind) => locked || pending || extractionSubmitting || Boolean(deleteDraft) || assetEditBlocked || editorState.busy || batchBusy || KINDS.some((other) => other !== kind && libraryStates[other]?.busy);
@@ -438,6 +441,9 @@ function WorkflowAssetsSession({
                             <Input aria-label="资产名称" disabled={assetEditBlocked} maxLength={60} value={addDraft.name} onChange={(event) => setAddDraft((current) => ({ ...current, name: event.target.value }))} />
                         </label>
                         <div className="drama-workflow-assets-actions">
+                            <Button htmlType="button" disabled={assetFrozen} onClick={() => setBatchAddOpen(true)}>
+                                批量录入
+                            </Button>
                             <Button
                                 htmlType="button"
                                 disabled={create.isPending}
@@ -454,6 +460,29 @@ function WorkflowAssetsSession({
                         </div>
                     </fieldset>
                 </form>
+            ) : null}
+
+            {batchAddOpen ? (
+                <WorkflowAssetBatchImport
+                    projectId={projectId}
+                    episodeId={configurationEpisodeId || undefined}
+                    expectedRevision={revision}
+                    kind={addKind}
+                    existingCast={projectCast}
+                    castStatus={loading ? "loading" : error ? "error" : "ready"}
+                    onRetryCast={onRetry || onChanged}
+                    disabled={frozen || assetEditBlocked}
+                    onClose={() => {
+                        setBatchAddOpen(false);
+                        setBatchAddState({ dirty: false, busy: false });
+                    }}
+                    onChanged={() => {
+                        refreshProject(operation.capture());
+                        if (!addDraft.name.trim()) setAddOpen(false);
+                    }}
+                    onConflict={() => refreshProject(operation.capture())}
+                    onStateChange={setBatchAddState}
+                />
             ) : null}
 
             <div className="drama-workflow-assets-results" aria-label="角色、场景与道具列表">

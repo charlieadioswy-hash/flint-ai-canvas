@@ -175,6 +175,20 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		return svc.ExtractDramaAssets(userID, c.Param("id"), req)
 	}))
+	r.POST("/dramas/:id/cast/batch/preview", dramaRoute(svc, 3<<20, func(c *gin.Context, userID string) (any, error) {
+		var req service.PreviewDramaAssetBatchRequest
+		if err := bindDramaJSON(c, &req); err != nil {
+			return nil, err
+		}
+		return svc.PreviewDramaAssetBatch(c.Request.Context(), userID, c.Param("id"), req)
+	}))
+	r.POST("/dramas/:id/cast/batch", dramaRoute(svc, 2<<20, func(c *gin.Context, userID string) (any, error) {
+		var req service.CreateDramaAssetBatchRequest
+		if err := bindDramaJSON(c, &req); err != nil {
+			return nil, err
+		}
+		return svc.CreateDramaAssetBatch(userID, c.Param("id"), req)
+	}))
 	r.POST("/dramas/:id/guide/confirm", dramaRoute(svc, 64<<10, func(c *gin.Context, userID string) (any, error) {
 		var req service.ConfirmDramaGuideRequest
 		if err := bindDramaJSON(c, &req); err != nil {

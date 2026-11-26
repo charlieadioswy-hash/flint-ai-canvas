@@ -3,7 +3,22 @@ import { Window } from "happy-dom";
 import { createElement, useState, type ReactNode } from "react";
 import { create } from "zustand";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
-import type { DramaAssetSettings, DramaCast, DramaCastKind, DramaEpisodeDetail, DramaJob, DramaJobFilter, DramaSettings, DramaSourceFormat, DramaStudioBatchRequest, DramaStudioBatchView, DramaSummary, DramaWorkflowImpact } from "@/services/api/drama";
+import type {
+    createDramaAssetBatch,
+    DramaAssetSettings,
+    DramaCast,
+    DramaCastKind,
+    DramaEpisodeDetail,
+    DramaJob,
+    DramaJobFilter,
+    DramaSettings,
+    DramaSourceFormat,
+    DramaStudioBatchRequest,
+    DramaStudioBatchView,
+    DramaSummary,
+    DramaWorkflowImpact,
+    previewDramaAssetBatch,
+} from "@/services/api/drama";
 import { ApiError } from "@/services/api/request";
 import type { LocalUser } from "@/stores/use-user-store";
 
@@ -71,6 +86,10 @@ const pendingBatchChecks: Deferred<DramaStudioBatchView>[] = [];
 const pendingBatchExecutions: Deferred<DramaStudioBatchView>[] = [];
 const chapterReads: string[] = [];
 const pendingCreates: Deferred<{ cast: DramaCast }>[] = [];
+const assetImportPreviews: Array<{ projectId: string; input: Parameters<typeof previewDramaAssetBatch>[1]; signal?: AbortSignal }> = [];
+const assetImportSaves: Array<{ projectId: string; input: Parameters<typeof createDramaAssetBatch>[1] }> = [];
+const pendingAssetImportPreviews: Deferred<Awaited<ReturnType<typeof previewDramaAssetBatch>>>[] = [];
+let assetImportSaveConflict = false;
 
 function deferred<T>(): Deferred<T> {
     let resolve!: (value: T) => void;
@@ -374,6 +393,18 @@ mock.module("@/pages/projects/studio/cast-editor-dialog", () => ({
     },
 }));
 mock.module("@/services/api/drama", () => ({
+    DRAMA_ASSET_BATCH_MAX_TEXT_RUNES: 200_000,
+    previewDramaAssetBatch: (projectId: string, input: Parameters<typeof previewDramaAssetBatch>[1], signal?: AbortSignal) => {
+        assetImportPreviews.push({ projectId, input, signal });
+        const pending = deferred<Awaited<ReturnType<typeof previewDramaAssetBatch>>>();
+        pendingAssetImportPreviews.push(pending);
+        return pending.promise;
+    },
+    createDramaAssetBatch: async (projectId: string, input: Parameters<typeof createDramaAssetBatch>[1]) => {
+        assetImportSaves.push({ projectId, input });
+        if (assetImportSaveConflict) throw new ApiError("作品内容已更新，请刷新后重试", { status: 409 });
+        return { created: input.assets.length, skipped: 0 };
+    },
     getDramaEpisode: async (projectId: string, episodeId: string) => {
         episodeReads.push(`${projectId}:${episodeId}`);
         if (deferEpisodeReads) {
@@ -685,6 +716,10 @@ function resetFixture() {
     deferEpisodeReads = false;
     pendingEpisodeReads.length = 0;
     pendingCreates.length = 0;
+    assetImportPreviews.length = 0;
+    assetImportSaves.length = 0;
+    pendingAssetImportPreviews.length = 0;
+    assetImportSaveConflict = false;
     userStore.setState({ user: { id: "user-a", username: "a", displayName: "账号A", role: "user", status: "active" } });
 }
 
@@ -702,7 +737,7 @@ async function mount(initial: DramaSummary, cast = projectCast(), options: { loa
     const generatedEpisodes: Array<string | undefined> = [];
     const dirtyStates: Array<[boolean, boolean]> = [];
     const episodeChanges: string[] = [];
-    let current = { summary: initial, cast, loading: options.loading ?? false, busy: options.busy ?? false, variant: options.variant ?? "episode", episodeId: options.episodeId };
+    let current = { summary: initial, cast, loading: options.loading ?? false, busy: options.busy ?? false, error: undefined as unknown, variant: options.variant ?? "episode", episodeId: options.episodeId };
     const render = () => {
         configurationSummaries.set(current.summary.project.id, current.summary);
         return createElement(
@@ -1400,6 +1435,182 @@ test("快速新增只提交用户字段，成功后打开真实编辑器边界",
         await view.update({ cast: [...projectCast(), created] });
         await view.update({ cast: projectCast() });
         expect(view.container.querySelector('[aria-label="资产设定编辑器"]')?.textContent).toContain("此资产已不存在");
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("批量录入标记作品已有资产，移除候选后只保存勾选的新资产", async () => {
+    resetFixture();
+    const existingElsewhere = castOf("project-a", "shared-avery", "character", " Avery ");
+    const sameNameLook = castOf("project-a", "other-hero-look", "character", "小周", { parentId: "hero", lookName: "小周" });
+    const view = await mount(summaryOf("project-a", 4), [...projectCast(), existingElsewhere, sameNameLook], { advanceRevisionOnChange: true });
+    try {
+        expect(view.container.querySelector('[aria-label="character: Avery "]')).toBeNull();
+        await click(button(view.container, "新增角色"));
+        await click(button(view.container, "批量录入"));
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="批量录入角色"]')!;
+        const extract = () => button(dialog, "AI 提取并预览");
+        const selectAsset = (name: string) => field(dialog, `选择角色「${name}」`) as HTMLInputElement;
+        expect(extract().disabled).toBe(true);
+        const source = "Avery 穿深蓝工作服。小周戴圆框眼镜。";
+        const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+        Object.defineProperty(fileInput, "files", { configurable: true, value: [new File([source], "角色.md")] });
+        await act(async () => {
+            fileInput.dispatchEvent(new Event("change", { bubbles: true }));
+            await settle();
+        });
+        expect(dialog.querySelector("textarea")?.value).toBe(source);
+        expect(view.dirtyStates.at(-1)).toEqual([true, false]);
+
+        await click(extract());
+        expect(assetImportPreviews[0]).toMatchObject({ projectId: "project-a", input: { kind: "character", text: source, episodeId: "episode-1" } });
+        expect(assetImportSaves).toHaveLength(0);
+        expect(view.dirtyStates.at(-1)).toEqual([true, true]);
+        const existing = { kind: "character", name: "avery", description: "主角", visual: "深蓝工作服" } as const;
+        const removed = { kind: "character", name: "旧宅", description: "同名角色", visual: "浅色衬衣" } as const;
+        const included = { kind: "character", name: "小周", description: "Avery 的同事", visual: "圆框眼镜" } as const;
+        const unchecked = { kind: "character", name: "其他作品角色", description: "来访者", visual: "手提公文包" } as const;
+        await act(async () => {
+            pendingAssetImportPreviews[0].resolve({ assets: [existing, removed, included, unchecked], truncated: true });
+            await settle();
+        });
+        expect(dialog.textContent).toContain("已选 3 /");
+        expect(dialog.textContent).toContain("本次仅显示前 100 项");
+        expect(dialog.textContent).toContain("深蓝工作服");
+        expect(selectAsset(existing.name).checked).toBe(false);
+        expect(selectAsset(existing.name).disabled).toBe(true);
+        expect(selectAsset(existing.name).closest("li")?.querySelector('[data-status="existing"]')?.textContent).toBe("已存在");
+        for (const asset of [removed, included, unchecked]) {
+            expect(selectAsset(asset.name).checked).toBe(true);
+            expect(selectAsset(asset.name).closest("li")?.querySelector('[data-status="new"]')?.textContent).toBe("可新增");
+        }
+
+        await click(button(dialog, `移除角色「${removed.name}」`));
+        expect(dialog.querySelector(`[aria-label="选择角色「${removed.name}」"]`)).toBeNull();
+        expect(selectAsset(included.name).checked).toBe(true);
+        await click(selectAsset(unchecked.name));
+        expect(dialog.textContent).toContain("已选 1 /");
+        assetImportSaveConflict = true;
+        await click(button(dialog, "确认新增"));
+        expect(assetImportSaves).toEqual([{ projectId: "project-a", input: { kind: "character", assets: [included], episodeId: "episode-1", expectedRevision: 4 } }]);
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toBe("作品内容已更新，请刷新后重试");
+        expect(dialog.textContent).toContain("已选 1 /");
+        expect(view.changed).toEqual(["project-a"]);
+
+        assetImportSaveConflict = false;
+        await click(button(dialog, "确认新增"));
+        expect(assetImportSaves.at(-1)?.input).toEqual({ kind: "character", assets: [included], episodeId: "episode-1", expectedRevision: 5 });
+        expect(createCalls).toHaveLength(0);
+        expect(view.changed).toEqual(["project-a", "project-a"]);
+        expect(view.container.contains(dialog)).toBe(false);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("停止等待与失败后沿用提取编号，材料变更和切换作品隔离请求", async () => {
+    resetFixture();
+    const view = await mount(summaryOf("project-a", 4), projectCast(), { variant: "library" });
+    try {
+        await click(button(view.container, "新增角色"));
+        await click(button(view.container, "批量录入"));
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="批量录入角色"]')!;
+        await edit(dialog.querySelector("textarea")!, "林夏穿深蓝工作服。");
+        await click(button(dialog, "AI 提取并预览"));
+        expect(assetImportPreviews[0].input.episodeId).toBeUndefined();
+        const initialPreviewId = assetImportPreviews[0].input.previewId;
+        expect(initialPreviewId).toBeTruthy();
+        await click(button(dialog, "停止等待"));
+        expect(assetImportPreviews[0].signal?.aborted).toBe(true);
+        expect(dialog.querySelector("textarea")?.value).toBe("林夏穿深蓝工作服。");
+        expect(view.dirtyStates.at(-1)).toEqual([true, false]);
+        await click(button(dialog, "AI 提取并预览"));
+        expect(assetImportPreviews[1].input.previewId).toBe(initialPreviewId);
+        await act(async () => {
+            pendingAssetImportPreviews[1].reject(new Error("暂时无法等待模型"));
+            await settle();
+        });
+        expect(dialog.textContent).toContain("暂时无法等待模型");
+        await click(button(dialog, "AI 提取并预览"));
+        expect(assetImportPreviews[2].input.previewId).toBe(initialPreviewId);
+        const result = { assets: [{ kind: "character", name: "林夏", description: "主角", visual: "深蓝工作服" }] } as const;
+        await act(async () => {
+            pendingAssetImportPreviews[2].resolve({ assets: [...result.assets] });
+            await settle();
+        });
+        await click(button(dialog, "返回编辑"));
+        await click(button(dialog, "AI 提取并预览"));
+        expect(assetImportPreviews[3].input.previewId).toBe(initialPreviewId);
+        await click(button(dialog, "停止等待"));
+        await edit(dialog.querySelector("textarea")!, "小周穿浅绿衬衣。");
+        await click(button(dialog, "AI 提取并预览"));
+        expect(assetImportPreviews[4].input.previewId).toBeTruthy();
+        expect(assetImportPreviews[4].input.previewId).not.toBe(initialPreviewId);
+        await view.update({ summary: summaryOf("project-b", 7) });
+        expect(assetImportPreviews[4].signal?.aborted).toBe(true);
+        await act(async () => {
+            pendingAssetImportPreviews[0].resolve({ assets: [...result.assets] });
+            pendingAssetImportPreviews[3].resolve({ assets: [...result.assets] });
+            pendingAssetImportPreviews[4].resolve({ assets: [...result.assets] });
+            await settle();
+        });
+        expect(view.container.querySelector('[role="dialog"][aria-label="批量录入角色"]')).toBeNull();
+        expect(assetImportSaves).toHaveLength(0);
+        expect(view.changed).toHaveLength(0);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("批量录入等候可靠的资产列表，恢复后按最新同名状态和勾选保存", async () => {
+    resetFixture();
+    const existing = castOf("project-a", "shared-avery", "character", "Avery");
+    const withExisting = [...projectCast(), existing];
+    const view = await mount(summaryOf("project-a", 4), withExisting, { variant: "library", loading: true });
+    try {
+        await click(button(view.container, "新增角色"));
+        await click(button(view.container, "批量录入"));
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="批量录入角色"]')!;
+        const extract = () => button(dialog, "AI 提取并预览");
+        const save = () => button(dialog, "确认新增");
+        const selected = (name: string) => field(dialog, `选择角色「${name}」`) as HTMLInputElement;
+        const text = "Avery 穿深蓝工作服。小周戴圆框眼镜。";
+        await edit(dialog.querySelector("textarea")!, text);
+        expect(dialog.textContent).toContain("正在读取作品已有资产");
+        expect(extract().disabled).toBe(true);
+        await view.update({ loading: false, error: new Error("资产服务异常") });
+        expect(extract().disabled).toBe(true);
+        await click(button(dialog, "重新读取"));
+        expect(view.changed).toEqual(["project-a"]);
+        expect(assetImportPreviews).toHaveLength(0);
+        expect(dialog.querySelector("textarea")?.value).toBe(text);
+
+        await view.update({ error: undefined });
+        await click(extract());
+        const avery = { kind: "character", name: "Avery", description: "主角", visual: "深蓝工作服" } as const;
+        const other = { kind: "character", name: "小周", description: "同事", visual: "圆框眼镜" } as const;
+        // The same-name asset disappears while the model is still processing the text.
+        await view.update({ cast: projectCast(), error: new Error("资产服务异常") });
+        await act(async () => {
+            pendingAssetImportPreviews[0].resolve({ assets: [avery, other] });
+            await settle();
+        });
+        expect(save().disabled).toBe(true);
+        expect(dialog.querySelector("[data-status]")).toBeNull();
+
+        await view.update({ error: undefined });
+        expect(selected("Avery").checked).toBe(true);
+        expect(selected("小周").checked).toBe(true);
+        await click(selected("小周"));
+        await view.update({ cast: withExisting });
+        expect(selected("Avery").disabled).toBe(true);
+        expect(save().disabled).toBe(true);
+        await view.update({ cast: projectCast() });
+        expect(selected("Avery").checked).toBe(true);
+        expect(selected("小周").checked).toBe(false);
+        await click(save());
+        expect(assetImportSaves.at(-1)?.input.assets).toEqual([avery]);
     } finally {
         await view.dispose();
     }

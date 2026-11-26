@@ -1074,6 +1074,23 @@ export function createDramaCast(projectId: string, input: DramaCastCreateInput) 
     return http.post<{ cast: DramaCast }>(`${base(projectId)}/cast`, input);
 }
 
+export const DRAMA_ASSET_BATCH_MAX_TEXT_RUNES = 200_000;
+
+export type DramaAssetBatchItem = {
+    kind: DramaCastKind;
+    name: string;
+    description: string;
+    visual: string;
+};
+
+export function previewDramaAssetBatch(projectId: string, input: { kind: DramaCastKind; text: string; episodeId?: string; previewId?: string }, signal?: AbortSignal) {
+    return http.post<{ assets: DramaAssetBatchItem[]; truncated?: boolean }>(`${base(projectId)}/cast/batch/preview`, input, { signal, timeout: 610_000 });
+}
+
+export function createDramaAssetBatch(projectId: string, input: { kind: DramaCastKind; assets: DramaAssetBatchItem[]; episodeId?: string; expectedRevision?: number }, signal?: AbortSignal) {
+    return http.post<{ created: number; skipped: number }>(`${base(projectId)}/cast/batch`, input, { signal });
+}
+
 /** 按已确认的关联范围删除资产，保留已有资源和生成历史。 */
 export function deleteDramaCast(projectId: string, castId: string, expectedRevision: number, deleteScopeToken: string) {
     return http.deleteWithBody<{ deleted: boolean; castId: string }>(`${base(projectId)}/cast/${encodeURIComponent(castId)}`, { expectedRevision, deleteScopeToken });

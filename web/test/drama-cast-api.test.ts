@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { createDramaCast, deleteDramaCast } from "@/services/api/drama";
+import { createDramaAssetBatch, createDramaCast, deleteDramaCast, previewDramaAssetBatch } from "@/services/api/drama";
 import { ApiError, apiClient } from "@/services/api/request";
 
 const originalAdapter = apiClient.defaults.adapter;
@@ -32,4 +32,27 @@ test("asset deletion preserves the server conflict while a generation task is ru
     expect(error.message).toBe("该资产的生成任务尚未结束，请完成后再删除");
     expect(error.reason).toBe("conflict");
     expect(calls).toBe(1);
+});
+
+test("batch extraction previews typed assets and only saves the selected rows", async () => {
+    const assets = [
+        { kind: "character" as const, name: "林宁", description: "茶商", visual: "常穿灰色长衫" },
+        { kind: "character" as const, name: "刘明", description: "学徒", visual: "" },
+    ];
+    const calls: Array<{ url?: string; body: unknown; signal?: unknown }> = [];
+    apiClient.defaults.adapter = async (config) => {
+        calls.push({ url: config.url, body: JSON.parse(config.data), signal: config.signal });
+        const data = config.url?.endsWith("/preview") ? { assets } : { created: 1, skipped: 0 };
+        return { config, headers: {}, status: 200, statusText: "OK", data: { code: 0, data } };
+    };
+    const signal = new AbortController().signal;
+    const source = { kind: "character" as const, episodeId: "episode/1", previewId: "source-1", text: "林宁身着灰色长衫，嘱咐学徒刘明去茶楼取一把铜壶。" };
+    const { assets: candidates } = await previewDramaAssetBatch("project/1", source, signal);
+    expect(candidates).toEqual(assets);
+    const selection = { kind: source.kind, episodeId: source.episodeId, expectedRevision: 7, assets: [candidates[0]] };
+    expect(await createDramaAssetBatch("project/1", selection, signal)).toEqual({ created: 1, skipped: 0 });
+    expect(calls).toEqual([
+        { url: "/dramas/project%2F1/cast/batch/preview", body: source, signal },
+        { url: "/dramas/project%2F1/cast/batch", body: { ...selection, assets: [assets[0]] }, signal },
+    ]);
 });

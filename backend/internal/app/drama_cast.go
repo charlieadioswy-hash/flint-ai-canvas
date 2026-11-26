@@ -30,42 +30,8 @@ func (s *Service) CreateDramaCast(userID, projectID string, req CreateDramaCastR
 			return model.DramaCast{}, err
 		}
 	}
-	req.Kind = strings.TrimSpace(req.Kind)
-	if !validDramaCastKind(req.Kind) {
-		return model.DramaCast{}, BadAuthRequest("资产类型必须为角色、场景或道具")
-	}
-	name := strings.TrimSpace(req.Name)
-	if name == "" || utf8.RuneCountInString(name) > 60 {
-		return model.DramaCast{}, BadAuthRequest("名称需为 1 到 60 字")
-	}
-	for _, field := range []struct {
-		value, label string
-		limit        int
-		required     bool
-	}{
-		{strings.TrimSpace(req.Appearance), "外观描述", 1000, false},
-		{strings.TrimSpace(req.Description), "说明", 1000, false},
-		{strings.TrimSpace(req.VoiceInstructions), "声音说明", 500, false},
-	} {
-		if err := validateDramaCastText(field.value, field.label, field.limit, field.required); err != nil {
-			return model.DramaCast{}, err
-		}
-	}
-	aliases := []string{}
-	for _, alias := range req.Aliases {
-		if alias = strings.TrimSpace(alias); alias != "" && len(aliases) < 20 {
-			aliases = append(aliases, truncateRunes(alias, 40))
-		}
-	}
-	encoded, _ := json.Marshal(aliases)
-	cast := model.DramaCast{
-		ID: newID(), ProjectID: project.ID, Kind: req.Kind, Name: name, AliasesJSON: string(encoded),
-		Appearance:        truncateRunes(strings.TrimSpace(req.Appearance), 1000),
-		Description:       truncateRunes(strings.TrimSpace(req.Description), 1000),
-		VoiceInstructions: truncateRunes(strings.TrimSpace(req.VoiceInstructions), 500),
-		ImageStatus:       model.DramaMediaDraft, Revision: 1, CreatedAt: time.Now(), UpdatedAt: time.Now(),
-	}
-	if _, err := applyDramaCastImageFields(&cast, &req.ImagePrompt, &req.ImageStyleID, &req.ImageStyleName, &req.ImageStylePrompt); err != nil {
+	cast, err := newDramaCastFromRequest(project.ID, req)
+	if err != nil {
 		return model.DramaCast{}, err
 	}
 	if dramaGuideActive(p) && dramaCastHasImageDefinition(cast) {
@@ -93,10 +59,10 @@ func (s *Service) CreateDramaCast(userID, projectID string, req CreateDramaCastR
 			return err
 		}
 		for _, existing := range casts {
-			if existing.Kind != req.Kind {
+			if existing.Kind != cast.Kind {
 				continue
 			}
-			if existing.ParentID == "" && strings.EqualFold(strings.TrimSpace(existing.Name), name) && (dramaGuideActive(current) || req.ExpectedRevision != nil) {
+			if existing.ParentID == "" && strings.EqualFold(strings.TrimSpace(existing.Name), cast.Name) && (dramaGuideActive(current) || req.ExpectedRevision != nil) {
 				return dramaGuideConflict("同类型资产中已存在这个名称，请修改后重试")
 			}
 			if existing.Position >= cast.Position {
@@ -119,6 +85,48 @@ func (s *Service) CreateDramaCast(userID, projectID string, req CreateDramaCastR
 		return model.DramaCast{}, err
 	}
 	return *created, nil
+}
+
+func newDramaCastFromRequest(projectID string, req CreateDramaCastRequest) (model.DramaCast, error) {
+	kind := strings.TrimSpace(req.Kind)
+	if !validDramaCastKind(kind) {
+		return model.DramaCast{}, BadAuthRequest("资产类型必须为角色、场景或道具")
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" || utf8.RuneCountInString(name) > 60 {
+		return model.DramaCast{}, BadAuthRequest("名称需为 1 到 60 字")
+	}
+	for _, field := range []struct {
+		value, label string
+		limit        int
+		required     bool
+	}{
+		{strings.TrimSpace(req.Appearance), "外观描述", 1000, false},
+		{strings.TrimSpace(req.Description), "说明", 1000, false},
+		{strings.TrimSpace(req.VoiceInstructions), "声音说明", 500, false},
+	} {
+		if err := validateDramaCastText(field.value, field.label, field.limit, field.required); err != nil {
+			return model.DramaCast{}, err
+		}
+	}
+	aliases := []string{}
+	for _, alias := range req.Aliases {
+		if alias = strings.TrimSpace(alias); alias != "" && len(aliases) < 20 {
+			aliases = append(aliases, truncateRunes(alias, 40))
+		}
+	}
+	encoded, _ := json.Marshal(aliases)
+	cast := model.DramaCast{
+		ID: newID(), ProjectID: projectID, Kind: kind, Name: name, AliasesJSON: string(encoded),
+		Appearance:        truncateRunes(strings.TrimSpace(req.Appearance), 1000),
+		Description:       truncateRunes(strings.TrimSpace(req.Description), 1000),
+		VoiceInstructions: truncateRunes(strings.TrimSpace(req.VoiceInstructions), 500),
+		ImageStatus:       model.DramaMediaDraft, Revision: 1, CreatedAt: time.Now(), UpdatedAt: time.Now(),
+	}
+	if _, err := applyDramaCastImageFields(&cast, &req.ImagePrompt, &req.ImageStyleID, &req.ImageStyleName, &req.ImageStylePrompt); err != nil {
+		return model.DramaCast{}, err
+	}
+	return cast, nil
 }
 
 func dramaCastDeleteScopeToken(projectID, castID string, revision int64, bindings map[string]map[string]string) string {

@@ -17,6 +17,8 @@ type (
 	UpdateDramaCastRequest             = app.UpdateDramaCastRequest
 	CreateDramaCastRequest             = app.CreateDramaCastRequest
 	ExtractDramaAssetsRequest          = app.ExtractDramaAssetsRequest
+	PreviewDramaAssetBatchRequest      = app.PreviewDramaAssetBatchRequest
+	CreateDramaAssetBatchRequest       = app.CreateDramaAssetBatchRequest
 	DeleteDramaCastRequest             = app.DeleteDramaCastRequest
 	DramaCastImagePromptRequest        = app.DramaCastImagePromptRequest
 	ImportDramaCastRequest             = app.ImportDramaCastRequest
