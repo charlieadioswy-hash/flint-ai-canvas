@@ -1,8 +1,9 @@
 package handler
 
 import (
-	"github.com/gin-gonic/gin"
 	"net/http"
+
+	"github.com/gin-gonic/gin"
 	"yingce/backend/internal/service"
 )
 
@@ -32,6 +33,25 @@ func registerCreationHistoryRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		ok(c, value)
+	})
+	r.POST("/creation-conversations/:id/canvas", func(c *gin.Context) {
+		ownerKey, err := currentContentKey(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 4<<10)
+		var req service.CreationHistoryCanvasRequest
+		if err = c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		canvasID, err := svc.BindCreationHistoryCanvas(ownerKey, c.Param("id"), req)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"canvasId": canvasID})
 	})
 	r.POST("/creation-conversations/:id/sync", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)

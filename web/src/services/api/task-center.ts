@@ -75,6 +75,7 @@ export type GenerationTask = {
     };
     clientContext?: {
         assetTitle?: string;
+        clientOperationId?: string;
         conversationId?: string;
         messageId?: string;
         nodeId?: string;

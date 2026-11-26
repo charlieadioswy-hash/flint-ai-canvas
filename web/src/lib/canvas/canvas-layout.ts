@@ -390,11 +390,17 @@ export function alignCanvasNodes(nodes: CanvasNodeData[], mode: CanvasAlignmentM
 }
 
 export function nextCanvasVersionLabel(rootId: string, nodes: CanvasNodeData[]) {
-    const labels = nodes
-        .filter((node) => (node.metadata?.versionOfNodeId || node.id) === rootId)
-        .map((node) => node.metadata?.versionLabel)
-        .filter((label): label is string => Boolean(label));
-    if (!labels.length) return "B";
-    const highest = Math.max(...labels.map((label) => label.charCodeAt(0)), "A".charCodeAt(0));
-    return String.fromCharCode(Math.min("Z".charCodeAt(0), highest + 1));
+    let highest = "A";
+    for (const node of nodes) {
+        if ((node.metadata?.versionOfNodeId || node.id) !== rootId) continue;
+        const label = node.metadata?.versionLabel;
+        if (label && /^[A-Z]+$/.test(label) && (label.length > highest.length || (label.length === highest.length && label > highest))) highest = label;
+    }
+    let trailing = "";
+    while (highest.endsWith("Z")) {
+        trailing += "A";
+        highest = highest.slice(0, -1);
+    }
+    if (!highest) return "A" + trailing;
+    return highest.slice(0, -1) + String.fromCharCode(highest.charCodeAt(highest.length - 1) + 1) + trailing;
 }

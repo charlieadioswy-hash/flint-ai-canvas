@@ -382,6 +382,7 @@ export const zhCN = {
         remove: "移出队列",
     },
     assetView: {
+        creationRound: "第 {{round}} 轮",
         downloadFailed: "下载失败",
         title: "资产",
         uploadLabel: "上传文件到画布",

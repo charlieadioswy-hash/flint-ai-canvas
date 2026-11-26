@@ -383,6 +383,7 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         remove: "キューから削除",
     },
     assetView: {
+        creationRound: "第 {{round}} 回",
         downloadFailed: "ダウンロードに失敗しました",
         title: "アセット",
         uploadLabel: "キャンバスにファイルをアップロード",

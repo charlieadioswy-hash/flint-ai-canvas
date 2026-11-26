@@ -3,7 +3,15 @@ import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateA
 import { useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 
-import { applyGenerationTaskResultToNodes, generationTaskCanReloadResource, generationTaskNodeId, generationTaskOutputsApplied, shouldRecoverCanvasImageOutputs, shouldRecoverCanvasMediaAsset } from "@/lib/canvas/canvas-generation-task-sync";
+import {
+    applyGenerationTaskResultToNodes,
+    findCanvasPromptEditSubmission,
+    generationTaskCanReloadResource,
+    generationTaskNodeId,
+    generationTaskOutputsApplied,
+    shouldRecoverCanvasImageOutputs,
+    shouldRecoverCanvasMediaAsset,
+} from "@/lib/canvas/canvas-generation-task-sync";
 import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
 import { hasImageBatchResult, imageGenerationTargetsForSource, reconcileImageGenerationNodes, reconcileImageGenerationSources } from "@/lib/canvas/canvas-image-batch-retry";
 import { canvasTaskBindingStatus, markCanvasTaskRecoveryUnconfirmed } from "@/lib/canvas/canvas-task-state";
@@ -469,6 +477,7 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
                     shouldRecoverCanvasImageOutputs(node) ||
                     pendingAgentContinuation ||
                     node.metadata?.status === NODE_STATUS_LOADING ||
+                    Boolean(node.metadata?.imagePromptEditSource && node.metadata.taskClientOperationId && !node.metadata.taskId) ||
                     node.metadata?.errorDetails === "页面刷新后生成已中断，请重新生成。" ||
                     Boolean(node.metadata?.taskId && (node.metadata.status !== NODE_STATUS_SUCCESS || node.metadata.resourceReloadAvailable))
                 );
@@ -490,11 +499,22 @@ export function useCanvasGeneration({ projectId, domainProjectId, projectLoaded,
             if (!isCurrentProject()) return;
             await Promise.all(
                 recoveryNodes.map(async (node) => {
-                    const discoveredTask = projectTasks.find((task) => generationTaskNodeId(task) === node.id);
+                    const discoveredTask = node.metadata?.imagePromptEditSource && node.metadata.taskClientOperationId ? findCanvasPromptEditSubmission(node, projectTasks) : projectTasks.find((task) => generationTaskNodeId(task) === node.id);
                     const taskId = node.metadata?.taskId || node.metadata?.agentGenerationContinuation?.taskId || discoveredTask?.id;
                     if (!taskId) {
                         if (!isCurrentProject()) return;
-                        setNodes((current) => (isCurrentProject() ? current.map((item) => (item.id === node.id ? markCanvasTaskRecoveryUnconfirmed(item, undefined, translate("canvasPage.taskRecovery.recordNotFound")) : item)) : current));
+                        const details = translate("canvasPage.taskRecovery.recordNotFound");
+                        setNodes((current) => {
+                            if (!isCurrentProject()) return current;
+                            return current.map((item) => {
+                                if (item.id !== node.id) return item;
+                                const operationId = node.metadata?.imagePromptEditSource && node.metadata.taskClientOperationId;
+                                if (!operationId) return markCanvasTaskRecoveryUnconfirmed(item, undefined, details);
+                                if (generationRequestsRef.current.has(item.id) || item.metadata?.taskId || item.metadata?.taskClientOperationId !== operationId) return item;
+                                // 保留提交标识，允许用户用同一标识重新查询或幂等重放。
+                                return { ...item, metadata: { ...item.metadata, status: "error", errorDetails: details, taskStage: "submission_unconfirmed" } };
+                            });
+                        });
                         return;
                     }
                     if (recoveringTaskIdsRef.current.has(taskId)) return;

@@ -383,6 +383,7 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         remove: "Retirer de la file",
     },
     assetView: {
+        creationRound: "Série {{round}}",
         downloadFailed: "Échec du téléchargement",
         title: "Éléments",
         uploadLabel: "Importer des fichiers dans le canevas",

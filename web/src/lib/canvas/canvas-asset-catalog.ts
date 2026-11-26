@@ -1,4 +1,5 @@
 import { currentMediaVersion, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
+import type { CreationHandoffImageTurn } from "@/lib/canvas/canvas-asset-handoff";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 
 /** 资产视图的固定分类；顺序即左侧目录顺序。 */
@@ -32,6 +33,8 @@ export type CanvasAssetVersion = {
     origin?: "generate" | "upload";
 };
 
+export type CanvasAssetCreationTurn = Omit<CreationHandoffImageTurn, "assetIds"> & { round: number };
+
 export type CanvasAssetEntry = {
     key: string;
     kind: CanvasAssetKind;
@@ -40,6 +43,7 @@ export type CanvasAssetEntry = {
     nodeId: string;
     versions: CanvasAssetVersion[];
     updatedAt?: string;
+    creationTurn?: CanvasAssetCreationTurn;
 };
 
 export type CanvasAssetGroup = {
@@ -144,7 +148,11 @@ function buildEntry(draft: AssetGroupDraft): CanvasAssetEntry | null {
         };
     }
     if (draft.source === "version-group" && members.length > 1) {
-        const ordered = [...members].sort((left, right) => (left.metadata?.versionLabel || "").localeCompare(right.metadata?.versionLabel || "") || (left.createdAt || "").localeCompare(right.createdAt || ""));
+        const ordered = [...members].sort((left, right) => {
+            const leftLabel = left.metadata?.versionLabel || "";
+            const rightLabel = right.metadata?.versionLabel || "";
+            return leftLabel.length - rightLabel.length || leftLabel.localeCompare(rightLabel) || (left.createdAt || "").localeCompare(right.createdAt || "");
+        });
         primaryNode = ordered.find((node) => node.metadata?.versionPrimary) || ordered[0];
         versions = ordered.flatMap((node, index) => memberVersions(node, node.metadata?.versionLabel || String.fromCharCode(65 + index), "version-group", node.id === primaryNode.id));
         return {
@@ -168,6 +176,37 @@ function buildEntry(draft: AssetGroupDraft): CanvasAssetEntry | null {
     };
 }
 
+type CreationImageOrigin = { turn: CanvasAssetCreationTurn; outputIndex: number; turnIndex: number };
+
+function creationImageOrigins(turns: readonly CreationHandoffImageTurn[]) {
+    const origins = new Map<string, CreationImageOrigin>();
+    const rounds = new Map<string, number>();
+    turns.forEach(({ assetIds, ...turn }, turnIndex) => {
+        const round = (rounds.get(turn.conversationId) || 0) + 1;
+        rounds.set(turn.conversationId, round);
+        assetIds.forEach((assetId, outputIndex) => {
+            if (!origins.has(assetId)) origins.set(assetId, { turn: { ...turn, round }, outputIndex, turnIndex });
+        });
+    });
+    return origins;
+}
+
+function findCreationImageOrigin(draft: AssetGroupDraft, origins: ReadonlyMap<string, CreationImageOrigin>) {
+    if (draft.kind !== "image" || !origins.size) return undefined;
+    const candidates = draft.rootNode ? [draft.rootNode, ...draft.members] : draft.members;
+    for (const node of candidates) {
+        // 只需要素材 ID，直接读元数据，避免为每个节点复制并排序版本数组。
+        const versions = node.metadata?.mediaVersions;
+        for (let index = 0; index <= (versions?.length || 0); index += 1) {
+            const id = index < (versions?.length || 0) ? versions?.[index]?.media?.assetId : node.metadata?.assetId;
+            if (!id) continue;
+            const origin = origins.get(id);
+            if (origin) return origin;
+        }
+    }
+    return undefined;
+}
+
 /**
  * 把当前画布节点整理成「类型 → 资产 → 版本」三级目录。
  *
@@ -175,10 +214,13 @@ function buildEntry(draft: AssetGroupDraft): CanvasAssetEntry | null {
  * - 同一 versionOfNodeId 的节点合并为一个资产，A/B 等跨节点版本作为版本列出；
  * - 批量生成或拆层的子节点归到批次根节点下，根节点只代表这一组，不重复计数；
  * - 节点内的媒体历史（V1/V2…）展开为该节点的版本。
+ * - 来自创作会话的图片保留轮次和原始输出顺序，编辑分支继续归入原图所在轮次。
  * 只读派生，不写回画布。
  */
-export function buildCanvasAssetCatalog(nodes: CanvasNodeData[]): CanvasAssetGroup[] {
+export function buildCanvasAssetCatalog(nodes: CanvasNodeData[], creationTurns: readonly CreationHandoffImageTurn[] = []): CanvasAssetGroup[] {
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
+    const versionRootIds = new Set(nodes.flatMap((node) => (node.metadata?.versionOfNodeId ? [node.metadata.versionOfNodeId] : [])));
+    const origins = creationImageOrigins(creationTurns);
     const drafts = new Map<string, AssetGroupDraft>();
     const order: string[] = [];
     const pushDraft = (key: string, create: () => AssetGroupDraft, member: CanvasNodeData) => {
@@ -192,6 +234,7 @@ export function buildCanvasAssetCatalog(nodes: CanvasNodeData[]): CanvasAssetGro
     };
 
     for (const node of nodes) {
+        const versionRootId = node.metadata?.versionOfNodeId || (versionRootIds.has(node.id) ? node.id : undefined);
         if (node.metadata?.isBatchRoot) {
             const hasChildren = (node.metadata.batchChildIds || []).some((id) => nodeById.get(id)?.metadata?.batchRootId === node.id);
             if (hasChildren) {
@@ -200,7 +243,7 @@ export function buildCanvasAssetCatalog(nodes: CanvasNodeData[]): CanvasAssetGro
                     drafts.set(`batch:${node.id}`, { key: `batch:${node.id}`, kind, members: [], rootNode: node, source: "batch" });
                     order.push(`batch:${node.id}`);
                 }
-                continue;
+                if (!versionRootId) continue;
             }
         }
         const kind = canvasAssetKind(node);
@@ -210,12 +253,11 @@ export function buildCanvasAssetCatalog(nodes: CanvasNodeData[]): CanvasAssetGro
         if (batchRoot?.metadata?.isBatchRoot) {
             const key = `batch:${batchRoot.id}`;
             pushDraft(key, () => ({ key, kind, members: [], rootNode: batchRoot, source: "batch" }), node);
-            continue;
+            if (!versionRootId) continue;
         }
-        const versionRootId = node.metadata?.versionOfNodeId;
         if (versionRootId) {
             const key = `version:${kind}:${versionRootId}`;
-            pushDraft(key, () => ({ key, kind, members: [], source: "version-group" }), node);
+            pushDraft(key, () => ({ key, kind, members: [], rootNode: nodeById.get(versionRootId), source: "version-group" }), node);
             continue;
         }
         const key = `node:${node.id}`;
@@ -223,13 +265,27 @@ export function buildCanvasAssetCatalog(nodes: CanvasNodeData[]): CanvasAssetGro
     }
 
     const groups = new Map<CanvasAssetKind, CanvasAssetEntry[]>(CANVAS_ASSET_KINDS.map((kind) => [kind, []]));
+    const entryOrigins = new Map<string, CreationImageOrigin>();
     for (const key of order) {
-        const entry = buildEntry(drafts.get(key)!);
-        if (entry) groups.get(entry.kind)!.push(entry);
+        const draft = drafts.get(key)!;
+        const entry = buildEntry(draft);
+        if (!entry) continue;
+        const origin = findCreationImageOrigin(draft, origins);
+        if (origin) {
+            entry.creationTurn = origin.turn;
+            entryOrigins.set(entry.key, origin);
+        }
+        groups.get(entry.kind)!.push(entry);
     }
     return CANVAS_ASSET_KINDS.map((kind) => ({
         kind,
         label: CANVAS_ASSET_KIND_LABELS[kind],
-        entries: groups.get(kind)!.sort((left, right) => (right.updatedAt || "").localeCompare(left.updatedAt || "")),
+        entries: groups.get(kind)!.sort((left, right) => {
+            const leftOrigin = entryOrigins.get(left.key);
+            const rightOrigin = entryOrigins.get(right.key);
+            if (leftOrigin && rightOrigin) return leftOrigin.turnIndex - rightOrigin.turnIndex || leftOrigin.outputIndex - rightOrigin.outputIndex;
+            if (leftOrigin || rightOrigin) return leftOrigin ? -1 : 1;
+            return (right.updatedAt || "").localeCompare(left.updatedAt || "");
+        }),
     }));
 }

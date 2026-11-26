@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
-import { ChevronRight, Star } from "lucide-react";
+import { ChevronRight, Images, Star } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
-import type { CanvasAssetGroup } from "@/lib/canvas/canvas-asset-catalog";
+import { translate } from "@/i18n";
+import type { CanvasAssetEntry, CanvasAssetGroup } from "@/lib/canvas/canvas-asset-catalog";
 import type { CanvasNodeData } from "@/types/canvas";
 
 import { canvasAssetKindIcon, CanvasAssetThumbnail } from "./canvas-asset-preview";
@@ -10,10 +11,30 @@ import { canvasAssetKindIcon, CanvasAssetThumbnail } from "./canvas-asset-previe
 export const ASSET_TREE_KIND_PREFIX = "kind:";
 export const ASSET_TREE_ASSET_PREFIX = "asset:";
 export const ASSET_TREE_VERSION_PREFIX = "version:";
+export const ASSET_TREE_TURN_PREFIX = "turn:";
+
+type CreationTurn = NonNullable<CanvasAssetEntry["creationTurn"]>;
+
+export function groupCanvasAssetEntries(entries: CanvasAssetEntry[]) {
+    const turns = new Map<string, { key: string; turn: CreationTurn; entries: CanvasAssetEntry[] }>();
+    const ungrouped: CanvasAssetEntry[] = [];
+    for (const entry of entries) {
+        const turn = entry.creationTurn;
+        if (!turn) {
+            ungrouped.push(entry);
+            continue;
+        }
+        const key = `${ASSET_TREE_TURN_PREFIX}${JSON.stringify([turn.conversationId, turn.messageId])}`;
+        const group = turns.get(key) || { key, turn, entries: [] };
+        group.entries.push(entry);
+        turns.set(key, group);
+    }
+    return { turns: [...turns.values()], ungrouped };
+}
 
 type TreeRow = {
     key: string;
-    level: 1 | 2 | 3;
+    level: 1 | 2 | 3 | 4;
     label: string;
     count?: number;
     icon: ReactNode;
@@ -34,12 +55,12 @@ type CanvasAssetTreeProps = {
 };
 
 /**
- * 资产目录树：类型 → 资产 → 版本。自绘而不是用 AntD Tree，便于和画布浮层的密度、缩略图保持一致；
+ * 资产目录树：类型 → 生成轮次（如有）→ 资产 → 版本。沿用画布浮层的密度与缩略图；
  * 键盘交互按 WAI-ARIA tree 模式实现（上下移动、左右折叠展开、Enter/空格选中）。
  */
 export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, onSelect, onToggle }: CanvasAssetTreeProps) {
     const { t } = useTranslation();
-    const rows = useMemo(() => flattenRows(groups, nodeById, expandedKeys), [expandedKeys, groups, nodeById]);
+    const rows = useMemo(() => flattenRows(groups, nodeById, expandedKeys, t), [expandedKeys, groups, nodeById, t]);
     const [focusedKey, setFocusedKey] = useState("");
     const rowRefs = useRef(new Map<string, HTMLDivElement>());
     const activeKey = rows.some((row) => row.key === focusedKey) ? focusedKey : rows.some((row) => row.key === selectedKey) ? selectedKey : rows[0]?.key;
@@ -48,6 +69,10 @@ export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, o
         if (!key) return;
         setFocusedKey(key);
         rowRefs.current.get(key)?.focus();
+    };
+    const selectRow = (row: TreeRow) => {
+        if (row.key.startsWith(ASSET_TREE_TURN_PREFIX)) onToggle(row.key, !row.expanded);
+        else onSelect(row.key);
     };
 
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>, row: TreeRow, index: number) => {
@@ -61,7 +86,7 @@ export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, o
         } else if (event.key === "ArrowLeft") {
             if (row.expandable && row.expanded) onToggle(row.key, false);
             else focusRow(row.parentKey);
-        } else if (event.key === "Enter" || event.key === " ") onSelect(row.key);
+        } else if (event.key === "Enter" || event.key === " ") selectRow(row);
         else return;
         event.preventDefault();
     };
@@ -86,7 +111,7 @@ export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, o
                         style={{ paddingLeft: 4 + (row.level - 1) * 16 }}
                         onClick={() => {
                             setFocusedKey(row.key);
-                            onSelect(row.key);
+                            selectRow(row);
                         }}
                         onKeyDown={(event) => handleKeyDown(event, row, index)}
                     >
@@ -114,21 +139,22 @@ export function CanvasAssetTree({ groups, nodeById, selectedKey, expandedKeys, o
     );
 }
 
-function flattenRows(groups: CanvasAssetGroup[], nodeById: Map<string, CanvasNodeData>, expandedKeys: Set<string>): TreeRow[] {
+function flattenRows(groups: CanvasAssetGroup[], nodeById: Map<string, CanvasNodeData>, expandedKeys: Set<string>, t: (key: string, options?: Record<string, unknown>) => string): TreeRow[] {
     const rows: TreeRow[] = [];
     for (const group of groups) {
         const kindKey = `${ASSET_TREE_KIND_PREFIX}${group.kind}`;
         const kindExpanded = expandedKeys.has(kindKey) && group.entries.length > 0;
         rows.push({ key: kindKey, level: 1, label: group.label, count: group.entries.length, icon: canvasAssetKindIcon(group.kind), expandable: group.entries.length > 0, expanded: kindExpanded, muted: !group.entries.length });
         if (!kindExpanded) continue;
-        for (const entry of group.entries) {
+        const { turns, ungrouped } = groupCanvasAssetEntries(group.entries);
+        const appendEntry = (entry: CanvasAssetEntry, parentKey: string, grouped: boolean) => {
             const assetKey = `${ASSET_TREE_ASSET_PREFIX}${entry.key}`;
             const hasVersions = entry.versions.length > 1;
             const assetExpanded = hasVersions && expandedKeys.has(assetKey);
             const node = nodeById.get(entry.nodeId);
             rows.push({
                 key: assetKey,
-                level: 2,
+                level: grouped ? 3 : 2,
                 label: entry.title,
                 count: hasVersions ? entry.versions.length : undefined,
                 icon:
@@ -142,13 +168,13 @@ function flattenRows(groups: CanvasAssetGroup[], nodeById: Map<string, CanvasNod
                 expandable: hasVersions,
                 expanded: assetExpanded,
                 muted: false,
-                parentKey: kindKey,
+                parentKey,
             });
-            if (!assetExpanded) continue;
+            if (!assetExpanded) return;
             for (const version of entry.versions) {
                 rows.push({
                     key: `${ASSET_TREE_VERSION_PREFIX}${entry.key}|${version.key}`,
-                    level: 3,
+                    level: grouped ? 4 : 3,
                     label: version.label,
                     icon: <span className={`block size-1.5 rounded-full ${version.primary ? "bg-foreground" : "bg-muted-foreground/50"}`} />,
                     expandable: false,
@@ -158,7 +184,23 @@ function flattenRows(groups: CanvasAssetGroup[], nodeById: Map<string, CanvasNod
                     parentKey: assetKey,
                 });
             }
+        };
+        for (const { key, turn, entries } of turns) {
+            const expanded = expandedKeys.has(key);
+            rows.push({
+                key,
+                level: 2,
+                label: t("canvasA.assetView.creationRound", { round: turn.round }),
+                count: entries.length,
+                icon: <Images className="size-3.5" aria-hidden />,
+                expandable: true,
+                expanded,
+                muted: false,
+                parentKey: kindKey,
+            });
+            if (expanded) entries.forEach((entry) => appendEntry(entry, key, true));
         }
+        ungrouped.forEach((entry) => appendEntry(entry, kindKey, false));
     }
     return rows;
 }

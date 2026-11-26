@@ -140,6 +140,15 @@ func (s *Service) CreationCanvasSnapshot(userID, id string) (map[string]any, err
 	doc, err := creationDocument(canvas.PayloadJSON)
 	return map[string]any{"document": doc, "snapshotHash": creationHash(doc)}, err
 }
+
+func newCreationCanvas(userID, title string) (model.CanvasProject, error) {
+	now := time.Now().UTC()
+	id := newID()
+	doc := map[string]any{"id": id, "title": title, "createdAt": now, "updatedAt": now, "nodes": []any{}, "connections": []any{}, "chatSessions": []any{}, "activeChatId": nil, "backgroundMode": "dots", "showImageInfo": true, "viewport": map[string]any{"x": 0, "y": 0, "k": 1}, "previsScenes": []any{}}
+	raw, err := json.Marshal(doc)
+	return model.CanvasProject{ID: id, UserID: userID, Title: title, PayloadJSON: string(raw), CreatedAt: now, UpdatedAt: now}, err
+}
+
 func (s *Service) CreateRunCanvas(userID, id string, req CreationRequest) (map[string]any, error) {
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
@@ -161,11 +170,10 @@ func (s *Service) CreateRunCanvas(userID, id string, req CreationRequest) (map[s
 			out = map[string]any{"run": creationRunOutput(*run), "canvasId": run.CanvasID}
 			return nil
 		}
-		now := time.Now()
-		cid := newID()
-		doc := map[string]any{"id": cid, "title": "智能创作", "createdAt": now.Format(time.RFC3339Nano), "updatedAt": now.Format(time.RFC3339Nano), "nodes": []any{}, "connections": []any{}, "chatSessions": []any{}, "activeChatId": nil, "backgroundMode": "dots", "showImageInfo": true, "viewport": map[string]any{"x": 0, "y": 0, "k": 1}, "previsScenes": []any{}}
-		raw, _ := json.Marshal(doc)
-		canvas := model.CanvasProject{ID: cid, UserID: userID, Title: "智能创作", PayloadJSON: string(raw), CreatedAt: now, UpdatedAt: now}
+		canvas, err := newCreationCanvas(userID, "智能创作")
+		if err != nil {
+			return err
+		}
 		policy, err := s.RuntimePolicy()
 		if err != nil {
 			return err
@@ -174,16 +182,16 @@ func (s *Service) CreateRunCanvas(userID, id string, req CreationRequest) (map[s
 		if err != nil {
 			return err
 		}
-		if err = validateStructuredStorageQuotaWithPolicy(usage, "canvas", true, int64(len(raw)), policy.Resource); err != nil {
+		if err = validateStructuredStorageQuotaWithPolicy(usage, "canvas", true, int64(len(canvas.PayloadJSON)), policy.Resource); err != nil {
 			return err
 		}
 		if err = repo.CreateCreationCanvas(&canvas); err != nil {
 			return err
 		}
-		run.CanvasID = cid
+		run.CanvasID = canvas.ID
 		run.Revision++
 		run.Status = "waiting_canvas"
-		out = map[string]any{"run": creationRunOutput(*run), "canvasId": cid}
+		out = map[string]any{"run": creationRunOutput(*run), "canvasId": canvas.ID}
 		return nil
 	})
 	return out, creationError(err)

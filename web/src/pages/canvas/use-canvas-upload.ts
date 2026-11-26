@@ -5,6 +5,7 @@ import { App } from "antd";
 
 import { CANVAS_IMAGE_ASSET_DND_TYPE } from "@/components/canvas/canvas-asset-tray";
 import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { canvasAssetHandoffNodeId, mergeCanvasHandoffNodes } from "@/lib/canvas/canvas-asset-handoff";
 import { CANVAS_PROJECT_CHAPTER_DND_TYPE, type CanvasProjectChapterPayload } from "@/lib/canvas/canvas-project-chapter-dnd";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { getActiveUserScope } from "@/lib/user-scope";
@@ -260,6 +261,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                                   batchFailedCount: undefined,
                                   batchUsesReferenceImages: undefined,
                                   generationType: undefined,
+                                  imagePromptEditSource: undefined,
                                   generationResultPlacement: undefined,
                                   copiedFromNodeId: undefined,
                                   versionOfNodeId: undefined,
@@ -844,20 +846,21 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
     }, []);
 
     const insertAssetPayloads = useCallback(
-        async (payloads: InsertAssetPayload[], origin: Position, successMessage: string, failureMessage: string): Promise<CanvasNodeData[]> => {
+        async (payloads: InsertAssetPayload[], origin: Position, successMessage: string, failureMessage: string, options?: { handoff?: boolean }): Promise<CanvasNodeData[]> => {
             const session = uploadSessionRef.current;
             const scope = getActiveUserScope();
             try {
                 const created = await Promise.all(
-                    payloads.map((payload, index) =>
-                        createAssetPayloadNode(payload, {
+                    payloads.map(async (payload, index) => {
+                        const node = await createAssetPayloadNode(payload, {
                             x: origin.x + (index % BATCH_UPLOAD_COLUMNS) * BATCH_UPLOAD_COLUMN_GAP,
                             y: origin.y + Math.floor(index / BATCH_UPLOAD_COLUMNS) * BATCH_UPLOAD_ROW_GAP,
-                        }),
-                    ),
+                        });
+                        return options?.handoff && payload.assetId ? { ...node, id: canvasAssetHandoffNodeId(canvasId, payload.assetId) } : node;
+                    }),
                 );
                 if (!session.active || scope !== getActiveUserScope()) return [];
-                setNodes((current) => [...current, ...created]);
+                setNodes((current) => (options?.handoff ? mergeCanvasHandoffNodes(current, created) : [...current, ...created]));
                 setSelectedNodeIds(new Set(created.map((node) => node.id)));
                 setSelectedConnectionId(null);
                 setDialogNodeId(null);
@@ -868,7 +871,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                 throw error;
             }
         },
-        [createAssetPayloadNode, message, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
+        [canvasId, createAssetPayloadNode, message, setDialogNodeId, setNodes, setSelectedConnectionId, setSelectedNodeIds],
     );
 
     const handleAssetsInsert = useCallback(
@@ -880,9 +883,9 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
     );
 
     const handleProjectAssetsInsert = useCallback(
-        async (payloads: InsertAssetPayload[], position?: Position): Promise<CanvasNodeData[]> => {
+        async (payloads: InsertAssetPayload[], position?: Position, options?: { handoff?: boolean }): Promise<CanvasNodeData[]> => {
             const origin = position || getCanvasCenter();
-            return insertAssetPayloads(payloads, origin, translate("canvasPage.upload.projectAssetsInserted", { count: payloads.length }), translate("canvasPage.upload.projectAssetsInsertFailed"));
+            return insertAssetPayloads(payloads, origin, translate("canvasPage.upload.projectAssetsInserted", { count: payloads.length }), translate("canvasPage.upload.projectAssetsInsertFailed"), options);
         },
         [getCanvasCenter, insertAssetPayloads],
     );

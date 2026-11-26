@@ -20,7 +20,7 @@ if (!build.success) throw new Error(build.logs.map(String).join("\n"));
 const source = await build.outputs[0].text();
 const require = createRequire(import.meta.url);
 
-async function retryOriginal(status: GenerationTask["status"], options: { disconnect?: boolean; newDisconnect?: boolean; ackFailure?: "before" | "after"; terminalStatus?: "failed" | "cancelled" } = {}) {
+async function retryOriginal(status: GenerationTask["status"], options: { disconnect?: boolean; newDisconnect?: boolean; ackFailure?: "before" | "after"; terminalStatus?: "failed" | "cancelled"; unconfirmed?: "found" | "missing" } = {}) {
     const channel = configStore.createModelChannel({
         id: "fixture",
         name: "fixture",
@@ -41,11 +41,25 @@ async function retryOriginal(status: GenerationTask["status"], options: { discon
         height: 180,
         metadata: { status: "error", errorDetails: "网络异常。", taskId: "original-task", taskStatus: status, generationType: "generation", model, prompt: "fixture" },
     };
+    const operationId = "canvas-image-edit:image";
+    if (options.unconfirmed) {
+        node.metadata = {
+            ...node.metadata,
+            taskId: undefined,
+            taskClientOperationId: operationId,
+            taskStage: "submission_unconfirmed",
+            generationType: "edit",
+            imagePromptEditSource: { nodeId: "original-image" },
+            references: ["resource:source"],
+        };
+    }
     const nodesRef = { current: [node] };
     const task: GenerationTask = { id: "original-task", status, type: "canvas_image", prompt: "fixture", attempts: 1, createdAt: "", updatedAt: "" };
     const waited: string[] = [];
     const consumed: string[] = [];
     const submitted: string[] = [];
+    const replayed: { clientOperationId: string; metadata: Record<string, unknown> }[] = [];
+    const persistedOperations: Array<string | undefined> = [];
     const queried: string[] = [];
     const messages: string[] = [];
     const setNodes = (value: CanvasNodeData[] | ((current: CanvasNodeData[]) => CanvasNodeData[])) => {
@@ -73,6 +87,7 @@ async function retryOriginal(status: GenerationTask["status"], options: { discon
         if (options.ackFailure) throw new CanvasGenerationDurableAckError(new Error("Network Error"));
     };
     const api = {
+        listGenerationTasks: async () => (options.unconfirmed === "found" ? [{ ...task, clientContext: { nodeId: node.id, clientOperationId: operationId } }] : []),
         queryGenerationTask: async (id: string) => {
             queried.push(id);
             return task;
@@ -103,6 +118,20 @@ async function retryOriginal(status: GenerationTask["status"], options: { discon
             if (name === "@/lib/canvas/canvas-project-generation")
                 return {
                     ...generationProject,
+                    resolveMetadataReferences: options.unconfirmed ? async () => [{ id: "source", name: "source.png", type: "image/png", storageKey: "resource:source", dataUrl: "" }] : generationProject.resolveMetadataReferences,
+                    runDurableCanvasImageEdit: async (
+                        input: { clientOperationId: string; metadata: Record<string, unknown> },
+                        dependencies: { persist: () => Promise<void>; isCurrent: () => boolean; onDispatch: () => void; bindTask: (task: GenerationTask) => void; consumeTask: (task: GenerationTask) => Promise<void> },
+                    ) => {
+                        await dependencies.persist();
+                        if (!dependencies.isCurrent()) throw new Error("stale image edit");
+                        dependencies.onDispatch();
+                        replayed.push(input);
+                        if (options.newDisconnect) throw new Error("Network Error");
+                        const next = { ...task, id: "replayed-task", status: "succeeded" as const, clientOperationId: input.clientOperationId };
+                        dependencies.bindTask(next);
+                        await dependencies.consumeTask(next);
+                    },
                     runCanvasGenerationTaskToConsumer: async (input: { nodeId: string }, dependencies: { bindTask: (task: GenerationTask) => void; consumeTask: (task: GenerationTask) => Promise<void> }) => {
                         submitted.push(input.nodeId);
                         const next = { ...task, id: "new-paid-task", status: options.newDisconnect ? ("running" as const) : ("succeeded" as const) };
@@ -122,13 +151,16 @@ async function retryOriginal(status: GenerationTask["status"], options: { discon
         connectionsRef: { current: [] },
         setNodes,
         setRunningNodeId() {},
+        persistImageEditSubmission: async () => {
+            persistedOperations.push(nodesRef.current[0]?.metadata?.taskClientOperationId);
+        },
         startGenerationRequest: () => new AbortController(),
         finishGenerationRequest() {},
         bindGenerationTask: bind,
         applyGenerationTaskResult: consume,
     });
     await retry(node);
-    return { node: nodesRef.current[0], original: node, waited, consumed, submitted, queried, messages };
+    return { node: nodesRef.current[0], original: node, waited, consumed, submitted, queried, messages, replayed, persistedOperations };
 }
 
 for (const status of ["queued", "running", "succeeded"] as const) {
@@ -141,6 +173,23 @@ for (const status of ["queued", "running", "succeeded"] as const) {
         expect(h.waited).toEqual(status === "succeeded" ? [] : ["original-task"]);
     });
 }
+
+test("unconfirmed prompt edit restores an admitted task and never resubmits it", async () => {
+    const h = await retryOriginal("succeeded", { unconfirmed: "found" });
+    expect(h.submitted).toEqual([]);
+    expect(h.replayed).toEqual([]);
+    expect(h.consumed).toEqual(["original-task"]);
+});
+
+test("unconfirmed prompt edit replays only its saved operation and preserves it if the response disconnects again", async () => {
+    const h = await retryOriginal("queued", { unconfirmed: "missing", newDisconnect: true });
+    expect(h.submitted).toEqual([]);
+    expect(h.persistedOperations).toEqual(["canvas-image-edit:image"]);
+    expect(h.replayed).toHaveLength(1);
+    expect(h.replayed[0]).toMatchObject({ clientOperationId: "canvas-image-edit:image", metadata: { sourceNodeId: "original-image", edit: "text" } });
+    expect(h.replayed[0].metadata.retry).toBeUndefined();
+    expect(h.node.metadata).toMatchObject({ status: "error", taskStage: "submission_unconfirmed", taskClientOperationId: "canvas-image-edit:image" });
+});
 
 test("a repeated synchronization interruption keeps the existing task pending", async () => {
     const h = await retryOriginal("running", { disconnect: true });

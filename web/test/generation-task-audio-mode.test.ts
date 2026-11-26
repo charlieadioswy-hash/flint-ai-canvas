@@ -24,12 +24,14 @@ describe("audio mode reference delivery", () => {
             const channel = createModelChannel({ id: "audio-test", name: "Audio", baseUrl: "https://example.com", apiKey: "test-key", interfaceType: "doubao-streaming-tts", models: ["jimeng-audio-seedaudio-1.0"] });
             const options = {
                 mode: "audio" as const,
+                clientOperationId: "test-generation-operation",
                 prompt: "参考声音朗读台词",
                 config: { ...defaultConfig, channels: [channel], model: encodeChannelModel(channel.id, "jimeng-audio-seedaudio-1.0"), audioMode },
                 referenceAudios: [{ id: "sample", name: "sample.mp3", type: "audio/mpeg", storageKey: "resource:sample" }],
             };
             const expectedCount = audioMode === "tts" ? 0 : 1;
             const prepared = await prepareBackendGenerationTask(options);
+            expect(prepared.clientOperationId).toBe(options.clientOperationId);
             expect((prepared.input as { referenceAudios: unknown[] }).referenceAudios).toHaveLength(expectedCount);
             let submitted: CreateTaskInput | undefined;
             const dependencies = {
@@ -39,6 +41,7 @@ describe("audio mode reference delivery", () => {
                 },
             } as unknown as GenerationTaskDependencies;
             await expect(runBackendGenerationTask(options, dependencies)).rejects.toThrow("captured submission");
+            expect(submitted?.clientOperationId).toBe(options.clientOperationId);
             expect((submitted!.input as { referenceAudios: unknown[] }).referenceAudios).toHaveLength(expectedCount);
         });
     }

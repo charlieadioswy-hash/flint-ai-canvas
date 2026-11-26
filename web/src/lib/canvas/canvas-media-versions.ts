@@ -1,5 +1,7 @@
 import { nanoid } from "nanoid";
 
+import { nextCanvasVersionLabel } from "@/lib/canvas/canvas-layout";
+import { batchOutputResultPending } from "@/lib/canvas/canvas-batch-references";
 import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
 import { CanvasNodeType, type CanvasMediaVersion, type CanvasMediaVersionGeneration, type CanvasMediaVersionMedia, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
@@ -197,6 +199,46 @@ export function mediaVersionPreviewNode(node: CanvasNodeData, version: CanvasMed
     const metadata: CanvasNodeMetadata = { ...node.metadata };
     for (const key of MEDIA_KEYS) Object.assign(metadata, { [key]: version.media[key] });
     return { ...node, id: `${node.id}:version:${version.id}`, metadata };
+}
+
+export function imageEditSourceNode(node: CanvasNodeData, version?: CanvasMediaVersion | null): CanvasNodeData {
+    if (!version || mediaIdentity(node.metadata) === mediaIdentity(version.media)) return node;
+    const { metadata } = mediaVersionPreviewNode(node, version);
+    return {
+        ...node,
+        ...adoptedGeometry(node, version.media),
+        metadata: {
+            ...metadata,
+            model: version.generation?.model ?? node.metadata?.model,
+            size: version.generation?.size ?? node.metadata?.size,
+            quality: version.generation?.quality ?? node.metadata?.quality,
+        },
+    };
+}
+
+export function canPromptEditCanvasImage(node: CanvasNodeData | undefined) {
+    const metadata = node?.metadata;
+    return (
+        node?.type === CanvasNodeType.Image &&
+        hasMedia(metadata) &&
+        !metadata?.locked &&
+        !metadata?.fileUpload &&
+        metadata?.status !== "loading" &&
+        !batchOutputResultPending(metadata) &&
+        (!metadata?.imageLayerGroup?.compositeStatus || metadata.imageLayerGroup.compositeStatus === "ready")
+    );
+}
+
+export function appendImageEditVersion(nodes: CanvasNodeData[], sourceNodeId: string, result: CanvasNodeData): CanvasNodeData[] {
+    const source = nodes.find((node) => node.id === sourceNodeId);
+    if (!source) return nodes;
+    const rootId = source.metadata?.versionOfNodeId || source.id;
+    const nextLabel = nextCanvasVersionLabel(rootId, nodes);
+    const hasPrimary = nodes.some((node) => node.metadata?.versionOfNodeId === rootId && node.metadata.versionPrimary);
+    return [
+        ...nodes.map((node) => (node.id === source.id && !node.metadata?.versionOfNodeId ? { ...node, metadata: { ...node.metadata, versionOfNodeId: rootId, versionLabel: "A", versionPrimary: !hasPrimary } } : node)),
+        { ...result, metadata: { ...result.metadata, versionOfNodeId: rootId, versionLabel: nextLabel, versionPrimary: false } },
+    ];
 }
 
 /** 把某个版本取出为独立节点，放在原节点右侧，不携带版本历史和任务绑定。 */

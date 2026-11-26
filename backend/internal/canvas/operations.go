@@ -349,9 +349,82 @@ func withoutCanvasBookkeeping(object map[string]any) map[string]any {
 	return result
 }
 
+func sameCanvasHandoffNode(canvasID string, existing, incoming map[string]any) bool {
+	id := canvasString(incoming["id"])
+	kind := canvasString(incoming["type"])
+	if canvasID == "" || !strings.HasPrefix(id, "handoff-") || (kind != "image" && kind != "video") || kind != canvasString(existing["type"]) {
+		return false
+	}
+	previousMetadata, _ := existing["metadata"].(map[string]any)
+	incomingMetadata, _ := incoming["metadata"].(map[string]any)
+	assetID := canvasString(incomingMetadata["assetId"])
+	if assetID == "" || assetID != canvasString(previousMetadata["assetId"]) {
+		return false
+	}
+	// The node ID already is the handoff identity, so matching the digest is the whole check.
+	return id == canvasAssetHandoffNodeID(canvasID, assetID)
+}
+
+func canvasAssetHandoffNodeID(canvasID, assetID string) string {
+	if canvasID == "" || assetID == "" {
+		return ""
+	}
+	identity, _ := json.Marshal([2]string{canvasID, assetID})
+	digest := sha256.Sum256(identity)
+	return "handoff-" + hex.EncodeToString(digest[:])
+}
+
+// recordVersionPromotion notes a node whose stored metadata marks it primary.
+// The group normalization that follows demotes every earlier primary, so both
+// create and patch only need to report what the node says after the write.
+func recordVersionPromotion(promotions []string, node map[string]any) []string {
+	metadata, _ := node["metadata"].(map[string]any)
+	if metadata["versionPrimary"] == true {
+		return append(promotions, canvasString(node["id"]))
+	}
+	return promotions
+}
+
+func canvasVersionGroup(node map[string]any, metadata map[string]any) string {
+	if rootID := canvasString(metadata["versionOfNodeId"]); rootID != "" {
+		return rootID
+	}
+	return canvasString(node["id"])
+}
+
+func normalizeCanvasVersionPrimaries(nodes []map[string]any, promotions []string) {
+	if len(promotions) == 0 {
+		return
+	}
+	groups := make(map[string]string, len(promotions))
+	nodeByID := make(map[string]map[string]any, len(nodes))
+	for _, node := range nodes {
+		nodeByID[canvasString(node["id"])] = node
+	}
+	for _, id := range promotions {
+		node := nodeByID[id]
+		metadata, _ := node["metadata"].(map[string]any)
+		if metadata["versionPrimary"] == true {
+			groups[canvasVersionGroup(node, metadata)] = id
+		}
+	}
+	for _, node := range nodes {
+		metadata, _ := node["metadata"].(map[string]any)
+		if metadata["versionPrimary"] != true {
+			continue
+		}
+		id := canvasString(node["id"])
+		if primary := groups[canvasVersionGroup(node, metadata)]; primary != "" && primary != id {
+			metadata["versionPrimary"] = false
+		}
+	}
+}
+
 func applyCanvasOperations(payload map[string]json.RawMessage, operations []CanvasOperation) error {
+	canvasID := canvasString(rawJSON(payload["id"]))
 	nodes := orderedCanvasObjects(rawJSON(payload["nodes"]))
 	connections := orderedCanvasObjects(rawJSON(payload["connections"]))
+	var versionPromotions []string
 	for _, op := range operations {
 		switch op.Type {
 		case "create_node":
@@ -362,12 +435,14 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			id := canvasString(node["id"])
 			if index := indexOfCanvasObject(nodes, id); index >= 0 {
 				// 同一节点已按相同内容存在（重放或另一端已提交同一结果）时幂等通过，不覆盖任何内容。
-				if canvasObjectExpectedMatches(nodes[index], op.Node) {
+				// 同一素材从不同设备转入时，保留先保存的节点及其位置。
+				if canvasObjectExpectedMatches(nodes[index], op.Node) || sameCanvasHandoffNode(canvasID, nodes[index], node) {
 					continue
 				}
 				return canvasOperationConflict("节点 %q 已存在，显式新增不能覆盖已有节点", id)
 			}
 			nodes = append(nodes, node)
+			versionPromotions = recordVersionPromotion(versionPromotions, nodes[len(nodes)-1])
 		case "patch_node":
 			if strings.TrimSpace(op.ID) == "" {
 				return fmt.Errorf("节点补丁缺少 ID")
@@ -422,6 +497,9 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 					return err
 				}
 			}
+			// Read the stored node, not the patch: a whole-metadata patch and a
+			// dotted path both land there, and only an actual primary counts.
+			versionPromotions = recordVersionPromotion(versionPromotions, nodes[index])
 		case "remove_node":
 			if strings.TrimSpace(op.ID) == "" {
 				return fmt.Errorf("删除节点缺少 ID")
@@ -539,6 +617,9 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 			return fmt.Errorf("不支持的画布操作")
 		}
 	}
+	// Group-wide primary changes run after field preconditions. Concurrent
+	// commits can promote distinct nodes while editing disjoint attributes.
+	normalizeCanvasVersionPrimaries(nodes, versionPromotions)
 	payload["nodes"], _ = json.Marshal(nodes)
 	payload["connections"], _ = json.Marshal(connections)
 	return nil

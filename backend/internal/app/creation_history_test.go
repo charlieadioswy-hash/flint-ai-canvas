@@ -2,7 +2,9 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,7 +26,7 @@ func historyTestService(t *testing.T) (*Service, *gorm.DB) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.AutoMigrate(&model.CreationConversation{}, &model.CreationConversationMessage{}, &model.CreationConversationResource{}, &model.Resource{}, &model.Task{}, &model.CanvasProject{}); err != nil {
+	if err = db.AutoMigrate(&model.CreationConversation{}, &model.CreationConversationMessage{}, &model.CreationConversationResource{}, &model.Resource{}, &model.Task{}, &model.CanvasProject{}, &model.Asset{}, &model.SystemSetting{}); err != nil {
 		t.Fatal(err)
 	}
 	sqlDB, _ := db.DB()
@@ -47,6 +49,127 @@ func syncHistory(t *testing.T, s *Service, id string, req CreationHistoryMutatio
 func TestCreationHistoryMigrationRetryAndConcurrentAppend(t *testing.T) {
 	s, _ := historyTestService(t)
 	verifyHistoryConcurrentAppend(t, s)
+}
+
+func TestCreationHistoryCanvasConcurrentBinding(t *testing.T) {
+	first, db := historyTestService(t)
+	second := &Service{repo: repository.New(db.Session(&gorm.Session{NewDB: true}))}
+	start := make(chan struct{})
+	type reply struct {
+		canvasID string
+		err      error
+	}
+	replies := make(chan reply, 8)
+	for i := 0; i < cap(replies); i++ {
+		service := []*Service{first, second}[i%2]
+		go func() {
+			<-start
+			id, err := service.BindCreationHistoryCanvas("u1", "shared-conversation", CreationHistoryCanvasRequest{Title: "共享创作"})
+			replies <- reply{id, err}
+		}()
+	}
+	close(start)
+	canvasID := ""
+	for i := 0; i < cap(replies); i++ {
+		result := <-replies
+		if result.err != nil || result.canvasID == "" {
+			t.Fatalf("bind failed: %+v", result)
+		}
+		if canvasID == "" {
+			canvasID = result.canvasID
+		} else if result.canvasID != canvasID {
+			t.Fatalf("same conversation bound to both %q and %q", canvasID, result.canvasID)
+		}
+	}
+	history, err := first.GetCreationHistory("u1", "shared-conversation")
+	if err != nil || history.CanvasID != canvasID || history.Revision != 1 || history.MetadataRevision != 1 || history.Title != "共享创作" {
+		t.Fatalf("unexpected recorded association: %+v, %v", history, err)
+	}
+	canvases, err := first.repo.CanvasProjects("u1")
+	if err != nil || len(canvases) != 1 || canvases[0].ID != canvasID || canvases[0].Revision != 1 {
+		t.Fatalf("binding did not produce a single canvas: %+v, %v", canvases, err)
+	}
+	document, err := creationDocument(canvases[0].PayloadJSON)
+	if err != nil || document["id"] != canvasID || document["title"] != "共享创作" || len(document["nodes"].([]any)) != 0 {
+		t.Fatalf("invalid new canvas: %+v, %v", document, err)
+	}
+}
+
+func TestCreationHistoryCanvasLegacyBindingAndTombstones(t *testing.T) {
+	service, db := historyTestService(t)
+	canvasIDs := map[string]string{}
+	for title, owner := range map[string]string{"legacy": "u1", "competing": "u1", "foreign": "u2"} {
+		canvas, err := newCreationCanvas(owner, title)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.repo.CreateCreationCanvas(&canvas); err != nil {
+			t.Fatal(err)
+		}
+		canvasIDs[title] = canvas.ID
+	}
+	bind := func(historyID, canvasID string) (string, error) {
+		t.Helper()
+		return service.BindCreationHistoryCanvas("u1", historyID, CreationHistoryCanvasRequest{Title: "创作", CanvasID: canvasID})
+	}
+	if _, err := bind("first", canvasIDs["foreign"]); err == nil {
+		t.Fatal("accepted canvas belonging to another user")
+	}
+	if _, err := service.GetCreationHistory("u1", "first"); err == nil {
+		t.Fatal("invalid binding left a partial history row")
+	}
+	initial := syncHistory(t, service, "first", CreationHistoryMutation{Metadata: &CreationHistoryMetadata{Title: "旧标题"}})
+	if got, err := bind("first", canvasIDs["legacy"]); err != nil || got != canvasIDs["legacy"] {
+		t.Fatalf("legacy binding: %q, %v", got, err)
+	}
+	if got, err := bind("first", canvasIDs["competing"]); err != nil || got != canvasIDs["legacy"] {
+		t.Fatalf("existing binding lost: %q, %v", got, err)
+	}
+	stale := syncHistory(t, service, "first", CreationHistoryMutation{Metadata: &CreationHistoryMetadata{Revision: initial.MetadataRevision, Title: "旧标题"}})
+	if stale.CanvasID != canvasIDs["legacy"] {
+		t.Fatalf("missing legacy canvas ID erased canonical association: %+v", stale)
+	}
+	competing := syncHistory(t, service, "first", CreationHistoryMutation{Metadata: &CreationHistoryMetadata{Revision: stale.MetadataRevision, Title: "旧标题", CanvasID: canvasIDs["competing"]}})
+	if competing.CanvasID != canvasIDs["legacy"] || len(competing.Conflicts) != 1 || competing.Conflicts[0] != "metadata" {
+		t.Fatalf("competing canvas ID was not rejected: %+v", competing)
+	}
+	renamed := syncHistory(t, service, "first", CreationHistoryMutation{Metadata: &CreationHistoryMetadata{Revision: competing.MetadataRevision, Title: "新标题"}})
+	if renamed.Title != "新标题" || renamed.CanvasID != canvasIDs["legacy"] || len(renamed.Conflicts) != 0 {
+		t.Fatalf("rename lost the association: %+v", renamed)
+	}
+	if err := db.Delete(&model.CanvasProject{}, "id = ?", canvasIDs["legacy"]).Error; err != nil {
+		t.Fatal(err)
+	}
+	var appErr *AppError
+	if _, err := bind("first", canvasIDs["competing"]); !errors.As(err, &appErr) || appErr.Status != http.StatusConflict {
+		t.Fatalf("expected conflict for missing bound canvas, got %v", err)
+	}
+	syncHistory(t, service, "deleted", CreationHistoryMutation{Delete: true})
+	if _, err := bind("deleted", ""); !errors.As(err, &appErr) || appErr.Status != http.StatusNotFound {
+		t.Fatalf("expected deleted conversation to reject binding, got %v", err)
+	}
+}
+
+func TestCreationHistoryCanvasQuotaRollsBackBinding(t *testing.T) {
+	service, db := historyTestService(t)
+	if err := db.Create(&model.SystemSetting{Key: model.RuntimePolicySettingKey, ValueJSON: `{"resource":{"canvasCount":1}}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	req := CreationHistoryCanvasRequest{Title: "创作"}
+	canvasID, err := service.BindCreationHistoryCanvas("u1", "existing", req)
+	if err != nil || canvasID == "" {
+		t.Fatalf("first canvas bind failed: %s, %v", canvasID, err)
+	}
+	var appErr *AppError
+	if _, err := service.BindCreationHistoryCanvas("u1", "unbound", req); !errors.As(err, &appErr) || appErr.Reason != ReasonQuotaExceeded {
+		t.Fatalf("expected quota rejection, got %v", err)
+	}
+	if _, err := service.GetCreationHistory("u1", "unbound"); err == nil {
+		t.Fatal("quota failure committed a partial conversation")
+	}
+	if got, err := service.BindCreationHistoryCanvas("u1", "existing", req); err != nil || got != canvasID {
+		t.Fatalf("quota gate blocked existing association: %s, %v", got, err)
+	}
 }
 
 func verifyHistoryConcurrentAppend(t *testing.T, s *Service) {

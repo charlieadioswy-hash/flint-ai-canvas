@@ -49,6 +49,7 @@ type TaskSummary struct {
 
 type TaskClientContext struct {
 	NodeID           string `json:"nodeId,omitempty"`
+	OperationID      string `json:"clientOperationId,omitempty"`
 	AssetTitle       string `json:"assetTitle,omitempty"`
 	ConversationID   string `json:"conversationId,omitempty"`
 	MessageID        string `json:"messageId,omitempty"`
@@ -170,6 +171,7 @@ func taskClientContext(raw string) *TaskClientContext {
 		Metadata struct {
 			Source          string `json:"source"`
 			NodeID          string `json:"nodeId"`
+			OperationID     string `json:"clientOperationId"`
 			AssetTitle      string `json:"assetTitle"`
 			ConversationID  string `json:"conversationId"`
 			MessageID       string `json:"messageId"`
@@ -196,6 +198,9 @@ func taskClientContext(raw string) *TaskClientContext {
 	metadata := input.Metadata
 	title := []rune(strings.TrimSpace(metadata.AssetTitle))
 	context := &TaskClientContext{NodeID: metadata.NodeID, AssetTitle: string(title[:min(len(title), 200)])}
+	if metadata.NodeID != "" && len(metadata.OperationID) <= 128 {
+		context.OperationID = metadata.OperationID
+	}
 	if metadata.Source == "create-page" && metadata.ConversationID != "" && metadata.MessageID != "" {
 		context.ConversationID = metadata.ConversationID
 		context.MessageID = metadata.MessageID

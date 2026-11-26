@@ -350,6 +350,7 @@ function backendGenerationTaskInput(options: BackendGenerationTaskOptions, prepa
     const logicalModelId = workflow ? "" : logicalModelIDForConfig(config);
     return {
         ...(projectId ? { projectId } : {}),
+        ...(options.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
         type: `canvas_${mode}`,
         operation: mode === "video" ? videoOperation : mode,
         prompt,

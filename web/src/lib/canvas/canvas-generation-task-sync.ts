@@ -30,7 +30,7 @@ import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData, type Ca
 export function generationTaskInput(task: GenerationTask) {
     if (!task.inputJson) return null;
     try {
-        return JSON.parse(task.inputJson) as { mode?: CanvasGenerationMode; metadata?: { nodeId?: string; sourceNodeId?: string; domainProjectId?: string; layerDecomposition?: boolean; edit?: string }; prompt?: string };
+        return JSON.parse(task.inputJson) as { mode?: CanvasGenerationMode; metadata?: { nodeId?: string; sourceNodeId?: string; domainProjectId?: string; layerDecomposition?: boolean; edit?: string; clientOperationId?: string }; prompt?: string };
     } catch {
         return null;
     }
@@ -38,6 +38,15 @@ export function generationTaskInput(task: GenerationTask) {
 
 export function generationTaskNodeId(task: GenerationTask) {
     return task.clientContext?.nodeId || generationTaskInput(task)?.metadata?.nodeId || "";
+}
+
+export function findCanvasPromptEditSubmission(node: CanvasNodeData, tasks: GenerationTask[]) {
+    const operationId = node.metadata?.taskClientOperationId;
+    if (!node.metadata?.imagePromptEditSource || !operationId) return undefined;
+    return tasks.find((task) => {
+        const taskOperationId = task.clientOperationId || task.clientContext?.clientOperationId || generationTaskInput(task)?.metadata?.clientOperationId;
+        return task.type === "canvas_image" && generationTaskNodeId(task) === node.id && taskOperationId === operationId;
+    });
 }
 
 export function generationTaskMode(task: GenerationTask, fallback?: CanvasGenerationMode): CanvasGenerationMode {
@@ -245,7 +254,13 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
             metadata: applyGeneratedMediaResultMetadata(
                 node,
                 imageMetadata(uploaded),
-                { prompt, ...completedTaskMetadata(task), generationOutputCount: 1, assetId: generationTaskAssetId(task, uploaded.storageKey, outputIndex), ...(extraction ? { layerExtraction: extraction, status: needsRemoval ? "idle" : "success" } : {}) },
+                {
+                    prompt,
+                    ...completedTaskMetadata(task),
+                    generationOutputCount: 1,
+                    assetId: generationTaskAssetId(task, uploaded.storageKey, outputIndex),
+                    ...(extraction ? { layerExtraction: extraction, status: needsRemoval ? "idle" : "success" } : {}),
+                },
                 task.model,
             ),
         };
@@ -421,8 +436,7 @@ export function generationTaskOutputsApplied(node: CanvasNodeData, task: Generat
 }
 
 export function shouldRecoverCanvasMediaAsset(node: CanvasNodeData) {
-    return (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio)
-        && requiresMaterializedCanvasAsset(node) && !node.metadata?.assetId;
+    return (node.type === CanvasNodeType.Image || node.type === CanvasNodeType.Video || node.type === CanvasNodeType.Audio) && requiresMaterializedCanvasAsset(node) && !node.metadata?.assetId;
 }
 
 export function shouldRecoverCanvasImageOutputs(node: CanvasNodeData) {

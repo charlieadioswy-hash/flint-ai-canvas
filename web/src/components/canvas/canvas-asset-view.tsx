@@ -1,22 +1,27 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { App, Button, Input } from "antd";
-import { Crosshair, Download, Pencil, Search, Star, Upload } from "lucide-react";
+import { ArrowLeftRight, Crosshair, Download, Pencil, Search, Star, Upload } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import { buildCanvasAssetCatalog, CANVAS_ASSET_KIND_LABELS, type CanvasAssetEntry, type CanvasAssetGroup, type CanvasAssetKind, type CanvasAssetVersion } from "@/lib/canvas/canvas-asset-catalog";
-import { mediaVersionPreviewNode } from "@/lib/canvas/canvas-media-versions";
+import type { CreationHandoffImageTurn } from "@/lib/canvas/canvas-asset-handoff";
+import { canPromptEditCanvasImage, mediaVersionPreviewNode } from "@/lib/canvas/canvas-media-versions";
 import { currentLocale, translate } from "@/i18n";
 import { formatBytes } from "@/lib/image-utils";
 import type { CanvasNodeData } from "@/types/canvas";
 
 import { canvasAssetKindIcon, canvasAssetText, CanvasAssetPreview, CanvasAssetThumbnail } from "./canvas-asset-preview";
-import { ASSET_TREE_ASSET_PREFIX as ASSET_PREFIX, ASSET_TREE_KIND_PREFIX as KIND_PREFIX, ASSET_TREE_VERSION_PREFIX as VERSION_PREFIX, CanvasAssetTree } from "./canvas-asset-tree";
+import { ASSET_TREE_ASSET_PREFIX as ASSET_PREFIX, ASSET_TREE_KIND_PREFIX as KIND_PREFIX, ASSET_TREE_VERSION_PREFIX as VERSION_PREFIX, CanvasAssetTree, groupCanvasAssetEntries } from "./canvas-asset-tree";
+import { CanvasImageComparison } from "./canvas-image-comparison";
+import { CanvasImageVersionPicker } from "./canvas-image-version-picker";
 
 type CanvasAssetViewProps = {
     nodes: CanvasNodeData[];
+    creationTurns?: readonly CreationHandoffImageTurn[];
     onLocate: (nodeId: string) => void;
     onRename: (updates: Array<{ nodeId: string; title: string }>) => void;
     onPromoteVersion: (version: CanvasAssetVersion) => void;
+    onEditImage?: (nodeId: string, mediaVersionId?: string) => void;
     onDownloadMedia: (node: CanvasNodeData) => void | Promise<void>;
     onUpload: () => void;
 };
@@ -40,23 +45,24 @@ function parseSelectionKey(key: string): Selection | null {
 }
 
 function matchesQuery(entry: CanvasAssetEntry, query: string) {
-    return !query || entry.title.toLowerCase().includes(query) || entry.versions.some((version) => version.label.toLowerCase().includes(query));
+    return !query || entry.title.toLowerCase().includes(query) || entry.creationTurn?.prompt?.toLowerCase().includes(query) || entry.versions.some((version) => version.label.toLowerCase().includes(query));
 }
 
 /**
  * 画布的结构化资产视图：左侧按类型 → 资产 → 版本的目录，右侧是分类网格或资产详情。
  * 数据完全由当前画布节点派生；所有写操作（重命名、设为主版本）都回到画布的现有写路径。
  */
-export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, onDownloadMedia, onUpload }: CanvasAssetViewProps) {
+export function CanvasAssetView({ nodes, creationTurns, onLocate, onRename, onPromoteVersion, onEditImage, onDownloadMedia, onUpload }: CanvasAssetViewProps) {
     const { t } = useTranslation();
     const { message } = App.useApp();
-    const groups = useMemo(() => buildCanvasAssetCatalog(nodes), [nodes]);
+    const groups = useMemo(() => buildCanvasAssetCatalog(nodes, creationTurns), [nodes, creationTurns]);
     const nodeById = useMemo(() => new Map(nodes.map((node) => [node.id, node])), [nodes]);
     const entryByKey = useMemo(() => new Map(groups.flatMap((group) => group.entries.map((entry) => [entry.key, entry] as const))), [groups]);
     const [queryInput, setQueryInput] = useState("");
     const query = queryInput.trim().toLowerCase();
     const [selection, setSelection] = useState<Selection>(() => ({ type: "kind", kind: groups.find((group) => group.entries.length)?.kind || "image" }));
     const [expandedKeys, setExpandedKeys] = useState<string[]>(() => groups.filter((group) => group.entries.length).map((group) => `${KIND_PREFIX}${group.kind}`));
+    const seenTurnKeys = useRef(new Set<string>());
 
     const visibleGroups = useMemo(() => groups.map((group) => ({ ...group, entries: group.entries.filter((entry) => matchesQuery(entry, query)) })), [groups, query]);
     const totalCount = groups.reduce((count, group) => count + group.entries.length, 0);
@@ -67,19 +73,22 @@ export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, o
         if (selection.type !== "kind" && !selectedEntry) setSelection({ type: "kind", kind: "image" });
     }, [selectedEntry, selection.type]);
 
+    // 新出现的生成轮次默认展开，写入展开状态而不是派生集合，折叠后不会被重新打开。
+    useEffect(() => {
+        const fresh = groups.flatMap((group) => groupCanvasAssetEntries(group.entries).turns.map(({ key }) => key)).filter((key) => !seenTurnKeys.current.has(key));
+        if (!fresh.length) return;
+        fresh.forEach((key) => seenTurnKeys.current.add(key));
+        setExpandedKeys((current) => [...current, ...fresh.filter((key) => !current.includes(key))]);
+    }, [groups]);
+
     // 搜索时自动展开有命中的分类，清空搜索后回到用户自己的展开状态。
-    const effectiveExpandedKeys = useMemo(
-        () =>
-            new Set(
-                query
-                    ? visibleGroups
-                          .filter((group) => group.entries.length)
-                          .map((group) => `${KIND_PREFIX}${group.kind}`)
-                          .concat(expandedKeys)
-                    : expandedKeys,
-            ),
-        [expandedKeys, query, visibleGroups],
-    );
+    const effectiveExpandedKeys = useMemo(() => {
+        const keys = new Set(expandedKeys);
+        for (const group of visibleGroups) {
+            if (query && group.entries.length) keys.add(`${KIND_PREFIX}${group.kind}`);
+        }
+        return keys;
+    }, [expandedKeys, query, visibleGroups]);
 
     const select = (next: Selection) => {
         setSelection(next);
@@ -152,6 +161,7 @@ export function CanvasAssetView({ nodes, onLocate, onRename, onPromoteVersion, o
                         onLocate={onLocate}
                         onRename={onRename}
                         onPromoteVersion={onPromoteVersion}
+                        onEditImage={onEditImage}
                         onDownload={download}
                     />
                 ) : null}
@@ -176,6 +186,7 @@ function KindGrid({
     onUpload: () => void;
 }) {
     const { t } = useTranslation();
+    const { turns, ungrouped } = groupCanvasAssetEntries(group.entries);
     return (
         <>
             <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-5">
@@ -185,31 +196,22 @@ function KindGrid({
             </header>
             <div className="thin-scrollbar min-h-0 flex-1 overflow-y-auto p-5">
                 {group.entries.length ? (
-                    <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4 p-0">
-                        {group.entries.map((entry) => {
-                            const node = nodeById.get(entry.nodeId);
-                            if (!node) return null;
-                            return (
-                                <li key={entry.key} className="group relative min-w-0">
-                                    <button
-                                        type="button"
-                                        className="block w-full rounded-[var(--r-lg)] text-left focus-visible:outline-2 focus-visible:outline-offset-2"
-                                        onClick={() => onOpen(entry)}
-                                        onDoubleClick={() => onLocate(entry.nodeId)}
-                                        title={t("canvasA.assetView.cardHint")}
-                                    >
-                                        <span className="block aspect-[4/3] overflow-hidden rounded-[var(--r-lg)] border border-border bg-[var(--workspace-surface)] transition-colors group-hover:border-foreground/30">
-                                            <CanvasAssetThumbnail node={node} kind={entry.kind} />
-                                        </span>
-                                        <span className="mt-2 block truncate text-sm" title={entry.title}>
-                                            {entry.title}
-                                        </span>
-                                        <span className="mt-0.5 block truncate text-xs text-muted-foreground">{assetSubtitle(entry, node)}</span>
-                                    </button>
-                                </li>
-                            );
-                        })}
-                    </ul>
+                    <div className="flex flex-col gap-6">
+                        {turns.map(({ key, turn, entries }) => (
+                            <section key={key} aria-label={t("canvasA.assetView.creationRound", { round: turn.round })}>
+                                <header className="mb-3">
+                                    <h3 className="m-0 text-sm font-medium">{t("canvasA.assetView.creationRound", { round: turn.round })}</h3>
+                                    {turn.prompt ? (
+                                        <p className="m-0 mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground" title={turn.prompt}>
+                                            {turn.prompt}
+                                        </p>
+                                    ) : null}
+                                </header>
+                                <AssetGrid entries={entries} nodeById={nodeById} onOpen={onOpen} onLocate={onLocate} />
+                            </section>
+                        ))}
+                        {ungrouped.length ? <AssetGrid entries={ungrouped} nodeById={nodeById} onOpen={onOpen} onLocate={onLocate} /> : null}
+                    </div>
                 ) : (
                     <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-sm text-muted-foreground">
                         <span>{totalCount ? t("canvasA.assetView.emptyKind", { kind: group.label }) : t("canvasA.assetView.empty")}</span>
@@ -222,6 +224,37 @@ function KindGrid({
                 )}
             </div>
         </>
+    );
+}
+
+function AssetGrid({ entries, nodeById, onOpen, onLocate }: { entries: CanvasAssetEntry[]; nodeById: Map<string, CanvasNodeData>; onOpen: (entry: CanvasAssetEntry) => void; onLocate: (nodeId: string) => void }) {
+    const { t } = useTranslation();
+    return (
+        <ul className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(176px,1fr))] gap-4 p-0">
+            {entries.map((entry) => {
+                const node = nodeById.get(entry.nodeId);
+                if (!node) return null;
+                return (
+                    <li key={entry.key} className="group relative min-w-0">
+                        <button
+                            type="button"
+                            className="block w-full rounded-[var(--r-lg)] text-left focus-visible:outline-2 focus-visible:outline-offset-2"
+                            onClick={() => onOpen(entry)}
+                            onDoubleClick={() => onLocate(entry.nodeId)}
+                            title={t("canvasA.assetView.cardHint")}
+                        >
+                            <span className="block aspect-[4/3] overflow-hidden rounded-[var(--r-lg)] border border-border bg-[var(--workspace-surface)] transition-colors group-hover:border-foreground/30">
+                                <CanvasAssetThumbnail node={node} kind={entry.kind} />
+                            </span>
+                            <span className="mt-2 block truncate text-sm" title={entry.title}>
+                                {entry.title}
+                            </span>
+                            <span className="mt-0.5 block truncate text-xs text-muted-foreground">{assetSubtitle(entry, node)}</span>
+                        </button>
+                    </li>
+                );
+            })}
+        </ul>
     );
 }
 
@@ -249,20 +282,29 @@ type AssetDetailProps = {
     onLocate: (nodeId: string) => void;
     onRename: CanvasAssetViewProps["onRename"];
     onPromoteVersion: CanvasAssetViewProps["onPromoteVersion"];
+    onEditImage: CanvasAssetViewProps["onEditImage"];
     onDownload: (node: CanvasNodeData, kind: CanvasAssetKind) => Promise<void>;
 };
 
-function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLocate, onRename, onPromoteVersion, onDownload }: AssetDetailProps) {
+function assetVersionPreview(node: CanvasNodeData | undefined, version: CanvasAssetVersion | undefined) {
+    if (!node || !version?.mediaVersionId) return node;
+    const media = node.metadata?.mediaVersions?.find((item) => item.id === version.mediaVersionId);
+    return media ? mediaVersionPreviewNode(node, media) : undefined;
+}
+
+function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLocate, onRename, onPromoteVersion, onEditImage, onDownload }: AssetDetailProps) {
     const { t } = useTranslation();
     const activeVersion = version || entry.versions.find((item) => item.primary) || entry.versions[0];
     const baseNode = nodeById.get(activeVersion?.nodeId || entry.nodeId) || nodeById.get(entry.nodeId);
-    const previewNode = useMemo(() => {
-        if (!baseNode || !activeVersion?.mediaVersionId) return baseNode;
-        const media = baseNode.metadata?.mediaVersions?.find((item) => item.id === activeVersion.mediaVersionId);
-        return media ? mediaVersionPreviewNode(baseNode, media) : baseNode;
-    }, [activeVersion?.mediaVersionId, baseNode]);
+    const previewNode = assetVersionPreview(baseNode, activeVersion);
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(entry.title);
+    const [comparing, setComparing] = useState(false);
+    const [comparisonKey, setComparisonKey] = useState("");
+    const isImage = entry.kind === "image";
+    const comparisonOptions = entry.versions.filter((item) => item.key !== activeVersion?.key);
+    const comparison = comparisonOptions.find((item) => item.key === comparisonKey) || comparisonOptions.find((item) => item.primary) || comparisonOptions.at(-1);
+    const comparisonNode = comparison ? assetVersionPreview(nodeById.get(comparison.nodeId), comparison) : undefined;
     if (!baseNode || !previewNode) return null;
 
     const commitRename = () => {
@@ -274,7 +316,7 @@ function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLoca
 
     return (
         <>
-            <header className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-5">
+            <header className="flex min-h-12 shrink-0 flex-wrap items-center gap-2 border-b border-border px-5 py-2">
                 <button type="button" className="shrink-0 text-xs text-muted-foreground hover:text-foreground" onClick={onBack}>
                     {CANVAS_ASSET_KIND_LABELS[entry.kind]}
                 </button>
@@ -306,10 +348,20 @@ function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLoca
                         <Button type="text" size="small" aria-label={t("canvasA.assetView.rename")} icon={<Pencil className="size-3.5" />} onClick={() => setEditing(true)} />
                     </>
                 )}
-                <div className="ml-auto flex shrink-0 items-center gap-2">
+                <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+                    {onEditImage && canPromptEditCanvasImage(previewNode) ? (
+                        <Button size="small" icon={<Pencil className="size-3.5" />} onClick={() => onEditImage(baseNode.id, activeVersion?.mediaVersionId)}>
+                            {t("canvasB.mediaVersion.editVersion")}
+                        </Button>
+                    ) : null}
+                    {isImage && comparison ? (
+                        <Button size="small" aria-pressed={comparing} icon={<ArrowLeftRight className="size-3.5" />} onClick={() => setComparing((value) => !value)}>
+                            {t("canvasB.mediaVersion.compareVersions")}
+                        </Button>
+                    ) : null}
                     {activeVersion && activeVersion.promotable && !activeVersion.primary && entry.versions.length > 1 ? (
                         <Button size="small" icon={<Star className="size-3.5" />} onClick={() => onPromoteVersion(activeVersion)}>
-                            {t("canvasA.assetView.setPrimary")}
+                            {isImage ? t("canvasB.mediaVersion.restoreVersion") : t("canvasA.assetView.setPrimary")}
                         </Button>
                     ) : null}
                     <Button size="small" icon={<Download className="size-3.5" />} onClick={() => void onDownload(previewNode, entry.kind)}>
@@ -321,9 +373,34 @@ function AssetDetail({ entry, version, nodeById, onSelectVersion, onBack, onLoca
                 </div>
             </header>
             <div className="flex min-h-0 flex-1 max-lg:flex-col">
-                <div className="grid min-h-0 min-w-0 flex-1 place-items-center overflow-hidden bg-[var(--workspace-surface)] p-4">
-                    <CanvasAssetPreview node={previewNode} kind={entry.kind} />
-                </div>
+                {isImage && comparing && comparison && comparisonNode ? (
+                    <div className="flex min-h-48 min-w-0 flex-1 flex-col gap-3 overflow-hidden bg-[var(--workspace-surface)] p-4">
+                        <div className="flex justify-end">
+                            <CanvasImageVersionPicker value={comparison.key} options={comparisonOptions.map((item) => ({ value: item.key, label: item.label }))} onChange={setComparisonKey} />
+                        </div>
+                        <div className="min-h-0 flex-1 rounded-[var(--r-lg)] bg-[var(--media-surface)]">
+                            <CanvasImageComparison
+                                before={
+                                    <div className="grid size-full place-items-center overflow-hidden">
+                                        <CanvasAssetPreview node={previewNode} kind="image" />
+                                    </div>
+                                }
+                                after={
+                                    <div className="grid size-full place-items-center overflow-hidden">
+                                        <CanvasAssetPreview node={comparisonNode} kind="image" />
+                                    </div>
+                                }
+                                beforeLabel={activeVersion?.label}
+                                afterLabel={comparison.label}
+                                label={t("canvasB.mediaVersion.compareDivider")}
+                            />
+                        </div>
+                    </div>
+                ) : (
+                    <div className="grid min-h-0 min-w-0 flex-1 place-items-center overflow-hidden bg-[var(--workspace-surface)] p-4">
+                        <CanvasAssetPreview node={previewNode} kind={entry.kind} />
+                    </div>
+                )}
                 <aside className="thin-scrollbar w-72 shrink-0 overflow-y-auto border-l border-border p-4 text-sm max-lg:w-full max-lg:border-l-0 max-lg:border-t" aria-label={t("canvasA.assetView.info")}>
                     <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-3 gap-y-2">
                         <InfoRow label={t("canvasA.assetView.type")}>{CANVAS_ASSET_KIND_LABELS[entry.kind]}</InfoRow>

@@ -383,6 +383,7 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         remove: "대기열에서 제거",
     },
     assetView: {
+        creationRound: "{{round}}회차",
         downloadFailed: "다운로드에 실패했습니다",
         title: "에셋",
         uploadLabel: "캔버스에 파일 업로드",

@@ -77,6 +77,30 @@ describe("canvas node toolbar model", () => {
         expect(resolveToolbarTools("node-hover", video, null).some((item) => item.id === "createEditCopy")).toBe(false);
     });
 
+    test("makes prompt edits available for a ready image in either workspace mode", () => {
+        const node: CanvasNodeData = { id: "image", type: CanvasNodeType.Image, title: "图片", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { storageKey: "resource:image" } };
+        const calls: string[] = [];
+        const findEdit = (ctx: ToolContext) => resolveToolbarTools("node-hover", ctx, null).find((tool) => tool.id === "promptImageEdit");
+        const ctx = createNodeContext(node);
+        expect(findEdit(ctx)).toBeUndefined();
+        ctx.workspaceMode = "simple";
+        ctx.handlers.onNodeImageEdit = (image) => calls.push(image.id);
+        const tool = findEdit(ctx)!;
+        expect(resolveNodeToolbarPlacement(tool, ctx).group).toBe("primary");
+        expect(tool.disabled?.(ctx)).toBe(false);
+        tool.run(ctx);
+        for (const metadata of [
+            { ...node.metadata, locked: true },
+            { ...node.metadata, status: "loading" as const },
+        ]) {
+            const blocked = createNodeContext({ ...node, metadata });
+            blocked.handlers = ctx.handlers;
+            expect(tool.disabled?.(blocked)).toBe(true);
+            tool.run(blocked);
+        }
+        expect(calls).toEqual(["image"]);
+    });
+
     test("preserves empty, simple and busy video states", () => {
         const ctx = createNodeContext({ id: "video", type: CanvasNodeType.Video, title: "视频", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: {} });
         const emptyTools = resolveToolbarTools("node-hover", ctx, null);

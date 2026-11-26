@@ -803,11 +803,13 @@ export async function loadAssetsForUse(ids: Iterable<string>, options: { allowMi
     return withRemoteUserDataSyncExclusive(async () => {
         if (epoch !== sessionEpoch) throw new Error("账号已切换，请重新读取素材");
         if (options?.refresh && !activeRemoteUserId) throw new Error("请登录后刷新素材");
-        if (activeRemoteUserId) await loadReferencedAssets(requestedIds, options?.refresh);
+        const remoteRecords = activeRemoteUserId ? await loadReferencedAssets(requestedIds, options?.refresh) : [];
         if (epoch !== sessionEpoch) throw new Error("账号已切换，请重新读取素材");
-        const available = new Set(useAssetStore.getState().assets.map((asset) => asset.id));
-        if (!options.allowMissing && requestedIds.some((id) => !available.has(id) || (activeRemoteUserId && !verifiedAssets.has(id)))) throw new Error("部分素材不存在或无权访问，请重新选择素材");
-        return useAssetStore.getState().assets.filter((asset) => requestedIds.includes(asset.id) && (!activeRemoteUserId || verifiedAssets.has(asset.id)));
+        const confirmedIds = options.refresh ? new Set(remoteRecords.map((asset) => asset.id)) : verifiedAssets;
+        const requested = new Set(requestedIds);
+        const available = useAssetStore.getState().assets.filter((asset) => requested.has(asset.id) && (!activeRemoteUserId || confirmedIds.has(asset.id)));
+        if (!options.allowMissing && available.length !== requested.size) throw new Error("部分素材不存在或无权访问，请重新选择素材");
+        return available;
     });
 }
 

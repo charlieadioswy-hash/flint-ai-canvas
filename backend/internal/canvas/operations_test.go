@@ -83,6 +83,70 @@ func TestApplyCanvasOperationsCreatesOnlyExplicitCanvas(t *testing.T) {
 		t.Fatal("implicit canvas creation was accepted")
 	}
 }
+
+func TestApplyCanvasOperationsKeepsOnlyLatestExplicitVersionPrimary(t *testing.T) {
+	svc := newCanvasOperationTestService(t)
+	if err := svc.repo.Create(&model.CanvasProject{
+		ID: "canvas", UserID: "user", Title: "版本",
+		PayloadJSON: `{"nodes":[{"id":"original","type":"image","metadata":{"versionPrimary":true,"prompt":"original"}},{"id":"first","type":"image","metadata":{"versionOfNodeId":"original","versionPrimary":false,"prompt":"first"}},{"id":"second","type":"image","metadata":{"versionOfNodeId":"original","versionPrimary":false}},{"id":"other","type":"image","metadata":{"versionOfNodeId":"another","versionPrimary":true}}],"connections":[]}`,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertPrimary := func(expected string) map[string]map[string]any {
+		t.Helper()
+		stored, err := svc.repo.CanvasProjectForUser("user", "canvas")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal([]byte(stored.PayloadJSON), &payload); err != nil {
+			t.Fatal(err)
+		}
+		nodes := indexedCanvasObjects(payload["nodes"])
+		for id, node := range nodes {
+			primary, _ := canvasPathValue(node, "metadata.versionPrimary")
+			if (primary == true) != (id == expected || id == "other") {
+				t.Fatalf("node %q has versionPrimary %v, expected primary %q", id, primary, expected)
+			}
+		}
+		return nodes
+	}
+	primaryPatch := func(node string, from, to bool) CanvasOperation {
+		return CanvasOperation{
+			Type: "patch_node", ID: node,
+			Before: map[string]json.RawMessage{"metadata.versionPrimary": jsonRawValue(from)},
+			Patch:  map[string]json.RawMessage{"metadata.versionPrimary": jsonRawValue(to)},
+		}
+	}
+	base := int64(1)
+	first := CanvasOperationsRequest{MutationID: "first-client", BaseRevision: &base, Operations: []CanvasOperation{primaryPatch("original", true, false), primaryPatch("first", false, true)}}
+	first.Operations[1].Before["metadata.prompt"] = json.RawMessage(`"first"`)
+	first.Operations[1].Patch["metadata.prompt"] = json.RawMessage(`"edited on first client"`)
+	second := CanvasOperationsRequest{MutationID: "second-client", BaseRevision: &base, Operations: []CanvasOperation{primaryPatch("second", false, true), primaryPatch("original", true, false)}}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", first); err != nil {
+		t.Fatal(err)
+	}
+	assertPrimary("first")
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", second); err != nil {
+		t.Fatal(err)
+	}
+	nodes := assertPrimary("second")
+	if prompt, _ := canvasPathValue(nodes["first"], "metadata.prompt"); prompt != "edited on first client" {
+		t.Fatalf("implicit primary change replaced prompt: %v", prompt)
+	}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", first); err != nil {
+		t.Fatal(err)
+	}
+	assertPrimary("second")
+	third := CanvasOperationsRequest{MutationID: "create-primary", BaseRevision: &base, Operations: []CanvasOperation{{
+		Type: "create_node", Node: json.RawMessage(`{"id":"third","type":"image","metadata":{"versionOfNodeId":"original","versionPrimary":true}}`),
+	}}}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", third); err != nil {
+		t.Fatal(err)
+	}
+	assertPrimary("third")
+}
+
 func TestApplyCanvasOperationsPreservesCreationScene(t *testing.T) {
 	svc := newCanvasOperationTestService(t)
 	scene := map[string]any{
@@ -590,6 +654,24 @@ func TestApplyCanvasOperationsRejectsDuplicateCreateWithStructuredConflict(t *te
 	}
 	if _, err := svc.repo.CanvasMutationReceiptForUser("user", "canvas", request.MutationID); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("rejected creation retained a receipt: %v", err)
+	}
+}
+
+func TestApplyCanvasOperationsConcurrentHandoffKeepsFirstPlacement(t *testing.T) {
+	const nodeID = "handoff-e8e011b8fb1b7d160b952d739a552cee0fbeef5735075579e9d459483d0f6f12"
+	first := json.RawMessage(`{"id":"` + nodeID + `","type":"image","title":"第一台设备","position":{"x":12,"y":18},"metadata":{"assetId":"asset-handoff"}}`)
+	second := json.RawMessage(`{"id":"` + nodeID + `","type":"image","title":"第二台设备","position":{"x":160,"y":80},"metadata":{"assetId":"asset-handoff"}}`)
+	payload := map[string]json.RawMessage{"id": json.RawMessage(`"canvas-handoff"`), "nodes": json.RawMessage(`[` + string(first) + `]`)}
+	if err := applyCanvasOperations(payload, []CanvasOperation{{Type: "create_node", Node: second}}); err != nil {
+		t.Fatal(err)
+	}
+	nodes := orderedCanvasObjects(rawJSON(payload["nodes"]))
+	if len(nodes) != 1 || !canvasObjectExpectedMatches(nodes[0], first) {
+		t.Fatalf("concurrent handoff changed the existing node: %s", payload["nodes"])
+	}
+	foreignAsset := json.RawMessage(strings.ReplaceAll(string(second), "asset-handoff", "other-asset"))
+	if err := applyCanvasOperations(payload, []CanvasOperation{{Type: "create_node", Node: foreignAsset}}); !errors.Is(err, ErrCanvasOperationConflict) {
+		t.Fatalf("different asset with the same node ID gave %v", err)
 	}
 }
 

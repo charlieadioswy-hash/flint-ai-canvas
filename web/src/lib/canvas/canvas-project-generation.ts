@@ -1,5 +1,6 @@
 import { resolvedMediaConfig } from "@/lib/media-settings";
-import { type GenerationTask } from "@/services/api/task-center";
+import { createGenerationTask, waitForGenerationTask, type GenerationTask } from "@/services/api/task-center";
+import { ApiError } from "@/services/api/request";
 import { backendProviderConfig, logicalModelIDForConfig, runBackendGenerationTask, type GenerationTaskDependencies } from "@/services/api/generation-task";
 import { configuredModelMatchesCapability, defaultConfig, normalizeModelOptionValue, normalizeRunningHubCapability, type AiConfig, type WorkflowFieldMapping } from "@/stores/use-config-store";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
@@ -11,7 +12,7 @@ import { normalizeVideoDuration, normalizeVideoResolution } from "@/lib/video-ge
 import { modelCapabilityConfigFor, workflowFieldCurrentValue, workflowFieldHasStoredValue, workflowFieldKey, workflowFieldRandomKey, workflowFieldSubmissionValue, workflowOutputSizeValue, workflowVideoFieldsFromJson } from "@/lib/model-capabilities";
 import { modelRequestOptions, resolveCompatibleModel, resolveModelGenerationDefaults, resolveVideoOperation, type ModelGenerationDefaults, type ModelRequirements } from "@/lib/model-selection";
 import { currentGenerationBatchLimit } from "@/lib/generation-batch-limit";
-import { imageMetadata } from "@/lib/canvas/canvas-generation-task-sync";
+import { generationTaskInput, imageMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { producedModelCandidateForGeneration } from "@/lib/canvas/produced-model";
 import { ensureMediaNodeMinimumSize } from "@/lib/canvas/canvas-node-size";
 import { interruptFileUpload } from "@/lib/canvas/canvas-file-upload";
@@ -144,6 +145,47 @@ export async function runCanvasGenerationTaskToConsumer(
     });
 }
 
+export function canvasGenerationSubmissionRejected(error: unknown) {
+    return error instanceof ApiError && [400, 401, 403, 404, 422, 429].includes(error.status || 0);
+}
+
+export async function runDurableCanvasImageEdit(
+    input: Parameters<typeof runBackendCanvasGenerationTask>[0] & { clientOperationId: string },
+    dependencies: {
+        persist: () => Promise<void>;
+        isCurrent: () => boolean;
+        onDispatch: () => void;
+        bindTask(task: GenerationTask): void;
+        consumeTask(task: GenerationTask): Promise<void>;
+    },
+) {
+    const assertCurrent = () => {
+        if (!dependencies.isCurrent()) throw new DOMException("编辑任务已取消", "AbortError");
+    };
+    await dependencies.persist();
+    assertCurrent();
+    return runCanvasGenerationTaskToConsumer(input, {
+        bindTask: (task) => {
+            assertCurrent();
+            dependencies.bindTask({ ...task, clientOperationId: input.clientOperationId });
+        },
+        consumeTask: (task) => {
+            assertCurrent();
+            return dependencies.consumeTask(task);
+        },
+        runTask: (request) =>
+            runBackendCanvasGenerationTask(request, {
+                createId: () => input.clientOperationId,
+                waitTask: waitForGenerationTask,
+                createTask: (task) => {
+                    assertCurrent();
+                    dependencies.onDispatch();
+                    return createGenerationTask(task);
+                },
+            }),
+    });
+}
+
 export type GenerationRetryContext = {
     retryOf: string;
     attemptGroupId: string;
@@ -165,7 +207,7 @@ export function generationTaskMetadata(task: GenerationTask): CanvasNodeMetadata
     const progress = normalizeTaskProgress(task.progress, task.status);
     return {
         taskId: task.id,
-        taskClientOperationId: task.clientOperationId,
+        taskClientOperationId: task.clientOperationId || task.clientContext?.clientOperationId || generationTaskInput(task)?.metadata?.clientOperationId,
         retryOf: task.retryOf,
         attemptGroupId: task.attemptGroupId,
         taskStatus: task.status,

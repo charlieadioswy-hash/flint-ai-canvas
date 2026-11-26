@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { Button, Popconfirm } from "antd";
 import { AntTooltip as Tooltip } from "@/components/ui/base/tooltip/ant-tooltip";
-import { Check, Copy, ImageOff, LoaderCircle, Maximize2, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
+import { Check, Copy, ImageOff, LoaderCircle, Maximize2, Pencil, SquareArrowOutUpRight, Trash2, X } from "lucide-react";
 import copyToClipboard from "copy-to-clipboard";
 import { useTranslation } from "react-i18next";
 
@@ -10,10 +10,11 @@ import { CanvasVideoPreviewImage } from "@/components/canvas/canvas-video-previe
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
 import { useVideoPlaybackUrl } from "@/components/canvas/canvas-node-media-content";
 import { CanvasImageComparison } from "./canvas-image-comparison";
+import { CanvasImageVersionPicker } from "./canvas-image-version-picker";
 import { Kbd } from "@/components/ui/base/kbd";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { AppModal } from "@/components/ui/product/app-modal";
-import { currentMediaVersion, listMediaVersions, MEDIA_VERSION_LIMIT, mediaVersionAdoptBlock, mediaVersionPreviewNode } from "@/lib/canvas/canvas-media-versions";
+import { canPromptEditCanvasImage, currentMediaVersion, imageEditSourceNode, listMediaVersions, MEDIA_VERSION_LIMIT, mediaVersionAdoptBlock, mediaVersionPreviewNode } from "@/lib/canvas/canvas-media-versions";
 import { formatAbsoluteDateTime, formatRelativeTime } from "@/lib/relative-time";
 import { resolveMediaUrl } from "@/services/file-storage";
 import { currentLocale, translate } from "@/i18n";
@@ -25,6 +26,7 @@ type CanvasMediaVersionModalProps = {
     onAdopt: (nodeId: string, versionId: string) => boolean;
     onDelete: (nodeId: string, versionId: string) => boolean;
     onExtract: (nodeId: string, versionId: string) => void;
+    onEditImage?: (nodeId: string, versionId: string) => void;
 };
 
 type ViewMode = "single" | "compare";
@@ -36,27 +38,28 @@ const BLOCK_REASON = {
 } as const;
 
 /** 媒体版本面板：缩略图条悬停即预览，选中后再切换，避免误改节点。 */
-export function CanvasMediaVersionModal({ node, onClose, onAdopt, onDelete, onExtract }: CanvasMediaVersionModalProps) {
+export function CanvasMediaVersionModal({ node, onClose, onAdopt, onDelete, onExtract, onEditImage }: CanvasMediaVersionModalProps) {
     const [enlarged, setEnlarged] = useState<{ nodeId: string; version: CanvasMediaVersion } | null>(null);
     const preview = node && enlarged?.nodeId === node.id ? enlarged.version : null;
     useEffect(() => setEnlarged(null), [node?.id]);
     return (
         <>
             <AppModal flush open={Boolean(node)} keyboard={!preview} centered title={null} closable={false} footer={null} width={940} onCancel={preview ? undefined : onClose}>
-                {node ? <MediaVersionPanel key={node.id} node={node} onClose={onClose} onAdopt={onAdopt} onDelete={onDelete} onExtract={onExtract} onPreview={(version) => setEnlarged({ nodeId: node.id, version })} /> : null}
+                {node ? <MediaVersionPanel key={node.id} node={node} onClose={onClose} onAdopt={onAdopt} onDelete={onDelete} onExtract={onExtract} onEditImage={onEditImage} onPreview={(version) => setEnlarged({ nodeId: node.id, version })} /> : null}
             </AppModal>
             {preview ? <CanvasImagePreview src={preview.media.content || preview.media.previewContent} storageKey={preview.media.storageKey} alt={`V${preview.number}`} onClose={() => setEnlarged(null)} /> : null}
         </>
     );
 }
 
-function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPreview }: Omit<CanvasMediaVersionModalProps, "node"> & { node: CanvasNodeData; onPreview: (version: CanvasMediaVersion) => void }) {
+function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onEditImage, onPreview }: Omit<CanvasMediaVersionModalProps, "node"> & { node: CanvasNodeData; onPreview: (version: CanvasMediaVersion) => void }) {
     const { t } = useTranslation();
     const versions = useMemo(() => listMediaVersions(node), [node]);
     const current = useMemo(() => currentMediaVersion(node), [node]);
     const [selectedId, setSelectedId] = useState(() => current?.id || versions[versions.length - 1]?.id || "");
     const [hoverId, setHoverId] = useState<string | null>(null);
     const [viewMode, setViewMode] = useState<ViewMode>("single");
+    const [comparisonId, setComparisonId] = useState("");
     const rootRef = useRef<HTMLDivElement>(null);
     const stripRef = useRef<HTMLDivElement>(null);
 
@@ -66,8 +69,11 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
     const generating = node.metadata?.status === "loading";
     const adoptBlock = mediaVersionAdoptBlock(node);
     const selectedIsCurrent = Boolean(selected && selected.id === current?.id);
-    const canCompare = isImage && Boolean(current) && !selectedIsCurrent;
-    const comparing = viewMode === "compare" && canCompare && previewed?.id !== current?.id;
+    const canCompare = isImage && versions.length > 1;
+    const comparisonOptions = versions.filter((version) => version.id !== selected?.id);
+    const comparison = comparisonOptions.find((version) => version.id === comparisonId) || comparisonOptions.find((version) => version.id === current?.id) || comparisonOptions.at(-1);
+    const comparing = viewMode === "compare" && canCompare && Boolean(comparison);
+    const displayed = comparing ? selected : previewed;
 
     useEffect(() => {
         const frame = requestAnimationFrame(() => rootRef.current?.focus({ preventScroll: true }));
@@ -86,7 +92,7 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
 
     const handleKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
         // 面板快捷键不能透传给画布，否则方向键会移动选中的节点。
-        if ((event.target as HTMLElement).closest("input, textarea, [role='slider']")) return;
+        if ((event.target as HTMLElement).closest("input, textarea, select, [role='slider'], [role='radio']")) return;
         if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
             event.preventDefault();
             event.stopPropagation();
@@ -108,7 +114,7 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
         }
     };
 
-    if (!selected || !previewed) {
+    if (!selected || !displayed) {
         return (
             <div className="flex flex-col items-center gap-3 px-6 py-16 text-center">
                 <ImageOff className="size-6 text-muted-foreground" />
@@ -137,7 +143,7 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
                                 onChange={setViewMode}
                                 options={[
                                     { value: "single", label: t("canvasB.mediaVersion.single") },
-                                    { value: "compare", label: t("canvasB.mediaVersion.compareCurrent") },
+                                    { value: "compare", label: t("canvasB.mediaVersion.compareVersions") },
                                 ]}
                             />
                         </span>
@@ -153,9 +159,14 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
                 </button>
             </header>
 
+            {comparing && comparison ? (
+                <div className="flex justify-end px-6 pb-3">
+                    <CanvasImageVersionPicker value={comparison.id} options={comparisonOptions.map((version) => ({ value: version.id, label: `V${version.number}` }))} onChange={setComparisonId} />
+                </div>
+            ) : null}
             <div className="grid min-h-0 grid-cols-1 gap-5 overflow-y-auto px-6 md:grid-cols-[minmax(0,1fr)_256px]">
-                <VersionStage node={node} version={previewed} current={current} comparing={comparing} onPreview={onPreview} />
-                <VersionDetails node={node} version={previewed} current={current} />
+                <VersionStage node={node} version={displayed} current={current} comparison={comparing ? comparison : undefined} onPreview={onPreview} />
+                <VersionDetails node={node} version={displayed} current={current} />
             </div>
 
             <section className="px-6 pt-5" aria-label={t("canvasB.mediaVersion.allVersions")}>
@@ -164,8 +175,12 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
                         {t("canvasB.mediaVersion.allVersions")} <span className="ml-1 text-muted-foreground">{versions.length}</span>
                     </span>
                     <span className="hidden items-center gap-2 text-xs text-muted-foreground sm:flex">
-                        {t("canvasB.mediaVersion.hoverPreview")}
-                        <span aria-hidden>·</span>
+                        {!comparing ? (
+                            <>
+                                {t("canvasB.mediaVersion.hoverPreview")}
+                                <span aria-hidden>·</span>
+                            </>
+                        ) : null}
                         <Kbd>←</Kbd>
                         <Kbd>→</Kbd> {t("canvasB.mediaVersion.browse")}
                         <span aria-hidden>·</span>
@@ -196,7 +211,20 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
             </section>
 
             <footer className="mt-3 flex flex-wrap items-center gap-3 border-t border-[color:var(--workspace-border)] px-6 py-4">
-                <div className="flex items-center gap-1">
+                <div className="flex flex-wrap items-center gap-1">
+                    {isImage && onEditImage && canPromptEditCanvasImage(imageEditSourceNode(node, selected)) ? (
+                        <Button
+                            type="text"
+                            size="small"
+                            icon={<Pencil className="size-3.5" />}
+                            onClick={() => {
+                                onClose();
+                                onEditImage(node.id, selected.id);
+                            }}
+                        >
+                            {t("canvasB.mediaVersion.editVersion")}
+                        </Button>
+                    ) : null}
                     <Button type="text" size="small" icon={<SquareArrowOutUpRight className="size-3.5" />} onClick={() => onExtract(node.id, selected.id)}>
                         {t("canvasB.mediaVersion.saveAsNode")}
                     </Button>
@@ -230,13 +258,13 @@ function MediaVersionPanel({ node, onClose, onAdopt, onDelete, onExtract, onPrev
     );
 }
 
-function VersionStage({ node, version, current, comparing, onPreview }: { node: CanvasNodeData; version: CanvasMediaVersion; current?: CanvasMediaVersion; comparing: boolean; onPreview: (version: CanvasMediaVersion) => void }) {
+function VersionStage({ node, version, current, comparison, onPreview }: { node: CanvasNodeData; version: CanvasMediaVersion; current?: CanvasMediaVersion; comparison?: CanvasMediaVersion; onPreview: (version: CanvasMediaVersion) => void }) {
     const { t } = useTranslation();
     const isCurrent = version.id === current?.id;
     return (
         <div className="canvas-version-stage relative h-[clamp(240px,46vh,400px)] min-w-0 overflow-hidden rounded-[var(--r-xl)] bg-[var(--media-surface)]">
-            {comparing && current ? (
-                <CompareStage node={node} version={version} current={current} />
+            {comparison ? (
+                <CompareStage node={node} version={version} comparison={comparison} current={current} />
             ) : (
                 <>
                     <StageMedia node={node} version={version} onPreview={node.type === CanvasNodeType.Image ? () => onPreview(version) : undefined} />
@@ -317,15 +345,18 @@ function useResolvedMediaUrl(storageKey: string | undefined, fallback: string) {
     return url;
 }
 
-/** 左侧为预览版本、右侧为当前版本，拖动分隔线比较同一位置的差异。 */
-function CompareStage({ node, version, current }: { node: CanvasNodeData; version: CanvasMediaVersion; current: CanvasMediaVersion }) {
+function versionStageLabel(version: CanvasMediaVersion, current: CanvasMediaVersion | undefined, t: (key: string, options?: Record<string, unknown>) => string) {
+    return version.id === current?.id ? t("canvasB.mediaVersion.badgeCurrent", { number: version.number }) : `V${version.number}`;
+}
+
+function CompareStage({ node, version, comparison, current }: { node: CanvasNodeData; version: CanvasMediaVersion; comparison: CanvasMediaVersion; current?: CanvasMediaVersion }) {
     const { t } = useTranslation();
     return (
         <CanvasImageComparison
             before={<StageMedia node={node} version={version} />}
-            after={<StageMedia node={node} version={current} />}
-            beforeLabel={t("canvasB.mediaVersion.badgePreview", { number: version.number })}
-            afterLabel={t("canvasB.mediaVersion.badgeCurrent", { number: current.number })}
+            after={<StageMedia node={node} version={comparison} />}
+            beforeLabel={versionStageLabel(version, current, t)}
+            afterLabel={versionStageLabel(comparison, current, t)}
             label={t("canvasB.mediaVersion.compareDivider")}
         />
     );

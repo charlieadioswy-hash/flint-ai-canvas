@@ -148,7 +148,7 @@ func TestTaskClientContextPreservesCanvasNodeID(t *testing.T) {
 func TestTaskSummaryPreservesCanvasNodeWithoutExposingInput(t *testing.T) {
 	summary := taskSummaryForOutput(model.Task{
 		ID: "task-1", ProjectID: "project-1", Type: "canvas_image",
-		InputJSON: `{"metadata":{"nodeId":"node-1"},"config":{"apiKey":"private-test-value"}}`,
+		InputJSON: `{"metadata":{"nodeId":"node-1","clientOperationId":"canvas-image-edit:node-1"},"config":{"apiKey":"private-test-value"}}`,
 	})
 	encoded, err := json.Marshal(summary)
 	if err != nil {
@@ -159,7 +159,7 @@ func TestTaskSummaryPreservesCanvasNodeWithoutExposingInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	context, ok := output["clientContext"].(map[string]any)
-	if !ok || context["nodeId"] != "node-1" || len(context) != 1 {
+	if !ok || context["nodeId"] != "node-1" || context["clientOperationId"] != "canvas-image-edit:node-1" || len(context) != 2 {
 		t.Fatalf("summary lost safe canvas association: %#v", output)
 	}
 	for _, key := range []string{"inputJson", "config", "apiKey"} {

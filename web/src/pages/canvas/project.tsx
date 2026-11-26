@@ -15,8 +15,8 @@ import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useLayoutEffe
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams, useSearchParams } from "react-router";
-import { loadAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
-import { canvasAssetHandoffIds } from "@/lib/canvas/canvas-asset-handoff";
+import { hasRemoteUserDataSyncSession, loadAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
+import { canvasAssetHandoffIds, creationHandoffImageTurns } from "@/lib/canvas/canvas-asset-handoff";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { createCanvasGenerationLiveProjectAdapter, isCanvasGenerationDurableAckError, registerCanvasGenerationLiveProject } from "@/services/canvas-generation-consumer";
 import { getActiveUserScope } from "@/lib/user-scope";
@@ -266,6 +266,7 @@ function CanvasViewportPage() {
     const didInitialCenterRef = useRef(false);
     const toolbarHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
     const assetHandoffRef = useRef("");
+    const [loadedHandoff, setLoadedHandoff] = useState<{ key: string; unavailableIds: ReadonlySet<string> } | null>(null);
 
     const effectiveConfig = useEffectiveConfig();
     const assets = useAssetStore((state) => state.assets);
@@ -655,7 +656,8 @@ function CanvasViewportPage() {
 
     useEffect(() => {
         const sessionId = searchParams.get("conversation");
-        if (!projectLoaded || !sessionId) return;
+        // 素材交接与会话接续共用 URL，先保存素材，再移除会话参数。
+        if (!projectLoaded || !sessionId || searchParams.get("mode") === "handoff") return;
         if (!chatSessions.some((session) => session.id === sessionId)) {
             message.warning("未找到要接续的会话，请从首页重新进入。");
         } else {
@@ -882,28 +884,39 @@ function CanvasViewportPage() {
     const selectedCharacterImage = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Image && resourceIdFromStorageKey(node.metadata?.storageKey));
     const selectedCharacterAudio = nodes.find((node) => selectedNodeIds.has(node.id) && node.type === CanvasNodeType.Audio && resourceIdFromStorageKey(node.metadata?.storageKey));
 
+    const handoffAssetIds = useMemo(() => (projectLoaded && searchParams.get("mode") === "handoff" ? canvasAssetHandoffIds(searchParams, chatSessions) : []), [chatSessions, projectLoaded, searchParams]);
+    const handoffKey = JSON.stringify([projectId, searchParams.get("conversation"), handoffAssetIds]);
     useEffect(() => {
         if (!projectLoaded || searchParams.get("mode") !== "handoff") return;
-        void loadAssetsForUse(canvasAssetHandoffIds(searchParams)).catch((error) => message.error(error instanceof Error ? error.message : "转入素材读取失败"));
-    }, [projectLoaded, searchParams, message]);
+        if (!handoffAssetIds.length) {
+            if (searchParams.has("conversation")) message.warning({ key: "canvas-creation-handoff", content: "会话图片尚未同步完整，稍后可从创作页再次进入画布。" });
+            return;
+        }
+        const refresh = hasRemoteUserDataSyncSession();
+        let active = true;
+        void loadAssetsForUse(handoffAssetIds, { allowMissing: refresh, refresh })
+            .then((confirmed) => {
+                if (!active) return;
+                const confirmedIds = new Set(confirmed.map((asset) => asset.id));
+                setLoadedHandoff({ key: handoffKey, unavailableIds: new Set(handoffAssetIds.filter((id) => !confirmedIds.has(id))) });
+            })
+            .catch((error) => {
+                if (active) message.error(error instanceof Error ? error.message : "转入素材读取失败");
+            });
+        return () => {
+            active = false;
+        };
+    }, [handoffAssetIds, handoffKey, message, projectLoaded, searchParams]);
 
     useEffect(() => {
         if (!projectLoaded || !assetsHydrated || searchParams.get("mode") !== "handoff") return;
-        const attempt = canvasAssetHandoffAttempt(assets, searchParams);
-        const { assetIds, payloads } = attempt;
-        if (!assetIds.length) return;
-        const assetReadiness = assetIds
-            .map((assetId) => {
-                const asset = assets.find((candidate) => candidate.id === assetId);
-                return `${assetId}:${asset?.kind || "missing"}`;
-            })
-            .join("|");
-        const handoffKey = `${projectId}:${assetReadiness}`;
+        if (loadedHandoff?.key !== handoffKey) return;
+        const attempt = canvasAssetHandoffAttempt(assets, searchParams, chatSessions, loadedHandoff.unavailableIds);
+        if (attempt.kind !== "ready") return;
         if (assetHandoffRef.current === handoffKey) return;
         assetHandoffRef.current = handoffKey;
 
-        if (attempt.kind === "retry") return;
-        const pendingPayloads = uninsertedCanvasAssetHandoffPayloads(nodesRef.current, payloads);
+        const pendingPayloads = uninsertedCanvasAssetHandoffPayloads(nodesRef.current, attempt.payloads);
         const persistHandoff = async (createdNodes: CanvasNodeData[]) => {
             const finalized = await finalizeCanvasAssetHandoff({
                 searchParams,
@@ -916,12 +929,17 @@ function CanvasViewportPage() {
                 },
             });
             setSearchParams(finalized.searchParams, { replace: true });
+            if (loadedHandoff.unavailableIds.size) message.warning(`已跳过 ${loadedHandoff.unavailableIds.size} 项已删除或不可访问的素材`);
         };
-        const insertion = pendingPayloads.length ? handleProjectAssetsInsert(pendingPayloads) : Promise.resolve([] as CanvasNodeData[]);
-        void insertion.then(persistHandoff).catch(() => {
-            assetHandoffRef.current = "";
-        });
-    }, [assets, assetsHydrated, handleProjectAssetsInsert, message, nodesRef, projectId, projectLoaded, searchParams, setSearchParams, updateProject]);
+        const insertion = pendingPayloads.length ? handleProjectAssetsInsert(pendingPayloads, undefined, { handoff: true }) : Promise.resolve([] as CanvasNodeData[]);
+        void insertion
+            .then((createdNodes) => {
+                if (createdNodes.length === pendingPayloads.length) return persistHandoff(createdNodes);
+            })
+            .catch(() => {
+                if (assetHandoffRef.current === handoffKey) assetHandoffRef.current = "";
+            });
+    }, [assets, assetsHydrated, chatSessions, handleProjectAssetsInsert, handoffKey, loadedHandoff, message, nodesRef, projectId, projectLoaded, searchParams, setSearchParams, updateProject]);
 
     const {
         angleNodeId,
@@ -952,6 +970,7 @@ function CanvasViewportPage() {
         regionEditImageNode,
         regionEditNodeId,
         imageEditNodeId,
+        imageEditMediaVersion,
         imageEditPreset,
         layerDecompositionNodeId,
         textEditNodeId,
@@ -968,8 +987,8 @@ function CanvasViewportPage() {
         setAnnotationEditNodeId,
         setCropNodeId,
         setRegionEditNodeId,
-        setImageEditNodeId,
-        setImageEditPreset,
+        closeImageEditNode,
+        openImageEditNode,
         openBackgroundRemoval,
         openLayerDecomposition,
         decomposeImageLayers,
@@ -1008,6 +1027,7 @@ function CanvasViewportPage() {
         setToolbarNodeId,
         setRunningNodeId,
         startUploadStatus,
+        persistImageEditSubmission: persistLocalEdits,
         startGenerationRequest,
         finishGenerationRequest,
         bindGenerationTask,
@@ -2229,6 +2249,7 @@ function CanvasViewportPage() {
         connectionsRef,
         setNodes,
         setRunningNodeId,
+        persistImageEditSubmission: persistLocalEdits,
         startGenerationRequest,
         finishGenerationRequest,
         bindGenerationTask,
@@ -2788,6 +2809,19 @@ function CanvasViewportPage() {
         },
         [changeCanvasView],
     );
+    const creationImageTurns = useMemo(() => (canvasView === "assets" ? creationHandoffImageTurns(chatSessions, undefined, assets) : []), [assets, canvasView, chatSessions]);
+    const editAssetImage = useCallback(
+        (nodeId: string, mediaVersionId?: string) => {
+            const node = nodesRef.current.find((item) => item.id === nodeId);
+            if (!node) {
+                message.info("该节点已删除或尚未同步到画布");
+                return;
+            }
+            if (canvasView === "assets") locateAssetNode(nodeId);
+            openImageEditNode(node, mediaVersionId);
+        },
+        [canvasView, locateAssetNode, message, nodesRef, openImageEditNode],
+    );
     // 短剧投送或定位后：切回画布视图，选中这些节点并把视口移过去。
     dramaFocusRef.current = (nodeIds: string[]) => {
         const byId = new Map(nodesRef.current.map((node) => [node.id, node]));
@@ -2836,7 +2870,7 @@ function CanvasViewportPage() {
             }
             if (version.mediaVersionId && !adoptNodeMediaVersion(node.id, version.mediaVersionId)) return;
             // 跨节点版本组里，节点内历史版本成为主版本时，承载节点也要成为组内主版本。
-            if (node.metadata?.versionOfNodeId && !node.metadata.versionPrimary) setPrimaryVersion(node.id);
+            if ((version.source === "version-group" || node.metadata?.versionOfNodeId) && !node.metadata?.versionPrimary) setPrimaryVersion(node.id);
         },
         [adoptNodeMediaVersion, message, nodesRef, setBatchPrimary, setPrimaryVersion],
     );
@@ -3470,6 +3504,7 @@ function CanvasViewportPage() {
                                 onAnnotate={(node) => setAnnotationNodeId(node.id)}
                                 onAnnotationEdit={openAnnotationEditNode}
                                 onRegionEdit={(node) => setRegionEditNodeId(node.id)}
+                                onPromptImageEdit={openImageEditNode}
                                 onRemoveBackground={openBackgroundRemoval}
                                 onLayerDecomposition={openLayerDecomposition}
                                 onTextEdit={openTextEditNode}
@@ -3631,6 +3666,7 @@ function CanvasViewportPage() {
                                 onClose={() => setMediaVersionNodeId(null)}
                                 onAdopt={adoptNodeMediaVersion}
                                 onDelete={deleteNodeMediaVersion}
+                                onEditImage={editAssetImage}
                                 onExtract={(nodeId, versionId) => {
                                     if (extractNodeMediaVersion(nodeId, versionId)) setMediaVersionNodeId(null);
                                 }}
@@ -3903,6 +3939,7 @@ function CanvasViewportPage() {
                                 annotationEditNode={annotationEditNodeId ? nodeById.get(annotationEditNodeId) || null : null}
                                 regionEditNode={regionEditNode}
                                 imageEditNode={imageEditNode}
+                                imageEditMediaVersion={imageEditMediaVersion}
                                 layerDecompositionNode={layerDecompositionNodeId ? nodeById.get(layerDecompositionNodeId) || null : null}
                                 textEditNode={textEditNodeId ? nodeById.get(textEditNodeId) || null : null}
                                 imageEditPreset={imageEditPreset}
@@ -3911,10 +3948,7 @@ function CanvasViewportPage() {
                                 onCloseAnnotation={() => setAnnotationNodeId(null)}
                                 onCloseAnnotationEdit={() => setAnnotationEditNodeId(null)}
                                 onCloseRegionEdit={() => setRegionEditNodeId(null)}
-                                onCloseImageEdit={() => {
-                                    setImageEditNodeId(null);
-                                    setImageEditPreset(null);
-                                }}
+                                onCloseImageEdit={closeImageEditNode}
                                 onCloseLayerDecomposition={() => setLayerDecompositionNodeId(null)}
                                 onCloseTextEdit={() => setTextEditNodeId(null)}
                                 onCloseUpscale={() => setUpscaleNodeId(null)}
@@ -3922,7 +3956,7 @@ function CanvasViewportPage() {
                                 onAnnotate={(node, dataUrl) => void saveAnnotatedImageNode(node, dataUrl)}
                                 onAnnotationEdit={(node, payload) => void editAnnotatedImageNode(node, payload)}
                                 onRegionEdit={(node, payload) => void regionEditImageNode(node, payload)}
-                                onImageOperation={(node, payload) => void editImageNode(node, payload)}
+                                onImageOperation={editImageNode}
                                 onLayerDecomposition={(node, payload) => void decomposeImageLayers(node, payload)}
                                 onDetectText={() => {
                                     const node = textEditNodeId ? nodeById.get(textEditNodeId) : null;
@@ -3983,7 +4017,16 @@ function CanvasViewportPage() {
 
                             {canvasView === "assets" ? (
                                 <div className="canvas-asset-view-layer absolute bottom-0 left-0 right-0 top-[var(--canvas-topbar-h)] z-[var(--z-panel-floating)] flex min-h-0">
-                                    <CanvasAssetView nodes={nodes} onLocate={locateAssetNode} onRename={renameAssetNodes} onPromoteVersion={promoteAssetVersion} onDownloadMedia={downloadNodeImage} onUpload={() => handleUploadRequest()} />
+                                    <CanvasAssetView
+                                        nodes={nodes}
+                                        creationTurns={creationImageTurns}
+                                        onLocate={locateAssetNode}
+                                        onRename={renameAssetNodes}
+                                        onPromoteVersion={promoteAssetVersion}
+                                        onEditImage={editAssetImage}
+                                        onDownloadMedia={downloadNodeImage}
+                                        onUpload={() => handleUploadRequest()}
+                                    />
                                 </div>
                             ) : null}
                         </section>

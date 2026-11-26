@@ -2,8 +2,15 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
+import { canvasAssetHandoffAttempt, canvasAssetHandoffIds, consumeCanvasAssetHandoff, createCanvasImageHandoff, creationCanvasProjectHandoffParams, creationHandoffImageTurns } from "../src/lib/canvas/canvas-asset-handoff";
+import { generationAssetId } from "../src/lib/generation-asset-id";
+import { creationHandoffTaskIds, readCreationResultAssetIds } from "../src/pages/create/creation-conversations";
+import { ApiError } from "../src/services/api/request";
 import { createGenerationTaskSubscriptionService, type GenerationTask } from "../src/services/api/task-center";
 import { removeCreationConversationSnapshot, updateCreationConversationSnapshot } from "../src/services/creation-conversation-store";
+import { projectGenerationTaskResult } from "../src/services/project-asset-sync";
+import type { Asset } from "../src/stores/use-asset-store";
+import type { CanvasAssistantMessage, CanvasAssistantSession } from "../src/types/canvas";
 import { moduleGroupSource } from "./helpers/module-group-source";
 
 test("Create exposes one accessible copy action beside each displayed user prompt", async () => {
@@ -163,6 +170,69 @@ test("creation results hand off exact asset ids to one new canvas and consume th
     expect(module.consumeCanvasAssetHandoff(params).toString()).toBe("keep=1");
 });
 
+test("long image handoffs resolve saved session images and keep only explicit media IDs in the route", () => {
+    const imageIds = Array.from({ length: 250 }, (_, index) => `generation_${index.toString(16).padStart(64, "0")}`);
+    const manifest = createCanvasImageHandoff(imageIds)!;
+    const createdAt = "2026-08-11T00:00:00.000Z";
+    const sessions: CanvasAssistantSession[] = [
+        {
+            id: "creation:linked",
+            title: "创作",
+            createdAt,
+            updatedAt: createdAt,
+            creationImageHandoff: manifest,
+            messages: [
+                {
+                    id: "creation:linked:result",
+                    text: "",
+                    role: "assistant",
+                    detail: { kind: "creation-handoff", sourceConversationId: "linked", sourceMessageId: "result", imageAssetIds: imageIds },
+                },
+            ],
+        },
+    ];
+    const params = creationCanvasProjectHandoffParams("creation:linked", [...imageIds, "video", "reference", "video"], manifest);
+
+    expect(params.get("mode")).toBe("handoff");
+    expect(params.get("handoffImages")).toBe(manifest.digest);
+    expect(params.getAll("asset")).toEqual(["video", "reference"]);
+    expect(params.toString().length).toBeLessThan(160);
+    expect(canvasAssetHandoffIds(params, sessions)).toEqual([...imageIds, "video", "reference"]);
+    expect(canvasAssetHandoffAttempt([], params, sessions)).toMatchObject({ kind: "retry", missingAssetIds: [...imageIds, "video", "reference"] });
+    expect(canvasAssetHandoffAttempt([], params, [])).toEqual({ kind: "retry", assetIds: [], payloads: [], missingAssetIds: [] });
+    const staleManifest = createCanvasImageHandoff(["different-older-image", ...imageIds.slice(1)]);
+    expect(canvasAssetHandoffIds(params, [{ ...sessions[0], creationImageHandoff: staleManifest }])).toEqual([]);
+    expect(canvasAssetHandoffIds(params, [{ ...sessions[0], creationImageHandoff: { ...manifest, assetIds: staleManifest!.assetIds } }])).toEqual([]);
+    expect(createCanvasImageHandoff([...imageIds].reverse())?.digest).toBe(manifest.digest);
+    expect(consumeCanvasAssetHandoff(params).toString()).toBe("conversation=creation%3Alinked");
+
+    const videoParams = creationCanvasProjectHandoffParams("creation:linked", ["video"]);
+    expect(videoParams.has("handoffImages")).toBe(false);
+    expect(canvasAssetHandoffIds(videoParams, sessions)).toEqual(["video"]);
+});
+
+test("an asset confirmed unavailable no longer blocks other resolved handoff assets", () => {
+    const image: Asset = {
+        id: "image-available",
+        kind: "image",
+        title: "image",
+        tags: [],
+        status: "confirmed",
+        source: "生成任务",
+        createdAt: "",
+        updatedAt: "",
+        data: { dataUrl: "/available.png", width: 1, height: 1, bytes: 1, mimeType: "image/png" },
+    };
+    const params = new URLSearchParams("mode=handoff&asset=image-deleted&asset=image-available");
+    expect(canvasAssetHandoffAttempt([image], params)).toMatchObject({ kind: "retry", payloads: [], missingAssetIds: ["image-deleted"] });
+    expect(canvasAssetHandoffAttempt([image], params, undefined, new Set(["image-deleted"]))).toMatchObject({
+        kind: "ready",
+        payloads: [{ assetId: image.id }],
+        missingAssetIds: [],
+    });
+    expect(canvasAssetHandoffAttempt([], params, undefined, new Set(["image-deleted", image.id]))).toMatchObject({ kind: "ready", payloads: [], missingAssetIds: [] });
+});
+
 test("canvas handoff resolves generated image and video assets in requested order", async () => {
     const module = await import("../src/lib/canvas/canvas-asset-handoff");
     expect(typeof module.canvasAssetHandoffPayloads).toBe("function");
@@ -259,9 +329,9 @@ test("canvas handoff consumes its route only after merged nodes are durably pers
     const pending = module
         .finalizeCanvasAssetHandoff({
             searchParams: new URLSearchParams("mode=handoff&asset=image-1&keep=1"),
-            currentNodes: [{ id: "existing" }, { id: "image-1" }],
-            createdNodes: [{ id: "image-1" }, { id: "image-2" }],
-            persist: async (nodes: Array<{ id: string }>) => {
+            currentNodes: [{ id: "existing" }, { id: "image-1", title: "其他端先写入" }],
+            createdNodes: [{ id: "image-1", title: "交接结果" }, { id: "image-2" }],
+            persist: async (nodes: Array<{ id: string; title?: string }>) => {
                 persistedNodes = nodes;
                 await persistenceGate;
             },
@@ -274,6 +344,7 @@ test("canvas handoff consumes its route only after merged nodes are durably pers
     await Promise.resolve();
     expect(settled).toBe(false);
     expect(persistedNodes.map((node) => node.id)).toEqual(["existing", "image-1", "image-2"]);
+    expect(persistedNodes[1]).toMatchObject({ title: "其他端先写入" });
     releasePersistence();
     const result = await pending;
     expect(result.nodes.map((node) => node.id)).toEqual(["existing", "image-1", "image-2"]);
@@ -332,6 +403,15 @@ test("canvas handoff reuses nodes carrying the same asset id after a persistence
     expect(module.uninsertedCanvasAssetHandoffPayloads(existingNodes, payloads)).toEqual([]);
 });
 
+test("canvas handoff reuses a node after its original imported image becomes a historical version", async () => {
+    const { uninsertedCanvasAssetHandoffPayloads } = await import("../src/lib/canvas/canvas-asset-handoff");
+    const original = { kind: "image" as const, dataUrl: "/original.png", title: "原图", assetId: "image-original" };
+    const next = { kind: "image" as const, dataUrl: "/next.png", title: "新对话图片", assetId: "image-next" };
+    const nodes = [{ metadata: { assetId: "image-edited", mediaVersions: [{ media: { assetId: "image-original" } }] } }];
+
+    expect(uninsertedCanvasAssetHandoffPayloads(nodes, [original, next])).toEqual([next]);
+});
+
 test("creation result handoff falls back by stable result order only for a complete owned asset set", async () => {
     const module = await import("../src/lib/canvas/canvas-asset-handoff");
     const image = (id: string, resultIndex: number) => ({
@@ -352,6 +432,103 @@ test("creation result handoff falls back by stable result order only for a compl
     expect(module.creationResultAssetIds(complete.slice(0, 1), { messageId: "message-1", taskIds: [], resultUrls: ["/official-first.png", "/official-second.png"] })).toEqual([]);
 });
 
+test("creation handoff checks tasks missing from a batched message even if all visible results matched", () => {
+    expect(creationHandoffTaskIds({ taskIds: ["matched", "hidden-success"], expectedResultCount: 1, matchedTaskIds: ["matched"] })).toEqual(["hidden-success"]);
+    expect(creationHandoffTaskIds({ taskIds: ["matched", "missing"], expectedResultCount: 2, matchedTaskIds: ["matched"] })).toEqual(["matched", "missing"]);
+});
+
+test("creation handoff reads cloud asset IDs from successful historical tasks when the cache is empty", async () => {
+    const task: GenerationTask = {
+        id: "image-task",
+        status: "succeeded",
+        type: "image",
+        prompt: "",
+        attempts: 1,
+        createdAt: "2026-08-11T00:00:00.000Z",
+        updatedAt: "2026-08-11T00:00:00.000Z",
+    };
+    const tasks = new Map<string, GenerationTask>([
+        [
+            task.id,
+            {
+                ...task,
+                resultJson: JSON.stringify({ mode: "image", images: [{ storageKey: "resource:first" }, { storageKey: "resource:second" }] }),
+                outputs: [
+                    { mediaType: "image", outputIndex: 2, materializedAssetId: "image-from-cloud" },
+                    { mediaType: "image", outputIndex: 7 },
+                ],
+            },
+        ],
+        ["legacy-task", { ...task, id: "legacy-task", resultJson: JSON.stringify({ mode: "image", images: [{ storageKey: "resource:legacy" }] }) }],
+        ["failed-task", { ...task, id: "failed-task", status: "failed", outputs: [{ mediaType: "image", outputIndex: 0 }] }],
+    ]);
+    const queryGenerationTask = async (id: string) => {
+        const result = tasks.get(id);
+        if (!result) throw new ApiError("任务不存在", { status: 404 });
+        return result;
+    };
+
+    const result = await readCreationResultAssetIds({ queryGenerationTask, projectGenerationTaskResult }, ["missing-task", ...tasks.keys()]);
+    expect([...result.entries()]).toEqual([
+        ["image-task", ["image-from-cloud", generationAssetId("materialize:image-task:7")]],
+        ["legacy-task", [generationAssetId("materialize:legacy-task:0")]],
+    ]);
+    await expect(
+        readCreationResultAssetIds(
+            {
+                queryGenerationTask: async () => {
+                    throw new ApiError("暂时不可用", { status: 503 });
+                },
+                projectGenerationTaskResult,
+            },
+            ["temporary"],
+        ),
+    ).rejects.toThrow("暂时不可用");
+});
+
+test("creation image turns survive a canvas reload and preserve legacy result ownership", () => {
+    const createdAt = "2026-08-11T00:00:00.000Z";
+    const message = (sourceConversationId: string, sourceMessageId: string, role: "user" | "assistant", detail: Record<string, unknown> = {}): CanvasAssistantMessage => ({
+        id: `creation:${sourceConversationId}:${sourceMessageId}`,
+        role,
+        text: `提示 ${sourceMessageId}`,
+        detail: { kind: "creation-handoff", sourceConversationId, sourceMessageId, createdAt, ...detail },
+    });
+    const session = (id: string, messages: CanvasAssistantMessage[]): CanvasAssistantSession => ({ id: `creation:${id}`, title: id, messages, createdAt, updatedAt: createdAt });
+    const image = (id: string, taskId: string, outputIndex = 0): Asset => ({
+        id,
+        kind: "image",
+        title: id,
+        tags: [],
+        status: "confirmed",
+        source: "生成任务",
+        createdAt,
+        updatedAt: createdAt,
+        metadata: { source: "generation-task", taskId, outputIndex },
+        data: { dataUrl: "", storageKey: `resource:${id}`, width: 1, height: 1, bytes: 1, mimeType: "image/png" },
+    });
+    const sessions = [
+        session("source", [
+            message("source", "user1", "user"),
+            message("source", "result1", "assistant", { imageAssetIds: ["stored", "stored", ""], attachments: [{ storageKey: "resource:upload" }] }),
+            message("source", "user2", "user"),
+            { id: "canvas-agent", role: "user", text: "后续画布对话" },
+            message("source", "result2", "assistant", { mode: "image", taskIds: ["legacy-task"] }),
+            message("source", "video", "assistant", { mode: "video", taskIds: ["video-task"] }),
+            message("unrelated", "misplaced", "assistant", { imageAssetIds: ["misplaced"] }),
+        ]),
+        session("other", [message("other", "otherResult", "assistant", { imageAssetIds: ["otherImage"] })]),
+    ];
+    const assets = [image("legacy-second", "legacy-task", 1), image("legacy-first", "legacy-task"), image("unrelated", "different"), image("not-an-image-turn", "video-task")];
+
+    const persisted = JSON.parse(JSON.stringify(sessions));
+    expect(creationHandoffImageTurns(persisted, "creation:source", assets)).toEqual([
+        { conversationId: "source", messageId: "result1", prompt: "提示 user1", createdAt, assetIds: ["stored"] },
+        { conversationId: "source", messageId: "result2", prompt: "提示 user2", createdAt, assetIds: ["legacy-first", "legacy-second"] },
+    ]);
+    expect(creationHandoffImageTurns(persisted, undefined, assets).map((turn) => turn.messageId)).toEqual(["result1", "result2", "otherResult"]);
+});
+
 test("Create forwards owned result assets through one new canvas and the project persists before clearing the handoff", () => {
     const workspace = moduleGroupSource("pages/create/creation-workspace.tsx");
     const createPage = readFileSync(resolve(import.meta.dir, "../src/pages/create/index.tsx"), "utf8");
@@ -359,16 +536,19 @@ test("Create forwards owned result assets through one new canvas and the project
     const canvasProject = moduleGroupSource("pages/canvas/project.tsx");
 
     expect(workspace).toContain("onContinueCanvas(resultAssetIds)");
-    expect(createPage).toContain("continueCreationConversationOnCanvas(source)");
-    expect(createPage).toContain("if (ids.length !== Math.max(resultStorageKeys.length, resultUrls.length)) throw new Error");
-    const saved = createPage.indexOf("await saveConversationHistory(next)", createPage.indexOf("continueCreationConversationOnCanvas(source)"));
+    expect(createPage).toContain("onContinueCanvas={() => void continueOnCanvas()}");
+    expect(createPage).toContain("return source.messages.flatMap");
+    expect(createPage).toContain("await loadAssetsForUse(ids, { allowMissing: true, refresh: true })");
+    const continueCall = "continueCreationConversationOnCanvas(source, imageAssetIdsByMessage, imageHandoff)";
+    expect(createPage).toContain(continueCall);
+    const saved = createPage.indexOf("await saveConversationHistory(next)", createPage.indexOf(continueCall));
     expect(saved).toBeGreaterThan(-1);
     expect(saved).toBeLessThan(createPage.indexOf("navigate(workspacePath(`/canvas/${result.id}?${params.toString()}`))", saved));
     expect(canvasIndex).toContain('const handoffMode = mode === "handoff"');
     expect(canvasIndex).toContain('mode !== "new" && mode !== "recent" && mode !== "handoff"');
     expect(canvasProject).toContain('import { canvasAssetHandoffAttempt, finalizeCanvasAssetHandoff, uninsertedCanvasAssetHandoffPayloads } from "@/lib/canvas/canvas-asset-handoff"');
     expect(canvasProject).toContain('if (!projectLoaded || !assetsHydrated || searchParams.get("mode") !== "handoff") return');
-    expect(canvasProject).toContain("const pendingPayloads = uninsertedCanvasAssetHandoffPayloads(nodesRef.current, payloads)");
+    expect(canvasProject).toContain("uninsertedCanvasAssetHandoffPayloads(nodesRef.current, attempt.payloads)");
     expect(canvasProject).toContain("await flushCanvasStorePersistence()");
     expect(canvasProject.indexOf("await flushCanvasStorePersistence()")).toBeLessThan(canvasProject.indexOf("setSearchParams(finalized.searchParams"));
 });

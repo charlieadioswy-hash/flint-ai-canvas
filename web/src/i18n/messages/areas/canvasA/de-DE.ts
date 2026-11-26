@@ -383,6 +383,7 @@ export const deDE: DeepStringRecord<typeof zhCN> = {
         remove: "Aus Warteschlange entfernen",
     },
     assetView: {
+        creationRound: "Runde {{round}}",
         downloadFailed: "Download fehlgeschlagen",
         title: "Assets",
         uploadLabel: "Dateien auf die Leinwand hochladen",

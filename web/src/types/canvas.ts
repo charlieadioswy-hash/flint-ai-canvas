@@ -589,6 +589,7 @@ export type CanvasNodeMetadata = {
     /** 节点内媒体版本历史；切换版本只替换媒体字段，节点 ID 与连线保持不变。 */
     mediaVersions?: CanvasMediaVersion[];
     currentMediaVersionId?: string;
+    imagePromptEditSource?: { nodeId: string; mediaVersionId?: string };
     copiedFromNodeId?: string;
     /** Explicit editing copy; subsequent orientation tools modify this node in place. */
     imageEditSourceNodeId?: string;
@@ -762,12 +763,15 @@ export type CanvasAssistantPendingBackendSession = {
     startedAt: string;
 };
 
+export type CanvasCreationImageHandoff = { digest: string; assetIds: string[] };
+
 export type CanvasAssistantSession = {
     id: string;
     title: string;
     messages: CanvasAssistantMessage[];
     pendingBackendSession?: CanvasAssistantPendingBackendSession;
     generationEffectKeys?: string[];
+    creationImageHandoff?: CanvasCreationImageHandoff;
     createdAt: string;
     updatedAt: string;
 };

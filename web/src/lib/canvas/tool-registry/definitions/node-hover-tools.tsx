@@ -15,6 +15,7 @@ import {
     MessageSquare,
     Minus,
     Music2,
+    PencilLine,
     Plus,
     RefreshCw,
     RotateCcw,
@@ -38,7 +39,7 @@ import { CanvasNodeType } from "@/types/canvas";
 import { isCanvasImageSourceNode } from "@/lib/canvas/canvas-image-source";
 import { currentImageModerationSummary, isImageModerationPending } from "@/lib/canvas/image-moderation";
 import { canRotateCanvasImage, currentImageRotation } from "@/lib/canvas/canvas-image-rotation";
-import { hasMediaVersionHistory, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
+import { canPromptEditCanvasImage, hasMediaVersionHistory, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
 import { canRemakeCanvasVideo } from "@/lib/canvas/canvas-video-regeneration";
 
 // 节点状态判定辅助函数——从 ToolContext 派生
@@ -92,6 +93,21 @@ function canRetry(ctx: ToolContext) {
 }
 
 export const nodeHoverToolbarTools: ToolDefinition[] = [
+    {
+        id: "promptImageEdit",
+        toolbar: "node-hover",
+        category: "node-state",
+        label: "编辑图片",
+        icon: <PencilLine className="size-3.5" />,
+        defaultVisible: true,
+        defaultOrder: 0,
+        nodeToolbar: { group: "primary", order: -1, description: "描述修改要求，生成独立的图片版本" },
+        applicable: (ctx) => hasImage(ctx) && Boolean(ctx.handlers.onNodeImageEdit),
+        disabled: (ctx) => !canPromptEditCanvasImage(ctx.node),
+        run: (ctx) => {
+            if (ctx.node && canPromptEditCanvasImage(ctx.node)) ctx.handlers.onNodeImageEdit?.(ctx.node);
+        },
+    },
     {
         id: "image-moderation",
         toolbar: "node-hover",

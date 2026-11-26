@@ -82,6 +82,7 @@ mock.module("@/services/project-asset-sync", () => ({
     },
 }));
 const { useCanvasUpload } = await import("@/pages/canvas/use-canvas-upload");
+const { canvasAssetHandoffNodeId } = await import("@/lib/canvas/canvas-asset-handoff");
 const { VideoPreviewPlayButton } = await import("@/components/canvas/canvas-node-media-content");
 const { assetPickerItemsToInsertPayloads } = await import("@/components/canvas/asset-picker-modal");
 const { buildVideoRemakeDraft } = await import("@/lib/canvas/canvas-video-remake");
@@ -334,6 +335,25 @@ test("library import retains long titles for every media type and uploaded text 
     });
     expect(nodesRef.current.map((node) => node.title)).toEqual(payloads.map((payload) => payload.title));
     expect(nodesRef.current[0].metadata?.originalFileName).toBe(title);
+});
+
+test("concurrent handoffs converge on one node while library imports can make a copy", async () => {
+    const assetId = "same-asset";
+    const payload = { kind: "image" as const, title: "生成图片", dataUrl: "/asset.png", storageKey: "resource:asset", assetId };
+    const handoffNodeId = canvasAssetHandoffNodeId("canvas", assetId);
+    await act(async () => {
+        const [first, second] = await Promise.all([api.handleProjectAssetsInsert([payload], { x: 0, y: 0 }, { handoff: true }), api.handleProjectAssetsInsert([payload], { x: 100, y: 200 }, { handoff: true })]);
+        expect(first[0].id).toBe(handoffNodeId);
+        expect(second[0].id).toBe(handoffNodeId);
+    });
+    expect(nodesRef.current.map((node) => node.id)).toEqual([handoffNodeId]);
+    expect(canvasAssetHandoffNodeId("other-canvas", assetId)).not.toBe(handoffNodeId);
+
+    await act(async () => {
+        await api.handleProjectAssetsInsert([payload]);
+    });
+    expect(nodesRef.current).toHaveLength(2);
+    expect(nodesRef.current[1].id).not.toBe(handoffNodeId);
 });
 
 test("video play control keeps a media foreground in either theme and native keyboard semantics", async () => {

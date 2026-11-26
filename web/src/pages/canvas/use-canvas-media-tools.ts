@@ -28,6 +28,7 @@ import { findAvailableGenerationGroupPosition, imageGenerationChildPosition, ima
 import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-submission";
 import { cancelIncompleteImageBatch, reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
 import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
+import { appendImageEditVersion, canPromptEditCanvasImage, currentMediaVersion, imageEditSourceNode, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
 import { experimentalLayerPrompt, imageLayerGenerationConfig, imageLayerProviderMetadata, parseExperimentalLayerTargets, layerDecompositionConfig, supportsExperimentalLayerExtraction, supportsLayerDecomposition } from "@/lib/canvas/canvas-image-layers";
 import {
     applyImageLayerPlanningPurpose,
@@ -46,7 +47,17 @@ import { videoEnhanceTaskInput, type VideoEnhanceParams } from "@/lib/canvas/can
 import { videoDepthTaskInput, type VideoDepthParams } from "@/lib/canvas/canvas-video-depth";
 import { listVideoProcessingModels, videoProcessingSourceReference, type VideoProcessingOperation } from "@/lib/canvas/canvas-video-processing";
 import { resolveCanvasStyleExecution } from "@/lib/canvas/canvas-style-execution";
-import { buildGenerationConfig, buildImageGenerationMetadata, nodeReferenceImage, isGenerationCanceled, runBackendCanvasGenerationTask, runCanvasGenerationTaskToConsumer } from "@/lib/canvas/canvas-project-generation";
+import {
+    buildGenerationConfig,
+    buildImageGenerationMetadata,
+    canvasGenerationSubmissionRejected,
+    canvasImageReferenceLimitError,
+    nodeReferenceImage,
+    isGenerationCanceled,
+    runBackendCanvasGenerationTask,
+    runCanvasGenerationTaskToConsumer,
+    runDurableCanvasImageEdit,
+} from "@/lib/canvas/canvas-project-generation";
 import { canvasImageNodeDimensions } from "@/lib/canvas/canvas-reference-image-size";
 import { fitImageNodeSize, fitNodeSize, preserveImageNodeSize, VIDEO_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
 import { compositeEmotionImage, emotionGenerationSizeFor, emotionProviderMask, normalizeEmotionPromptForProvider, resolveEmotionEditPlan, supportsEmotionEdit } from "@/lib/canvas/canvas-emotion";
@@ -72,6 +83,7 @@ import { inspectImageLayer } from "@/services/canvas-image-layer-compositor";
 import { calibrateImageLayerPlan } from "@/services/canvas-image-layer-source";
 import { prepareImageLayerPlanningReference, readImageLayerPlanningHistory } from "@/services/canvas-image-layer-planning";
 import { resolveImageRequestSize } from "@/services/api/image-validation";
+import { getActiveUserScope } from "@/lib/user-scope";
 import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
 import type { GenerationTask } from "@/services/api/task-center";
 
@@ -89,7 +101,7 @@ function normalizeRegionEditQuality(quality: string | undefined, size: string | 
     return pixels <= 2_000_000 ? "1k" : pixels <= 4_300_000 ? "2k" : pixels <= 8_294_400 ? "4k" : quality || "auto";
 }
 import { defaultConfig, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
-import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ContextMenuState } from "@/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasMediaVersion, type CanvasNodeData, type ContextMenuState } from "@/types/canvas";
 import type { StartCanvasUploadStatus } from "./use-canvas-upload";
 import { translate } from "@/i18n";
 
@@ -108,6 +120,7 @@ type UseCanvasMediaToolsOptions = {
     setHoveredNodeId: Dispatch<SetStateAction<string | null>>;
     setToolbarNodeId: Dispatch<SetStateAction<string | null>>;
     setRunningNodeId: Dispatch<SetStateAction<string | null>>;
+    persistImageEditSubmission: () => Promise<void>;
     startUploadStatus: StartCanvasUploadStatus;
     startGenerationRequest: (targetNodeId: string, originNodeId: string, runningId?: string, controller?: AbortController) => AbortController;
     finishGenerationRequest: (targetNodeId: string, controller: AbortController) => void;
@@ -135,6 +148,7 @@ export function useCanvasMediaTools({
     setHoveredNodeId,
     setToolbarNodeId,
     setRunningNodeId,
+    persistImageEditSubmission,
     startUploadStatus,
     startGenerationRequest,
     finishGenerationRequest,
@@ -152,6 +166,7 @@ export function useCanvasMediaTools({
     const [annotationEditNodeId, setAnnotationEditNodeId] = useState<string | null>(null);
     const [regionEditNodeId, setRegionEditNodeId] = useState<string | null>(null);
     const [imageEditNodeId, setImageEditNodeId] = useState<string | null>(null);
+    const [imageEditMediaVersion, setImageEditMediaVersion] = useState<CanvasMediaVersion | null>(null);
     const [imageEditPreset, setImageEditPreset] = useState<"remove-background" | null>(null);
     const [layerDecompositionNodeId, setLayerDecompositionNodeId] = useState<string | null>(null);
     const [textEditNodeId, setTextEditNodeId] = useState<string | null>(null);
@@ -919,48 +934,96 @@ export function useCanvasMediaTools({
         ],
     );
 
+    const closeImageEditNode = useCallback(() => {
+        setImageEditNodeId(null);
+        setImageEditMediaVersion(null);
+        setImageEditPreset(null);
+    }, []);
+
+    const openImageEditNode = useCallback((node: CanvasNodeData, mediaVersionId?: string) => {
+        const version = mediaVersionId ? listMediaVersions(node).find((item) => item.id === mediaVersionId) : currentMediaVersion(node);
+        if ((mediaVersionId && !version) || !canPromptEditCanvasImage(imageEditSourceNode(node, version))) return;
+        setImageEditPreset(null);
+        setImageEditMediaVersion(version ?? null);
+        setImageEditNodeId(node.id);
+    }, []);
+
     const editImageNode = useCallback(
-        async (node: CanvasNodeData, payload: CanvasImageEditPayload) => {
-            if (!node.metadata?.content || !payload.prompt.trim()) return;
-            const baseGenerationConfig = { ...buildGenerationConfig(effectiveConfig, node, "image", undefined, false, canvasImageNodeDimensions(node)), count: "1" };
+        async (node: CanvasNodeData, payload: CanvasImageEditPayload, version?: CanvasMediaVersion | null) => {
+            const live = nodesRef.current.find((item) => item.id === node.id);
+            if (!live || !payload.prompt.trim()) return;
+            const sourceNode = imageEditSourceNode(live, version);
+            if (!canPromptEditCanvasImage(sourceNode)) return;
+            const source = nodeReferenceImage(sourceNode);
+            if (!source) return;
+            const baseGenerationConfig = { ...buildGenerationConfig(effectiveConfig, sourceNode, "image", undefined, false, canvasImageNodeDimensions(sourceNode)), count: "1" };
             const selectedModel = payload.generationConfig?.model || payload.generationConfig?.imageModel || baseGenerationConfig.model;
             const generationConfig = { ...baseGenerationConfig, ...payload.generationConfig, model: selectedModel, imageModel: payload.generationConfig?.imageModel || selectedModel, count: "1" };
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
                 navigateToSettings({ continueCreation: true });
                 return;
             }
-            const source = nodeReferenceImage(node);
-            if (!source) return;
-            const styleExecution = resolveImageEditStyle(node, payload.prompt.trim(), generationConfig);
+            const referenceLimitError = canvasImageReferenceLimitError(generationConfig, [source]);
+            if (referenceLimitError) {
+                message.error(referenceLimitError);
+                return;
+            }
+            const styleExecution = resolveImageEditStyle(sourceNode, payload.prompt.trim(), generationConfig);
             if (!styleExecution) return;
             const { prompt, metadata: styleMetadata } = styleExecution;
             const childId = nanoid();
-            const imageSpec = { width: node.width, height: node.height };
+            const operationId = `canvas-image-edit:${childId}`;
+            const imageSpec = { width: sourceNode.width, height: sourceNode.height };
             const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, [source]);
-            setImageEditNodeId(null);
+            const imagePromptEditSource = { nodeId: node.id, mediaVersionId: version?.id };
+            closeImageEditNode();
             setRunningNodeId(childId);
-            setNodes((current) => [
-                ...current,
-                {
+            setNodes((current) =>
+                appendImageEditVersion(current, node.id, {
                     id: childId,
                     type: CanvasNodeType.Image,
                     title: payload.prompt.trim().slice(0, 32) || translate("canvasPage.mediaTools.imageEditResult"),
-                    position: { x: node.position.x + node.width + 96, y: node.position.y },
+                    position: findAvailableGenerationGroupPosition(current, { x: live.position.x + live.width + 96, y: live.position.y }, imageSpec),
                     width: imageSpec.width,
                     height: imageSpec.height,
-                    metadata: { ...canvasGenerationPromptMetadata(payload.prompt.trim(), prompt), status: NODE_STATUS_LOADING, ...generationMetadata, ...styleMetadata },
-                },
-            ]);
+                    metadata: {
+                        ...canvasGenerationPromptMetadata(payload.prompt.trim(), prompt),
+                        status: NODE_STATUS_LOADING,
+                        imagePromptEditSource,
+                        taskClientOperationId: operationId,
+                        taskStage: "submission_unconfirmed",
+                        ...generationMetadata,
+                        ...styleMetadata,
+                    },
+                }),
+            );
             setConnections((current) => [...current, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
             setSelectedNodeIds(new Set([childId]));
             setSelectedConnectionId(null);
             setDialogNodeId(childId);
             const controller = startGenerationRequest(childId, node.id, childId);
+            const scope = getActiveUserScope();
+            let dispatched = false;
             let taskId: string | undefined;
             try {
-                await runCanvasGenerationTaskToConsumer(
-                    { projectId, nodeId: childId, mode: "image", prompt, config: generationConfig, referenceImages: [source], signal: controller.signal, metadata: { sourceNodeId: node.id, edit: "text", ...styleMetadata } },
+                await runDurableCanvasImageEdit(
                     {
+                        projectId,
+                        nodeId: childId,
+                        mode: "image",
+                        prompt,
+                        config: generationConfig,
+                        referenceImages: [source],
+                        clientOperationId: operationId,
+                        signal: controller.signal,
+                        metadata: { sourceNodeId: node.id, sourceMediaVersionId: version?.id, edit: "text", ...styleMetadata },
+                    },
+                    {
+                        persist: persistImageEditSubmission,
+                        isCurrent: () => !controller.signal.aborted && scope === getActiveUserScope() && nodesRef.current.some((item) => item.id === childId && item.metadata?.taskClientOperationId === operationId),
+                        onDispatch: () => {
+                            dispatched = true;
+                        },
                         bindTask: (task) => {
                             taskId = task.id;
                             bindGenerationTask(childId, task);
@@ -969,24 +1032,44 @@ export function useCanvasMediaTools({
                     },
                 );
             } catch (error) {
-                if (!controller.signal.aborted && !isGenerationCanceled(error)) {
+                if (!controller.signal.aborted && scope === getActiveUserScope() && !isGenerationCanceled(error)) {
                     const details = generationErrorMessage(error);
                     message.error(details);
-                    if (!isCanvasGenerationDurableAckError(error))
-                        setNodes((current) => current.map((item) => (item.id === childId && item.metadata?.taskId === taskId ? { ...item, metadata: { ...item.metadata, status: NODE_STATUS_ERROR, errorDetails: details } } : item)));
+                    const rejected = canvasGenerationSubmissionRejected(error);
+                    if (!isCanvasGenerationDurableAckError(error)) {
+                        setNodes((current) =>
+                            current.map((item) => {
+                                if (item.id !== childId || item.metadata?.taskId !== taskId || item.metadata?.taskClientOperationId !== operationId) return item;
+                                const submissionUnknown = !taskId && dispatched && !rejected;
+                                return {
+                                    ...item,
+                                    metadata: {
+                                        ...item.metadata,
+                                        status: NODE_STATUS_ERROR,
+                                        errorDetails: details,
+                                        taskClientOperationId: taskId || submissionUnknown ? operationId : undefined,
+                                        taskStage: submissionUnknown ? "submission_unconfirmed" : item.metadata?.taskStage === "submission_unconfirmed" ? undefined : item.metadata?.taskStage,
+                                    },
+                                };
+                            }),
+                        );
+                    }
                 }
             } finally {
                 finishGenerationRequest(childId, controller);
-                setRunningNodeId(null);
+                setRunningNodeId((current) => (current === childId ? null : current));
             }
         },
         [
             applyGenerationTaskResult,
             bindGenerationTask,
+            closeImageEditNode,
             effectiveConfig,
             finishGenerationRequest,
             isAiConfigReady,
             message,
+            nodesRef,
+            persistImageEditSubmission,
             projectId,
             resolveImageEditStyle,
             setConnections,
@@ -1161,7 +1244,9 @@ export function useCanvasMediaTools({
     );
 
     const openBackgroundRemoval = useCallback((node: CanvasNodeData) => {
+        if (!canPromptEditCanvasImage(node)) return;
         setImageEditPreset("remove-background");
+        setImageEditMediaVersion(currentMediaVersion(node) ?? null);
         setImageEditNodeId(node.id);
     }, []);
 
@@ -2111,6 +2196,7 @@ export function useCanvasMediaTools({
         regionEditImageNode,
         regionEditNodeId,
         imageEditNodeId,
+        imageEditMediaVersion,
         imageEditPreset,
         layerDecompositionNodeId,
         textEditNodeId,
@@ -2131,6 +2217,8 @@ export function useCanvasMediaTools({
         setImageEditNodeId,
         setImageEditPreset,
         openBackgroundRemoval,
+        openImageEditNode,
+        closeImageEditNode,
         openLayerDecomposition,
         decomposeImageLayers,
         activeLayerGroupIds,

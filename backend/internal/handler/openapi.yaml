@@ -5498,12 +5498,70 @@ paths:
           description: 未登录
         "404":
           description: 对话不存在或不属于当前账号
+  "/creation-conversations/{id}/canvas":
+    servers: *workspaceContentServers
+    post:
+      summary: 创建或复用创作对话的关联画布
+      description: 在同一事务内创建并绑定画布，或接入当前空间已有的旧画布。并发请求返回同一个画布 ID，现有绑定优先。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+            maxLength: 160
+        - $ref: "#/components/parameters/ExpectedHistoryUser"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title]
+              properties:
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                  description: 首次创建画布使用的标题
+                canvasId:
+                  type: string
+                  maxLength: 160
+                  description: 旧客户端已创建的画布 ID，仅在会话尚未绑定时使用
+      responses:
+        "200":
+          description: 成功信封，data 包含已绑定的 canvasId
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  code: { type: integer, enum: [0] }
+                  msg: { type: string }
+                  data:
+                    type: object
+                    required: [canvasId]
+                    properties:
+                      canvasId: { type: string }
+        "400":
+          description: 请求无效或提供的旧画布不存在或无权访问
+        "401":
+          description: 未登录
+        "403":
+          description: 预期账号不符、无团队空间权限或画布配额不足
+        "404":
+          description: 创作对话已删除
+        "409":
+          description: 会话已绑定的画布不存在或无权访问
+        "500":
+          description: 持久化失败
   "/creation-conversations/{id}/sync":
     servers: *workspaceContentServers
     post:
       summary: 按稳定消息 ID 和修订增量保存或永久删除创作历史
-      description: 不覆盖整数组；metadata 与每条消息独立检查修订。成功结果 conflicts 给出采用云端版本的 metadata 或消息
-        ID；非法输入或资源/任务越权整批回滚。delete 不混合其他修改，不级联删除任务或媒体，旧设备不得复活同 ID。
+      description: metadata 与每条消息独立检查修订。成功结果的 conflicts 标明采用云端版本的 metadata 或消息
+        ID。省略 canvasId 时保留已有画布绑定，尝试改绑时返回 metadata 冲突及已有绑定。非法输入或资源和任务越权会整批回滚。
+        delete 单独提交，清除对话历史和引用记录。
       parameters:
         - in: path
           name: id
@@ -5534,7 +5592,7 @@ paths:
                       maxLength: 120
                     canvasId:
                       type: string
-                      description: 必须属于当前账号
+                      description: 首次提供时必须属于当前空间。后续同步保留已有绑定。
                 messages:
                   type: array
                   maxItems: 100

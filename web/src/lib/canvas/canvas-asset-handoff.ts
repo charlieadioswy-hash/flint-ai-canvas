@@ -1,8 +1,18 @@
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex } from "@noble/hashes/utils";
+
 import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
 import type { Asset } from "@/stores/use-asset-store";
+import type { CanvasAssistantSession, CanvasCreationImageHandoff } from "@/types/canvas";
 
 const ASSET_PARAM = "asset";
+const CONVERSATION_IMAGES_PARAM = "handoffImages";
 const unique = (values: Iterable<string>) => Array.from(new Set(Array.from(values, (value) => value.trim()).filter(Boolean)));
+
+export function canvasAssetHandoffNodeId(canvasId: string, assetId: string) {
+    const encoded = new TextEncoder().encode(JSON.stringify([canvasId, assetId]));
+    return `handoff-${bytesToHex(sha256(encoded))}`;
+}
 
 export function creationCanvasHandoffPath(assetIds: Iterable<string>, expectedCount?: number) {
     const ids = unique(assetIds);
@@ -12,14 +22,44 @@ export function creationCanvasHandoffPath(assetIds: Iterable<string>, expectedCo
     return `/canvas?${params.toString()}`;
 }
 
-export function canvasAssetHandoffIds(searchParams: URLSearchParams) {
-    return unique(searchParams.getAll(ASSET_PARAM));
+export function createCanvasImageHandoff(assetIds: Iterable<string>): CanvasCreationImageHandoff | undefined {
+    const ids = unique(assetIds);
+    if (!ids.length) return undefined;
+    const encoded = new TextEncoder().encode(JSON.stringify([...ids].sort()));
+    return { digest: bytesToHex(sha256(encoded)), assetIds: ids };
+}
+
+export function creationCanvasProjectHandoffParams(sessionId: string, assetIds: Iterable<string>, imageHandoff?: CanvasCreationImageHandoff) {
+    const params = new URLSearchParams({ conversation: sessionId });
+    const ids = unique(assetIds);
+    if (!ids.length) return params;
+    const storedImageIds = new Set(imageHandoff?.assetIds);
+    params.set("mode", "handoff");
+    if (imageHandoff) params.set(CONVERSATION_IMAGES_PARAM, imageHandoff.digest);
+    for (const id of ids) {
+        if (!storedImageIds.has(id)) params.append(ASSET_PARAM, id);
+    }
+    return params;
+}
+
+export function canvasAssetHandoffIds(searchParams: URLSearchParams, chatSessions: readonly CanvasAssistantSession[] = []) {
+    const explicitIds = searchParams.getAll(ASSET_PARAM);
+    const expectedImages = searchParams.get(CONVERSATION_IMAGES_PARAM);
+    if (expectedImages === null) return unique(explicitIds);
+    const sessionId = searchParams.get("conversation");
+    if (!sessionId?.startsWith("creation:") || !/^[a-f0-9]{64}$/.test(expectedImages)) return [];
+    const manifest = chatSessions.find((session) => session.id === sessionId)?.creationImageHandoff;
+    if (manifest?.digest !== expectedImages) return [];
+    // Bind the link to this exact image selection, even if another snapshot has the same number of pictures.
+    const validated = createCanvasImageHandoff(stringIds(manifest.assetIds));
+    return validated?.digest === expectedImages ? unique([...validated.assetIds, ...explicitIds]) : [];
 }
 
 export function consumeCanvasAssetHandoff(searchParams: URLSearchParams) {
     const next = new URLSearchParams(searchParams);
     next.delete("mode");
     next.delete(ASSET_PARAM);
+    next.delete(CONVERSATION_IMAGES_PARAM);
     return next;
 }
 
@@ -56,31 +96,75 @@ export function canvasAssetHandoffPayloads(assets: Asset[], assetIds: Iterable<s
     return { payloads, missingAssetIds };
 }
 
-export function canvasAssetHandoffAttempt(assets: Asset[], searchParams: URLSearchParams) {
-    const assetIds = canvasAssetHandoffIds(searchParams);
-    const { payloads, missingAssetIds } = canvasAssetHandoffPayloads(assets, assetIds);
+export function canvasAssetHandoffAttempt(assets: Asset[], searchParams: URLSearchParams, chatSessions?: readonly CanvasAssistantSession[], unavailableIds?: ReadonlySet<string>) {
+    const assetIds = canvasAssetHandoffIds(searchParams, chatSessions);
+    const { payloads, missingAssetIds } = canvasAssetHandoffPayloads(
+        assets,
+        assetIds.filter((id) => !unavailableIds?.has(id)),
+    );
     return { kind: assetIds.length && !missingAssetIds.length ? ("ready" as const) : ("retry" as const), assetIds, payloads: missingAssetIds.length ? [] : payloads, missingAssetIds };
 }
 
-export function uninsertedCanvasAssetHandoffPayloads(nodes: Iterable<{ metadata?: { assetId?: unknown } }>, payloads: InsertAssetPayload[]) {
-    const insertedAssetIds = new Set(Array.from(nodes, (node) => (typeof node.metadata?.assetId === "string" ? node.metadata.assetId : "")).filter(Boolean));
+type CanvasHandoffNode = { metadata?: { assetId?: unknown; mediaVersions?: readonly { media?: { assetId?: unknown } }[] } };
+
+export function uninsertedCanvasAssetHandoffPayloads(nodes: Iterable<CanvasHandoffNode>, payloads: InsertAssetPayload[]) {
+    const insertedAssetIds = new Set<string>();
+    for (const { metadata } of nodes) {
+        if (typeof metadata?.assetId === "string") insertedAssetIds.add(metadata.assetId);
+        for (const version of metadata?.mediaVersions || []) {
+            if (typeof version.media?.assetId === "string") insertedAssetIds.add(version.media.assetId);
+        }
+    }
     return payloads.filter((payload) => !payload.assetId || !insertedAssetIds.has(payload.assetId));
 }
 
+type CreationResultAsset = Extract<Asset, { kind: "image" | "video" }>;
+
+type CreationResultAssetIndex = { byMessage: Map<string, CreationResultAsset[]>; byTask: Map<string, CreationResultAsset[]> };
+
+/** 生成结果按消息和任务建索引，避免每个轮次都重扫整份素材列表。 */
+function indexCreationResultAssets(assets: readonly Asset[]): CreationResultAssetIndex {
+    const byMessage = new Map<string, CreationResultAsset[]>();
+    const byTask = new Map<string, CreationResultAsset[]>();
+    for (const asset of assets) {
+        if (asset.kind !== "image" && asset.kind !== "video") continue;
+        if (asset.metadata?.source !== "create-generation" && asset.metadata?.source !== "generation-task") continue;
+        const messageId = asset.metadata?.messageId;
+        if (typeof messageId === "string" && messageId) {
+            const bucket = byMessage.get(messageId) || [];
+            bucket.push(asset);
+            byMessage.set(messageId, bucket);
+        }
+        const taskId = asset.metadata?.taskId;
+        if (typeof taskId === "string" && taskId) {
+            const bucket = byTask.get(taskId) || [];
+            bucket.push(asset);
+            byTask.set(taskId, bucket);
+        }
+    }
+    return { byMessage, byTask };
+}
+
+function creationMessageResultAssets(index: CreationResultAssetIndex, messageId: string, taskIds: readonly string[]) {
+    const taskOrder = new Map(taskIds.map((taskId, index) => [taskId, index]));
+    const seen = new Set<string>();
+    const assets = [...(index.byMessage.get(messageId) || []), ...taskIds.flatMap((taskId) => index.byTask.get(taskId) || [])].filter((asset) => {
+        if (seen.has(asset.id)) return false;
+        seen.add(asset.id);
+        return true;
+    });
+    return assets.sort((left, right) => {
+        const leftTask = typeof left.metadata?.taskId === "string" ? (taskOrder.get(left.metadata.taskId) ?? Number.MAX_SAFE_INTEGER) : 0;
+        const rightTask = typeof right.metadata?.taskId === "string" ? (taskOrder.get(right.metadata.taskId) ?? Number.MAX_SAFE_INTEGER) : 0;
+        if (leftTask !== rightTask) return leftTask - rightTask;
+        const leftResult = typeof left.metadata?.outputIndex === "number" ? left.metadata.outputIndex : typeof left.metadata?.resultIndex === "number" ? left.metadata.resultIndex : 0;
+        const rightResult = typeof right.metadata?.outputIndex === "number" ? right.metadata.outputIndex : typeof right.metadata?.resultIndex === "number" ? right.metadata.resultIndex : 0;
+        return leftResult - rightResult;
+    });
+}
+
 export function creationResultAssetIds(assets: Asset[], input: { messageId: string; taskIds: string[]; resultUrls: string[]; resultStorageKeys?: string[] }) {
-    const taskOrder = new Map(input.taskIds.map((taskId, index) => [taskId, index]));
-    const candidates = assets
-        .filter((asset) => asset.kind === "image" || asset.kind === "video")
-        .filter((asset) => asset.metadata?.source === "create-generation" || asset.metadata?.source === "generation-task")
-        .filter((asset) => asset.metadata?.messageId === input.messageId || (typeof asset.metadata?.taskId === "string" && taskOrder.has(asset.metadata.taskId)))
-        .sort((left, right) => {
-            const leftTask = typeof left.metadata?.taskId === "string" ? (taskOrder.get(left.metadata.taskId) ?? Number.MAX_SAFE_INTEGER) : 0;
-            const rightTask = typeof right.metadata?.taskId === "string" ? (taskOrder.get(right.metadata.taskId) ?? Number.MAX_SAFE_INTEGER) : 0;
-            if (leftTask !== rightTask) return leftTask - rightTask;
-            const leftResult = typeof left.metadata?.outputIndex === "number" ? left.metadata.outputIndex : typeof left.metadata?.resultIndex === "number" ? left.metadata.resultIndex : 0;
-            const rightResult = typeof right.metadata?.outputIndex === "number" ? right.metadata.outputIndex : typeof right.metadata?.resultIndex === "number" ? right.metadata.resultIndex : 0;
-            return leftResult - rightResult;
-        });
+    const candidates = creationMessageResultAssets(indexCreationResultAssets(assets), input.messageId, input.taskIds);
     const unused = new Set(candidates.map((asset) => asset.id));
     const stableKeys = input.resultStorageKeys || [];
     const allowOrderedFallback = candidates.length === Math.max(input.resultUrls.length, stableKeys.length);
@@ -97,6 +181,45 @@ export function creationResultAssetIds(assets: Asset[], input: { messageId: stri
     }).filter((id): id is string => Boolean(id));
 }
 
+export type CreationHandoffImageTurn = {
+    conversationId: string;
+    messageId: string;
+    createdAt: string;
+    prompt: string;
+    assetIds: string[];
+};
+
+function stringIds(value: unknown): string[] {
+    return Array.isArray(value) ? unique(value.filter((id): id is string => typeof id === "string")) : [];
+}
+
+export function creationHandoffImageTurns(sessions: readonly CanvasAssistantSession[], sessionId?: string, assets: readonly Asset[] = []): CreationHandoffImageTurn[] {
+    const assetIndex = indexCreationResultAssets(assets);
+    const turns: CreationHandoffImageTurn[] = [];
+    for (const session of sessions) {
+        if ((sessionId && session.id !== sessionId) || !session.id.startsWith("creation:")) continue;
+        let prompt = "";
+        for (const message of session.messages) {
+            if (!message.detail || typeof message.detail !== "object") continue;
+            const detail = message.detail as Record<string, unknown>;
+            const { sourceConversationId: conversationId, sourceMessageId: messageId, createdAt } = detail;
+            if (detail.kind !== "creation-handoff" || typeof conversationId !== "string" || typeof messageId !== "string" || session.id !== `creation:${conversationId}`) continue;
+            if (message.role === "user") prompt = message.text;
+            if (message.role !== "assistant") continue;
+            // Older handoffs recorded task ownership but did not save their result asset IDs.
+            const assetIds = Array.isArray(detail.imageAssetIds)
+                ? stringIds(detail.imageAssetIds)
+                : detail.mode === "image"
+                  ? creationMessageResultAssets(assetIndex, messageId, stringIds(detail.taskIds))
+                        .filter((asset) => asset.kind === "image")
+                        .map((asset) => asset.id)
+                  : [];
+            if (assetIds.length) turns.push({ conversationId, messageId, createdAt: typeof createdAt === "string" ? createdAt : session.createdAt, prompt, assetIds });
+        }
+    }
+    return turns;
+}
+
 export function creationResultStorageKeys(assets: Asset[], input: { messageId: string; taskIds: string[]; resultUrls: string[]; resultStorageKeys?: string[] }) {
     return creationResultAssetIds(assets, input).flatMap((assetId) => {
         const asset = assets.find((candidate) => candidate.id === assetId);
@@ -104,9 +227,19 @@ export function creationResultStorageKeys(assets: Asset[], input: { messageId: s
     });
 }
 
+export function mergeCanvasHandoffNodes<T extends { id: string }>(currentNodes: T[], createdNodes: T[]): T[] {
+    const seen = new Set(currentNodes.map((node) => node.id));
+    const appended: T[] = [];
+    for (const node of createdNodes) {
+        if (seen.has(node.id)) continue;
+        seen.add(node.id);
+        appended.push(node);
+    }
+    return appended.length ? [...currentNodes, ...appended] : currentNodes;
+}
+
 export async function finalizeCanvasAssetHandoff<T extends { id: string }>(input: { searchParams: URLSearchParams; currentNodes: T[]; createdNodes: T[]; persist: (nodes: T[]) => Promise<void> }) {
-    const created = new Set(input.createdNodes.map((node) => node.id));
-    const nodes = [...input.currentNodes.filter((node) => !created.has(node.id)), ...input.createdNodes];
+    const nodes = mergeCanvasHandoffNodes(input.currentNodes, input.createdNodes);
     await input.persist(nodes);
     return { nodes, searchParams: consumeCanvasAssetHandoff(input.searchParams) };
 }

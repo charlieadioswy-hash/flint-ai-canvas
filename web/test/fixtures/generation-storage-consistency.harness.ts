@@ -9,6 +9,7 @@ type Scenario =
     | "canvas-batch-commit-race"
     | "canvas-multi-output"
     | "canvas-copy-generation"
+    | "canvas-version-commit-race"
     | "http-registered-generation"
     | "http-generation-mismatch"
     | "http-creation-generation"
@@ -171,6 +172,15 @@ test("已生成图片的副本在普通保存和新生成结果持久化后仍�
     expect(result.restored.find((node) => node.id === "source")?.metadata).toMatchObject({ content: "original-image", generationEffectKeys: ["attach-node:old-task:source:0"] });
     expect(result.restored.find((node) => node.id === "copy")?.metadata).toMatchObject({ content: "new-image", status: "success", generationEffectKeys: ["attach-node:new-task:copy:0"] });
     expect(result.restored.find((node) => node.id === "copy")).toMatchObject({ title: "Latest user title", position: { x: 700, y: 500 } });
+});
+
+test("并发图片版本持久化只产生一个主版本，已删除源图不复活，重复回填保留手动主版本", async () => {
+    type Node = import("../../src/types/canvas").CanvasNodeData;
+    const result = await runScenario<{ restored: Node[]; replayed: Node[] }>("canvas-version-commit-race");
+    expect(result.restored.map((node) => node.id)).toEqual(["first", "second"]);
+    expect(result.restored.map((node) => node.metadata?.content)).toEqual(["/first.png", "/second.png"]);
+    expect(result.restored.filter((node) => node.metadata?.versionPrimary).map((node) => node.id)).toEqual(["second"]);
+    expect(result.replayed.filter((node) => node.metadata?.versionPrimary).map((node) => node.id)).toEqual(["first"]);
 });
 
 test("并发生成结果经真实持久化消费链路及重新读取后保留成功、失败和用户编辑", async () => {

@@ -36,6 +36,11 @@ type CreationHistoryDetail struct {
 	Conflicts []string                 `json:"conflicts"`
 }
 
+type CreationHistoryCanvasRequest struct {
+	Title    string `json:"title"`
+	CanvasID string `json:"canvasId,omitempty"`
+}
+
 var historyID = regexp.MustCompile(`^[a-zA-Z0-9_:\-]{1,160}$`)
 
 func (s *Service) ListCreationHistory(userID, after string) (map[string]any, error) {
@@ -89,6 +94,75 @@ func (s *Service) GetCreationHistory(userID, id string) (*CreationHistoryDetail,
 		return err
 	})
 	return detail, err
+}
+
+// requireOwnedCanvas confirms the canvas belongs to the user. A missing or
+// foreign canvas returns missingErr; any other repository error passes through.
+func requireOwnedCanvas(repo *repository.Repository, userID, canvasID string, missingErr error) error {
+	_, err := repo.CanvasProjectMetadataForUser(userID, canvasID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return missingErr
+	}
+	return err
+}
+
+// BindCreationHistoryCanvas commits the canvas and its conversation association
+// together. The conversation row lock also serializes legacy history writes.
+func (s *Service) BindCreationHistoryCanvas(userID, id string, req CreationHistoryCanvasRequest) (string, error) {
+	title := strings.TrimSpace(req.Title)
+	if userID == "" || !historyID.MatchString(id) || title == "" || utf8.RuneCountInString(title) > 120 || (req.CanvasID != "" && !historyID.MatchString(req.CanvasID)) {
+		return "", BadAuthRequest("无效的创作画布绑定请求")
+	}
+	quota, err := (canvasHost{svc: s}).CanvasQuotaCheck(userID)
+	if err != nil {
+		return "", err
+	}
+	s.storageMu.Lock()
+	defer s.storageMu.Unlock()
+
+	canvasID := ""
+	err = s.repo.MutateCreationConversation(userID, id, func(row *model.CreationConversation, repo *repository.Repository) error {
+		if row.Deleted {
+			return NotFound("创作对话已删除")
+		}
+		if row.CanvasID != "" {
+			if err := requireOwnedCanvas(repo, userID, row.CanvasID, creationConflict("关联画布已不存在或无权访问")); err != nil {
+				return err
+			}
+			canvasID = row.CanvasID
+			return nil
+		}
+		if req.CanvasID != "" {
+			if err := requireOwnedCanvas(repo, userID, req.CanvasID, BadAuthRequest("关联画布不存在或无权访问")); err != nil {
+				return err
+			}
+			canvasID = req.CanvasID
+		} else {
+			canvas, err := newCreationCanvas(userID, title)
+			if err != nil {
+				return err
+			}
+			if err := quota(repo, true, int64(len(canvas.PayloadJSON))); err != nil {
+				return err
+			}
+			if err := repo.CreateCreationCanvas(&canvas); err != nil {
+				return err
+			}
+			canvasID = canvas.ID
+		}
+		if row.Title == "" {
+			row.Title = title
+		}
+		row.CanvasID = canvasID
+		row.MetadataRevision++
+		row.Revision++
+		row.UpdatedAt = time.Now().UTC()
+		return nil
+	})
+	if err != nil {
+		return "", err
+	}
+	return canvasID, nil
 }
 
 // Explicit message schemas keep provider credentials, configurations and temporary URLs out of history.
@@ -237,17 +311,21 @@ func (s *Service) SyncCreationHistory(userID, id string, req CreationHistoryMuta
 		}
 		changed := false
 		if metadata := req.Metadata; metadata != nil {
-			if metadata.Title == row.Title && metadata.CanvasID == row.CanvasID { /* idempotent retry */
-			} else if metadata.Revision != row.MetadataRevision {
+			canvasID := metadata.CanvasID
+			if canvasID == "" {
+				canvasID = row.CanvasID
+			}
+			if metadata.Title == row.Title && canvasID == row.CanvasID { /* idempotent retry */
+			} else if metadata.Revision != row.MetadataRevision || (row.CanvasID != "" && canvasID != row.CanvasID) {
 				conflicts = append(conflicts, "metadata")
 			} else {
-				if metadata.CanvasID != "" {
-					if _, err := repo.CanvasProjectForUser(userID, metadata.CanvasID); err != nil {
-						return BadAuthRequest("关联画布不存在或无权访问")
+				if canvasID != row.CanvasID {
+					if err := requireOwnedCanvas(repo, userID, canvasID, BadAuthRequest("关联画布不存在或无权访问")); err != nil {
+						return err
 					}
 				}
 				row.Title = metadata.Title
-				row.CanvasID = metadata.CanvasID
+				row.CanvasID = canvasID
 				row.MetadataRevision++
 				changed = true
 			}

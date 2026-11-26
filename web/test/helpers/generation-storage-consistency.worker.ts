@@ -13,6 +13,7 @@ type Scenario =
     | "canvas-batch-commit-race"
     | "canvas-multi-output"
     | "canvas-copy-generation"
+    | "canvas-version-commit-race"
     | "http-registered-generation"
     | "http-generation-mismatch"
     | "http-generation-missing"
@@ -661,6 +662,58 @@ async function runCanvasCopyGeneration() {
     }
 }
 
+async function runCanvasVersionCommitRace() {
+    const harness = installStorageHarness();
+    const previousScope = getActiveUserScope();
+    try {
+        setActiveUserScope("canvas-version-commit-race");
+        const { useCanvasStore, flushCanvasStorePersistence, CANVAS_STORE_KEY } = await import("../../src/stores/canvas/use-canvas-store");
+        const { persistCanvasGenerationEffect } = await import("../../src/services/canvas-generation-consumer");
+        const { appendImageEditVersion } = await import("../../src/lib/canvas/canvas-media-versions");
+        const { commitCanvasGenerationResult } = await import("../../src/lib/canvas/canvas-generation-result");
+        const { localForageStorageForScope } = await import("../../src/lib/localforage-storage");
+        const { parseCanvasStorageDocument } = await import("../../src/lib/canvas/canvas-storage-revision");
+        const { CanvasNodeType } = await import("../../src/types/canvas");
+        type Node = import("../../src/types/canvas").CanvasNodeData;
+        const image = (id: string, metadata: Node["metadata"]): Node => ({ id, type: CanvasNodeType.Image, title: id, position: { x: 0, y: 0 }, width: 80, height: 80, metadata });
+        const projectId = useCanvasStore.getState().createProject("version generation");
+        const readNodes = async () => {
+            const stored = parseCanvasStorageDocument(await localForageStorageForScope(getActiveUserScope()).getItem(CANVAS_STORE_KEY));
+            return stored.state.projects.find((project) => project.id === projectId)!.nodes;
+        };
+        const source = image("source", { content: "/original.png", status: "success" });
+        const pending = ["first", "second"].map((id) => image(id, { taskId: id, status: "loading", imagePromptEditSource: { nodeId: source.id } }));
+        const baseline = pending.reduce((nodes, node) => appendImageEditVersion(nodes, source.id, node), [source]);
+        useCanvasStore.getState().updateProject(projectId, { nodes: baseline });
+        await flushCanvasStorePersistence();
+        useCanvasStore.getState().updateProject(projectId, { nodes: baseline.filter((node) => node.id !== source.id) });
+        await flushCanvasStorePersistence();
+
+        const completion = (nodeId: string) => {
+            const before = baseline.find((node) => node.id === nodeId)!;
+            const effectKey = `attach-node:${nodeId}:${nodeId}:0`;
+            const result: Node = { ...before, metadata: { ...before.metadata, taskStatus: "succeeded", status: "success", content: `/${nodeId}.png`, generationEffectKeys: [effectKey] } };
+            return {
+                projectId,
+                effectKey,
+                completedTaskId: nodeId,
+                previousNodes: baseline,
+                nodes: commitCanvasGenerationResult(baseline, before, result, nodeId, [], { deferPromptEditPromotion: true }),
+                versionPromotion: { rootId: source.id, nodeId },
+            };
+        };
+        await Promise.all([persistCanvasGenerationEffect(completion("first")), persistCanvasGenerationEffect(completion("second"))]);
+        const restored = await readNodes();
+        useCanvasStore.getState().updateProject(projectId, { nodes: restored.map((node) => ({ ...node, metadata: { ...node.metadata, versionPrimary: node.id === "first" } })) });
+        await flushCanvasStorePersistence();
+        await persistCanvasGenerationEffect(completion("second"));
+        return { restored, replayed: await readNodes() };
+    } finally {
+        setActiveUserScope(previousScope);
+        harness.restore();
+    }
+}
+
 async function runHTTPRegisteredGeneration(variant: "registered" | "mismatch" | "missing" = "registered", screen = false, creation = false) {
     const harness = installStorageHarness();
     const previousScope = getActiveUserScope();
@@ -1022,11 +1075,13 @@ async function respond(scenario: Scenario, send: (response: object) => void) {
                                       ? await runScopeCleanupAfterLateCanvasReference()
                                       : scenario === "canvas-multi-output"
                                         ? await runCanvasBatchCommitRace(true)
-                                        : scenario === "canvas-copy-generation"
-                                          ? await runCanvasCopyGeneration()
-                                          : scenario === "canvas-batch-commit-race"
-                                            ? await runCanvasBatchCommitRace()
-                                            : await runMediaCommitRace(scenario === "audio-commit-race" ? "audio" : "video");
+                                        : scenario === "canvas-version-commit-race"
+                                          ? await runCanvasVersionCommitRace()
+                                          : scenario === "canvas-copy-generation"
+                                            ? await runCanvasCopyGeneration()
+                                            : scenario === "canvas-batch-commit-race"
+                                              ? await runCanvasBatchCommitRace()
+                                              : await runMediaCommitRace(scenario === "audio-commit-race" ? "audio" : "video");
         send({ ok: true, result });
     } catch (error) {
         send({ ok: false, error: error instanceof Error ? error.stack || `${error.name}: ${error.message}` : String(error) });

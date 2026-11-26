@@ -39,8 +39,23 @@ export function completedGenerationObservationBase(baseNodes: CanvasNodeData[], 
     });
 }
 
+export function generationVersionPromotion(live: CanvasNodeData, result: CanvasNodeData) {
+    const rootId = result.metadata?.versionOfNodeId;
+    const liveMedia = live.metadata?.storageKey || live.metadata?.content;
+    const resultMedia = result.metadata?.storageKey || result.metadata?.content;
+    return rootId && result.metadata?.status === "success" && resultMedia && (live.metadata?.status !== "success" || liveMedia !== resultMedia) ? { rootId, nodeId: result.id } : undefined;
+}
+
+export function setCanvasGenerationPrimary(nodes: CanvasNodeData[], promotion: { rootId: string; nodeId: string }): CanvasNodeData[] {
+    return nodes.map((node) => {
+        if ((node.metadata?.versionOfNodeId || node.id) !== promotion.rootId) return node;
+        const primary = node.id === promotion.nodeId;
+        return node.metadata?.versionPrimary === primary ? node : { ...node, metadata: { ...node.metadata, versionPrimary: primary } };
+    });
+}
+
 /** 异步阶段只准备结果；提交时按节点身份合并，绝不能用旧文档覆盖当前文档。 */
-export function commitCanvasGenerationResult(current: CanvasNodeData[], before: CanvasNodeData, result: CanvasNodeData, taskId: string, additionalNodes: CanvasNodeData[] = []): CanvasNodeData[] {
+export function commitCanvasGenerationResult(current: CanvasNodeData[], before: CanvasNodeData, result: CanvasNodeData, taskId: string, additionalNodes: CanvasNodeData[] = [], options: { deferPromptEditPromotion?: boolean } = {}): CanvasNodeData[] {
     const live = current.find((node) => node.id === before.id);
     if (!live) throw new Error("生成结果对应节点已删除，结果仍保留在任务中心");
     if (result.id !== before.id || (live.metadata?.taskId && live.metadata.taskId !== taskId) || (before.metadata?.taskId && !live.metadata?.taskId)) {
@@ -62,14 +77,11 @@ export function commitCanvasGenerationResult(current: CanvasNodeData[], before: 
         position: moved || geometryChanged ? live.position : result.position,
         metadata,
     };
-    const versionRootId = merged.metadata?.versionOfNodeId;
     // 原位结果同时写入节点内版本历史，旧媒体在生成开始前已登记。
     const recorded = recordCommittedMediaVersion(merged);
-    const committed = current.map((node) => {
-        if (node.id === merged.id) return versionRootId ? { ...recorded, metadata: { ...recorded.metadata, versionPrimary: true } } : recorded;
-        if (!versionRootId || (node.metadata?.versionOfNodeId || node.id) !== versionRootId) return node;
-        return { ...node, metadata: { ...node.metadata, versionPrimary: false } };
-    });
+    const promotion = options.deferPromptEditPromotion && metadata.imagePromptEditSource ? undefined : generationVersionPromotion(live, merged);
+    const updated = current.map((node) => (node.id === merged.id ? recorded : node));
+    const committed = promotion ? setCanvasGenerationPrimary(updated, promotion) : updated;
     const additionalById = new Map(additionalNodes.map((node) => [node.id, node]));
     const committedWithAdditional = committed.map((node) => {
         const refreshed = additionalById.get(node.id);

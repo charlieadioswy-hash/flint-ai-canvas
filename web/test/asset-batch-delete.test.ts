@@ -84,6 +84,22 @@ afterEach(async () => {
 });
 
 describe("素材批量删除", () => {
+    test("刷新查找只返回本次云端确认存在的素材", async () => {
+        const removed = asset("removed");
+        const retained = asset("retained");
+        let records = [removed, retained];
+        apiClient.defaults.adapter = async (config) => {
+            expect(config.url).toBe("/assets/batch");
+            expect(JSON.parse(config.data)).toEqual({ ids: ["removed", "retained"] });
+            return { config, headers: {}, status: 200, statusText: "OK", data: { code: 0, data: { assets: records }, msg: "ok" } };
+        };
+
+        expect((await loadAssetsForUse(["removed", "retained"], { refresh: true })).map((item) => item.id)).toEqual(["removed", "retained"]);
+        records = [retained];
+        expect((await loadAssetsForUse(["removed", "retained"], { refresh: true, allowMissing: true })).map((item) => item.id)).toEqual(["retained"]);
+        await expect(loadAssetsForUse(["removed", "retained"], { refresh: true })).rejects.toThrow("部分素材不存在或无权访问");
+    });
+
     test("未建立登录同步会话时清空不发远端请求，也不删除本地缓存", async () => {
         resetRemoteUserDataSync();
         const archived = { ...asset("local-only"), status: "archived" as const };

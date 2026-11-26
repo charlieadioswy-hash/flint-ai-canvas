@@ -14,9 +14,11 @@ import { generationErrorCode, generationErrorMessage } from "@/lib/generation-er
 import { useGenerationBatchLimit } from "@/lib/generation-batch-limit";
 import { isGenerationCostUncertainError } from "@/lib/canvas/canvas-generation-batch";
 import { imageParameterRequest } from "@/lib/image-parameters";
-import { creationResultAssetIds } from "@/lib/canvas/canvas-asset-handoff";
+import { createCanvasImageHandoff, creationCanvasProjectHandoffParams, creationResultAssetIds } from "@/lib/canvas/canvas-asset-handoff";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { audioUploadTitleFromFileName } from "@/lib/audio-upload-title";
+import { ApiError } from "@/services/api/request";
+import { getResource, resourceIdFromStorageKey } from "@/services/api/resources";
 import { continueCreationConversationOnCanvas } from "@/services/creation-canvas-conversation";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
 import { useExternalAssetSources } from "@/hooks/use-external-asset-sources";
@@ -76,6 +78,7 @@ import { defaultCreationMode, modeLabels, type CreationConversation, type Creati
 import {
     attachCreationTaskContexts,
     completedCreationGenerationTask,
+    creationHandoffTaskIds,
     conversationTimestamp,
     creationMessageNeedsResultSync,
     creationShotRail,
@@ -85,6 +88,7 @@ import {
     materializeCreationTaskResults,
     newConversation,
     newMessage,
+    readCreationResultAssetIds,
     reconcileCreationTaskMessages,
     type PersistedCreationTask,
 } from "./creation-conversations";
@@ -1362,22 +1366,92 @@ export default function CreatePage() {
         const scope = getActiveUserScope();
         const source = activeConversation;
         try {
-            const assets = useAssetStore.getState().assets;
-            const generatedAssetIds =
-                selectedAssetIds ||
-                source.messages.flatMap((item) => {
+            const resolveResults = () => {
+                const assets = useAssetStore.getState().assets;
+                return source.messages.flatMap((item) => {
+                    if (item.role !== "assistant") return [];
                     const resultStorageKeys = item.resultStorageKeys || [];
                     const resultUrls = item.resultUrls || [];
-                    if (!resultStorageKeys.length && !resultUrls.length) return [];
-                    const ids = creationResultAssetIds(assets, { messageId: item.id, taskIds: item.taskIds || [], resultUrls, resultStorageKeys });
-                    if (ids.length !== Math.max(resultStorageKeys.length, resultUrls.length)) throw new Error(t("create.page.handoffAssetsPending"));
-                    return ids;
+                    const taskIds = item.mode === "image" || item.mode === "video" || resultStorageKeys.length || resultUrls.length ? item.taskIds || [] : [];
+                    if (!resultStorageKeys.length && !resultUrls.length && !taskIds.length) return [];
+                    const ids = creationResultAssetIds(assets, { messageId: item.id, taskIds, resultUrls, resultStorageKeys });
+                    return [{ messageId: item.id, ids, taskIds, resultUrls, resultStorageKeys }];
                 });
+            };
+            let results = resolveResults();
+            let recoveredIdsByTask = new Map<string, string[]>();
+            const availableRecoveredIds = new Set<string>();
+            if (!selectedAssetIds) {
+                const assets = new Map(useAssetStore.getState().assets.map((asset) => [asset.id, asset]));
+                const missingTaskIds = new Set<string>();
+                for (const { ids, taskIds, resultStorageKeys, resultUrls } of results) {
+                    const expectedResults = Math.max(resultStorageKeys.length, resultUrls.length);
+                    if (ids.length < expectedResults && !taskIds.length) {
+                        const matchedKeys = new Set(
+                            ids.map((id) => {
+                                const asset = assets.get(id);
+                                return asset?.kind === "image" || asset?.kind === "video" ? asset.data.storageKey : undefined;
+                            }),
+                        );
+                        const missingKeys = resultStorageKeys.filter((key) => !matchedKeys.has(key));
+                        if (resultStorageKeys.length !== expectedResults || missingKeys.length !== expectedResults - ids.length) throw new Error(t("create.page.handoffAssetsPending"));
+                        const resourceIds = missingKeys.map((key) => resourceIdFromStorageKey(key));
+                        if (resourceIds.some((resourceId) => !resourceId)) throw new Error(t("create.page.handoffAssetsPending"));
+                        const deleted = await Promise.all(
+                            resourceIds.map((resourceId) =>
+                                getResource(resourceId!).then(
+                                    () => false,
+                                    (error: unknown) => {
+                                        if (error instanceof ApiError && error.status === 404) return true;
+                                        throw error;
+                                    },
+                                ),
+                            ),
+                        );
+                        if (scope !== getActiveUserScope()) return;
+                        if (deleted.some((gone) => !gone)) throw new Error(t("create.page.handoffAssetsPending"));
+                    }
+                    const matchedTaskIds = ids.map((id) => assets.get(id)?.metadata?.taskId);
+                    for (const taskId of creationHandoffTaskIds({ taskIds, expectedResultCount: expectedResults, matchedTaskIds })) missingTaskIds.add(taskId);
+                }
+                if (missingTaskIds.size) {
+                    const runtime = await loadCreationRuntime();
+                    if (scope !== getActiveUserScope()) return;
+                    recoveredIdsByTask = await readCreationResultAssetIds(runtime, [...missingTaskIds]);
+                    const ids = [...new Set([...recoveredIdsByTask.values()].flat())];
+                    if (ids.length) {
+                        for (const asset of await loadAssetsForUse(ids, { allowMissing: true, refresh: true })) availableRecoveredIds.add(asset.id);
+                    }
+                    if (scope !== getActiveUserScope()) return;
+                    results = resolveResults();
+                }
+            }
+            const assets = useAssetStore.getState().assets;
+            const assetsById = new Map(assets.map((asset) => [asset.id, asset]));
+            const generatedAssetIds: string[] = [];
+            const imageAssetIdsByMessage = new Map<string, string[]>();
+            let unavailableResults = false;
+            for (const { messageId, ids, taskIds, resultUrls, resultStorageKeys } of results) {
+                const taskResultIds = taskIds.flatMap((taskId) => recoveredIdsByTask.get(taskId) || []);
+                const assetByResource = new Map<string, string>();
+                for (const id of [...ids, ...taskResultIds.filter((id) => availableRecoveredIds.has(id))]) {
+                    const asset = assetsById.get(id);
+                    if (asset?.kind !== "image" && asset?.kind !== "video") continue;
+                    const key = asset.data.storageKey || id;
+                    if (!assetByResource.has(key)) assetByResource.set(key, id);
+                }
+                const resultIds = [...assetByResource.values()];
+                if (resultIds.length < Math.max(resultStorageKeys.length, resultUrls.length) || taskResultIds.some((id) => !availableRecoveredIds.has(id))) unavailableResults = true;
+                generatedAssetIds.push(...resultIds);
+                const imageIds = resultIds.filter((id) => assetsById.get(id)?.kind === "image");
+                if (imageIds.length) imageAssetIdsByMessage.set(messageId, imageIds);
+            }
             const referenceKeys = new Set(source.messages.flatMap((item) => (item.attachments || []).map((attachment) => attachment.storageKey).filter(Boolean)));
             const referenceAssetIds = assets.filter((asset) => (asset.kind === "image" || asset.kind === "video") && asset.data.storageKey && referenceKeys.has(asset.data.storageKey)).map((asset) => asset.id);
-            const assetIds = [...generatedAssetIds, ...referenceAssetIds];
+            const assetIds = [...(selectedAssetIds || generatedAssetIds), ...referenceAssetIds];
+            const imageHandoff = selectedAssetIds ? undefined : (createCanvasImageHandoff([...imageAssetIdsByMessage.values()].flat()) ?? null);
             if (assetIds.length) await saveRemoteUserDataNow([]);
-            const result = await continueCreationConversationOnCanvas(source);
+            const result = await continueCreationConversationOnCanvas(source, imageAssetIdsByMessage, imageHandoff);
             if (scope !== getActiveUserScope()) return;
             const next = updateCreationConversationSnapshot(conversationsRef.current, source.id, (item) => ({ ...item, canvasId: result.id }));
             conversationsRef.current = next;
@@ -1385,11 +1459,8 @@ export default function CreatePage() {
             await saveConversationHistory(next);
             if (scope !== getActiveUserScope()) return;
             if (result.syncError) toast.warning(t("create.page.handoffSyncPending"));
-            const params = new URLSearchParams({ conversation: result.sessionId });
-            if (assetIds.length) {
-                params.set("mode", "handoff");
-                [...new Set(assetIds)].forEach((id) => params.append("asset", id));
-            }
+            if (!selectedAssetIds && unavailableResults) toast.warning("部分历史结果已不可用，其他图片仍可在画布中查看。");
+            const params = creationCanvasProjectHandoffParams(result.sessionId, assetIds, imageHandoff ?? undefined);
             navigate(workspacePath(`/canvas/${result.id}?${params.toString()}`));
         } catch (cause) {
             if (scope === getActiveUserScope()) toast.error(cause instanceof Error ? cause.message : t("create.page.handoffFailed"));

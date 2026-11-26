@@ -56,3 +56,14 @@ describe("首页图片结果在加载完成前就占好位置", () => {
         expect(markup).not.toContain("暂时没有可预览的结果");
     });
 });
+
+test("图片通过会话进入画布，视频保留单条结果的添加入口", () => {
+    const image = renderResult({ resultUrls: ["/result.png"] });
+    expect(image).toContain("creation-image-result-grid");
+    expect(image).not.toContain("添加到画布");
+    expect(image).toContain('href="/result.png" download');
+
+    const video = renderResult({ mode: "video", resultUrls: ["/result.mp4"] });
+    expect(video).toContain("creation-video-result");
+    expect(video).toContain("添加到画布");
+});

@@ -47,6 +47,7 @@ type CanvasNodeToolbarProps = {
     onImageModeration: (node: CanvasNodeData) => void;
     onDownloadSubtitles?: (node: CanvasNodeData) => void;
     onSaveAsset: (node: CanvasNodeData) => void;
+    onPromptImageEdit?: (node: CanvasNodeData) => void;
     onRegionEdit: (node: CanvasNodeData) => void;
     onRemoveBackground: (node: CanvasNodeData) => void;
     onLayerDecomposition: (node: CanvasNodeData) => void;
@@ -123,6 +124,7 @@ export function CanvasNodeToolbar({
     onImageModeration,
     onDownloadSubtitles,
     onSaveAsset,
+    onPromptImageEdit,
     onRegionEdit,
     onRemoveBackground,
     onLayerDecomposition,
@@ -327,6 +329,7 @@ export function CanvasNodeToolbar({
         onNodeDownload: onDownload,
         onNodeImageModeration: onImageModeration,
         onNodeSaveAsset: onSaveAsset,
+        onNodeImageEdit: onPromptImageEdit,
         onNodeRegionEdit: onRegionEdit,
         onNodeRemoveBackground: onRemoveBackground,
         onNodeEmotion: onEmotion,

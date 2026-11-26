@@ -12,5 +12,6 @@ export function creationHistoryAPI(scope: string, signal: AbortSignal) {
         list: (after: string) => http.get<{ items: HistorySummary[]; next: string }>("/creation-conversations", { ...config, params: { after } }),
         get: (id: string) => http.get<HistoryDetail>(`/creation-conversations/${encodeURIComponent(id)}`, config),
         sync: (id: string, mutation: HistoryMutation) => http.post<HistoryDetail>(`/creation-conversations/${encodeURIComponent(id)}/sync`, mutation, config),
+        bindCanvas: (id: string, input: { title: string; canvasId?: string }) => http.post<{ canvasId: string }>(`/creation-conversations/${encodeURIComponent(id)}/canvas`, input, config),
     };
 }

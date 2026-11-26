@@ -383,6 +383,7 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         remove: "Remove from queue",
     },
     assetView: {
+        creationRound: "Round {{round}}",
         downloadFailed: "Download failed",
         title: "Assets",
         uploadLabel: "Upload files to the canvas",

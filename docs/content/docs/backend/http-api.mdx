@@ -246,7 +246,8 @@ LoRA 任务字段为 `metadata.providerOptions["liblib-image"].additionalNetwork
 
 - `GET /creation-conversations?after=<id>`：当前账号摘要（含永久删除标记），按 ID 升序每页 100 条；`next=""` 表示结束。列表缺项不是删除命令。
 - `GET /creation-conversations/:id`：一致性快照，含整体 revision、metadataRevision、逐条消息的 revision 和 deleted。
-- `POST /creation-conversations/:id/sync`：`{metadata?:{revision,title,canvasId?},messages?:[{id,revision,data?,deleted?}],delete?:boolean}`。成功结果的 conflicts 列出采用云端版本的 metadata 或消息 ID；冲突不阻止不同消息追加，非法字段或越权则整批回滚。
+- `POST /creation-conversations/:id/canvas` 接收 `{title,canvasId?}`，返回 `data.canvasId`。首次调用按当前空间的画布配额原子创建并绑定画布，或绑定自己已有的旧画布。重复和并发调用返回同一个关联画布。已删除对话返回 404，已绑定的画布无法读取时返回 409。
+- `POST /creation-conversations/:id/sync` 接收 `{metadata?:{revision,title,canvasId?},messages?:[{id,revision,data?,deleted?}],delete?:boolean}`。成功结果的 `conflicts` 列出采用云端版本的 `metadata` 或消息 ID。省略 `canvasId` 时保留已有绑定，尝试改绑时返回 `metadata` 冲突和已有画布 ID。不同消息仍可追加，非法字段或越权会整批回滚。
 
 同步与附件上传携带 `X-Canvas-Expected-User`；该值必须匹配 Cookie 身份，否则返回 403，不能用 Header 代替身份认证。单条消息删除清空正文、保留永久标记；整段对话删除清空消息及资源索引，均不取消任务或删除素材。相同正文的重试幂等；过期修订不会覆盖新正文，已完成消息不会退回等待状态。
 

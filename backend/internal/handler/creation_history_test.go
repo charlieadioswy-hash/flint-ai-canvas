@@ -68,12 +68,18 @@ func TestCreationHistoryHTTPAccountsAndExpectedUser(t *testing.T) {
 		return envelope["data"].(map[string]any)
 	}
 	call("", "", "GET", "", "", 401)
+	call("", "", "POST", "/temp/canvas", `{"title":"temporary canvas"}`, 401)
 	call("device-owner", "other-owner", "POST", "/temp/sync", `{"delete":true}`, 403)
+	call("device-owner", "other-owner", "POST", "/temp/canvas", `{"title":"temporary canvas"}`, 403)
 	body := `{"metadata":{"revision":0,"title":"temporary history"},"messages":[{"id":"message-a","revision":0,"data":{"id":"message-a","role":"user","content":"synthetic test content","createdAt":"2026-10-24T01:00:00Z"}}]}`
 	first := call("device-owner", "device-owner", "POST", "/temp/sync", body, 200)
 	retry := call("device-owner", "device-owner", "POST", "/temp/sync", body, 200)
 	if first["revision"] != retry["revision"] {
 		t.Fatal("HTTP retry changed revision")
+	}
+	bound := call("device-owner", "device-owner", "POST", "/temp/canvas", `{"title":"temporary canvas"}`, 200)
+	if canvasID, _ := bound["canvasId"].(string); canvasID == "" || call("device-owner", "device-owner", "GET", "/temp", "", 200)["canvasId"] != canvasID {
+		t.Fatal("HTTP canvas binding was not saved")
 	}
 	call("other-owner", "other-owner", "GET", "/temp", "", 404)
 	list := call("other-owner", "other-owner", "GET", "", "", 200)
@@ -81,6 +87,7 @@ func TestCreationHistoryHTTPAccountsAndExpectedUser(t *testing.T) {
 		t.Fatal("HTTP list leaked another user")
 	}
 	call("device-owner", "device-owner", "POST", "/temp/sync", `{"delete":true}`, 200)
+	call("device-owner", "device-owner", "POST", "/temp/canvas", `{"title":"temporary canvas"}`, 404)
 	deleted := call("device-owner", "device-owner", "POST", "/temp/sync", body, 200)
 	if deleted["deleted"] != true || len(deleted["messages"].([]any)) != 0 {
 		t.Fatal("HTTP old client revived deleted conversation")

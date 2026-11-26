@@ -92,6 +92,7 @@ test("opening and cancelling create nothing; confirming creates one connected re
             setHoveredNodeId: () => {},
             setToolbarNodeId: () => {},
             setRunningNodeId: () => {},
+            persistImageEditSubmission: async () => {},
             startUploadStatus: () => () => {},
             startGenerationRequest: () => new AbortController(),
             finishGenerationRequest: () => {},
