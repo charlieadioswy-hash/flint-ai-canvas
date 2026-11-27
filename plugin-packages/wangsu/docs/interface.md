@@ -37,7 +37,7 @@ Chat 的 `messages`、Responses 的 `input/instructions`、Anthropic 的 `messag
 
 ## 图片
 
-Images 文生图发送 JSON：`model/prompt/n/size/quality` 等；有源图时发送 multipart `image`，蒙版使用 `mask`。兼容和 OpenAI 直连均使用文档明确支持的 multipart 编辑，避免把 `images:[{image_url}]` 当成兼容编辑请求。
+Images 文生图以 JSON 发送 `model/prompt/n/size/quality` 等字段。兼容和 OpenAI 直连的编辑接口都通过 multipart 的 `image` 字段上传源图文件，蒙版通过 `mask` 字段上传。宿主可以直接读取本地存储的图片并上传。
 
 结果解析 `data[].url` 或 `data[].b64_json`。`size` 保留宿主已解析的像素尺寸，普通 `quality` 原样发送（`auto` 省略），不把 `1K/2K/4K` 转成 `low/medium/high`，也不发送额外 `resolution` 字段。GPT Image 2.5 支持更高质量档位，按后台模型能力展示；Qwen Image/Plus 仅配置文生图，不发送其文档未声明的编辑、质量和输出格式参数。
 
@@ -95,7 +95,7 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
   "apiVersion": "yingce.plugin/v2",
   "id": "wangsu",
   "name": "Wangsu 网宿 AI 网关",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "Wangsu / 影策",
   "description": "网宿系统渠道专用的文本、图片、视频和语音合成协议。",
   "documentation": "<当前插件的完整 documentation，由 README.md 与 docs/interface.md 拼接而成；为避免 JSON 递归，此处不重复展开正文。>",
@@ -1904,7 +1904,7 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
           "agent"
         ],
         "baseUrl": "https://api.edgecloudapp.com/v2/llm",
-        "requiresPublicMediaUrls": true,
+        "requiresPublicMediaUrls": false,
         "auth": {
           "type": "bearer",
           "field": "apiKey"
@@ -2534,7 +2534,7 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
           "agent"
         ],
         "baseUrl": "https://api.edgecloudapp.com/v2/llm",
-        "requiresPublicMediaUrls": true,
+        "requiresPublicMediaUrls": false,
         "auth": {
           "type": "bearer",
           "field": "apiKey"

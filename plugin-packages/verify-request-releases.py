@@ -2,8 +2,10 @@ import io
 import json
 from functools import cache
 from pathlib import Path, PurePosixPath
+from shutil import copyfile
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 import zipfile
 
 
@@ -34,6 +36,31 @@ def normalized(name, data):
     if PurePosixPath(name).suffix in {".md", ".json"} or name == "LICENSE":
         return data.replace(b"\r\n", b"\n")
     return data
+
+
+def verify_wangsu_generation():
+    inputs = (
+        "generate-wangsu.mjs",
+        "wangsu-source-templates.json",
+        "embed-documentation.mjs",
+        "package-directories.mjs",
+        "wangsu/README.md",
+        "wangsu/docs/interface.md",
+    )
+    with TemporaryDirectory(prefix="verify-wangsu-") as directory:
+        workspace = Path(directory)
+        for name in inputs:
+            target = workspace / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            copyfile(ROOT / name, target)
+
+        subprocess.check_output(["node", "generate-wangsu.mjs"], cwd=workspace)
+        subprocess.check_output(["node", "embed-documentation.mjs", "wangsu"], cwd=workspace)
+        for name in ("wangsu/manifest.json", "wangsu/README.md", "wangsu/docs/interface.md"):
+            generated = normalized(name, (workspace / name).read_bytes())
+            committed = normalized(name, (ROOT / name).read_bytes())
+            if generated != committed:
+                raise ValueError(f"{name} 与再生结果不一致，请重新生成 Wangsu 清单和文档并更新插件包")
 
 
 def current_packages():
@@ -95,6 +122,7 @@ def verify_history(current, refs):
 if __name__ == "__main__":
     try:
         refs = git("tag", "--merged", "HEAD", "--list", "v*").decode().splitlines()
+        verify_wangsu_generation()
         verify_history(current_packages(), [ref for ref in sys.argv[1:] if ref and ref != "0" * 40] + refs)
     except (OSError, ValueError, KeyError, zipfile.BadZipFile, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

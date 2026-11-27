@@ -1,0 +1,2421 @@
+{
+  "openai-chat-completions": {
+    "id": "chat-completion",
+    "label": "OpenAI Chat Completions",
+    "capabilities": [
+      "text"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://api.openai.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "bearer",
+      "field": "apiKey"
+    },
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "上游模型 ID。"
+      },
+      {
+        "name": "messages",
+        "type": "message[]",
+        "required": true,
+        "mapping": "provider message container",
+        "description": "包含历史消息和当前用户输入。"
+      },
+      {
+        "name": "instructions",
+        "type": "string",
+        "required": false,
+        "mapping": "system/instructions",
+        "description": "系统指令。"
+      },
+      {
+        "name": "temperature",
+        "type": "number",
+        "required": false,
+        "mapping": "temperature",
+        "description": "采样温度。"
+      },
+      {
+        "name": "top_p",
+        "type": "number",
+        "required": false,
+        "mapping": "top_p",
+        "description": "核采样参数。"
+      },
+      {
+        "name": "max_tokens",
+        "type": "integer",
+        "required": false,
+        "mapping": "max_tokens/max_output_tokens",
+        "description": "最大输出 token。"
+      },
+      {
+        "name": "tools",
+        "type": "array",
+        "required": false,
+        "mapping": "tools/toolConfig",
+        "description": "工具定义。"
+      },
+      {
+        "name": "tool_choice",
+        "type": "object|string",
+        "required": false,
+        "mapping": "tool_choice",
+        "description": "工具选择策略。"
+      },
+      {
+        "name": "response_format",
+        "type": "object",
+        "required": false,
+        "mapping": "response_format/text",
+        "description": "结构化输出配置。"
+      },
+      {
+        "name": "stream",
+        "type": "boolean",
+        "required": false,
+        "mapping": "stream",
+        "description": "流式开关；后台任务当前以最终响应归一。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/chat/completions",
+      "contentType": "application/json",
+      "body": {
+        "model": {
+          "$ref": "request.model"
+        },
+        "messages": {
+          "$ref": "request.messages"
+        },
+        "temperature": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.temperature"
+          }
+        },
+        "top_p": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.top_p"
+          }
+        },
+        "max_tokens": {
+          "$omitEmpty": {
+            "$coalesce": [
+              {
+                "$ref": "request.extra.max_tokens"
+              },
+              {
+                "$ref": "request.providerOptions.chat-completion.max_tokens"
+              }
+            ]
+          }
+        },
+        "tools": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.tools"
+          }
+        },
+        "tool_choice": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.tool_choice"
+          }
+        },
+        "response_format": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.response_format"
+          }
+        },
+        "stream": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.stream"
+          }
+        },
+        "stop": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.stop"
+          }
+        },
+        "seed": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.seed"
+          }
+        },
+        "frequency_penalty": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.frequency_penalty"
+          }
+        },
+        "presence_penalty": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.presence_penalty"
+          }
+        },
+        "logprobs": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.logprobs"
+          }
+        },
+        "top_logprobs": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.top_logprobs"
+          }
+        },
+        "user": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.chat-completion.user"
+          }
+        }
+      }
+    },
+    "agent": {
+      "method": "POST",
+      "path": "/chat/completions",
+      "contentType": "application/json",
+      "body": {
+        "$merge": [
+          {
+            "$ref": "request.extra.agent.chatCompletion"
+          },
+          {
+            "model": {
+              "$ref": "request.model"
+            }
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": "succeeded",
+      "textPaths": [
+        "choices.0.message.content",
+        "choices.0.text"
+      ],
+      "reasoningPaths": [
+        "choices.0.message.reasoning_content"
+      ],
+      "usage": {
+        "$ref": "response.usage"
+      },
+      "errorPaths": [
+        "error.code"
+      ],
+      "messagePaths": [
+        "error.message"
+      ]
+    },
+    "agentResponse": {
+      "textPaths": [
+        "choices.0.message.content",
+        "choices.0.text"
+      ],
+      "reasoningPaths": [
+        "choices.0.message.reasoning_content"
+      ],
+      "toolCallsPath": "choices.0.message.tool_calls",
+      "toolCallIdPaths": [
+        "id"
+      ],
+      "toolCallNamePaths": [
+        "function.name"
+      ],
+      "toolCallArgumentsPaths": [
+        "function.arguments"
+      ]
+    }
+  },
+  "openai-responses": {
+    "id": "openai-response",
+    "label": "OpenAI Responses",
+    "capabilities": [
+      "text"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://api.openai.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "bearer",
+      "field": "apiKey"
+    },
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "上游模型 ID。"
+      },
+      {
+        "name": "messages",
+        "type": "message[]",
+        "required": true,
+        "mapping": "provider message container",
+        "description": "包含历史消息和当前用户输入。"
+      },
+      {
+        "name": "instructions",
+        "type": "string",
+        "required": false,
+        "mapping": "system/instructions",
+        "description": "系统指令。"
+      },
+      {
+        "name": "temperature",
+        "type": "number",
+        "required": false,
+        "mapping": "temperature",
+        "description": "采样温度。"
+      },
+      {
+        "name": "top_p",
+        "type": "number",
+        "required": false,
+        "mapping": "top_p",
+        "description": "核采样参数。"
+      },
+      {
+        "name": "max_tokens",
+        "type": "integer",
+        "required": false,
+        "mapping": "max_tokens/max_output_tokens",
+        "description": "最大输出 token。"
+      },
+      {
+        "name": "tools",
+        "type": "array",
+        "required": false,
+        "mapping": "tools/toolConfig",
+        "description": "工具定义。"
+      },
+      {
+        "name": "tool_choice",
+        "type": "object|string",
+        "required": false,
+        "mapping": "tool_choice",
+        "description": "工具选择策略。"
+      },
+      {
+        "name": "response_format",
+        "type": "object",
+        "required": false,
+        "mapping": "response_format/text",
+        "description": "结构化输出配置。"
+      },
+      {
+        "name": "stream",
+        "type": "boolean",
+        "required": false,
+        "mapping": "stream",
+        "description": "流式开关；后台任务当前以最终响应归一。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/responses",
+      "contentType": "application/json",
+      "body": {
+        "model": {
+          "$ref": "request.model"
+        },
+        "input": {
+          "$map": {
+            "from": {
+              "$filter": {
+                "from": {
+                  "$ref": "request.messages"
+                },
+                "as": "message",
+                "where": {
+                  "$ne": [
+                    {
+                      "$ref": "message.role"
+                    },
+                    "system"
+                  ]
+                }
+              }
+            },
+            "as": "message",
+            "in": {
+              "$merge": [
+                {
+                  "$ref": "message"
+                },
+                {
+                  "content": {
+                    "$if": {
+                      "condition": {
+                        "$ref": "message.content.0.type"
+                      },
+                      "then": {
+                        "$map": {
+                          "from": {
+                            "$ref": "message.content"
+                          },
+                          "as": "part",
+                          "in": {
+                            "$switch": {
+                              "cases": [
+                                {
+                                  "when": {
+                                    "$eq": [
+                                      {
+                                        "$ref": "part.type"
+                                      },
+                                      "text"
+                                    ]
+                                  },
+                                  "then": {
+                                    "type": "input_text",
+                                    "text": {
+                                      "$ref": "part.text"
+                                    }
+                                  }
+                                },
+                                {
+                                  "when": {
+                                    "$eq": [
+                                      {
+                                        "$ref": "part.type"
+                                      },
+                                      "image_url"
+                                    ]
+                                  },
+                                  "then": {
+                                    "type": "input_image",
+                                    "image_url": {
+                                      "$ref": "part.image_url.url"
+                                    }
+                                  }
+                                }
+                              ],
+                              "default": {
+                                "$ref": "part"
+                              }
+                            }
+                          }
+                        }
+                      },
+                      "else": {
+                        "$ref": "message.content"
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "instructions": {
+          "$omitEmpty": {
+            "$ref": "request.instructions"
+          }
+        },
+        "temperature": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.temperature"
+          }
+        },
+        "top_p": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.top_p"
+          }
+        },
+        "max_output_tokens": {
+          "$omitEmpty": {
+            "$coalesce": [
+              {
+                "$ref": "request.extra.max_output_tokens"
+              },
+              {
+                "$ref": "request.providerOptions.openai-response.max_output_tokens"
+              }
+            ]
+          }
+        },
+        "tools": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.tools"
+          }
+        },
+        "tool_choice": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.tool_choice"
+          }
+        },
+        "text": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.text"
+          }
+        },
+        "reasoning": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.reasoning"
+          }
+        },
+        "previous_response_id": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.previous_response_id"
+          }
+        },
+        "store": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.store"
+          }
+        },
+        "metadata": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.metadata"
+          }
+        },
+        "stream": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.stream"
+          }
+        },
+        "truncation": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.truncation"
+          }
+        },
+        "user": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-response.user"
+          }
+        }
+      }
+    },
+    "agent": {
+      "method": "POST",
+      "path": "/responses",
+      "contentType": "application/json",
+      "body": {
+        "$merge": [
+          {
+            "$ref": "request.extra.agent.responses"
+          },
+          {
+            "model": {
+              "$ref": "request.model"
+            }
+          }
+        ]
+      }
+    },
+    "response": {
+      "status": "succeeded",
+      "textPaths": [
+        "output_text"
+      ],
+      "reasoningPaths": [
+        "reasoning.summary.0.text"
+      ],
+      "usage": {
+        "$ref": "response.usage"
+      },
+      "errorPaths": [
+        "error.code"
+      ],
+      "messagePaths": [
+        "error.message"
+      ]
+    },
+    "agentResponse": {
+      "textPaths": [
+        "output_text"
+      ],
+      "reasoningPaths": [
+        "reasoning.summary.0.text"
+      ],
+      "toolCallsPath": "output",
+      "toolCallIdPaths": [
+        "call_id",
+        "id"
+      ],
+      "toolCallNamePaths": [
+        "name"
+      ],
+      "toolCallArgumentsPaths": [
+        "arguments"
+      ]
+    }
+  },
+  "anthropic-messages": {
+    "id": "claude-api",
+    "label": "Anthropic Messages",
+    "capabilities": [
+      "text"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://api.anthropic.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "anthropic",
+      "field": "apiKey"
+    },
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "上游模型 ID。"
+      },
+      {
+        "name": "messages",
+        "type": "message[]",
+        "required": true,
+        "mapping": "provider message container",
+        "description": "包含历史消息和当前用户输入。"
+      },
+      {
+        "name": "instructions",
+        "type": "string",
+        "required": false,
+        "mapping": "system/instructions",
+        "description": "系统指令。"
+      },
+      {
+        "name": "temperature",
+        "type": "number",
+        "required": false,
+        "mapping": "temperature",
+        "description": "采样温度。"
+      },
+      {
+        "name": "top_p",
+        "type": "number",
+        "required": false,
+        "mapping": "top_p",
+        "description": "核采样参数。"
+      },
+      {
+        "name": "max_tokens",
+        "type": "integer",
+        "required": false,
+        "mapping": "max_tokens/max_output_tokens",
+        "description": "最大输出 token。"
+      },
+      {
+        "name": "tools",
+        "type": "array",
+        "required": false,
+        "mapping": "tools/toolConfig",
+        "description": "工具定义。"
+      },
+      {
+        "name": "tool_choice",
+        "type": "object|string",
+        "required": false,
+        "mapping": "tool_choice",
+        "description": "工具选择策略。"
+      },
+      {
+        "name": "response_format",
+        "type": "object",
+        "required": false,
+        "mapping": "response_format/text",
+        "description": "结构化输出配置。"
+      },
+      {
+        "name": "stream",
+        "type": "boolean",
+        "required": false,
+        "mapping": "stream",
+        "description": "流式开关；后台任务当前以最终响应归一。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/v1/messages",
+      "contentType": "application/json",
+      "body": {
+        "model": {
+          "$ref": "request.model"
+        },
+        "max_tokens": {
+          "$coalesce": [
+            {
+              "$ref": "request.extra.max_tokens"
+            },
+            {
+              "$ref": "request.providerOptions.claude-api.max_tokens"
+            },
+            4096
+          ]
+        },
+        "system": {
+          "$omitEmpty": {
+            "$coalesce": [
+              {
+                "$ref": "request.instructions"
+              },
+              {
+                "$ref": "request.providerOptions.claude-api.system"
+              }
+            ]
+          }
+        },
+        "messages": {
+          "$filter": {
+            "from": {
+              "$ref": "request.messages"
+            },
+            "as": "message",
+            "where": {
+              "$ne": [
+                {
+                  "$ref": "message.role"
+                },
+                "system"
+              ]
+            }
+          }
+        },
+        "temperature": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.temperature"
+          }
+        },
+        "top_p": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.top_p"
+          }
+        },
+        "top_k": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.top_k"
+          }
+        },
+        "stop_sequences": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.stop_sequences"
+          }
+        },
+        "tools": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.tools"
+          }
+        },
+        "tool_choice": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.tool_choice"
+          }
+        },
+        "metadata": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.metadata"
+          }
+        },
+        "stream": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.stream"
+          }
+        },
+        "thinking": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.thinking"
+          }
+        },
+        "service_tier": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.service_tier"
+          }
+        }
+      },
+      "headers": {
+        "anthropic-version": {
+          "$coalesce": [
+            {
+              "$ref": "request.providerOptions.claude-api.anthropic-version"
+            },
+            "2023-06-01"
+          ]
+        },
+        "anthropic-beta": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.claude-api.anthropic-beta"
+          }
+        }
+      }
+    },
+    "agent": {
+      "method": "POST",
+      "path": "/v1/messages",
+      "contentType": "application/json",
+      "body": {
+        "$merge": [
+          {
+            "$ref": "request.extra.agent.claude"
+          },
+          {
+            "model": {
+              "$ref": "request.model"
+            }
+          }
+        ]
+      },
+      "headers": {
+        "anthropic-version": "2023-06-01"
+      }
+    },
+    "response": {
+      "status": "succeeded",
+      "text": {
+        "$map": {
+          "from": {
+            "$filter": {
+              "from": {
+                "$ref": "response.content"
+              },
+              "as": "part",
+              "where": {
+                "$eq": [
+                  {
+                    "$ref": "part.type"
+                  },
+                  "text"
+                ]
+              }
+            }
+          },
+          "as": "part",
+          "in": {
+            "$ref": "part.text"
+          }
+        }
+      },
+      "reasoning": {
+        "$map": {
+          "from": {
+            "$filter": {
+              "from": {
+                "$ref": "response.content"
+              },
+              "as": "part",
+              "where": {
+                "$eq": [
+                  {
+                    "$ref": "part.type"
+                  },
+                  "thinking"
+                ]
+              }
+            }
+          },
+          "as": "part",
+          "in": {
+            "$ref": "part.thinking"
+          }
+        }
+      },
+      "usage": {
+        "$ref": "response.usage"
+      },
+      "errorPaths": [
+        "error.type"
+      ],
+      "messagePaths": [
+        "error.message"
+      ]
+    },
+    "agentResponse": {
+      "textPaths": [
+        "content.0.text"
+      ],
+      "reasoningPaths": [
+        "content.0.thinking"
+      ],
+      "toolCallsPath": "content",
+      "toolCallIdPaths": [
+        "id"
+      ],
+      "toolCallNamePaths": [
+        "name"
+      ],
+      "toolCallArgumentsPaths": [
+        "input"
+      ]
+    }
+  },
+  "google-gemini-generate-content": {
+    "id": "gemini-generate-content",
+    "label": "Google Gemini generateContent",
+    "capabilities": [
+      "text"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://generativelanguage.googleapis.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "google-api-key",
+      "field": "apiKey"
+    },
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "上游模型 ID。"
+      },
+      {
+        "name": "messages",
+        "type": "message[]",
+        "required": true,
+        "mapping": "provider message container",
+        "description": "包含历史消息和当前用户输入。"
+      },
+      {
+        "name": "instructions",
+        "type": "string",
+        "required": false,
+        "mapping": "system/instructions",
+        "description": "系统指令。"
+      },
+      {
+        "name": "temperature",
+        "type": "number",
+        "required": false,
+        "mapping": "temperature",
+        "description": "采样温度。"
+      },
+      {
+        "name": "top_p",
+        "type": "number",
+        "required": false,
+        "mapping": "top_p",
+        "description": "核采样参数。"
+      },
+      {
+        "name": "max_tokens",
+        "type": "integer",
+        "required": false,
+        "mapping": "max_tokens/max_output_tokens",
+        "description": "最大输出 token。"
+      },
+      {
+        "name": "tools",
+        "type": "array",
+        "required": false,
+        "mapping": "tools/toolConfig",
+        "description": "工具定义。"
+      },
+      {
+        "name": "tool_choice",
+        "type": "object|string",
+        "required": false,
+        "mapping": "tool_choice",
+        "description": "工具选择策略。"
+      },
+      {
+        "name": "response_format",
+        "type": "object",
+        "required": false,
+        "mapping": "response_format/text",
+        "description": "结构化输出配置。"
+      },
+      {
+        "name": "stream",
+        "type": "boolean",
+        "required": false,
+        "mapping": "stream",
+        "description": "流式开关；后台任务当前以最终响应归一。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/v1beta/models/{{model}}:generateContent",
+      "contentType": "application/json",
+      "body": {
+        "contents": {
+          "$map": {
+            "from": {
+              "$filter": {
+                "from": {
+                  "$ref": "request.messages"
+                },
+                "as": "message",
+                "where": {
+                  "$ne": [
+                    {
+                      "$ref": "message.role"
+                    },
+                    "system"
+                  ]
+                }
+              }
+            },
+            "as": "message",
+            "in": {
+              "role": {
+                "$if": {
+                  "condition": {
+                    "$eq": [
+                      {
+                        "$ref": "message.role"
+                      },
+                      "assistant"
+                    ]
+                  },
+                  "then": "model",
+                  "else": "user"
+                }
+              },
+              "parts": [
+                {
+                  "text": {
+                    "$ref": "message.content"
+                  }
+                }
+              ]
+            }
+          }
+        },
+        "systemInstruction": {
+          "$if": {
+            "condition": {
+              "$ref": "request.instructions"
+            },
+            "then": {
+              "parts": [
+                {
+                  "text": {
+                    "$ref": "request.instructions"
+                  }
+                }
+              ]
+            },
+            "else": null
+          }
+        },
+        "generationConfig": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.gemini-generate-content.generationConfig"
+          }
+        },
+        "safetySettings": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.gemini-generate-content.safetySettings"
+          }
+        },
+        "tools": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.gemini-generate-content.tools"
+          }
+        },
+        "toolConfig": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.gemini-generate-content.toolConfig"
+          }
+        },
+        "cachedContent": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.gemini-generate-content.cachedContent"
+          }
+        }
+      }
+    },
+    "agent": {
+      "method": "POST",
+      "path": "/v1beta/models/{{model}}:generateContent",
+      "contentType": "application/json",
+      "body": {
+        "$ref": "request.extra.agent.gemini"
+      }
+    },
+    "response": {
+      "status": "succeeded",
+      "text": {
+        "$map": {
+          "from": {
+            "$ref": "response.candidates.0.content.parts"
+          },
+          "as": "part",
+          "in": {
+            "$omitEmpty": {
+              "$ref": "part.text"
+            }
+          }
+        }
+      },
+      "usage": {
+        "$ref": "response.usageMetadata"
+      },
+      "errorPaths": [
+        "error.code"
+      ],
+      "messagePaths": [
+        "error.message"
+      ]
+    },
+    "agentResponse": {
+      "textPaths": [
+        "candidates.0.content.parts.0.text"
+      ],
+      "toolCallsPath": "candidates.0.content.parts",
+      "toolCallIdPaths": [
+        "functionCall.id"
+      ],
+      "toolCallNamePaths": [
+        "functionCall.name"
+      ],
+      "toolCallArgumentsPaths": [
+        "functionCall.args"
+      ],
+      "toolCallThoughtSignaturePaths": [
+        "thoughtSignature",
+        "thought_signature"
+      ]
+    }
+  },
+  "openai-images": {
+    "id": "openai-image",
+    "label": "OpenAI Images",
+    "capabilities": [
+      "image"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://api.openai.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "bearer",
+      "field": "apiKey"
+    },
+    "imageParameters": [
+      {
+        "name": "size",
+        "label": "画幅 / 尺寸",
+        "type": "string",
+        "binding": "aspectRatio",
+        "encoding": "pixels",
+        "pricing": true
+      },
+      {
+        "name": "imageResolution",
+        "label": "分辨率",
+        "type": "string",
+        "binding": "resolution",
+        "enabled": false,
+        "pricing": true
+      },
+      {
+        "name": "quality",
+        "label": "图片质量",
+        "type": "string",
+        "binding": "quality",
+        "pricing": true
+      },
+      {
+        "name": "count",
+        "label": "生成数量",
+        "type": "integer",
+        "binding": "imageCount",
+        "min": 1,
+        "max": 100,
+        "step": 1,
+        "default": 1
+      },
+      {
+        "name": "transparentBackground",
+        "label": "透明背景",
+        "type": "boolean",
+        "binding": "transparentBackground",
+        "default": false,
+        "enabled": false
+      },
+      {
+        "name": "outputFormat",
+        "label": "输出格式",
+        "type": "string",
+        "binding": "providerOptions.openai-image.output_format",
+        "values": [
+          "png",
+          "jpeg",
+          "webp"
+        ],
+        "default": "png",
+        "enabled": false
+      },
+      {
+        "name": "outputCompression",
+        "label": "压缩质量",
+        "type": "integer",
+        "binding": "providerOptions.openai-image.output_compression",
+        "min": 0,
+        "max": 100,
+        "step": 1,
+        "enabled": false
+      }
+    ],
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "图片模型 ID。"
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "required": true,
+        "mapping": "prompt",
+        "description": "图片提示词。"
+      },
+      {
+        "name": "images",
+        "type": "media[]",
+        "required": false,
+        "mapping": "provider image/reference fields",
+        "description": "参考图或编辑源图，role 由业务层确定。"
+      },
+      {
+        "name": "imageCount",
+        "type": "integer",
+        "required": false,
+        "mapping": "n/sample_count",
+        "description": "输出数量。"
+      },
+      {
+        "name": "aspectRatio",
+        "type": "string",
+        "required": false,
+        "mapping": "size/aspect_ratio",
+        "description": "比例或尺寸，语义按协议说明。"
+      },
+      {
+        "name": "resolution",
+        "type": "string",
+        "required": false,
+        "mapping": "resolution/imageSize",
+        "description": "分辨率档位。"
+      },
+      {
+        "name": "quality",
+        "type": "string",
+        "required": false,
+        "mapping": "quality",
+        "description": "质量档位。"
+      },
+      {
+        "name": "providerOptions",
+        "type": "object",
+        "required": false,
+        "mapping": "provider-specific fields",
+        "description": "插件命名空间内的厂商扩展字段。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/v1/images/generations",
+      "pathTemplate": {
+        "$if": {
+          "condition": {
+            "$gt": [
+              {
+                "$len": {
+                  "$ref": "request.images"
+                }
+              },
+              0
+            ]
+          },
+          "then": "/v1/images/edits",
+          "else": "/v1/images/generations"
+        }
+      },
+      "contentType": "application/json",
+      "body": {
+        "model": {
+          "$ref": "request.model"
+        },
+        "prompt": {
+          "$ref": "request.prompt"
+        },
+        "images": {
+          "$omitEmpty": {
+            "$if": {
+              "condition": {
+                "$gt": [
+                  {
+                    "$len": {
+                      "$ref": "request.images"
+                    }
+                  },
+                  0
+                ]
+              },
+              "then": {
+                "$map": {
+                  "from": {
+                    "$filter": {
+                      "from": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      },
+                      "as": "media",
+                      "where": {
+                        "$ne": [
+                          {
+                            "$ref": "media.role"
+                          },
+                          "mask"
+                        ]
+                      }
+                    }
+                  },
+                  "as": "media",
+                  "in": {
+                    "image_url": {
+                      "$ref": "media.value"
+                    }
+                  }
+                }
+              },
+              "else": null
+            }
+          }
+        },
+        "mask": {
+          "$omitEmpty": {
+            "$if": {
+              "condition": {
+                "$gt": [
+                  {
+                    "$len": {
+                      "$filter": {
+                        "from": {
+                          "$ref": "request.images"
+                        },
+                        "as": "media",
+                        "where": {
+                          "$eq": [
+                            {
+                              "$ref": "media.role"
+                            },
+                            "mask"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  0
+                ]
+              },
+              "then": {
+                "image_url": {
+                  "$first": {
+                    "$map": {
+                      "from": {
+                        "$filter": {
+                          "from": {
+                            "$sortByOrder": {
+                              "$ref": "request.images"
+                            }
+                          },
+                          "as": "media",
+                          "where": {
+                            "$eq": [
+                              {
+                                "$ref": "media.role"
+                              },
+                              "mask"
+                            ]
+                          }
+                        }
+                      },
+                      "as": "media",
+                      "in": {
+                        "$ref": "media.value"
+                      }
+                    }
+                  }
+                }
+              },
+              "else": null
+            }
+          }
+        },
+        "n": {
+          "$omitEmpty": {
+            "$if": {
+              "condition": {
+                "$gt": [
+                  {
+                    "$ref": "request.imageCount"
+                  },
+                  0
+                ]
+              },
+              "then": {
+                "$ref": "request.imageCount"
+              },
+              "else": 1
+            }
+          }
+        },
+        "size": {
+          "$omitEmpty": {
+            "$if": {
+              "condition": {
+                "$in": [
+                  {
+                    "$lower": {
+                      "$trim": {
+                        "$ref": "request.aspectRatio"
+                      }
+                    }
+                  },
+                  [
+                    "",
+                    "auto"
+                  ]
+                ]
+              },
+              "then": null,
+              "else": {
+                "$ref": "request.aspectRatio"
+              }
+            }
+          }
+        },
+        "resolution": {
+          "$omitEmpty": {
+            "$ref": "request.resolution"
+          }
+        },
+        "quality": {
+          "$omitEmpty": {
+            "$if": {
+              "condition": {
+                "$in": [
+                  {
+                    "$lower": {
+                      "$trim": {
+                        "$ref": "request.quality"
+                      }
+                    }
+                  },
+                  [
+                    "",
+                    "auto"
+                  ]
+                ]
+              },
+              "then": null,
+              "else": {
+                "$ref": "request.quality"
+              }
+            }
+          }
+        },
+        "background": {
+          "$omitEmpty": {
+            "$coalesce": [
+              {
+                "$ref": "request.providerOptions.openai-image.background"
+              },
+              {
+                "$if": {
+                  "condition": {
+                    "$eq": [
+                      {
+                        "$ref": "request.extra.transparentBackground"
+                      },
+                      "true"
+                    ]
+                  },
+                  "then": "transparent",
+                  "else": null
+                }
+              }
+            ]
+          }
+        },
+        "output_format": {
+          "$omitEmpty": {
+            "$coalesce": [
+              {
+                "$ref": "request.providerOptions.openai-image.output_format"
+              },
+              "png"
+            ]
+          }
+        },
+        "output_compression": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-image.output_compression"
+          }
+        },
+        "moderation": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-image.moderation"
+          }
+        },
+        "response_format": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-image.response_format"
+          }
+        },
+        "style": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-image.style"
+          }
+        },
+        "user": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.openai-image.user"
+          }
+        }
+      }
+    },
+    "response": {
+      "status": "succeeded",
+      "images": {
+        "$map": {
+          "from": {
+            "$ref": "response.data"
+          },
+          "as": "item",
+          "in": {
+            "url": {
+              "$omitEmpty": {
+                "$ref": "item.url"
+              }
+            },
+            "dataUrl": {
+              "$if": {
+                "condition": {
+                  "$ref": "item.b64_json"
+                },
+                "then": {
+                  "$concat": [
+                    "data:image/png;base64,",
+                    {
+                      "$ref": "item.b64_json"
+                    }
+                  ]
+                },
+                "else": null
+              }
+            }
+          }
+        }
+      },
+      "usage": {
+        "$ref": "response.usage"
+      },
+      "errorPaths": [
+        "error.code"
+      ],
+      "messagePaths": [
+        "error.message"
+      ]
+    }
+  },
+  "google-gemini-image": {
+    "id": "gemini-image",
+    "label": "Google Gemini Image",
+    "capabilities": [
+      "image"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://generativelanguage.googleapis.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "google-api-key",
+      "field": "apiKey"
+    },
+    "imageParameters": [
+      {
+        "name": "size",
+        "label": "画幅比例",
+        "type": "string",
+        "binding": "aspectRatio",
+        "encoding": "ratio",
+        "values": [
+          "1:1",
+          "2:3",
+          "3:2",
+          "3:4",
+          "4:3",
+          "4:5",
+          "5:4",
+          "9:16",
+          "16:9",
+          "21:9"
+        ],
+        "default": "1:1"
+      },
+      {
+        "name": "imageResolution",
+        "label": "分辨率",
+        "type": "string",
+        "binding": "resolution",
+        "values": [
+          "1k",
+          "2k",
+          "4k"
+        ],
+        "default": "1k",
+        "pricing": true
+      },
+      {
+        "name": "count",
+        "label": "生成数量",
+        "type": "integer",
+        "binding": "imageCount",
+        "min": 1,
+        "max": 1,
+        "step": 1,
+        "default": 1
+      },
+      {
+        "name": "seed",
+        "label": "随机种子",
+        "type": "integer",
+        "binding": "providerOptions.gemini-image.seed",
+        "enabled": false
+      },
+      {
+        "name": "temperature",
+        "label": "随机程度",
+        "type": "number",
+        "binding": "providerOptions.gemini-image.temperature",
+        "min": 0,
+        "max": 2,
+        "enabled": false
+      }
+    ],
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "图片模型 ID。"
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "required": true,
+        "mapping": "prompt",
+        "description": "图片提示词。"
+      },
+      {
+        "name": "images",
+        "type": "media[]",
+        "required": false,
+        "mapping": "provider image/reference fields",
+        "description": "参考图或编辑源图，role 由业务层确定。"
+      },
+      {
+        "name": "imageCount",
+        "type": "integer",
+        "required": false,
+        "mapping": "n/sample_count",
+        "description": "输出数量。"
+      },
+      {
+        "name": "aspectRatio",
+        "type": "string",
+        "required": false,
+        "mapping": "size/aspect_ratio",
+        "description": "比例或尺寸，语义按协议说明。"
+      },
+      {
+        "name": "resolution",
+        "type": "string",
+        "required": false,
+        "mapping": "resolution/imageSize",
+        "description": "分辨率档位。"
+      },
+      {
+        "name": "quality",
+        "type": "string",
+        "required": false,
+        "mapping": "quality",
+        "description": "质量档位。"
+      },
+      {
+        "name": "providerOptions",
+        "type": "object",
+        "required": false,
+        "mapping": "provider-specific fields",
+        "description": "插件命名空间内的厂商扩展字段。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/v1beta/models/{{model}}:generateContent",
+      "contentType": "application/json",
+      "body": {
+        "contents": [
+          {
+            "role": "user",
+            "parts": {
+              "$concatArrays": [
+                [
+                  {
+                    "text": {
+                      "$ref": "request.prompt"
+                    }
+                  }
+                ],
+                {
+                  "$map": {
+                    "from": {
+                      "$ref": "request.images"
+                    },
+                    "as": "media",
+                    "in": {
+                      "$if": {
+                        "condition": {
+                          "$ref": "media.dataUrl"
+                        },
+                        "then": {
+                          "inlineData": {
+                            "mimeType": {
+                              "$dataMime": {
+                                "$ref": "media.dataUrl"
+                              }
+                            },
+                            "data": {
+                              "$dataPayload": {
+                                "$ref": "media.dataUrl"
+                              }
+                            }
+                          }
+                        },
+                        "else": {
+                          "fileData": {
+                            "mimeType": {
+                              "$omitEmpty": {
+                                "$ref": "media.mimeType"
+                              }
+                            },
+                            "fileUri": {
+                              "$ref": "media.url"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "generationConfig": {
+          "responseModalities": {
+            "$coalesce": [
+              {
+                "$ref": "request.providerOptions.gemini-image.responseModalities"
+              },
+              [
+                "TEXT",
+                "IMAGE"
+              ]
+            ]
+          },
+          "imageConfig": {
+            "aspectRatio": {
+              "$omitEmpty": {
+                "$ref": "request.aspectRatio"
+              }
+            },
+            "imageSize": {
+              "$omitEmpty": {
+                "$coalesce": [
+                  {
+                    "$switch": {
+                      "cases": [
+                        {
+                          "when": {
+                            "$in": [
+                              {
+                                "$lower": {
+                                  "$ref": "request.quality"
+                                }
+                              },
+                              [
+                                "1k",
+                                "low"
+                              ]
+                            ]
+                          },
+                          "then": "1K"
+                        },
+                        {
+                          "when": {
+                            "$in": [
+                              {
+                                "$lower": {
+                                  "$ref": "request.quality"
+                                }
+                              },
+                              [
+                                "2k",
+                                "medium"
+                              ]
+                            ]
+                          },
+                          "then": "2K"
+                        },
+                        {
+                          "when": {
+                            "$in": [
+                              {
+                                "$lower": {
+                                  "$ref": "request.quality"
+                                }
+                              },
+                              [
+                                "4k",
+                                "high"
+                              ]
+                            ]
+                          },
+                          "then": "4K"
+                        }
+                      ],
+                      "default": null
+                    }
+                  },
+                  {
+                    "$switch": {
+                      "cases": [
+                        {
+                          "when": {
+                            "$in": [
+                              {
+                                "$lower": {
+                                  "$ref": "request.resolution"
+                                }
+                              },
+                              [
+                                "1k",
+                                "low"
+                              ]
+                            ]
+                          },
+                          "then": "1K"
+                        },
+                        {
+                          "when": {
+                            "$in": [
+                              {
+                                "$lower": {
+                                  "$ref": "request.resolution"
+                                }
+                              },
+                              [
+                                "2k",
+                                "medium"
+                              ]
+                            ]
+                          },
+                          "then": "2K"
+                        },
+                        {
+                          "when": {
+                            "$in": [
+                              {
+                                "$lower": {
+                                  "$ref": "request.resolution"
+                                }
+                              },
+                              [
+                                "4k",
+                                "high"
+                              ]
+                            ]
+                          },
+                          "then": "4K"
+                        }
+                      ],
+                      "default": null
+                    }
+                  }
+                ]
+              }
+            }
+          },
+          "temperature": {
+            "$omitEmpty": {
+              "$ref": "request.providerOptions.gemini-image.temperature"
+            }
+          },
+          "topP": {
+            "$omitEmpty": {
+              "$ref": "request.providerOptions.gemini-image.topP"
+            }
+          },
+          "topK": {
+            "$omitEmpty": {
+              "$ref": "request.providerOptions.gemini-image.topK"
+            }
+          },
+          "seed": {
+            "$omitEmpty": {
+              "$ref": "request.providerOptions.gemini-image.seed"
+            }
+          }
+        },
+        "safetySettings": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.gemini-image.safetySettings"
+          }
+        },
+        "systemInstruction": {
+          "$omitEmpty": {
+            "$coalesce": [
+              {
+                "$ref": "request.providerOptions.gemini-image.systemInstruction"
+              },
+              {
+                "$if": {
+                  "condition": {
+                    "$ref": "request.instructions"
+                  },
+                  "then": {
+                    "parts": [
+                      {
+                        "text": {
+                          "$ref": "request.instructions"
+                        }
+                      }
+                    ]
+                  },
+                  "else": null
+                }
+              }
+            ]
+          }
+        }
+      }
+    },
+    "response": {
+      "status": "succeeded",
+      "images": {
+        "$map": {
+          "from": {
+            "$ref": "response.candidates"
+          },
+          "as": "candidate",
+          "in": {
+            "$map": {
+              "from": {
+                "$filter": {
+                  "from": {
+                    "$ref": "candidate.content.parts"
+                  },
+                  "as": "part",
+                  "where": {
+                    "$and": [
+                      {
+                        "$ne": [
+                          {
+                            "$ref": "part.thought"
+                          },
+                          true
+                        ]
+                      },
+                      {
+                        "$or": [
+                          {
+                            "$ref": "part.inlineData"
+                          },
+                          {
+                            "$ref": "part.inline_data"
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                }
+              },
+              "as": "part",
+              "in": {
+                "dataUrl": {
+                  "$concat": [
+                    "data:",
+                    {
+                      "$coalesce": [
+                        {
+                          "$ref": "part.inlineData.mimeType"
+                        },
+                        {
+                          "$ref": "part.inline_data.mime_type"
+                        },
+                        "image/png"
+                      ]
+                    },
+                    ";base64,",
+                    {
+                      "$coalesce": [
+                        {
+                          "$ref": "part.inlineData.data"
+                        },
+                        {
+                          "$ref": "part.inline_data.data"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "text": {
+        "$map": {
+          "from": {
+            "$filter": {
+              "from": {
+                "$ref": "response.candidates.0.content.parts"
+              },
+              "as": "part",
+              "where": {
+                "$ref": "part.text"
+              }
+            }
+          },
+          "as": "part",
+          "in": {
+            "$ref": "part.text"
+          }
+        }
+      },
+      "usage": {
+        "$ref": "response.usageMetadata"
+      },
+      "errorPaths": [
+        "error.code"
+      ],
+      "messagePaths": [
+        "error.message"
+      ]
+    }
+  },
+  "openai-videos": {
+    "id": "newapi",
+    "label": "OpenAI Videos / Sora",
+    "capabilities": [
+      "video"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://api.openai.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "bearer",
+      "field": "apiKey"
+    },
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "视频模型 ID。"
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "required": true,
+        "mapping": "prompt/content/input",
+        "description": "视频提示词。"
+      },
+      {
+        "name": "images",
+        "type": "media[]",
+        "required": false,
+        "mapping": "first/last/reference image",
+        "description": "显式 role 图片输入。"
+      },
+      {
+        "name": "videos",
+        "type": "media[]",
+        "required": false,
+        "mapping": "reference video",
+        "description": "参考视频。"
+      },
+      {
+        "name": "audios",
+        "type": "media[]",
+        "required": false,
+        "mapping": "reference audio/voice",
+        "description": "参考音频或音色。"
+      },
+      {
+        "name": "duration",
+        "type": "integer",
+        "required": false,
+        "mapping": "duration/seconds",
+        "description": "时长秒数。"
+      },
+      {
+        "name": "aspectRatio",
+        "type": "string",
+        "required": false,
+        "mapping": "ratio/aspect_ratio/size",
+        "description": "画幅比例或尺寸。"
+      },
+      {
+        "name": "resolution",
+        "type": "string",
+        "required": false,
+        "mapping": "resolution",
+        "description": "分辨率档位。"
+      },
+      {
+        "name": "generateAudio",
+        "type": "boolean",
+        "required": false,
+        "mapping": "generate_audio",
+        "description": "是否生成音频。"
+      },
+      {
+        "name": "watermark",
+        "type": "boolean",
+        "required": false,
+        "mapping": "watermark",
+        "description": "水印开关。"
+      },
+      {
+        "name": "providerOptions",
+        "type": "object",
+        "required": false,
+        "mapping": "provider-specific fields",
+        "description": "插件命名空间内的厂商扩展字段。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/v1/videos",
+      "contentType": "multipart/form-data",
+      "body": {
+        "model": {
+          "$ref": "request.model"
+        },
+        "prompt": {
+          "$ref": "request.prompt"
+        },
+        "seconds": {
+          "$toString": {
+            "$ref": "request.duration"
+          }
+        },
+        "size": {
+          "$omitEmpty": {
+            "$ref": "request.aspectRatio"
+          }
+        },
+        "resolution_name": {
+          "$omitEmpty": {
+            "$ref": "request.resolution"
+          }
+        },
+        "variants": {
+          "$omitEmpty": {
+            "$ref": "request.providerOptions.newapi.variants"
+          }
+        }
+      },
+      "files": [
+        {
+          "name": "input_reference",
+          "source": {
+            "$first": {
+              "$filter": {
+                "from": {
+                  "$sortByOrder": {
+                    "$ref": "request.images"
+                  }
+                },
+                "as": "media",
+                "where": {
+                  "$ne": [
+                    {
+                      "$ref": "media.role"
+                    },
+                    "mask"
+                  ]
+                }
+              }
+            }
+          },
+          "filename": "input-reference.png"
+        }
+      ]
+    },
+    "poll": {
+      "method": "GET",
+      "path": "/v1/videos/{{taskId}}"
+    },
+    "cancel": {
+      "method": "DELETE",
+      "path": "/v1/videos/{{taskId}}"
+    },
+    "result": {
+      "method": "GET",
+      "path": "/v1/videos/{{taskId}}/content",
+      "headers": {
+        "Accept": "video/mp4"
+      }
+    },
+    "response": {
+      "progress": {
+        "path": "progress",
+        "scale": 100
+      },
+      "taskId": {
+        "$coalesce": [
+          {
+            "$ref": "response.id"
+          },
+          {
+            "$ref": "response.task_id"
+          },
+          {
+            "$ref": "response.taskId"
+          },
+          {
+            "$ref": "response.data.id"
+          },
+          {
+            "$ref": "taskId"
+          }
+        ]
+      },
+      "status": {
+        "$coalesce": [
+          {
+            "$ref": "response.status"
+          },
+          {
+            "$ref": "response.state"
+          },
+          {
+            "$ref": "response.data.status"
+          },
+          "pending"
+        ]
+      },
+      "message": {
+        "$coalesce": [
+          {
+            "$ref": "response.error.message"
+          },
+          {
+            "$ref": "response.message"
+          },
+          {
+            "$ref": "response.fail_reason"
+          }
+        ]
+      },
+      "videos": {
+        "$coalesce": [
+          {
+            "$ref": "response.url"
+          },
+          {
+            "$ref": "response.video_url"
+          },
+          {
+            "$ref": "response.output.url"
+          }
+        ]
+      },
+      "errorPaths": [
+        "error.code"
+      ],
+      "resultEphemeral": true,
+      "messagePaths": [
+        "error.message"
+      ]
+    }
+  },
+  "openai-audio": {
+    "id": "openai-audio",
+    "label": "OpenAI Audio Speech",
+    "capabilities": [
+      "audio"
+    ],
+    "scopes": [
+      "admin.system-channel",
+      "user.custom-channel",
+      "canvas",
+      "creation",
+      "agent"
+    ],
+    "baseUrl": "https://api.openai.com",
+    "requiresPublicMediaUrls": false,
+    "auth": {
+      "type": "bearer",
+      "field": "apiKey"
+    },
+    "parameters": [
+      {
+        "name": "model",
+        "type": "string",
+        "required": true,
+        "mapping": "model",
+        "description": "音频模型 ID。"
+      },
+      {
+        "name": "prompt",
+        "type": "string",
+        "required": true,
+        "mapping": "input",
+        "description": "待合成文本。"
+      },
+      {
+        "name": "providerOptions",
+        "type": "object",
+        "required": false,
+        "mapping": "provider-specific fields",
+        "description": "插件命名空间内的厂商扩展字段。"
+      }
+    ],
+    "create": {
+      "method": "POST",
+      "path": "/v1/audio/speech",
+      "contentType": "application/json",
+      "body": {
+        "model": {
+          "$ref": "request.model"
+        },
+        "input": {
+          "$ref": "request.prompt"
+        },
+        "voice": {
+          "$coalesce": [
+            {
+              "$ref": "request.extra.audioVoice"
+            },
+            {
+              "$ref": "request.providerOptions.openai-audio.voice"
+            },
+            "alloy"
+          ]
+        },
+        "response_format": {
+          "$coalesce": [
+            {
+              "$ref": "request.extra.audioFormat"
+            },
+            {
+              "$ref": "request.providerOptions.openai-audio.response_format"
+            },
+            "mp3"
+          ]
+        },
+        "speed": {
+          "$coalesce": [
+            {
+              "$if": {
+                "condition": {
+                  "$ne": [
+                    {
+                      "$toFloat": {
+                        "$ref": "request.extra.audioSpeed"
+                      }
+                    },
+                    0
+                  ]
+                },
+                "then": {
+                  "$toFloat": {
+                    "$ref": "request.extra.audioSpeed"
+                  }
+                },
+                "else": null
+              }
+            },
+            {
+              "$ref": "request.providerOptions.openai-audio.speed"
+            },
+            1
+          ]
+        },
+        "instructions": {
+          "$omitEmpty": {
+            "$coalesce": [
+              {
+                "$ref": "request.extra.audioInstructions"
+              },
+              {
+                "$ref": "request.providerOptions.openai-audio.instructions"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "response": {
+      "binaryPayload": true,
+      "resultKind": "audio",
+      "status": "succeeded",
+      "errorPaths": [
+        "error.code"
+      ],
+      "messagePaths": [
+        "error.message"
+      ]
+    }
+  }
+}

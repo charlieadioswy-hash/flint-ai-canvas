@@ -2,9 +2,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Keep shared wire templates in their existing packages; only gateway paths and
-// documented Wangsu extensions are owned here. This generates Wangsu alone.
 const root = dirname(fileURLToPath(import.meta.url));
+// Provider definitions from 52f89f90, when Wangsu's protocol mappings were verified.
+const templates = JSON.parse(await readFile(join(root, "wangsu-source-templates.json"), "utf8"));
 const baseUrl = "https://api.edgecloudapp.com/v2/llm";
 const scopes = ["admin.system-channel", "canvas", "creation", "agent"];
 const ref = (path) => ({ $ref: path });
@@ -33,10 +33,9 @@ const sourceImages = filter(images, "media", not(eq(ref("media.role"), "mask")))
 const options = (id, key) => ref(`request.providerOptions.${id}.${key}`);
 const providers = [];
 
-async function cloneProvider(packageID, sourceID, id, label, prefix = "") {
-  const source = JSON.parse(await readFile(join(root, packageID, "manifest.json"), "utf8"));
-  const template = source.contributes.providers.find((item) => item.id === sourceID);
-  if (!template) throw new Error(`missing source provider ${sourceID}`);
+function cloneProvider(packageID, sourceID, id, label, prefix = "") {
+  const template = templates[packageID];
+  if (template?.id !== sourceID) throw new Error(`missing source provider ${packageID}/${sourceID}`);
   const result = JSON.parse(JSON.stringify(template).replaceAll(`request.providerOptions.${sourceID}.`, `request.providerOptions.${id}.`));
   Object.assign(result, { id, label: `Wangsu · ${label}`, baseUrl, scopes });
   // Keep Wangsu's existing parameter and price selectors until their model
@@ -64,7 +63,7 @@ for (const [id, label, prefix, pkg, source] of [
   ["wangsu-anthropic", "Anthropic Messages", "/anthropic/v1", "anthropic-messages", "claude-api"],
   ["wangsu-gemini", "Gemini 文本", "/gemini", "google-gemini-generate-content", "gemini-generate-content"],
 ]) {
-  const provider = await cloneProvider(pkg, source, id, label, prefix);
+  const provider = cloneProvider(pkg, source, id, label, prefix);
   if (source === "openai-response") {
     provider.create.body.input = filter(ref("request.messages"), "message", { $ne: [ref("message.role"), "system"] });
     provider.response.text = coalesce(ref("response.output_text"), map(
@@ -96,7 +95,7 @@ for (const [id, label, prefix, pkg, source] of [
 }
 
 for (const [id, label, prefix] of [["wangsu-images", "Images 兼容", ""], ["wangsu-openai-images", "OpenAI Images 直连", "/openai"]]) {
-  const provider = await cloneProvider("openai-images", "openai-image", id, label, prefix);
+  const provider = cloneProvider("openai-images", "openai-image", id, label, prefix);
   const hasImages = gt(len(sourceImages), 0);
   Object.assign(provider.create, {
     pathTemplate: iff(hasImages, `${prefix}/images/edits`, `${prefix}/images/generations`),
@@ -109,7 +108,7 @@ for (const [id, label, prefix] of [["wangsu-images", "Images 兼容", ""], ["wan
   delete provider.create.body.images;
   delete provider.create.body.mask;
   delete provider.create.body.resolution;
-  provider.requiresPublicMediaUrls = true;
+  provider.requiresPublicMediaUrls = false;
   // Wangsu Images quality is independent from image resolution tiers.
   provider.create.body.quality = omit(iff(not(oneOf(lower({ $trim: ref("request.quality") }), ["", "auto"])), ref("request.quality")));
   // The Qwen generation contract has no output_format/background/quality.
@@ -124,7 +123,7 @@ for (const [id, label, prefix] of [["wangsu-images", "Images 兼容", ""], ["wan
   ];
 }
 
-const geminiImage = await cloneProvider("google-gemini-image", "gemini-image", "wangsu-gemini-image", "Gemini 图片", "/gemini");
+const geminiImage = cloneProvider("google-gemini-image", "gemini-image", "wangsu-gemini-image", "Gemini 图片", "/gemini");
 const imageTier = (value) => iff(oneOf(lower(value), ["1k", "2k", "4k"]), upper(value));
 // Preserve only the historical K-tier quality values; ordinary quality is not
 // a resolution. An explicit resolution always owns imageSize.
@@ -132,7 +131,7 @@ geminiImage.create.body.generationConfig.imageConfig.imageSize = omit(coalesce(
   imageTier(ref("request.resolution")), imageTier(ref("request.quality")),
 ));
 geminiImage.validations = [{ assert: eq(len(mask), 0), message: "Gemini 图片不支持蒙版编辑" }];
-const chatImage = await cloneProvider("openai-chat-completions", "chat-completion", "wangsu-chat-image", "Chat 图片兼容");
+const chatImage = cloneProvider("openai-chat-completions", "chat-completion", "wangsu-chat-image", "Chat 图片兼容");
 const geminiChatImage = { $eq: [{ $at: [{ $split: [model, "-"] }, 0] }, "gemini"] };
 chatImage.capabilities = ["image"];
 chatImage.parameters = structuredClone(geminiImage.parameters);
@@ -153,7 +152,7 @@ chatImage.response = {
 };
 chatImage.validations = [{ assert: eq(len(mask), 0), message: "Chat 图片协议不支持蒙版编辑" }];
 
-const video = await cloneProvider("openai-videos", "newapi", "wangsu-videos", "视频兼容");
+const video = cloneProvider("openai-videos", "newapi", "wangsu-videos", "视频兼容");
 // Percentage semantics are not declared by the current Wangsu contract.
 delete video.response.progress;
 const seedance = oneOf(model, ["doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2-5-260628"]);
@@ -207,7 +206,7 @@ video.response.status = { $switch: { cases: [
   { when: eq(lower(ref("response.status")), "expired"), then: "failed" },
 ], default: video.response.status } };
 
-const nativeVideo = await cloneProvider("openai-videos", "newapi", "wangsu-openai-videos", "OpenAI 视频直连", "/openai");
+const nativeVideo = cloneProvider("openai-videos", "newapi", "wangsu-openai-videos", "OpenAI 视频直连", "/openai");
 delete nativeVideo.response.progress;
 delete nativeVideo.cancel;
 delete nativeVideo.create.body.resolution_name;
@@ -229,11 +228,11 @@ for (const provider of [video, nativeVideo]) {
   if (Object.keys(provider.result.headers).length === 0) delete provider.result.headers;
 }
 
-await cloneProvider("openai-audio", "openai-audio", "wangsu-audio", "语音合成兼容");
-await cloneProvider("openai-audio", "openai-audio", "wangsu-openai-audio", "OpenAI 语音合成直连", "/openai");
+cloneProvider("openai-audio", "openai-audio", "wangsu-audio", "语音合成兼容");
+cloneProvider("openai-audio", "openai-audio", "wangsu-openai-audio", "OpenAI 语音合成直连", "/openai");
 
 const manifest = {
-  apiVersion: "yingce.plugin/v2", id: "wangsu", name: "Wangsu 网宿 AI 网关", version: "1.0.2", author: "Wangsu / 影策",
+  apiVersion: "yingce.plugin/v2", id: "wangsu", name: "Wangsu 网宿 AI 网关", version: "1.0.3", author: "Wangsu / 影策",
   description: "网宿系统渠道专用的文本、图片、视频和语音合成协议。",
   documentation: "接口说明见 README.md 与 docs/interface.md。",
   permissions: ["generation.run", "media.read"],
