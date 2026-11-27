@@ -8,7 +8,7 @@ import type { ImageAsset } from "@/stores/use-asset-store";
 const noop = () => {};
 const at = "2026-10-28T06:04:00.000Z";
 
-function renderResult(item: Partial<CreationMessage>) {
+function renderResult(item: Partial<CreationMessage>, openingCanvas = false) {
     return renderToStaticMarkup(
         <MediaResult
             item={{ id: "assistant-1", role: "assistant", mode: "image", content: "图片已生成", createdAt: at, status: "done", taskIds: ["task-1"], settings: { ratio: "16:9", seconds: "", quality: "auto", videoQuality: "", count: "1" }, ...item }}
@@ -17,7 +17,7 @@ function renderResult(item: Partial<CreationMessage>) {
             onRecoverMedia={noop}
             onCreateVariant={noop}
             onContinueCanvas={noop}
-            openingCanvas={false}
+            openingCanvas={openingCanvas}
         />,
     );
 }
@@ -60,10 +60,13 @@ describe("首页图片结果在加载完成前就占好位置", () => {
 test("图片通过会话进入画布，视频保留单条结果的添加入口", () => {
     const image = renderResult({ resultUrls: ["/result.png"] });
     expect(image).toContain("creation-image-result-grid");
+    expect(image).toMatch(/class="creation-media-actions".*href="\/result\.png" download.*<button type="button"[^>]*>.*进入画布<\/button>/s);
     expect(image).not.toContain("添加到画布");
-    expect(image).toContain('href="/result.png" download');
+    const opening = renderResult({ resultUrls: ["/result.png"] }, true);
+    expect(opening).toMatch(/<button type="button" disabled="" aria-busy="true"[^>]*>.*进入画布<\/button>/s);
 
     const video = renderResult({ mode: "video", resultUrls: ["/result.mp4"] });
     expect(video).toContain("creation-video-result");
     expect(video).toContain("添加到画布");
+    expect(video).not.toContain("进入画布");
 });

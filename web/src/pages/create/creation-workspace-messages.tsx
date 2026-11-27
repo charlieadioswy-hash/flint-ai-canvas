@@ -3,7 +3,30 @@
 import { conversationTimeFormatter, type CreationMessage } from "./creation-types";
 import { creationMessageNeedsResultSync } from "./creation-conversations";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
-import { AlertCircle, AlertTriangle, CircleStop, CloudOff, Copy, Download, FileText, Film, Image as ImageIcon, ImageOff, Maximize2, Music2, Pencil, RefreshCw, RotateCcw, UserRound, X, type LucideIcon, Blocks, Orbit } from "lucide-react";
+import {
+    AlertCircle,
+    AlertTriangle,
+    CircleStop,
+    CloudOff,
+    Copy,
+    Download,
+    FileText,
+    Film,
+    Image as ImageIcon,
+    ImageOff,
+    LoaderCircle,
+    Maximize2,
+    Music2,
+    PanelsTopLeft,
+    Pencil,
+    RefreshCw,
+    RotateCcw,
+    UserRound,
+    X,
+    type LucideIcon,
+    Blocks,
+    Orbit,
+} from "lucide-react";
 import { GenerationToolCard, type GenerationToolStatus } from "@/components/ai/generation-tool-card";
 import { GenerationPhaseSteps } from "@/components/ai/generation-phase-steps";
 import { MessageReasoning } from "@/components/ai/message-reasoning";
@@ -490,6 +513,12 @@ export function MediaResult({
                         )}
                     </a>
                 ))}
+                {!isVideo ? (
+                    <button type="button" disabled={openingCanvas} aria-busy={openingCanvas || undefined} onClick={() => onContinueCanvas()}>
+                        {openingCanvas ? <LoaderCircle className="animate-spin motion-reduce:animate-none" aria-hidden="true" /> : <PanelsTopLeft aria-hidden="true" />}
+                        进入画布
+                    </button>
+                ) : null}
             </div>
             <CreationMediaPreviewModal url={previewUrl} type={previewType} onClose={() => setPreviewUrl("")} />
         </div>

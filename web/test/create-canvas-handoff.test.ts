@@ -536,7 +536,10 @@ test("Create forwards owned result assets through one new canvas and the project
     const canvasProject = moduleGroupSource("pages/canvas/project.tsx");
 
     expect(workspace).toContain("onContinueCanvas(resultAssetIds)");
+    expect(workspace).toContain("onClick={() => onContinueCanvas()}");
+    expect(workspace).toContain("画布中继续");
     expect(createPage).toContain("onContinueCanvas={() => void continueOnCanvas()}");
+    expect(createPage).toContain("onContinueCanvas={(ids) => void continueOnCanvas(ids)}");
     expect(createPage).toContain("return source.messages.flatMap");
     expect(createPage).toContain("await loadAssetsForUse(ids, { allowMissing: true, refresh: true })");
     const continueCall = "continueCreationConversationOnCanvas(source, imageAssetIdsByMessage, imageHandoff)";
