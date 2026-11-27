@@ -395,7 +395,7 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 			}
 			text, _ := json.Marshal(map[string]any{
 				"shots":         []production.ScriptShot{{Scene: "屋内", Speaker: "旁白", Dialogue: line, DurationSeconds: 10}, {Scene: "屋内", Action: "转身", DurationSeconds: 5}},
-				"storySegments": []production.StorySegment{{FirstShot: 1, LastShot: 2, Title: "屋内对话"}},
+				"storySegments": []production.StorySegment{{FirstShot: 1, LastShot: 1, Title: "屋内对话"}},
 			})
 			f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
 			episode, firstTask, job := seedDramaScriptRetry(t, f, string(text), "")
@@ -484,7 +484,48 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 			} else if len(shots) != 2 || shots[0].Dialogue != line || shots[0].DurationMs != wantFallbackDuration {
 				t.Fatalf("failed retry must preserve original shot and spoken duration: %+v", shots)
 			}
+			if shots[len(shots)-1].StoryIndex != 1 {
+				t.Fatalf("the final action shot must be grouped after the retry: %+v", shots)
+			}
 		})
+	}
+}
+
+func TestDramaStorySegmentsCompletesTailOfStoredDraft(t *testing.T) {
+	f, detail := compileFirstDramaStoryboard(t, "她说：「请把最后一封信交给我。」")
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if detail.StoryboardDraft == nil {
+		t.Fatal("expected a stored draft")
+	}
+	episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored dramaStoryboardDraft
+	if err := json.Unmarshal([]byte(episode.StoryboardDraftJSON), &stored); err != nil {
+		t.Fatal(err)
+	}
+	stored.OriginalShotCount = 3
+	stored.Shots = append(stored.Shots, production.ScriptShot{Scene: stored.Shots[1].Scene, Action: "关门", DurationSeconds: 5})
+	encoded, err := json.Marshal(stored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("storyboard_draft_json", string(encoded)).Error; err != nil {
+		t.Fatal(err)
+	}
+	preview, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || preview.StoryboardDraft == nil || len(preview.StoryboardDraft.Groups) != 1 || preview.StoryboardDraft.Groups[0].LastShot != 3 {
+		t.Fatalf("preview must group the third shot: %+v, %v", preview.StoryboardDraft, err)
+	}
+	request := DramaStoryboardDraftRequest{ID: stored.ID, AllowMissingDialogue: true, Groups: stored.Groups}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, request); !isAppErrorStatus(err, 400) {
+		t.Fatalf("an explicit grouping with an uncovered tail must still be rejected: %v", err)
+	}
+	request.Groups = nil
+	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, request)
+	if err != nil || len(applied.Shots) != 3 || applied.Shots[2].StoryIndex != 1 || applied.Shots[2].Action != "关门" {
+		t.Fatalf("expected the repaired draft to be applied: %+v, %v", applied.Shots, err)
 	}
 }
 

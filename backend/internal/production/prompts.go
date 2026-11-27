@@ -428,7 +428,7 @@ func ScriptPrompt(ctx ScriptContext) string {
 	b.WriteString("基础造型直接使用角色本体；只有原文明示换装且外观与基础造型不同，才允许在 cast 里新增 kind=look，禁止重复创建默认或首次登场造型。\n")
 	b.WriteString(settings.Storyboard.PromptRules(settings.EpisodeSeconds, ctx.Segment, format))
 	if ctx.Segment.Mode == SegmentStory {
-		b.WriteString("storySegments 使用 shots 中从 1 起的首尾镜号，含两端。每镜恰好属于一个连续剧情段，按最终镜头的时长检查每段达到 10 秒。\n")
+		b.WriteString("生成完全部 shots 后，按实际镜头数填写 storySegments。首段从第 1 镜开始，每段承接上一段的下一镜，最后一段的 lastShot 必须等于 shots 的实际总数。首尾镜号均包含在段内，每镜恰好属于一段，每段至少 10 秒。\n")
 	}
 	if format == SourceNovel {
 		b.WriteString("结构：第一个镜头就是钩子，最后一个镜头停在悬念，只调整镜头取舍与顺序，不改台词。\n")

@@ -349,6 +349,7 @@ func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *mo
 		}
 	}
 	if draft.Story {
+		view.Groups = production.CompleteStorySegmentTail(view.Groups, draft.Shots, view.Durations)
 		if err := production.ValidateStorySegments(view.Groups, view.Durations); err != nil {
 			view.Error = err.Error()
 		}
@@ -389,14 +390,16 @@ func (s *Service) ApplyDramaStoryboardDraft(userID, projectID, episodeID string,
 	}
 	settings := parseDramaSettings(p.SettingsJSON)
 	imported := draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
-	if err := draft.validateShotCount(dramaEpisodeSettings(settings, *episode).Storyboard, imported); err != nil {
+	rules := dramaEpisodeSettings(settings, *episode).Storyboard
+	if err := draft.validateShotCount(rules, imported); err != nil {
 		return DramaEpisodeDetail{}, BadAuthRequest(err.Error())
 	}
 	var groups []production.StorySegment
 	if draft.Story {
-		groups = draft.Groups
-		if request.Groups != nil {
-			groups = request.Groups
+		groups = request.Groups
+		if groups == nil {
+			durations := dramaStoryboardDurations(rules, draft.Shots, imported)
+			groups = production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
 		}
 		if groups == nil {
 			groups = []production.StorySegment{}

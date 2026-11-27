@@ -1583,6 +1583,10 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 			}
 		}
 	}
+	if draft.Story {
+		durations := dramaStoryboardDurations(rules, draft.Shots, sourceStoryboard)
+		draft.Groups = production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
+	}
 	if applyErr == nil && payload.Preview {
 		applyErr = r.saveStoryboardDraft(episode, draft)
 	} else if applyErr == nil {
