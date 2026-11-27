@@ -41,6 +41,16 @@ func TestCompleteStorySegmentTail(t *testing.T) {
 			want: []StorySegment{{FirstShot: 1, LastShot: 2, Title: "出门"}, {FirstShot: 3, LastShot: 5, Title: "追到街口"}, {FirstShot: 6, LastShot: 8, Title: "车站"}},
 		},
 		{
+			name: "keep black and white fades in the same scene",
+			tail: []ScriptShot{{Scene: "街口", Transition: "黑场过渡"}, {Scene: "街口"}, {Scene: "街口", Transition: "flash"}, {Scene: "街口"}},
+			want: []StorySegment{prefix[0], prefix[1], {FirstShot: 5, LastShot: 6, Title: "街口"}, {FirstShot: 7, LastShot: 8, Title: "街口"}},
+		},
+		{
+			name: "join a short ending even after a fade",
+			tail: []ScriptShot{{Scene: "街口"}, {Scene: "街口", Transition: TransitionWhite}},
+			want: []StorySegment{prefix[0], {FirstShot: 3, LastShot: 6, Title: "追到街口"}},
+		},
+		{
 			name: "use a generic title for unnamed scenes",
 			tail: []ScriptShot{{}, {}},
 			want: []StorySegment{prefix[0], prefix[1], {FirstShot: 5, LastShot: 6, Title: "后续镜头"}},

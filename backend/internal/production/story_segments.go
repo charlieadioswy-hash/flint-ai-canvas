@@ -71,11 +71,14 @@ func CompleteStorySegmentTail(segments []StorySegment, shots []ScriptShot, durat
 	for start := covered; start < len(shots); {
 		scene := strings.TrimSpace(shots[start].Scene)
 		end, duration := start+1, durations[start]
-		for end < len(shots) && strings.TrimSpace(shots[end].Scene) == scene {
+		for end < len(shots) && strings.TrimSpace(shots[end].Scene) == scene &&
+			NormalizeTransition(shots[end].Transition) == TransitionCut {
 			duration += durations[end]
 			end++
 		}
-		continuesScene := scene != "" && strings.TrimSpace(shots[start-1].Scene) == scene
+		// A model-authored fade can mark a different event within the same scene.
+		continuesScene := scene != "" && strings.TrimSpace(shots[start-1].Scene) == scene &&
+			NormalizeTransition(shots[start].Transition) == TransitionCut
 		if continuesScene || duration < MinStorySegmentMs {
 			completed[len(completed)-1].LastShot = end
 		} else {

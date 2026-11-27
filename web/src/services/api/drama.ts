@@ -585,6 +585,7 @@ export type DramaEpisodeDetail = {
         dialogueCheck?: DramaDialogueCheck;
         stale?: boolean;
         blocked?: boolean;
+        tailCompleted?: boolean;
         error?: string;
     };
     storyboardPreview?: DramaJob;

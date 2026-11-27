@@ -323,7 +323,7 @@ test("分镜新稿遗漏原文台词时预览展示具体句子，需勾选确�
     }
 });
 
-test("分镜新稿弹窗拒绝非整数尾镜，阻塞态禁用应用并提供重新生成", async () => {
+test("补齐末尾剧情段的新稿可预览和应用，弹窗拒绝非整数尾镜，阻塞态支持重新生成", async () => {
     const videoDurationWarning = "第 1 镜约 6.1 秒，当前视频模型最长支持 5 秒，请在生成视频前更换模型或调整时长。";
     const draftDetail: DramaEpisodeDetail = {
         ...detail,
@@ -342,10 +342,12 @@ test("分镜新稿弹窗拒绝非整数尾镜，阻塞态禁用应用并提供�
             ],
             durations: [6100, 5000, 5000, 5000],
             videoDurationWarning,
+            tailCompleted: true,
         },
     };
     const view = await mount(<WorkflowStoryboardDraft projectId="p" detail={draftDetail} onChanged={() => undefined} />);
     try {
+        expect(view.host.textContent).toContain("已补齐末尾剧情段");
         await click(view.host, "预览新稿");
         expect(view.host.textContent).toContain(videoDurationWarning);
         expect(view.host.querySelector(".drama-storyboard-draft-shots")?.textContent).toContain("第 1 镜（6.1 秒）");
@@ -373,6 +375,7 @@ test("分镜新稿弹窗拒绝非整数尾镜，阻塞态禁用应用并提供�
             id: "draft-stale",
             stale: true,
             blocked: true,
+            tailCompleted: undefined,
             error: "当前分镜或视频已更新，请重新编排以预览最新影响",
         },
     };

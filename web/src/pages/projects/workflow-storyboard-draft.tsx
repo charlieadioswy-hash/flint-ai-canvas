@@ -60,11 +60,14 @@ export function WorkflowStoryboardDraft(props: Props) {
         <div className={`drama-storyboard-draft-banner${hasIssue ? " is-error" : ""}`} role={hasIssue ? "alert" : "status"}>
             <div>
                 <strong>{draft.stale ? "分镜新稿已过期" : draft.blocked ? "分镜新稿无法应用" : missingDialogue > 0 ? "分镜新稿遗漏原文台词" : "分镜新稿待应用"}</strong>
+                {draft.tailCompleted ? <p>已补齐末尾剧情段。</p> : null}
                 {draft.error ? <p>{draft.error}</p> : null}
                 {retry.error ? <p>{retry.error instanceof Error ? retry.error.message : "重新生成未能提交"}</p> : null}
             </div>
             <div className="drama-storyboard-draft-actions">
-                <Button onClick={() => setOpen(true)}>预览新稿</Button>
+                <Button type={draft.tailCompleted ? "primary" : "default"} onClick={() => setOpen(true)}>
+                    预览新稿
+                </Button>
                 <Button loading={retry.isPending} onClick={() => retry.mutate()}>
                     重新生成新稿
                 </Button>

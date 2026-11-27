@@ -511,12 +511,32 @@ func TestDramaStorySegmentsCompletesTailOfStoredDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("storyboard_draft_json", string(encoded)).Error; err != nil {
+	const tailError = "第 3 镜起的分镜尚未划入剧情段"
+	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(map[string]any{
+		"storyboard_draft_json": string(encoded),
+		"error":                 tailError,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.db.Model(&model.DramaJob{}).Where("id = ?", stored.ID).Update("error", tailError).Error; err != nil {
 		t.Fatal(err)
 	}
 	preview, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
-	if err != nil || preview.StoryboardDraft == nil || len(preview.StoryboardDraft.Groups) != 1 || preview.StoryboardDraft.Groups[0].LastShot != 3 {
+	if err != nil || preview.StoryboardDraft == nil || !preview.StoryboardDraft.TailCompleted || len(preview.StoryboardDraft.Groups) != 1 || preview.StoryboardDraft.Groups[0].LastShot != 3 {
 		t.Fatalf("preview must group the third shot: %+v, %v", preview.StoryboardDraft, err)
+	}
+	if result, err := f.svc.RetryFailedDramaEpisode("usr-drama", projectID, episodeID); err != nil || result["jobs"] != 0 {
+		t.Fatalf("episode retry must keep the recoverable draft: %+v, %v", result, err)
+	}
+	if result, err := f.svc.RetryDramaProjectText("usr-drama", projectID); err != nil || result["jobs"] != 0 {
+		t.Fatalf("project text retry must keep the recoverable draft: %+v, %v", result, err)
+	}
+	if _, err := f.svc.RetryFailedDrama("usr-drama", projectID); err != nil {
+		t.Fatal(err)
+	}
+	afterRetry, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil || afterRetry.StoryboardDraftJSON != string(encoded) {
+		t.Fatalf("ordinary retries must retain the original paid draft: %+v, %v", afterRetry, err)
 	}
 	request := DramaStoryboardDraftRequest{ID: stored.ID, AllowMissingDialogue: true, Groups: stored.Groups}
 	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, request); !isAppErrorStatus(err, 400) {

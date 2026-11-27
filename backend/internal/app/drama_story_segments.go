@@ -44,6 +44,7 @@ type DramaStoryboardDraftView struct {
 	Stale                bool                      `json:"stale,omitempty"`
 	Error                string                    `json:"error,omitempty"`
 	Blocked              bool                      `json:"blocked,omitempty"`
+	TailCompleted        bool                      `json:"tailCompleted,omitempty"`
 	VideoDurationWarning string                    `json:"videoDurationWarning,omitempty"`
 }
 
@@ -154,29 +155,42 @@ func keepFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaPro
 }
 
 func usableFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode, draft *dramaStoryboardDraft) (bool, error) {
-	if !draft.Story || draft.Revision != episode.Revision || draft.Snapshot == "" || draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard {
+	if !draft.Story || draft.Revision != episode.Revision || draft.Snapshot == "" {
 		return false, nil
 	}
 	rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
-	// Match the persisted rejection so unrelated text failures can still retry.
-	timingFailure := legacyGeneratedShotDurationError(rules, draft.Shots)
-	legacyFailure := ""
-	if rules.Pacing == production.PacingFiveSeconds {
-		for i, shot := range draft.Shots {
-			if spoken := rules.SpokenMs(shot.Dialogue); spoken > production.GeneratedShotTargetMs {
-				legacyFailure = fmt.Sprintf("第 %d 镜台词约需 %.1f 秒，请在原文停顿处拆到连续镜头", i+1, float64(spoken)/1000)
-				break
-			}
-		}
-	}
-	if (legacyFailure == "" || episode.Error != legacyFailure) && (timingFailure == nil || episode.Error != timingFailure.Error()) {
+	imported := draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
+	if draft.validateShotCount(rules, imported) != nil {
 		return false, nil
 	}
-	if draft.validateShotCount(rules, false) != nil || production.ValidateStorySegments(draft.Groups, dramaStoryboardDurations(rules, draft.Shots, false)) != nil {
+	durations := dramaStoryboardDurations(rules, draft.Shots, imported)
+	if groupingErr := production.ValidateStorySegments(draft.Groups, durations); groupingErr != nil {
+		if episode.Error != groupingErr.Error() {
+			return false, nil
+		}
+		groups := production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
+		if production.ValidateStorySegments(groups, durations) != nil {
+			return false, nil
+		}
+	} else if imported || !matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots) {
 		return false, nil
 	}
 	snapshot, err := dramaStoryboardSnapshot(tx, episode)
 	return err == nil && draft.Snapshot == snapshot, err
+}
+
+func matchesLegacyDramaDurationError(message string, rules production.StoryboardSettings, shots []production.ScriptShot) bool {
+	if timingFailure := legacyGeneratedShotDurationError(rules, shots); timingFailure != nil && message == timingFailure.Error() {
+		return true
+	}
+	if rules.Pacing == production.PacingFiveSeconds {
+		for i, shot := range shots {
+			if spoken := rules.SpokenMs(shot.Dialogue); spoken > production.GeneratedShotTargetMs {
+				return message == fmt.Sprintf("第 %d 镜台词约需 %.1f 秒，请在原文停顿处拆到连续镜头", i+1, float64(spoken)/1000)
+			}
+		}
+	}
+	return false
 }
 
 func assignDramaStorySegments(shots []model.DramaShot, groups []production.StorySegment) error {
@@ -349,9 +363,12 @@ func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *mo
 		}
 	}
 	if draft.Story {
-		view.Groups = production.CompleteStorySegmentTail(view.Groups, draft.Shots, view.Durations)
+		view.Groups = production.CompleteStorySegmentTail(groups, draft.Shots, view.Durations)
 		if err := production.ValidateStorySegments(view.Groups, view.Durations); err != nil {
 			view.Error = err.Error()
+		} else if !slices.Equal(view.Groups, groups) {
+			originalError := production.ValidateStorySegments(groups, view.Durations)
+			view.TailCompleted = episode.Error == "" || (originalError != nil && episode.Error == originalError.Error())
 		}
 	}
 	if view.Error == "" && view.DialogueCheck != nil && view.DialogueCheck.MissingCount > 0 {

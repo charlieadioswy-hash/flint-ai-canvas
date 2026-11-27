@@ -2,8 +2,9 @@ import { afterAll, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import type { DramaCast, DramaEpisodeDetail, DramaShot, DramaSummary } from "@/services/api/drama";
+import type { DramaCast, DramaEpisodeDetail, DramaJob, DramaShot, DramaSummary } from "@/services/api/drama";
 import type { CastEditorDialogProps } from "@/pages/projects/studio/cast-editor-dialog";
+import type { EpisodeEmpty } from "@/pages/projects/studio/storyboard";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 
 const browser = new Window({ url: "http://localhost/projects/project/e/episode" });
@@ -56,10 +57,18 @@ for (const [path, names] of [
     ["genesis", ["StudioGenesis"]],
     ["queue-bar", ["QueueBar"]],
     ["script-view", ["ScriptView"]],
-    ["storyboard", ["Storyboard"]],
 ] as const) {
     mock.module(`@/pages/projects/studio/${path}`, () => Object.fromEntries(names.map((name) => [name, () => null])));
 }
+mock.module("@/pages/projects/studio/storyboard", () => ({
+    Storyboard: ({ empty }: { empty: EpisodeEmpty }) => (
+        <div>
+            <h2>{empty.title}</h2>
+            <p>{empty.text}</p>
+            {empty.action}
+        </div>
+    ),
+}));
 let dialog: { detail?: DramaEpisodeDetail; segmentIndex?: number; shotId?: string; onOpenCast: (id: string) => void; onInsertShot: (shot: DramaShot, position: "before" | "after") => void; onDeleteShot: (shot: DramaShot) => void };
 mock.module("@/pages/projects/studio/segment-dialog", () => ({
     SegmentDialog: (props: typeof dialog) => {
@@ -122,7 +131,7 @@ const summary = {
     inbox: [],
     jobCounts: {},
 } as unknown as DramaSummary;
-const detail = { episode, shots: [], segments: [], jobs: [] } as unknown as DramaEpisodeDetail;
+let detail = { episode, shots: [], segments: [], jobs: [] } as unknown as DramaEpisodeDetail;
 const cast = [
     { id: "hero", projectId: "project", kind: "character", name: "林溪" },
     { id: "room", projectId: "project", kind: "scene", name: "卧室" },
@@ -227,6 +236,44 @@ test("确认本集后进入分镜，提示用户逐镜生成", async () => {
     } finally {
         summary.production.settings.reviewMode = "auto";
         await view.close();
+    }
+});
+
+test("首次编排的末尾剧情段补齐后，详细台引导预览新稿", async () => {
+    const original = detail;
+    const error = "第 3 镜起的分镜尚未划入剧情段";
+    const scriptJob = { id: "failed-script", kind: "script", status: "failed", error } as DramaJob;
+    try {
+        for (const tailCompleted of [true, undefined]) {
+            detail = {
+                ...original,
+                episode: { ...original.episode, stage: "script", shotCount: 0, error },
+                scriptJob,
+                storyboardDraft: {
+                    id: scriptJob.id,
+                    story: true,
+                    groups: [{ firstShot: 1, lastShot: 3, title: "归来" }],
+                    shots: Array.from({ length: 3 }, () => ({ scene: "客厅", action: "环顾四周", dialogue: "" })),
+                    durations: [5000, 5000, 5000],
+                    tailCompleted,
+                },
+            };
+            const view = await fixture("mode=advanced");
+            try {
+                if (tailCompleted) {
+                    expect(view.host.textContent).toContain("本集分镜新稿待应用");
+                    expect(view.host.textContent).not.toContain(error);
+                    expect(view.host.textContent).not.toContain("重新改编本集");
+                } else {
+                    expect(view.host.textContent).toContain(error);
+                    expect(view.host.textContent).toContain("重新改编本集");
+                }
+            } finally {
+                await view.close();
+            }
+        }
+    } finally {
+        detail = original;
     }
 });
 

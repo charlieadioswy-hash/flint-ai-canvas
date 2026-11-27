@@ -359,34 +359,52 @@ function AdvancedDramaStudioPage() {
     const reviewBanner = sampleReview ? { title: "第 1 集样片已完成，确认画风与角色形象", text: "样片确认后，可在其他集的分镜页逐镜制作。" } : { title: "本集视频提示词已就绪，等待你的确认", text: "核对提示词和参考图后，进入分镜逐镜生成视频。" };
     // 手动模式下流水线可能在“运行”却无事可做：明确告诉用户在等他放行。
     const waitingForMedia = awaitingCount > 0 && !(summary.jobCounts.running || summary.jobCounts.queued) && production.status === "running";
+    const draft = detail?.storyboardDraft;
+    const scriptJob = detail?.scriptJob;
+    // 补齐末尾剧情段后，首次编排的旧错误已经可以通过应用新稿解决。
+    const recoveredDraft =
+        detail &&
+        draft?.tailCompleted &&
+        !draft.stale &&
+        !draft.blocked &&
+        draft.shots.length > 0 &&
+        !detail.storyboardPreview &&
+        detail.episode.stage === "script" &&
+        detail.episode.shotCount === 0 &&
+        scriptJob?.status === "failed" &&
+        scriptJob.id === draft.id &&
+        (!detail.episode.error || detail.episode.error === scriptJob.error);
+    const episodeError = recoveredDraft ? "" : detail?.episode.error;
     // 本集还没有镜头时按真实状态说明：失败、暂停、未开始、排队都不能显示成“正在编写”。
-    const episodeEmpty: EpisodeEmpty = detail?.episode.error
-        ? {
-              title: "本集剧本编写失败",
-              text: "失败原因见上方提示。可以重新改编本集，或在底部队列重试失败文字。",
-              active: false,
-              action: (
-                  <Button type="primary" loading={rescript.isPending} onClick={() => rescript.mutate()}>
-                      重新改编本集
-                  </Button>
-              ),
-          }
-        : production.status === "paused"
+    const episodeEmpty: EpisodeEmpty = recoveredDraft
+        ? { title: "本集分镜新稿待应用", text: "请在上方预览新稿，确认剧情段和镜头后应用。", active: false }
+        : episodeError
           ? {
-                title: "制作已暂停，本集剧本还没开始写",
-                text: "继续制作后会立即为本集编写剧本与分镜。",
+                title: "本集剧本编写失败",
+                text: "失败原因见上方提示。可以重新改编本集，或在底部队列重试失败文字。",
                 active: false,
                 action: (
-                    <Button type="primary" icon={<Play className="size-4" />} loading={toggleRun.isPending} onClick={() => toggleRun.mutate()}>
-                        继续制作
+                    <Button type="primary" loading={rescript.isPending} onClick={() => rescript.mutate()}>
+                        重新改编本集
                     </Button>
                 ),
             }
-          : production.status === "draft"
-            ? { title: "制作还没开始", text: "点击右上角“开始制作”后按集编写剧本与分镜。", active: false }
-            : detail?.episode.stage === "queued"
-              ? { title: "排队等待改编", text: "同时只改编少量集，前面的集写完剧本后会自动开始本集。", active: false }
-              : { title: "正在编写剧本与分镜", text: "分镜完成后，可以逐镜生成视频。", active: true };
+          : production.status === "paused"
+            ? {
+                  title: "制作已暂停，本集剧本还没开始写",
+                  text: "继续制作后会立即为本集编写剧本与分镜。",
+                  active: false,
+                  action: (
+                      <Button type="primary" icon={<Play className="size-4" />} loading={toggleRun.isPending} onClick={() => toggleRun.mutate()}>
+                          继续制作
+                      </Button>
+                  ),
+              }
+            : production.status === "draft"
+              ? { title: "制作还没开始", text: "点击右上角“开始制作”后按集编写剧本与分镜。", active: false }
+              : detail?.episode.stage === "queued"
+                ? { title: "排队等待改编", text: "同时只改编少量集，前面的集写完剧本后会自动开始本集。", active: false }
+                : { title: "正在编写剧本与分镜", text: "分镜完成后，可以逐镜生成视频。", active: true };
     const sampleWaiting = production.settings.reviewMode === "sample" && !production.sampleApproved && episodeRow && episodeRow.number !== 1 && ["prompts", "review", "video"].includes(episodeRow.stage);
 
     return (
@@ -687,11 +705,11 @@ function AdvancedDramaStudioPage() {
                                             </Button>
                                         </div>
                                     ) : null}
-                                    {detail?.episode.error ? (
+                                    {episodeError ? (
                                         <div className="drama-banner is-error">
                                             <div className="drama-banner-text">
                                                 <strong>本集遇到问题</strong>
-                                                <span>{detail.episode.error}</span>
+                                                <span>{episodeError}</span>
                                             </div>
                                             <span className="text-[var(--fs-tiny)] text-foreground/50">文字可在底部队列重试；图片与视频在对应生成位置查看积分后重试。</span>
                                         </div>

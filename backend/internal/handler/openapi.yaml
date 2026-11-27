@@ -7361,6 +7361,7 @@ components:
             durations: {type: array, items: {type: integer, format: int64}}
             stale: {type: boolean}
             blocked: {type: boolean}
+            tailCompleted: {type: boolean, description: 已为原草稿遗漏分组的末尾镜头补齐归属}
             error: {type: string}
         dialogueCheck: { type: object }
     DramaCastImageSettings:
