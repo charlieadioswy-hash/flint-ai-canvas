@@ -270,13 +270,15 @@ const CHUNK_UPLOAD_THRESHOLD = 50 << 20;
 const CHUNK_UPLOAD_RETRIES = 2;
 
 export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "audio" | "file", meta?: ResourceUploadMeta, onProgress?: (uploadedBytes: number, totalBytes: number) => void): Promise<RemoteResource> {
+    const scope = getActiveUserScope();
+    const generation = accessGeneration;
     const name = meta?.fileName || (file instanceof File ? file.name : `${kind}.${extensionFromMime(file.type, kind)}`);
     // 分片与 multipart 两条路径的失败都要归一成 ResourceUploadError，
     // 否则调用方只能靠文案猜测该重试还是该报错。
     try {
         if (file.size > CHUNK_UPLOAD_THRESHOLD) {
             const resource = await uploadFileInChunks(file, name, kind, meta, onProgress);
-            resourceCache.set(resourceCacheKey(resource.id), resource);
+            if (generation === accessGeneration && scope === getActiveUserScope()) resourceCache.set(resourceCacheKey(resource.id), resource);
             return resource;
         }
         const formData = new FormData();
@@ -293,7 +295,7 @@ export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "
                   }
                 : undefined,
         });
-        resourceCache.set(resourceCacheKey(data.resource.id), data.resource);
+        if (generation === accessGeneration && scope === getActiveUserScope()) resourceCache.set(resourceCacheKey(data.resource.id), data.resource);
         return data.resource;
     } catch (error) {
         throw normalizeUploadError(error);
@@ -361,8 +363,10 @@ function normalizeUploadError(error: unknown): ResourceUploadError {
 }
 
 export async function importResourceFromUrl(url: string, kind: "image" | "video" | "audio" | "file", meta?: Omit<ResourceUploadMeta, "fileName">) {
-    const data = await http.post<{ resource: RemoteResource }>("/resources/import", { url, kind, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs }, uploadRequestConfig(meta?.idempotencyKey));
-    resourceCache.set(resourceCacheKey(data.resource.id), data.resource);
+    const scope = getActiveUserScope();
+    const generation = accessGeneration;
+    const data = await http.post<{ resource: RemoteResource }>("/resources/import", { url, kind, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs }, scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey)));
+    if (generation === accessGeneration && scope === getActiveUserScope()) resourceCache.set(resourceCacheKey(data.resource.id), data.resource);
     return data.resource;
 }
 

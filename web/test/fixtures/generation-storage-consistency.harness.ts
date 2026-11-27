@@ -7,6 +7,7 @@ type Scenario =
     | "video-commit-race"
     | "audio-commit-race"
     | "canvas-batch-commit-race"
+    | "canvas-layer-ordinary-rebase"
     | "canvas-multi-output"
     | "canvas-copy-generation"
     | "canvas-version-commit-race"
@@ -20,6 +21,28 @@ type Scenario =
     | "canvas-asset-preparation"
     | "canvas-reentry-observation"
     | "canvas-video-reentry";
+
+test("普通保存发布跨页图层合并并保留编辑，已删除的付费图层不会被迟到结果复活", async () => {
+    type Node = import("../../src/types/canvas").CanvasNodeData;
+    type Summary = { layers: string[]; nodes: Node[] };
+    const result = await runScenario<{ editedDuringSave: boolean; live: Summary; editor: Summary; savedAgain: Summary; rejection: string; savedAfterResult: Summary; tombstone: number; refusal: string; rejectedNode: Node }>("canvas-layer-ordinary-rebase");
+    expect(result.editedDuringSave).toBe(true);
+    for (const snapshot of [result.live, result.editor, result.savedAgain]) {
+        expect(snapshot.layers).toEqual(["a", "b", "c", "durable"]);
+        expect(snapshot.nodes.find(({ id }) => id === "a")?.title).toBe("写入期间改名");
+        const overflow = snapshot.nodes.find(({ id }) => id === "local");
+        expect(overflow?.metadata?.content).toBe("/local.png");
+        expect(overflow?.metadata?.batchRootId).toBeUndefined();
+    }
+    expect(result.editor.nodes.find(({ id }) => id === "b")?.title).toBe("编辑器尚未提交的改名");
+    expect(result.rejection).toContain("图层已删除");
+    expect(result.savedAfterResult.layers).toEqual(["a", "b", "c"]);
+    expect(result.savedAfterResult.nodes.some(({ id }) => id === "paid")).toBe(false);
+    expect(result.tombstone).toBeGreaterThan(0);
+    expect(result.refusal).toContain("图层任务已拒收");
+    expect(result.rejectedNode.metadata).toMatchObject({ status: "error", rejectedImageLayerTaskId: "task" });
+    expect(result.rejectedNode.metadata?.storageKey).toBeUndefined();
+});
 
 test("视频退出后重进可恢复已完成结果，并保留保存期间的新节点和编辑", async () => {
     type Node = import("../../src/types/canvas").CanvasNodeData;

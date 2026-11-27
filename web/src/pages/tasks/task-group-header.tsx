@@ -2,7 +2,7 @@ import { FolderKanban, RotateCcw } from "lucide-react";
 import { useTranslation } from "react-i18next";
 
 import type { GenerationTask } from "@/services/api/task-center";
-import { isTaskActive, isTaskFailed, isTaskRetryBlocked } from "./task-shared";
+import { isTaskActive, isTaskBulkRetryable, isTaskFailed, isTaskRetryBlocked } from "./task-shared";
 
 export type TaskGroup = { key: string; title: string; projectName: string; tasks: GenerationTask[] };
 
@@ -34,7 +34,7 @@ export function TaskGroupHeader({ group, retrying = false, onRetryFailed }: { gr
                       ))
                     : t("library.tasks.group.empty")}
             </span>
-            {failed ? (
+            {group.tasks.some(isTaskBulkRetryable) ? (
                 <button type="button" className="task-center-group-retry" disabled={retrying} onClick={onRetryFailed}>
                     <RotateCcw className={retrying ? "animate-spin" : undefined} aria-hidden="true" />
                     {retrying ? t("library.tasks.group.retrying") : t("library.tasks.group.retryFailed")}

@@ -49,6 +49,7 @@ type TaskSummary struct {
 
 type TaskClientContext struct {
 	NodeID           string `json:"nodeId,omitempty"`
+	LayerCreation    bool   `json:"layerCreation,omitempty"`
 	OperationID      string `json:"clientOperationId,omitempty"`
 	AssetTitle       string `json:"assetTitle,omitempty"`
 	ConversationID   string `json:"conversationId,omitempty"`
@@ -170,6 +171,7 @@ func taskClientContext(raw string) *TaskClientContext {
 	var input struct {
 		Metadata struct {
 			Source          string `json:"source"`
+			Edit            string `json:"edit"`
 			NodeID          string `json:"nodeId"`
 			OperationID     string `json:"clientOperationId"`
 			AssetTitle      string `json:"assetTitle"`
@@ -197,7 +199,7 @@ func taskClientContext(raw string) *TaskClientContext {
 	}
 	metadata := input.Metadata
 	title := []rune(strings.TrimSpace(metadata.AssetTitle))
-	context := &TaskClientContext{NodeID: metadata.NodeID, AssetTitle: string(title[:min(len(title), 200)])}
+	context := &TaskClientContext{NodeID: metadata.NodeID, LayerCreation: metadata.Edit == canvasLayerCreationEdit, AssetTitle: string(title[:min(len(title), 200)])}
 	if metadata.NodeID != "" && len(metadata.OperationID) <= 128 {
 		context.OperationID = metadata.OperationID
 	}
@@ -229,7 +231,7 @@ func taskClientContext(raw string) *TaskClientContext {
 		chapterOperation = "storyboard"
 	}
 	if chapterOperation == "" || metadata.DomainProjectID == "" || metadata.ChapterID == "" {
-		if context.NodeID == "" && context.AssetTitle == "" {
+		if context.NodeID == "" && context.AssetTitle == "" && !context.LayerCreation {
 			return nil
 		}
 		return context

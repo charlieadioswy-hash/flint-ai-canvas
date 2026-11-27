@@ -1,5 +1,5 @@
 import { App, Button } from "antd";
-import { AlertCircle, Bug, Copy, Maximize2, RefreshCw, RotateCcw, X } from "lucide-react";
+import { AlertCircle, ArrowUpRight, Bug, Copy, Maximize2, RefreshCw, RotateCcw, X } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -11,7 +11,7 @@ import { generationErrorMessage } from "@/lib/generation-error";
 import { formatTaskKind, generationTaskShowsProgress, generationTaskStageLabel, generationTaskStatusLabel, mediaDeliverySummary } from "@/lib/generation-task-display";
 import { progressFillStyle } from "@/lib/progress-fill";
 import { formatTaskLog, type GenerationTask, type TaskLog } from "@/services/api/task-center";
-import { isTaskActive, isTaskFailed, isTaskRetryBlocked, providerCancelStatusLabel, taskAttentionReason, TaskBilling, taskKindIcon, TaskStatusPill, taskTone } from "./task-shared";
+import { isTaskActive, isTaskFailed, isTaskLayerCreationRetry, isTaskRetryBlocked, providerCancelStatusLabel, taskAttentionReason, TaskBilling, taskKindIcon, TaskStatusPill, taskTone } from "./task-shared";
 
 type TaskDetailModalProps = {
     task: GenerationTask | null;
@@ -272,6 +272,10 @@ function TaskDetailContent({
                     {task.canRecoverMedia ? (
                         <Button type="primary" icon={<RefreshCw className="size-4" />} loading={acting} onClick={onRetry}>
                             {t("library.tasks.row.retrySave")}
+                        </Button>
+                    ) : isTaskLayerCreationRetry(task) ? (
+                        <Button type="primary" icon={<ArrowUpRight className="size-4" />} loading={acting} onClick={onRetry}>
+                            {t("shell.generationNotice.viewCanvas")}
                         </Button>
                     ) : failed && !retryBlocked ? (
                         <Button type="primary" icon={<RotateCcw className="size-4" />} loading={acting} onClick={onRetry}>

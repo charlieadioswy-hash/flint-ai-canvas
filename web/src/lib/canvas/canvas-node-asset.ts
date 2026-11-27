@@ -131,7 +131,7 @@ export function requiresMaterializedCanvasAsset(node: CanvasNodeData, taskId?: s
     if (!(taskId || metadata?.taskId) || !metadata?.storageKey?.startsWith("resource:")) return false;
     // 图层组合成与情绪局部融合保存的是浏览器加工后的文件，不是模型原始输出。
     if (metadata.imageLayerGroup || metadata.emotionEdit?.editRegion) return false;
-    const sourceKey = metadata.layerExtraction?.sourceResultStorageKey;
+    const sourceKey = metadata.imagePromptEditSource?.nodeId === node.id && metadata.imageLayer ? metadata.imagePromptEditSource.sourceResultStorageKey : metadata.layerExtraction?.sourceResultStorageKey;
     return !sourceKey || sourceKey === metadata.storageKey;
 }
 

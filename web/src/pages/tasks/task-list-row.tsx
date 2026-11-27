@@ -2,7 +2,7 @@ import { Button } from "antd";
 import { useTranslation } from "react-i18next";
 import { IconButton } from "@/components/ui/base/buttons";
 import { Tooltip } from "@/components/ui/base/tooltip";
-import { ChevronRight, Eye, FolderKanban, Play, RotateCcw } from "lucide-react";
+import { ArrowUpRight, ChevronRight, Eye, FolderKanban, Play, RotateCcw } from "lucide-react";
 import { useState, type MouseEvent } from "react";
 
 import { MediaPreview } from "@/components/media-preview";
@@ -10,7 +10,7 @@ import { generationErrorMessage } from "@/lib/generation-error";
 import { formatTaskKind, generationTaskShowsProgress, generationTaskStageLabel } from "@/lib/generation-task-display";
 import type { GenerationTask } from "@/services/api/task-center";
 import type { AiConfig } from "@/stores/use-config-store";
-import { formatModelName, getTaskCanvasContext, isTaskActive, isTaskFailed, isTaskRetryBlocked, taskAttentionReason, TaskBilling, TaskDate, taskKindIcon, TaskStatusPill, taskTone } from "./task-shared";
+import { formatModelName, getTaskCanvasContext, isTaskActive, isTaskFailed, isTaskLayerCreationRetry, isTaskRetryBlocked, taskAttentionReason, TaskBilling, TaskDate, taskKindIcon, TaskStatusPill, taskTone } from "./task-shared";
 import { TaskVideoThumbnail } from "./task-video-thumbnail";
 import { progressFillStyle } from "@/lib/progress-fill";
 
@@ -41,7 +41,9 @@ export function TaskListRow({
     const canvasLabel = context.projectName ? `${context.canvasName} · ${context.projectName}` : context.canvasName;
     const active = isTaskActive(task);
     const failed = isTaskFailed(task);
-    const retryBlocked = isTaskRetryBlocked(task);
+    const opensCanvas = isTaskLayerCreationRetry(task);
+    const retryBlocked = !opensCanvas && isTaskRetryBlocked(task);
+    const retryLabel = opensCanvas ? t("shell.generationNotice.viewCanvas") : t(task.canRecoverMedia ? "library.tasks.row.retrySave" : "library.tasks.row.retryTask");
     const stageLabel = generationTaskStageLabel(task);
     const showsProgress = generationTaskShowsProgress(task);
     const openFromRow = (event: MouseEvent<HTMLElement>) => {
@@ -91,16 +93,8 @@ export function TaskListRow({
             ) : null}
             <div className="task-center-row-actions">
                 {failed ? (
-                    <Tooltip title={retryBlocked ? t("library.tasks.row.retryBlocked") : task.canRecoverMedia ? t("library.tasks.row.retrySaveHint") : t("library.tasks.row.retryTask")}>
-                        <Button
-                            type="text"
-                            size="small"
-                            icon={<RotateCcw className="size-3.5" />}
-                            aria-label={task.canRecoverMedia ? t("library.tasks.row.retrySave") : t("library.tasks.row.retryTask")}
-                            loading={actingId === task.id}
-                            disabled={retryBlocked}
-                            onClick={onRetry}
-                        />
+                    <Tooltip title={retryBlocked ? t("library.tasks.row.retryBlocked") : task.canRecoverMedia ? t("library.tasks.row.retrySaveHint") : retryLabel}>
+                        <Button type="text" size="small" icon={opensCanvas ? <ArrowUpRight className="size-3.5" /> : <RotateCcw className="size-3.5" />} aria-label={retryLabel} loading={actingId === task.id} disabled={retryBlocked} onClick={onRetry} />
                     </Tooltip>
                 ) : null}
                 <Tooltip title={t("library.tasks.row.viewDetail")}>

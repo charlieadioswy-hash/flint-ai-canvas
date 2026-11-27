@@ -58,7 +58,13 @@ async function mount(overrides: Partial<Options> = {}) {
     document.body.append(host);
     root = createRoot(host);
     await act(async () => root!.render(<Harness />));
-    return options;
+    return {
+        ...options,
+        setEnabled: async (enabled: boolean) => {
+            options.enabled = enabled;
+            await act(async () => root!.render(<Harness />));
+        },
+    };
 }
 
 function overlay(className: string, rendered = true) {
@@ -138,4 +144,27 @@ test("可见弹出菜单优先处理 Esc；关闭后无选中可退出专注模�
     await escape();
     expect(options.exitFocusMode).toHaveBeenCalledTimes(1);
     expect(options.deselectCanvas).not.toHaveBeenCalled();
+});
+
+test("暂停画布快捷键时，弹窗底部和嵌套弹窗的按键不修改画布，关闭后恢复", async () => {
+    const deleteNodes = mock(() => {});
+    const undoCanvas = mock(() => {});
+    const options = await mount({ deleteNodes, undoCanvas });
+    const { close } = overlay("ant-modal-wrap");
+    const { close: nestedClose } = overlay("ant-modal-wrap");
+    const key = (target: Element, key: string, metaKey = false) => act(async () => target.dispatchEvent(new dom.KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true }) as unknown as Event));
+
+    await options.setEnabled(false);
+    await key(close, "Delete");
+    await key(nestedClose, "Backspace");
+    await key(nestedClose, "z", true);
+    expect(deleteNodes).not.toHaveBeenCalled();
+    expect(undoCanvas).not.toHaveBeenCalled();
+
+    await options.setEnabled(true);
+    const canvas = document.querySelector('[data-testid="canvas"]')!;
+    await key(canvas, "Delete");
+    await key(canvas, "z", true);
+    expect(deleteNodes).toHaveBeenCalledWith(new Set(["video"]));
+    expect(undoCanvas).toHaveBeenCalledTimes(1);
 });

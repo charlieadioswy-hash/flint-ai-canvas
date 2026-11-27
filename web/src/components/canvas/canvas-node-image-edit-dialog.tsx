@@ -4,9 +4,10 @@ import { X, PenLine } from "lucide-react";
 import { CachedResourceImage } from "@/components/cached-resource-image";
 import { ModelPicker } from "@/components/model-picker";
 import type { AiConfig } from "@/stores/use-config-store";
-import { modelGenerationParamsForSwitch } from "@/lib/model-selection";
+import { canvasImageEditModelRequirements } from "@/lib/canvas/canvas-project-generation";
+import { modelCompatibilityError, modelGenerationParamsForSwitch } from "@/lib/model-selection";
 
-export type CanvasImageEditPayload = { prompt: string; generationConfig?: Partial<Pick<AiConfig, "model" | "imageModel" | "size" | "quality" | "transparentBackground">> };
+export type CanvasImageEditPayload = { prompt: string; generationConfig?: Partial<Pick<AiConfig, "imageModel" | "size" | "quality" | "transparentBackground">> };
 
 export function CanvasNodeImageEditDialog({
     dataUrl,
@@ -49,12 +50,14 @@ export function CanvasNodeImageEditDialog({
                         <div className="text-sm font-medium opacity-75">编辑模型</div>
                         <ModelPicker
                             config={generationConfig}
-                            value={generationConfig.imageModel || generationConfig.model}
+                            value={generationConfig.imageModel}
                             capability="image"
+                            modelFilter={(model) => !modelCompatibilityError(generationConfig, model, canvasImageEditModelRequirements)}
                             fullWidth
                             showSelectedPrice={false}
                             onChange={(model) => setGenerationConfig((current) => ({ ...current, model, imageModel: model, ...modelGenerationParamsForSwitch(current, model, "image") }))}
                         />
+                        {!generationConfig.imageModel ? <p className="text-sm opacity-60">当前没有可用的图生图模型。</p> : null}
                     </div>
                     <div className="mt-auto flex justify-end gap-2">
                         <Button icon={<X className="size-4" />} onClick={onClose}>
@@ -63,12 +66,11 @@ export function CanvasNodeImageEditDialog({
                         <Button
                             type="primary"
                             icon={<PenLine className="size-4" />}
-                            disabled={!prompt.trim()}
+                            disabled={!prompt.trim() || !generationConfig.imageModel}
                             onClick={() =>
                                 onConfirm({
                                     prompt: prompt.trim(),
                                     generationConfig: {
-                                        model: generationConfig.model,
                                         imageModel: generationConfig.imageModel,
                                         size: generationConfig.size,
                                         quality: generationConfig.quality,

@@ -276,6 +276,16 @@ const observedCanvasPersists = new Map<string, ObservedCanvasPersist>();
 const queuedCanvasPersists = new Map<string, QueuedCanvasPersist>();
 const canvasSaveTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const canvasPersistTokens = new Map<string, number>();
+type CanvasStorageRebaseListener = (previous: CanvasProject, project: CanvasProject, mergeEditor: (editor: CanvasProject) => CanvasProject) => void;
+const canvasStorageRebaseListeners = new Set<CanvasStorageRebaseListener>();
+
+export function subscribeCanvasStorageRebase(listener: CanvasStorageRebaseListener) {
+    canvasStorageRebaseListeners.add(listener);
+    return () => {
+        canvasStorageRebaseListeners.delete(listener);
+    };
+}
+
 type CanvasGenerationPersistenceAttempt = {
     previousNodes?: CanvasNodeData[];
     nodes?: CanvasNodeData[];
@@ -359,6 +369,32 @@ export function recordCanvasStorageDocument(scope: string, document: CanvasStora
     }
 }
 
+function publishCanvasStorageRebase(scope: string, submitted: CanvasProject[], saved: CanvasStorageDocument) {
+    if (scope !== getActiveUserScope() || samePersistenceValue(submitted, saved.state.projects)) return;
+    const previous = useCanvasStore.getState().projects;
+    const { document } = rebaseCanvasProjects({ document: saved, baseProjects: submitted, localProjects: previous, baseRevision: saved.storageRevision });
+    const projects = document.state.projects;
+    if (samePersistenceValue(previous, projects)) return;
+    withCanvasStorePersistenceSuppressed(() => useCanvasStore.setState({ projects }));
+
+    const beforeById = new Map(previous.map((project) => [project.id, project]));
+    for (const project of projects) {
+        const before = beforeById.get(project.id);
+        if (!before || samePersistenceValue(before, project)) continue;
+        const mergeEditor = (editor: CanvasProject) => {
+            const projected = { ...saved, state: { projects: [project] } };
+            return rebaseCanvasProjects({ document: projected, baseProjects: [before], localProjects: [editor], baseRevision: saved.storageRevision }).document.state.projects[0] ?? project;
+        };
+        for (const listener of canvasStorageRebaseListeners) {
+            try {
+                listener(before, project, mergeEditor);
+            } catch (error) {
+                console.warn("画布已保存，但编辑器未能同步本地合并结果", error);
+            }
+        }
+    }
+}
+
 export async function commitPendingCanvasStorePersistenceLocked(scope: string, guard?: BrowserStorageLockGuard) {
     const storage = localForageStorageForScope(scope, guard);
     let committed: CanvasStorageDocument | null = null;
@@ -387,6 +423,7 @@ export async function commitPendingCanvasStorePersistenceLocked(scope: string, g
         if (!latest || latest.token === queued.token) {
             if (latest?.token === queued.token) queuedCanvasPersists.delete(scope);
             recordCanvasStorageDocument(scope, savedDocument);
+            publishCanvasStorageRebase(scope, queued.state.projects, savedDocument);
             return committed;
         }
 

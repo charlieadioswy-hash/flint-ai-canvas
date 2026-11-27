@@ -290,6 +290,16 @@ export type CanvasDramaRef = {
     baseTakeId?: string;
 };
 
+export type CanvasImageLayer = {
+    nodeId: string;
+    /** 合成图左上角为原点，单位为像素。 */
+    x: number;
+    y: number;
+    /** 以图层画幅左上角为锚点等比缩放，默认 1。 */
+    scale?: number;
+    visible: boolean;
+};
+
 export type CanvasNodeMetadata = {
     /** Credential-free editable generation contract; submitted recipes live with tasks. */
     generationSpec?: GenerationSpec;
@@ -456,8 +466,8 @@ export type CanvasNodeMetadata = {
     imageLayerGroup?: {
         width: number;
         height: number;
-        /** 从底到顶；x/y 为合成像素坐标，不是画布节点位置。 */
-        layers: Array<{ nodeId: string; x: number; y: number; visible: boolean }>;
+        /** 从底到顶。 */
+        layers: CanvasImageLayer[];
         compositeSignature?: string;
         compositeStatus?: "ready" | "updating" | "error";
         compositeError?: string;
@@ -589,7 +599,8 @@ export type CanvasNodeMetadata = {
     /** 节点内媒体版本历史；切换版本只替换媒体字段，节点 ID 与连线保持不变。 */
     mediaVersions?: CanvasMediaVersion[];
     currentMediaVersionId?: string;
-    imagePromptEditSource?: { nodeId: string; mediaVersionId?: string };
+    imagePromptEditSource?: { nodeId: string; mediaVersionId?: string; newLayer?: true; referenceImages?: ReferenceImage[]; requestFingerprint?: string; sourceResultStorageKey?: string };
+    rejectedImageLayerTaskId?: string;
     copiedFromNodeId?: string;
     /** Explicit editing copy; subsequent orientation tools modify this node in place. */
     imageEditSourceNodeId?: string;

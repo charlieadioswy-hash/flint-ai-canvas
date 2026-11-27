@@ -567,6 +567,7 @@ export function ImageContent({
         <BatchFrame
             batchPreviewNodes={renderLOD === "full" ? batchPreviewNodes : undefined}
             batchCount={isBatchRoot && renderLOD === "full" ? batchCount : 0}
+            toggleOnDoubleClick={!node.metadata?.imageLayerGroup}
             batchExpanded={batchExpanded}
             batchOpening={batchOpening}
             batchRecovering={batchRecovering}
@@ -875,6 +876,7 @@ export function BatchFrame({
     batchRecovering,
     theme,
     onToggleBatch,
+    toggleOnDoubleClick = true,
     children,
 }: {
     batchCount: number;
@@ -884,6 +886,7 @@ export function BatchFrame({
     batchRecovering: boolean;
     theme: CanvasTheme;
     onToggleBatch?: () => void;
+    toggleOnDoubleClick?: boolean;
     children: ReactNode;
 }) {
     const isBatchRoot = batchCount > 1;
@@ -891,7 +894,7 @@ export function BatchFrame({
         <div
             className="group/batch relative h-full w-full overflow-visible"
             onDoubleClick={
-                isBatchRoot
+                isBatchRoot && toggleOnDoubleClick
                     ? (event) => {
                           event.stopPropagation();
                           onToggleBatch?.();

@@ -86,6 +86,34 @@ func TestOrdinaryFailedAndCancelledTasksKeepRetryIdentity(t *testing.T) {
 	}
 }
 
+func TestCanvasLayerCreationRetryReturnsToCanvas(t *testing.T) {
+	s, db := newTimelineTaskTestService(t)
+	for _, status := range []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled} {
+		task := model.Task{
+			ID:        "layer-create-" + string(status),
+			UserID:    "user",
+			Type:      "canvas_image",
+			Operation: "image",
+			Status:    status,
+			InputJSON: `{"mode":"image","metadata":{"nodeId":"new-layer","edit":"layer-create"}}`,
+			RouteRun:  3,
+		}
+		if err := db.Create(&task).Error; err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.RetryTask(task.UserID, task.ID); err == nil || !strings.Contains(err.Error(), "请回到原画布") {
+			t.Fatalf("expected a canvas retry hint for %s task, got %v", status, err)
+		}
+		stored, err := s.repo.Task(task.ID)
+		if err != nil || stored.Status != status || stored.RouteRun != task.RouteRun || stored.BillingOrderID != "" {
+			t.Fatalf("generic retry must not enqueue or charge the new layer: %+v %v", stored, err)
+		}
+		if ctx := taskSummaryForOutput(*stored).ClientContext; ctx == nil || !ctx.LayerCreation || ctx.NodeID != "new-layer" {
+			t.Fatalf("task summary missing canvas-layer retry context: %+v", ctx)
+		}
+	}
+}
+
 func TestTaskCancellationPersistsFirstSourceAndDiagnostic(t *testing.T) {
 	s, db, _ := agentMediaFixture(t)
 	task := model.Task{ID: "cancel-child", UserID: "user", AgentRunID: "parent", Status: model.TaskStatusQueued}

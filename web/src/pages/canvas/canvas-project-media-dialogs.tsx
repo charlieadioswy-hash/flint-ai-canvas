@@ -7,6 +7,7 @@ import { CanvasNodeImageEditDialog, type CanvasImageEditPayload } from "@/compon
 import { CanvasNodeLayerDecompositionDialog, type CanvasImageLayerDecompositionPayload } from "@/components/canvas/canvas-node-layer-decomposition-dialog";
 import { CanvasNodeTextEditDialog, type CanvasImageTextEditPayload } from "@/components/canvas/canvas-node-text-edit-dialog";
 import { imageEditSourceNode } from "@/lib/canvas/canvas-media-versions";
+import { resolveCanvasImageEditModel } from "@/lib/canvas/canvas-project-generation";
 import type { CanvasMediaVersion, CanvasNodeData } from "@/types/canvas";
 import type { AiConfig } from "@/stores/use-config-store";
 
@@ -77,7 +78,11 @@ export function CanvasProjectMediaDialogs({
     config,
 }: CanvasProjectMediaDialogsProps) {
     const editSource = imageEditNode && imageEditSourceNode(imageEditNode, imageEditMediaVersion);
-    const editConfig = useMemo(() => imageEditDialogConfig(config, editSource?.metadata), [config, editSource]);
+    const editMetadata = editSource?.metadata;
+    const editConfig = useMemo(() => {
+        const model = resolveCanvasImageEditModel(config, editMetadata?.model);
+        return imageEditDialogConfig(config, editMetadata, { model, imageModel: model });
+    }, [config, editMetadata]);
     return (
         <>
             {cropNode?.metadata?.content ? <CanvasNodeCropDialog dataUrl={cropNode.metadata.content} open onClose={onCloseCrop} onConfirm={(crop) => onCrop(cropNode, crop)} /> : null}

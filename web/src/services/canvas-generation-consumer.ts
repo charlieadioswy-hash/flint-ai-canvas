@@ -1,9 +1,10 @@
 import type { Dispatch, SetStateAction } from "react";
 
-import { applyMaterializedGenerationTaskResultToNodes, generationTaskInput } from "@/lib/canvas/canvas-generation-task-sync";
+import { applyMaterializedGenerationTaskResultToNodes, generationTaskInput, isCurrentCanvasLayerTask } from "@/lib/canvas/canvas-generation-task-sync";
+import { isCanvasImageLayerRegeneration } from "@/lib/canvas/canvas-task-state";
 import { commitCanvasGenerationResult, completedGenerationObservationBase, generationVersionPromotion, setCanvasGenerationPrimary } from "@/lib/canvas/canvas-generation-result";
 import { reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
-import { imageLayerCompositeSignature } from "@/lib/canvas/canvas-image-layers";
+import { imageLayerCompositeSignature, imageLayerGroupCapacityError } from "@/lib/canvas/canvas-image-layers";
 import { findCanvasNodeAsset, requiresMaterializedCanvasAsset } from "@/lib/canvas/canvas-node-asset";
 import { sameCanvasContent } from "@/lib/canvas/canvas-content";
 import { parseCanvasStorageDocument, rebaseCanvasProjects, serializeCanvasStorageDocument } from "@/lib/canvas/canvas-storage-revision";
@@ -139,6 +140,65 @@ function reconcileCanvasGenerationLiveProject(scope: string, durableDocument: Re
     adapter.write({ nodes: reconciled.nodes, connections: reconciled.connections, chatSessions: reconciled.chatSessions, activeChatId: reconciled.activeChatId });
 }
 
+type GeneratedImageLayerAttachment = { rootId: string; nodeId: string; width: number; height: number };
+
+export async function persistCanvasImageLayerSubmission(reservation: GeneratedImageLayerAttachment & { scope: string; projectId: string; operationId: string }, persist: () => Promise<void>) {
+    const { scope, projectId, rootId, nodeId, width, height, operationId } = reservation;
+    await persist();
+    await withCanvasStorePersistenceLock(
+        scope,
+        async (guard) => {
+            if (scope !== getActiveUserScope()) throw new DOMException("账号已切换", "AbortError");
+            const storage = localForageStorageForScope(scope, guard);
+            const document = parseCanvasStorageDocument(await storage.getItem(CANVAS_STORE_KEY));
+            const nodes = document.state.projects.find((project) => project.id === projectId)?.nodes ?? [];
+            const root = nodes.find((node) => node.id === rootId);
+            const group = root?.metadata?.imageLayerGroup;
+            if (!root || !group || group.width !== width || group.height !== height) throw new Error("图层组已变化，请重新开始生成。");
+            // 并发保存可能释放当前候选。只有最新落盘的容量预留允许提交任务。
+            const capacityError = imageLayerGroupCapacityError(root, nodes, nodeId);
+            if (capacityError) throw new Error(capacityError);
+            const candidate = nodes.find((node) => node.id === nodeId)?.metadata;
+            if (candidate?.imageLayer?.groupId !== rootId || candidate.imagePromptEditSource?.nodeId !== nodeId || !candidate.imagePromptEditSource.newLayer || candidate.taskClientOperationId !== operationId) {
+                throw new Error("图层生成操作已变化，请重新打开画布后再试。");
+            }
+        },
+        { requireCrossRealmLock: true },
+    );
+}
+
+export function attachGeneratedImageLayer(nodes: CanvasNodeData[], attachment?: GeneratedImageLayerAttachment): CanvasNodeData[] {
+    if (!attachment) return nodes;
+    const { rootId, nodeId, width, height } = attachment;
+    const root = nodes.find((node) => node.id === rootId);
+    const member = nodes.find((node) => node.id === nodeId);
+    const group = root?.metadata?.imageLayerGroup;
+    if (!root || !group || group.width !== width || group.height !== height || member?.metadata?.imageLayer?.groupId !== rootId || !member.metadata.storageKey || member.metadata.status !== "success") {
+        throw new Error("图层组或已生成的图层已变化，请重新读取原任务。");
+    }
+    if (group.layers.some((layer) => layer.nodeId === nodeId)) return nodes;
+    // 回填由持久化锁裁决实际空位，旧画布的多个待处理任务不能互相阻塞。
+    const capacityError = imageLayerGroupCapacityError(root, nodes, nodeId, { includePending: false });
+    if (capacityError) throw new Error(capacityError);
+    return nodes.map((node) =>
+        node.id === rootId
+            ? {
+                  ...node,
+                  metadata: {
+                      ...node.metadata,
+                      imageLayerGroup: { ...group, layers: [...group.layers, { nodeId, x: 0, y: 0, visible: true }] },
+                      batchChildIds: [...new Set([...(node.metadata?.batchChildIds || group.layers.map((layer) => layer.nodeId)), nodeId])],
+                  },
+              }
+            : node,
+    );
+}
+
+function connectGeneratedImageLayer(connections: CanvasConnection[], { rootId, nodeId }: GeneratedImageLayerAttachment): CanvasConnection[] {
+    if (connections.some((connection) => connection.fromNodeId === rootId && connection.toNodeId === nodeId)) return connections;
+    return [...connections, { id: `image-layer:${nodeId}`, fromNodeId: rootId, toNodeId: nodeId }];
+}
+
 export async function applyCanvasGenerationTaskNodeEffect(input: {
     projectId: string;
     nodeId: string;
@@ -150,11 +210,34 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
     setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
 }) {
     throwIfAborted(input.signal);
+    const scope = getActiveUserScope();
     const snapshot = input.nodesRef.current;
     const before = snapshot.find((node) => node.id === input.nodeId);
     if (!before) throw new Error("画布中找不到对应任务节点");
+    const isCurrentTask = (nodes: CanvasNodeData[]) =>
+        isCurrentCanvasLayerTask(
+            nodes.find((node) => node.id === input.nodeId),
+            input.task,
+        );
+    if (!isCurrentTask(snapshot)) throw new DOMException("图层已绑定其他生成任务", "AbortError");
+    const editedLayer = isCanvasImageLayerRegeneration(before) ? before.metadata?.imageLayer : undefined;
+    const editGroup = editedLayer && snapshot.find((node) => node.id === editedLayer.groupId)?.metadata?.imageLayerGroup;
+    const imageLayerAttachment = editedLayer && editGroup && before.metadata?.imagePromptEditSource?.newLayer ? { rootId: editedLayer.groupId, nodeId: before.id, width: editGroup.width, height: editGroup.height } : undefined;
     const groupSignature = before.metadata?.imageLayerGroup ? imageLayerCompositeSignature(before.metadata.imageLayerGroup, snapshot) : undefined;
     const groupChanged = (nodes: CanvasNodeData[]) => {
+        if (editedLayer) {
+            const member = nodes.find((node) => node.id === input.nodeId)?.metadata?.imageLayer;
+            const group = nodes.find((node) => node.id === editedLayer.groupId)?.metadata?.imageLayerGroup;
+            return (
+                !member ||
+                member.groupId !== editedLayer.groupId ||
+                member.kind !== editedLayer.kind ||
+                !group ||
+                (!imageLayerAttachment && !group.layers.some((layer) => layer.nodeId === input.nodeId)) ||
+                group.width !== editGroup?.width ||
+                group.height !== editGroup?.height
+            );
+        }
         if (!groupSignature) return false;
         const group = nodes.find((node) => node.id === input.nodeId)?.metadata?.imageLayerGroup;
         return !group || imageLayerCompositeSignature(group, nodes) !== groupSignature;
@@ -167,12 +250,13 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
     throwIfAborted(input.signal);
     const imageBatchRootId = ["mask", "region"].includes(generationTaskInput(input.task)?.metadata?.edit || "") ? before.metadata?.batchRootId : undefined;
     const previousNodes = input.nodesRef.current;
+    if (!isCurrentTask(previousNodes)) throw new DOMException("图层已绑定其他生成任务", "AbortError");
     if (groupChanged(previousNodes)) throw new CanvasGenerationDurableAckError(new Error("图层已修改，请按当前图层重新读取结果"));
     const options = { deferPromptEditPromotion: true };
     const nodes = commitCanvasGenerationResult(previousNodes, before, node, input.task.id, additionalNodes, options);
     const liveNode = previousNodes.find((item) => item.id === input.nodeId);
     const completedNode = nodes.find((item) => item.id === input.nodeId);
-    const versionPromotion = liveNode && completedNode?.metadata?.imagePromptEditSource ? generationVersionPromotion(liveNode, completedNode) : undefined;
+    const versionPromotion = !editedLayer && liveNode && completedNode?.metadata?.imagePromptEditSource ? generationVersionPromotion(liveNode, completedNode) : undefined;
     let persistedProject: CanvasProject;
     try {
         persistedProject = await persistCanvasGenerationEffect({
@@ -181,6 +265,8 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
             previousNodes,
             nodes,
             imageBatchRootId,
+            imageLayerAttachment,
+            nodeTask: { nodeId: input.nodeId, task: input.task },
             versionPromotion,
             completedTaskId: input.task.status === "succeeded" ? input.task.id : undefined,
             signal: input.signal,
@@ -192,11 +278,19 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
     throwIfAborted(input.signal);
     // 持久化已完成；最后一次 await 之后仍按节点合并，保留期间发生的编辑。
     input.setNodes((current) => {
-        if (groupChanged(current)) return current;
-        const committed = reconcileMaskBatchRoot(commitCanvasGenerationResult(current, before, node, input.task.id, additionalNodes, options), imageBatchRootId);
+        if (groupChanged(current) || !isCurrentTask(current)) return current;
+        const committed = attachGeneratedImageLayer(reconcileMaskBatchRoot(commitCanvasGenerationResult(current, before, node, input.task.id, additionalNodes, options), imageBatchRootId), imageLayerAttachment);
         const primary = versionPromotion && persistedProject.nodes.find((item) => (item.metadata?.versionOfNodeId || item.id) === versionPromotion.rootId && item.metadata?.versionPrimary);
         return primary && committed.some((item) => item.id === primary.id) ? setCanvasGenerationPrimary(committed, { rootId: versionPromotion.rootId, nodeId: primary.id }) : committed;
     });
+    if (imageLayerAttachment && scope === getActiveUserScope()) {
+        const adapter = canvasGenerationLiveAdapters.get(canvasGenerationLiveAdapterKey(scope, input.projectId));
+        const state = adapter?.read();
+        if (state && !groupChanged(state.nodes) && isCurrentTask(state.nodes)) {
+            const connections = connectGeneratedImageLayer(state.connections, imageLayerAttachment);
+            if (connections !== state.connections) adapter!.write({ ...state, connections });
+        }
+    }
 }
 
 export async function persistCanvasOperationContinuationEffect(input: {
@@ -456,6 +550,8 @@ export type CanvasGenerationEffectInput = {
     effectKey: string;
     completedTaskId?: string;
     imageBatchRootId?: string;
+    imageLayerAttachment?: GeneratedImageLayerAttachment;
+    nodeTask?: { nodeId: string; task: GenerationTask };
     versionPromotion?: { rootId: string; nodeId: string };
     previousNodes?: CanvasNodeData[];
     nodes?: CanvasNodeData[];
@@ -557,6 +653,19 @@ export async function persistCanvasGenerationEffect(input: CanvasGenerationEffec
                     latestDurable = durable;
                     throwIfAborted(input.signal);
                     const durableProject = durable.state.projects.find((project) => project.id === input.projectId);
+                    const nodeTask = input.nodeTask;
+                    const durableNode = nodeTask && durableProject?.nodes.find((node) => node.id === nodeTask.nodeId);
+                    if (nodeTask && !durableNode && durable.tombstones.nodes[input.projectId]?.[nodeTask.nodeId] !== undefined) {
+                        reconcileLiveOnFailure = true;
+                        throw new Error("图层已删除，已停止应用生成结果");
+                    }
+                    if (nodeTask && durableNode?.metadata?.rejectedImageLayerTaskId === nodeTask.task.id) {
+                        reconcileLiveOnFailure = true;
+                        throw new DOMException("图层任务已拒收，已停止应用生成结果", "AbortError");
+                    }
+                    if (nodeTask && durableNode && !isCurrentCanvasLayerTask(durableNode, nodeTask.task)) {
+                        throw new DOMException("图层已绑定其他生成任务", "AbortError");
+                    }
                     const baseProject = input.completedTaskId
                         ? {
                               ...delta.baseProject,
@@ -580,6 +689,12 @@ export async function persistCanvasGenerationEffect(input: CanvasGenerationEffec
                     // 批量子图并发完成时，在锁内从最新子图派生主图，避免争写父节点。
                     if (input.imageBatchRootId) {
                         rebased.document.state.projects = rebased.document.state.projects.map((project) => (project.id === input.projectId ? { ...project, nodes: reconcileMaskBatchRoot(project.nodes, input.imageBatchRootId) } : project));
+                    }
+                    if (input.imageLayerAttachment) {
+                        const attachment = input.imageLayerAttachment;
+                        rebased.document.state.projects = rebased.document.state.projects.map((project) =>
+                            project.id === input.projectId ? { ...project, nodes: attachGeneratedImageLayer(project.nodes, attachment), connections: connectGeneratedImageLayer(project.connections, attachment) } : project,
+                        );
                     }
                     const promotion = input.versionPromotion;
                     const prior = promotion && durableProject?.nodes.find((node) => node.id === promotion.nodeId);

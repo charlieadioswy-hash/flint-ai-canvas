@@ -23,7 +23,7 @@ import { startCanvasSyncPolling } from "@/services/canvas-sync-polling";
 import { subscribeCanvasRealtime } from "@/services/canvas-realtime";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { waitForCanvasSync } from "@/lib/canvas/sync-recovery";
-import { canvasDraftNavigationState, flushCanvasStorePersistence, useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
+import { canvasDraftNavigationState, flushCanvasStorePersistence, subscribeCanvasStorageRebase, useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useCanvasThemeStore } from "@/stores/canvas/use-canvas-theme-store";
 import { useSyncProgressStore } from "@/stores/use-sync-progress-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -244,105 +244,113 @@ export function useCanvasProjectLifecycle({
         };
     }, [projectLoaded, canUseSkills, userId]);
 
-    useEffect(
-        () =>
-            subscribeAgentCanvasRefresh((project, previous, source) => {
-                if (!projectLoaded || project.id !== projectId) return;
-                if (source === "sync") {
-                    const fallbackTheme = useCanvasThemeStore.getState().theme;
-                    const editor = {
-                        ...(previous || project),
-                        nodes: nodesRef.current,
-                        connections: connectionsRef.current,
-                        chatSessions: chatSessionsRef.current,
-                        activeChatId: activeChatIdRef.current,
-                        appearance: canvasAppearance,
-                        backgroundMode,
-                        showImageInfo,
-                    };
-                    const merged = previous ? rebaseCanvasLocalEdits(previous, project, editor) : project;
-                    const appearance = merged.appearance ? normalizeCanvasAppearance(merged.appearance, fallbackTheme) : canvasAppearanceForTheme(fallbackTheme);
-                    const snapshot: CanvasHistorySnapshot = {
-                        nodes: merged.nodes,
-                        connections: merged.connections,
-                        chatSessions: merged.chatSessions || [],
-                        activeChatId: merged.activeChatId || null,
-                        canvasAppearance: appearance,
-                        backgroundMode: merged.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
-                        showImageInfo: merged.showImageInfo || false,
-                    };
-                    observedContentRef.current = {
-                        ...snapshot,
-                        nodes: project.nodes,
-                        connections: project.connections,
-                        chatSessions: project.chatSessions || [],
-                        activeChatId: project.activeChatId || null,
-                        canvasAppearance: project.appearance ? normalizeCanvasAppearance(project.appearance, fallbackTheme) : canvasAppearanceForTheme(fallbackTheme),
-                        backgroundMode: project.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
-                        showImageInfo: project.showImageInfo || false,
-                    };
-                    nodesRef.current = snapshot.nodes;
-                    connectionsRef.current = snapshot.connections;
-                    chatSessionsRef.current = snapshot.chatSessions;
-                    activeChatIdRef.current = snapshot.activeChatId;
-                    setNodes(snapshot.nodes);
-                    setConnections(snapshot.connections);
-                    setChatSessions(snapshot.chatSessions);
-                    setActiveChatId(snapshot.activeChatId);
-                    setCanvasAppearance(snapshot.canvasAppearance);
-                    setBackgroundMode(snapshot.backgroundMode);
-                    setShowImageInfo(snapshot.showImageInfo);
-                    setLoadError("");
-                    return;
-                }
-                // Merge only server-changed fields so dragging/editing other nodes can
-                // continue while Agent media tasks complete. Same-field conflicts fail.
-                const merged = previous ? mergeAgentCanvasEditor(previous, project, nodesRef.current, connectionsRef.current) : project;
-                if (observedContentRef.current) {
-                    const observed = observedContentRef.current;
-                    // Advance only the observed server fields; edits in live refs still
-                    // differ from this baseline and must be persisted by the effect below.
-                    const baseline = previous ? mergeAgentCanvasEditor(previous, project, observed.nodes, observed.connections) : project;
-                    observedContentRef.current = { ...observed, nodes: baseline.nodes, connections: baseline.connections };
-                }
-                // 在新节点第一次渲染之前登记入场顺序，节点挂载时直接带着错开的延迟出现。
-                const knownNodeIds = new Set(nodesRef.current.map((node) => node.id));
-                const knownConnectionIds = new Set(connectionsRef.current.map((connection) => connection.id));
-                markAgentCanvasEntrance(
-                    merged.nodes.filter((node) => !knownNodeIds.has(node.id)).map((node) => node.id),
-                    merged.connections.filter((connection) => !knownConnectionIds.has(connection.id)).map((connection) => connection.id),
-                );
-                nodesRef.current = merged.nodes;
-                connectionsRef.current = merged.connections;
-                setNodes(merged.nodes);
-                setConnections(merged.connections);
-                const focus = agentCanvasFocusTargets(previous, project);
-                if (focus) {
-                    // 镜头跟随编辑器里的实际位置：用户可能正拖着其中某个节点。
-                    const liveById = new Map(merged.nodes.map((node) => [node.id, node]));
-                    const nodes = focus.nodes.map((node) => liveById.get(node.id)).filter((node): node is CanvasNodeData => Boolean(node));
-                    if (nodes.length) setAgentFocus({ projectId: project.id, focus: { ...focus, nodes } });
-                }
-            }),
-        [
-            projectId,
-            projectLoaded,
-            nodesRef,
-            connectionsRef,
-            chatSessionsRef,
-            activeChatIdRef,
-            canvasAppearance,
-            backgroundMode,
-            showImageInfo,
-            setNodes,
-            setConnections,
-            setChatSessions,
-            setActiveChatId,
-            setCanvasAppearance,
-            setBackgroundMode,
-            setShowImageInfo,
-        ],
-    );
+    useEffect(() => {
+        const applyRebase = (project: CanvasProject, previous: CanvasProject | undefined, mergeEditor?: (editor: CanvasProject) => CanvasProject) => {
+            const fallbackTheme = useCanvasThemeStore.getState().theme;
+            const editor = {
+                ...(previous || project),
+                nodes: nodesRef.current,
+                connections: connectionsRef.current,
+                chatSessions: chatSessionsRef.current,
+                activeChatId: activeChatIdRef.current,
+                appearance: canvasAppearance,
+                backgroundMode,
+                showImageInfo,
+            };
+            const merged = mergeEditor ? mergeEditor(editor) : previous ? rebaseCanvasLocalEdits(previous, project, editor) : project;
+            const appearance = merged.appearance ? normalizeCanvasAppearance(merged.appearance, fallbackTheme) : canvasAppearanceForTheme(fallbackTheme);
+            const snapshot: CanvasHistorySnapshot = {
+                nodes: merged.nodes,
+                connections: merged.connections,
+                chatSessions: merged.chatSessions || [],
+                activeChatId: merged.activeChatId || null,
+                canvasAppearance: appearance,
+                backgroundMode: merged.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
+                showImageInfo: merged.showImageInfo || false,
+            };
+            observedContentRef.current = {
+                ...snapshot,
+                nodes: project.nodes,
+                connections: project.connections,
+                chatSessions: project.chatSessions || [],
+                activeChatId: project.activeChatId || null,
+                canvasAppearance: project.appearance ? normalizeCanvasAppearance(project.appearance, fallbackTheme) : canvasAppearanceForTheme(fallbackTheme),
+                backgroundMode: project.backgroundMode || DEFAULT_CANVAS_BACKGROUND_MODE,
+                showImageInfo: project.showImageInfo || false,
+            };
+            nodesRef.current = snapshot.nodes;
+            connectionsRef.current = snapshot.connections;
+            chatSessionsRef.current = snapshot.chatSessions;
+            activeChatIdRef.current = snapshot.activeChatId;
+            setNodes(snapshot.nodes);
+            setConnections(snapshot.connections);
+            setChatSessions(snapshot.chatSessions);
+            setActiveChatId(snapshot.activeChatId);
+            setCanvasAppearance(snapshot.canvasAppearance);
+            setBackgroundMode(snapshot.backgroundMode);
+            setShowImageInfo(snapshot.showImageInfo);
+            setLoadError("");
+        };
+        const stopStorage = subscribeCanvasStorageRebase((previous, project, mergeEditor) => {
+            if (projectLoaded && project.id === projectId) applyRebase(project, previous, mergeEditor);
+        });
+        const stopAgent = subscribeAgentCanvasRefresh((project, previous, source) => {
+            if (!projectLoaded || project.id !== projectId) return;
+            if (source === "sync") {
+                applyRebase(project, previous);
+                return;
+            }
+            // Merge only server-changed fields so dragging/editing other nodes can
+            // continue while Agent media tasks complete. Same-field conflicts fail.
+            const merged = previous ? mergeAgentCanvasEditor(previous, project, nodesRef.current, connectionsRef.current) : project;
+            if (observedContentRef.current) {
+                const observed = observedContentRef.current;
+                // Advance only the observed server fields; edits in live refs still
+                // differ from this baseline and must be persisted by the effect below.
+                const baseline = previous ? mergeAgentCanvasEditor(previous, project, observed.nodes, observed.connections) : project;
+                observedContentRef.current = { ...observed, nodes: baseline.nodes, connections: baseline.connections };
+            }
+            // 在新节点第一次渲染之前登记入场顺序，节点挂载时直接带着错开的延迟出现。
+            const knownNodeIds = new Set(nodesRef.current.map((node) => node.id));
+            const knownConnectionIds = new Set(connectionsRef.current.map((connection) => connection.id));
+            markAgentCanvasEntrance(
+                merged.nodes.filter((node) => !knownNodeIds.has(node.id)).map((node) => node.id),
+                merged.connections.filter((connection) => !knownConnectionIds.has(connection.id)).map((connection) => connection.id),
+            );
+            nodesRef.current = merged.nodes;
+            connectionsRef.current = merged.connections;
+            setNodes(merged.nodes);
+            setConnections(merged.connections);
+            const focus = agentCanvasFocusTargets(previous, project);
+            if (focus) {
+                // 镜头跟随编辑器里的实际位置：用户可能正拖着其中某个节点。
+                const liveById = new Map(merged.nodes.map((node) => [node.id, node]));
+                const nodes = focus.nodes.map((node) => liveById.get(node.id)).filter((node): node is CanvasNodeData => Boolean(node));
+                if (nodes.length) setAgentFocus({ projectId: project.id, focus: { ...focus, nodes } });
+            }
+        });
+        return () => {
+            stopStorage();
+            stopAgent();
+        };
+    }, [
+        projectId,
+        projectLoaded,
+        nodesRef,
+        connectionsRef,
+        chatSessionsRef,
+        activeChatIdRef,
+        canvasAppearance,
+        backgroundMode,
+        showImageInfo,
+        setNodes,
+        setConnections,
+        setChatSessions,
+        setActiveChatId,
+        setCanvasAppearance,
+        setBackgroundMode,
+        setShowImageInfo,
+    ]);
 
     useEffect(() => {
         if (isDraft || !currentProject || !draftIntent) return;

@@ -11,6 +11,7 @@ type Scenario =
     | "video-commit-race"
     | "audio-commit-race"
     | "canvas-batch-commit-race"
+    | "canvas-layer-ordinary-rebase"
     | "canvas-multi-output"
     | "canvas-copy-generation"
     | "canvas-version-commit-race"
@@ -1033,8 +1034,140 @@ async function runCanvasAssetPreparation() {
     }
 }
 
+async function runCanvasLayerOrdinaryRebase() {
+    const previousScope = getActiveUserScope();
+    const harness = installStorageHarness();
+    const scope = "canvas-layer-ordinary-rebase";
+    try {
+        setActiveUserScope(scope);
+        const { useCanvasStore, flushCanvasStorePersistence, CANVAS_STORE_KEY, subscribeCanvasStorageRebase, withCanvasStorePersistenceLock } = await import("../../src/stores/canvas/use-canvas-store");
+        const { parseCanvasStorageDocument, serializeCanvasStorageDocument } = await import("../../src/lib/canvas/canvas-storage-revision");
+        const { localForageStorageForScope } = await import("../../src/lib/localforage-storage");
+        const { persistCanvasGenerationEffect } = await import("../../src/services/canvas-generation-consumer");
+        const { CanvasNodeType } = await import("../../src/types/canvas");
+        type Node = import("../../src/types/canvas").CanvasNodeData;
+        type Task = import("../../src/services/api/task-center").GenerationTask;
+        const dimensions = { width: 4096, height: 4096 };
+        const image = (id: string): Node => ({
+            id,
+            type: CanvasNodeType.Image,
+            title: id,
+            position: { x: 0, y: 0 },
+            ...dimensions,
+            metadata: { content: `/${id}.png`, status: "success", batchRootId: "group", imageLayer: { groupId: "group", outputIndex: 0 } },
+        });
+        const layerNodes = (ids: string[]): Node[] => [
+            {
+                ...image("group"),
+                metadata: { isBatchRoot: true, batchChildIds: ids, imageLayerGroup: { ...dimensions, layers: ids.map((nodeId) => ({ nodeId, x: 0, y: 0, visible: true })) } },
+            },
+            ...ids.map(image),
+        ];
+        const firstLayers = ["a", "b", "c"];
+        const projectId = useCanvasStore.getState().createProject("图层");
+        const read = async () => parseCanvasStorageDocument(await localForageStorageForScope(scope).getItem(CANVAS_STORE_KEY));
+        const getProject = () => useCanvasStore.getState().openProject(projectId)!;
+        const getSavedProject = async () => (await read()).state.projects.find((project) => project.id === projectId)!;
+        const summarize = (nodes: Node[]) => ({ layers: nodes.find(({ id }) => id === "group")?.metadata?.imageLayerGroup?.layers.map(({ nodeId }) => nodeId), nodes });
+        const otherTab = (apply: (document: Awaited<ReturnType<typeof read>>) => void) =>
+            withCanvasStorePersistenceLock(scope, async (guard) => {
+                const document = await read();
+                document.storageRevision++;
+                apply(document);
+                await localForageStorageForScope(scope, guard).setItem(CANVAS_STORE_KEY, serializeCanvasStorageDocument(document));
+            });
+        useCanvasStore.getState().updateProject(projectId, { nodes: layerNodes(firstLayers) });
+        await flushCanvasStorePersistence();
+        await otherTab((document) => {
+            document.state.projects.find((project) => project.id === projectId)!.nodes = layerNodes([...firstLayers, "durable"]);
+        });
+        let editedDuringSave = false;
+        harness.hooks.onSet = (store, key) => {
+            if (store !== "app_state" || key !== scopedStorageKey(CANVAS_STORE_KEY, scope) || editedDuringSave) return;
+            editedDuringSave = true;
+            useCanvasStore.getState().updateProject(projectId, { nodes: getProject().nodes.map((item) => (item.id === "a" ? { ...item, title: "写入期间改名" } : item)) });
+        };
+        let editor: ReturnType<typeof summarize> | undefined;
+        const unsubscribe = subscribeCanvasStorageRebase((previous, project, mergeEditor) => {
+            if (project.id !== projectId) return;
+            editor = summarize(mergeEditor({ ...previous, nodes: previous.nodes.map((item) => (item.id === "b" ? { ...item, title: "编辑器尚未提交的改名" } : item)) }).nodes);
+        });
+        try {
+            useCanvasStore.getState().updateProject(projectId, { nodes: layerNodes([...firstLayers, "local"]) });
+            await flushCanvasStorePersistence();
+        } finally {
+            unsubscribe();
+        }
+        harness.hooks.onSet = undefined;
+        const live = summarize(getProject().nodes);
+        useCanvasStore.getState().renameProject(projectId, "无关的标题编辑");
+        await flushCanvasStorePersistence();
+        const savedAgain = summarize((await getSavedProject()).nodes);
+
+        const pending = {
+            ...image("paid"),
+            metadata: {
+                status: "loading" as const,
+                batchRootId: "group",
+                imageLayer: { groupId: "group", outputIndex: 0, kind: "transparent" as const },
+                imagePromptEditSource: { nodeId: "paid", newLayer: true },
+                taskId: "task",
+                taskClientOperationId: "operation",
+                taskStatus: "running" as const,
+            },
+        };
+        useCanvasStore.getState().updateProject(projectId, { nodes: [...layerNodes(firstLayers), pending] });
+        await flushCanvasStorePersistence();
+        const previousNodes = getProject().nodes;
+        await otherTab((document) => {
+            const project = document.state.projects.find((item) => item.id === projectId)!;
+            project.nodes = project.nodes.filter(({ id }) => id !== pending.id);
+            document.tombstones.nodes[projectId] = { [pending.id]: document.storageRevision };
+        });
+        useCanvasStore.getState().renameProject(projectId, "观察到另一标签页删除");
+        await flushCanvasStorePersistence();
+        const effectKey = "attach-node:task:paid:0";
+        const applyPaidResult = async () => {
+            try {
+                await persistCanvasGenerationEffect({
+                    projectId,
+                    effectKey,
+                    completedTaskId: "task",
+                    previousNodes,
+                    nodeTask: { nodeId: pending.id, task: { id: "task", clientOperationId: "operation", status: "succeeded" } as Task },
+                    nodes: previousNodes.map((item) =>
+                        item.id === pending.id ? { ...item, metadata: { ...item.metadata, status: "success", taskStatus: "succeeded", content: "/paid.png", storageKey: "resource:paid", generationEffectKeys: [effectKey] } } : item,
+                    ),
+                    imageLayerAttachment: { rootId: "group", nodeId: pending.id, ...dimensions },
+                });
+                return "";
+            } catch (error) {
+                return error instanceof Error ? error.message : String(error);
+            }
+        };
+        const rejection = await applyPaidResult();
+        const saved = await read();
+        const savedAfterResult = summarize(saved.state.projects.find((project) => project.id === projectId)!.nodes);
+        await otherTab((document) => {
+            const project = document.state.projects.find((item) => item.id === projectId)!;
+            project.nodes.push({ ...pending, metadata: { ...pending.metadata, status: "error", taskStatus: "succeeded", rejectedImageLayerTaskId: "task" } });
+            delete document.tombstones.nodes[projectId]?.[pending.id];
+        });
+        const refusal = await applyPaidResult();
+        const rejectedNode = (await getSavedProject()).nodes.find(({ id }) => id === pending.id);
+        return { editedDuringSave, live, editor, savedAgain, rejection, savedAfterResult, tombstone: saved.tombstones.nodes[projectId]?.[pending.id], refusal, rejectedNode };
+    } finally {
+        setActiveUserScope(previousScope);
+        harness.restore();
+    }
+}
+
 async function respond(scenario: Scenario, send: (response: object) => void) {
     try {
+        if (scenario === "canvas-layer-ordinary-rebase") {
+            send({ ok: true, result: await runCanvasLayerOrdinaryRebase() });
+            return;
+        }
         if (scenario === "canvas-video-reentry") {
             send({ ok: true, result: await runCanvasBatchCommitRace(false, false, true, true) });
             return;

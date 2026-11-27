@@ -1,8 +1,10 @@
 import { Coins, FileText, Image as ImageIcon, Video, type LucideIcon } from "lucide-react";
 
 import { CONTENT_MODERATION_ERROR_CODE, generationErrorMessage, isContentModerationError } from "@/lib/generation-error";
+import { generationTaskInput } from "@/lib/canvas/canvas-generation-task-sync";
 import { taskBillingDisplay, taskBillingLabel } from "@/lib/generation-task-billing";
 import { generationTaskStatusLabel, mediaDeliverySummary } from "@/lib/generation-task-display";
+import { workspacePath } from "@/lib/workspace-routes";
 import type { GenerationTask } from "@/services/api/task-center";
 import { modelDisplayName, type AiConfig } from "@/stores/use-config-store";
 import { RelativeTime } from "@/components/ui/product/relative-time";
@@ -18,6 +20,15 @@ export function getTaskCanvasContext(task: GenerationTask, canvasById: Map<strin
 
 export function isTaskFailed(task: GenerationTask) {
     return task.status === "failed" || task.status === "cancelled";
+}
+
+export function isTaskLayerCreationRetry(task: GenerationTask) {
+    return isTaskFailed(task) && !task.canRecoverMedia && task.type === "canvas_image" && (task.clientContext?.layerCreation === true || generationTaskInput(task)?.metadata?.edit === "layer-create");
+}
+
+export function taskLayerRetryCanvasPath(task: GenerationTask) {
+    if (!isTaskLayerCreationRetry(task)) return undefined;
+    return workspacePath(task.projectId ? `/canvas/${encodeURIComponent(task.projectId)}` : "/canvas");
 }
 
 export function taskAttentionReason(task: GenerationTask) {
@@ -46,6 +57,10 @@ export function isTaskActive(task: GenerationTask) {
 /** 内容审核失败的任务按原输入重试仍会失败，界面上不提供自动重试。 */
 export function isTaskRetryBlocked(task: GenerationTask) {
     return task.errorCode === CONTENT_MODERATION_ERROR_CODE || isContentModerationError(task.error);
+}
+
+export function isTaskBulkRetryable(task: GenerationTask) {
+    return isTaskFailed(task) && !isTaskRetryBlocked(task) && !isTaskLayerCreationRetry(task);
 }
 
 export type TaskTone = "running" | "queued" | "success" | "failed" | "cancelled";

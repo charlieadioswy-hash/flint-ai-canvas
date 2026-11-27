@@ -1,7 +1,8 @@
 import { translate } from "@/i18n";
 import { useEffect, useRef, type Dispatch, type SetStateAction } from "react";
-import { experimentalLayerSignature, imageLayerCompositeSignature } from "@/lib/canvas/canvas-image-layers";
+import { experimentalLayerSignature, imageLayerCompositeSignature, isAcceptedExperimentalLayer } from "@/lib/canvas/canvas-image-layers";
 import { buildExperimentalImageLayerResult, imageMetadata } from "@/lib/canvas/canvas-generation-task-sync";
+import { isCanvasImageLayerRegeneration } from "@/lib/canvas/canvas-task-state";
 import { composeCanvasImageLayerGroup } from "@/services/canvas-image-layer-compositor";
 import { uploadImage } from "@/services/image-storage";
 import { prepareCanvasMediaNodeAsset } from "@/services/canvas-generation-consumer";
@@ -51,9 +52,10 @@ export function useCanvasImageLayerGroups({
             const plan = root.metadata?.experimentalLayerPlan;
             if (!plan || jobs.current.has(root.id)) continue;
             const children = plan.requests.map((request) => nodes.find((node) => node.id === request.nodeId));
-            const ready = children.filter((node) => node?.metadata?.content && node.metadata.status === "success" && (!node.metadata.layerExtraction?.phase || node.metadata.layerExtraction.phase === "complete"));
+            const ready = children.filter((node) => isAcceptedExperimentalLayer(root, node));
             if (ready.length !== children.length && (activeLayerGroupIds?.has(root.id) || runningNodeId === root.id || children.some((node) => node?.metadata?.status === "loading" && node.metadata.taskId))) continue;
-            if (!ready.length) {
+            const hasUserLayers = root.metadata?.imageLayerGroup?.layers.some((layer) => !plan.requests.some(({ nodeId }) => nodeId === layer.nodeId) && nodes.some((node) => node.id === layer.nodeId && node.metadata?.content));
+            if (!ready.length && !hasUserLayers) {
                 if (root.metadata?.status !== "error") {
                     setNodes((current) => current.map((node) => (node.id === root.id ? { ...node, metadata: { ...node.metadata, status: "error", errorDetails: translate("canvasPage.layerGroups.noAcceptedLayers") } } : node)));
                 }
@@ -88,7 +90,7 @@ export function useCanvasImageLayerGroups({
                                   ...(node.width !== root.width || node.height !== root.height ? { width: node.width, height: node.height } : {}),
                                   metadata: { ...preparedNode.metadata, imageBatchExpanded: node.metadata?.imageBatchExpanded ?? false },
                               }
-                            : byId.has(node.id)
+                            : byId.has(node.id) && !isCanvasImageLayerRegeneration(node)
                               ? { ...node, title: byId.get(node.id)!.title, metadata: { ...node.metadata, ...byId.get(node.id)!.metadata, batchRootId: root.id } }
                               : node,
                     );

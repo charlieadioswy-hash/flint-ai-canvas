@@ -10,6 +10,12 @@ import type { ImageAsset, TextAsset } from "@/stores/use-asset-store";
 const timestamp = "2026-08-28T00:00:00.000Z";
 
 describe("canvas asset picker", () => {
+    test("image-only layer selection filters every asset source", () => {
+        const result = Bun.spawnSync([process.execPath, "test", "./test/fixtures/canvas-image-only-asset-picker.harness.tsx"], { cwd: resolve(import.meta.dir, ".."), timeout: 30000 });
+        const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+        expect(result.exitCode, output).toBe(0);
+    }, 35000);
+
     test("maps multiple local and external selections in the requested order", () => {
         const image: ImageAsset = {
             id: "image-1",

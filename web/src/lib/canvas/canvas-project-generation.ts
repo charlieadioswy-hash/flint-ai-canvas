@@ -1,8 +1,11 @@
+import { canonicalize } from "json-canonicalize";
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex } from "@noble/hashes/utils";
 import { resolvedMediaConfig } from "@/lib/media-settings";
 import { createGenerationTask, waitForGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import { ApiError } from "@/services/api/request";
 import { backendProviderConfig, logicalModelIDForConfig, runBackendGenerationTask, type GenerationTaskDependencies } from "@/services/api/generation-task";
-import { configuredModelMatchesCapability, defaultConfig, normalizeModelOptionValue, normalizeRunningHubCapability, type AiConfig, type WorkflowFieldMapping } from "@/stores/use-config-store";
+import { configuredModelMatchesCapability, defaultConfig, normalizeModelOptionValue, normalizeRunningHubCapability, selectableModelsByCapability, type AiConfig, type WorkflowFieldMapping } from "@/stores/use-config-store";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
 import { resolveMediaUrl, resolveVideoMediaUrl } from "@/services/file-storage";
 import { resourceIdFromStorageKey } from "@/services/api/resources";
@@ -10,7 +13,7 @@ import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { generationTaskProgress } from "@/lib/generation-task-display";
 import { normalizeVideoDuration, normalizeVideoResolution } from "@/lib/video-generation-options";
 import { modelCapabilityConfigFor, workflowFieldCurrentValue, workflowFieldHasStoredValue, workflowFieldKey, workflowFieldRandomKey, workflowFieldSubmissionValue, workflowOutputSizeValue, workflowVideoFieldsFromJson } from "@/lib/model-capabilities";
-import { modelRequestOptions, resolveCompatibleModel, resolveModelGenerationDefaults, resolveVideoOperation, type ModelGenerationDefaults, type ModelRequirements } from "@/lib/model-selection";
+import { modelCompatibilityError, modelRequestOptions, resolveCompatibleModel, resolveModelGenerationDefaults, resolveVideoOperation, type ModelGenerationDefaults, type ModelRequirements } from "@/lib/model-selection";
 import { currentGenerationBatchLimit } from "@/lib/generation-batch-limit";
 import { generationTaskInput, imageMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { producedModelCandidateForGeneration } from "@/lib/canvas/produced-model";
@@ -155,6 +158,7 @@ export async function runDurableCanvasImageEdit(
         persist: () => Promise<void>;
         isCurrent: () => boolean;
         onDispatch: () => void;
+        recordRequestFingerprint?: (fingerprint: string) => void;
         bindTask(task: GenerationTask): void;
         consumeTask(task: GenerationTask): Promise<void>;
     },
@@ -162,7 +166,7 @@ export async function runDurableCanvasImageEdit(
     const assertCurrent = () => {
         if (!dependencies.isCurrent()) throw new DOMException("编辑任务已取消", "AbortError");
     };
-    await dependencies.persist();
+    if (!dependencies.recordRequestFingerprint) await dependencies.persist();
     assertCurrent();
     return runCanvasGenerationTaskToConsumer(input, {
         bindTask: (task) => {
@@ -177,8 +181,14 @@ export async function runDurableCanvasImageEdit(
             runBackendCanvasGenerationTask(request, {
                 createId: () => input.clientOperationId,
                 waitTask: waitForGenerationTask,
-                createTask: (task) => {
+                createTask: async (task) => {
                     assertCurrent();
+                    if (dependencies.recordRequestFingerprint) {
+                        const bytes = new TextEncoder().encode(canonicalize(JSON.parse(JSON.stringify(task))));
+                        dependencies.recordRequestFingerprint(bytesToHex(sha256(bytes)));
+                        await dependencies.persist();
+                        assertCurrent();
+                    }
                     dependencies.onDispatch();
                     return createGenerationTask(task);
                 },
@@ -612,6 +622,16 @@ export function resolveCanvasGenerationModel(config: AiConfig, model: string | u
     const normalized = normalizeModelOptionValue(model, config.channels);
     if (!normalized) return "";
     return configuredModelMatchesCapability(config, normalized, mode) ? normalized : "";
+}
+
+export const canvasImageEditModelRequirements: ModelRequirements = {
+    capability: "image",
+    input: { textCount: 0, imageCount: 1, videoCount: 0, audioCount: 0, characterCount: 0 },
+};
+
+export function resolveCanvasImageEditModel(config: AiConfig, preferredModel?: string): string {
+    const candidates = [resolveCanvasGenerationModel(config, preferredModel, "image"), resolveCanvasGenerationModel(config, config.imageModel, "image"), ...selectableModelsByCapability(config, "image")];
+    return candidates.find((model) => model && !modelCompatibilityError(config, model, canvasImageEditModelRequirements)) || "";
 }
 
 function applyWorkflowParameterValues(fields: WorkflowFieldMapping[] | undefined, values: Record<string, unknown>) {

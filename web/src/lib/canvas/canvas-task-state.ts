@@ -2,11 +2,20 @@ import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 import type { GenerationTask } from "@/services/api/task-center";
 import { batchOutputResultPending } from "@/lib/canvas/canvas-batch-references";
 
+export function isCanvasImageLayerRegeneration(node: CanvasNodeData) {
+    return Boolean(node.metadata?.imageLayer && node.metadata.imagePromptEditSource?.nodeId === node.id);
+}
+
 /** 上游成功不能把旧提取图或尚未验收的去背景结果标成完成。 */
 export function canvasTaskBindingStatus(node: CanvasNodeData, task: Pick<GenerationTask, "id" | "status">): CanvasNodeMetadata["status"] {
     const extraction = node.metadata?.layerExtraction;
-    if (task.status === "failed" || task.status === "cancelled" || extraction?.rejectedTaskId === task.id) return "error";
+    if (task.status === "failed" || task.status === "cancelled" || extraction?.rejectedTaskId === task.id || node.metadata?.rejectedImageLayerTaskId === task.id) return "error";
     if (batchOutputResultPending(node.metadata)) return "loading";
+    if (isCanvasImageLayerRegeneration(node)) {
+        const metadata = node.metadata;
+        if (task.status === "succeeded" && metadata?.taskId === task.id && metadata.status === "error" && !metadata.resourceReloadAvailable) return "error";
+        return task.status === "succeeded" && metadata?.taskId === task.id && metadata.status === "success" && metadata.generationOutputCount === 1 ? "success" : "loading";
+    }
     if (task.status === "succeeded" && Boolean(node.metadata?.content || node.metadata?.storageKey)) {
         if (!extraction || (extraction.phase === "complete" && node.metadata?.taskId === task.id)) return "success";
         if (extraction.phase === "background-removal-required" && extraction.extractionTaskId === task.id) return "idle";
@@ -20,7 +29,7 @@ export function canvasTaskBindingStatus(node: CanvasNodeData, task: Pick<Generat
  */
 export function canvasNodeCanResyncTask(metadata: CanvasNodeMetadata | undefined) {
     if (metadata?.status !== "error" || !metadata.taskId || metadata.isBatchRoot) return false;
-    if (metadata.taskStage === "submission_unknown" || metadata.layerExtraction?.rejectedTaskId === metadata.taskId) return false;
+    if (metadata.taskStage === "submission_unknown" || metadata.layerExtraction?.rejectedTaskId === metadata.taskId || metadata.rejectedImageLayerTaskId === metadata.taskId) return false;
     if (metadata.resourceReloadAvailable) return true;
     return metadata.taskStatus === "queued" || metadata.taskStatus === "running";
 }
@@ -62,5 +71,6 @@ export function resetGenerationTaskMetadata(metadata: CanvasNodeMetadata | undef
     delete next.taskUpdatedAt;
     delete next.generationOutputCount;
     delete next.imagePromptEditSource;
+    delete next.rejectedImageLayerTaskId;
     return next;
 }

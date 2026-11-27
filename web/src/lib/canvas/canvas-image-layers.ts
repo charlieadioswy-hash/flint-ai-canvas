@@ -1,6 +1,7 @@
 import { configuredModelMatchesCapability, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
-import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
+import { canvasNodeCanResyncTask } from "@/lib/canvas/canvas-task-state";
+import type { CanvasImageLayer, CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 export const LAYER_DECOMPOSITION_PROTOCOL = "image-tools-layer-decomposition";
 export const MAX_IMAGE_LAYERS = 32;
@@ -8,6 +9,24 @@ export const MAX_LAYER_PIXELS = 16_777_216;
 export const MAX_GROUP_PIXELS = 67_108_864;
 export const IMAGE_LAYER_REGION_INSTRUCTIONS =
     "若目标含 <bbox>左 上 右 下</bbox>，它是整张参考图的 0–1000 相对坐标，不是像素：像素 x=坐标×参考图宽度/1000，像素 y=坐标×参考图高度/1000。区域只用于定位本层，不能把该区域裁成新画布、居中或放大；保持原始画布和对象位置。";
+
+export function imageLayerGroupCapacityError(root: CanvasNodeData, nodes: CanvasNodeData[], layerId?: string, { includePending = true } = {}) {
+    const group = root.metadata?.imageLayerGroup;
+    if (!group || (layerId && group.layers.some((layer) => layer.nodeId === layerId))) return "";
+    const plannedIds = new Set(root.metadata?.experimentalLayerPlan?.requests.map((request) => request.nodeId));
+    const occupied = new Set(group.layers.map((layer) => layer.nodeId));
+    // 新增层需要给原拆分计划留下位置。已有计划层只与当前已安装和正在处理的层竞争空位。
+    if (!layerId || !plannedIds.has(layerId)) plannedIds.forEach((id) => occupied.add(id));
+    if (includePending) {
+        for (const node of nodes) {
+            const metadata = node.metadata;
+            const belongsToGroup = plannedIds.has(node.id) || (metadata?.imagePromptEditSource?.newLayer && metadata.imageLayer?.groupId === root.id);
+            if (belongsToGroup && (metadata?.status === "loading" || (metadata?.taskClientOperationId && !metadata.taskId) || canvasNodeCanResyncTask(metadata))) occupied.add(node.id);
+        }
+    }
+    const count = occupied.size + (layerId && occupied.has(layerId) ? 0 : 1);
+    return count > MAX_IMAGE_LAYERS || group.width * group.height * count > MAX_GROUP_PIXELS ? "图层组容量不足，请先移除一层后重试" : "";
+}
 
 export function supportsLayerDecomposition(config: AiConfig, model: string) {
     return Boolean(model) && resolveModelRequestConfig(config, model).interfaceType === LAYER_DECOMPOSITION_PROTOCOL;
@@ -59,11 +78,20 @@ export function imageLayerProviderMetadata(config: AiConfig, index: number) {
     return protocol === "openai-image" ? { providerOptions: { [protocol]: { background: index === 0 ? "opaque" : "transparent" } } } : {};
 }
 
+export function isAcceptedExperimentalLayer(root: CanvasNodeData, child?: CanvasNodeData): child is CanvasNodeData & { metadata: CanvasNodeMetadata & { content: string } } {
+    const metadata = child?.metadata;
+    if (!child || !metadata?.content || (metadata.layerExtraction?.phase && metadata.layerExtraction.phase !== "complete")) return false;
+    if (metadata.status === "success") return true;
+    return Boolean(metadata.imageLayer?.groupId === root.id && metadata.imagePromptEditSource?.nodeId === child.id && root.metadata?.imageLayerGroup?.layers.some((layer) => layer.nodeId === child.id));
+}
+
 export function experimentalLayerSignature(root: CanvasNodeData, nodes: CanvasNodeData[]) {
     return JSON.stringify(
         root.metadata?.experimentalLayerPlan?.requests.map((request) => {
             const child = nodes.find((node) => node.id === request.nodeId);
-            return [request.nodeId, request.target, child?.metadata?.status, child?.metadata?.layerExtraction?.phase, child?.metadata?.storageKey || child?.metadata?.content];
+            // 单层重生完成前仍使用已验收的素材，只有实际资源变化才需要重新合成。
+            const status = isAcceptedExperimentalLayer(root, child) ? "success" : child?.metadata?.status;
+            return [request.nodeId, request.target, status, child?.metadata?.layerExtraction?.phase, child?.metadata?.storageKey || child?.metadata?.content];
         }),
     );
 }
@@ -103,10 +131,12 @@ export function validateImageLayerOutput(info: LayerRasterInfo) {
 }
 
 /** 原图底板修补的输入仍要求完整不透明，避免改变区域外原像素。 */
+export class CanvasImageLayerValidationError extends Error {}
+
 export function validateImageLayerRole(info: LayerRasterInfo, index: number) {
-    if (!info.nonempty) throw new Error("提取结果是完全透明的空图层");
-    if (index === 0 && info.opaque !== true) throw new Error("背景底图仍含透明或半透明像素，未形成完整不透明场景；请单独重新生成背景，不会自动付费重试");
-    if (index > 0 && !hasUsableLayerTransparency(info)) throw new Error("对象图层未返回有效的真实透明背景，棋盘格、纯色或零散透明像素不能作为去背景结果");
+    if (!info.nonempty) throw new CanvasImageLayerValidationError("提取结果是完全透明的空图层");
+    if (index === 0 && info.opaque !== true) throw new CanvasImageLayerValidationError("背景底图仍含透明或半透明像素，未形成完整不透明场景；请单独重新生成背景，不会自动付费重试");
+    if (index > 0 && !hasUsableLayerTransparency(info)) throw new CanvasImageLayerValidationError("对象图层未返回有效的真实透明背景，棋盘格、纯色或零散透明像素不能作为去背景结果");
 }
 
 /** 最终图层只按资源、尺寸和数量验收，保留其真实 alpha。 */
@@ -123,6 +153,10 @@ export function validateLayerRasters(layers: LayerRasterInfo[]) {
     return [...opaque, ...layers.flatMap((layer, index) => (layer.transparent ? [index] : []))];
 }
 
+export function imageLayerScale(layer: CanvasImageLayer) {
+    return layer.scale ?? 1;
+}
+
 export function imageLayerCompositeSignature(group: NonNullable<CanvasNodeMetadata["imageLayerGroup"]>, nodes: CanvasNodeData[]) {
     const byId = new Map(nodes.map((node) => [node.id, node]));
     return JSON.stringify([
@@ -130,7 +164,11 @@ export function imageLayerCompositeSignature(group: NonNullable<CanvasNodeMetada
         group.height,
         group.layers.map((layer) => {
             const node = byId.get(layer.nodeId);
-            return [layer.nodeId, layer.x, layer.y, layer.visible, node?.metadata?.storageKey || node?.metadata?.content || "", node?.metadata?.naturalWidth, node?.metadata?.naturalHeight];
+            const signature = [layer.nodeId, layer.x, layer.y, layer.visible, node?.metadata?.storageKey || node?.metadata?.content || "", node?.metadata?.naturalWidth, node?.metadata?.naturalHeight];
+            const scale = imageLayerScale(layer);
+            // 默认比例沿用旧签名，打开历史画布时可直接使用已保存的合成图。
+            if (scale !== 1) signature.push(scale);
+            return signature;
         }),
     ]);
 }

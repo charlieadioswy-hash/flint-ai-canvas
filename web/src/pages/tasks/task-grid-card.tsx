@@ -1,13 +1,13 @@
 import { Button } from "antd";
 import { useTranslation } from "react-i18next";
 import { Tooltip } from "@/components/ui/base/tooltip";
-import { AlertCircle, RotateCcw } from "lucide-react";
+import { AlertCircle, ArrowUpRight, RotateCcw } from "lucide-react";
 
 import { MediaPreview } from "@/components/media-preview";
 import { generationTaskShowsProgress, generationTaskStageLabel } from "@/lib/generation-task-display";
 import type { GenerationTask } from "@/services/api/task-center";
 import type { AiConfig } from "@/stores/use-config-store";
-import { formatModelName, isTaskActive, isTaskFailed, isTaskRetryBlocked, taskAttentionReason, TaskDate, taskKindIcon, TaskStatusPill, taskTone } from "./task-shared";
+import { formatModelName, isTaskActive, isTaskFailed, isTaskLayerCreationRetry, isTaskRetryBlocked, taskAttentionReason, TaskDate, taskKindIcon, TaskStatusPill, taskTone } from "./task-shared";
 import { TaskVideoThumbnail } from "./task-video-thumbnail";
 import { progressFillStyle } from "@/lib/progress-fill";
 
@@ -16,7 +16,9 @@ export function TaskGridCard({ task, effectiveConfig, actingId, onOpen, onRetry 
     const { t } = useTranslation();
     const active = isTaskActive(task);
     const failed = isTaskFailed(task);
-    const retryBlocked = isTaskRetryBlocked(task);
+    const opensCanvas = isTaskLayerCreationRetry(task);
+    const retryBlocked = !opensCanvas && isTaskRetryBlocked(task);
+    const retryLabel = opensCanvas ? t("shell.generationNotice.viewCanvas") : t(task.canRecoverMedia ? "library.tasks.row.retrySave" : "library.tasks.row.retryTask");
     const isVideo = task.previewKind === "video";
     const thumbnailUrl = isVideo ? task.previewPosterUrl : task.previewUrl;
     const stageLabel = generationTaskStageLabel(task);
@@ -48,15 +50,8 @@ export function TaskGridCard({ task, effectiveConfig, actingId, onOpen, onRetry 
                 ) : null}
                 {/* 审核失败的任务无法自动重试：卡片上不放按钮，原因写在标题下方，详情里也有说明。 */}
                 {failed && !retryBlocked ? (
-                    <Tooltip title={task.canRecoverMedia ? t("library.tasks.row.retrySaveHint") : t("library.tasks.row.retryTask")}>
-                        <Button
-                            className="task-center-card-retry"
-                            size="small"
-                            icon={<RotateCcw className="size-3.5" />}
-                            aria-label={task.canRecoverMedia ? t("library.tasks.row.retrySave") : t("library.tasks.row.retryTask")}
-                            loading={actingId === task.id}
-                            onClick={onRetry}
-                        />
+                    <Tooltip title={task.canRecoverMedia ? t("library.tasks.row.retrySaveHint") : retryLabel}>
+                        <Button className="task-center-card-retry" size="small" icon={opensCanvas ? <ArrowUpRight className="size-3.5" /> : <RotateCcw className="size-3.5" />} aria-label={retryLabel} loading={actingId === task.id} onClick={onRetry} />
                     </Tooltip>
                 ) : null}
             </div>

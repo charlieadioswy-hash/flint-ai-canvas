@@ -1,7 +1,9 @@
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
-import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData } from "@/types/canvas";
+import type { CanvasAssistantSession, CanvasConnection, CanvasImageLayer, CanvasNodeData } from "@/types/canvas";
 import { normalizeAssetCategory } from "@/lib/asset-category";
 import { sameCanvasContent } from "@/lib/canvas/canvas-content";
+import { imageLayerCompositeSignature, MAX_GROUP_PIXELS, MAX_IMAGE_LAYERS } from "@/lib/canvas/canvas-image-layers";
+import { canvasNodeCanResyncTask } from "@/lib/canvas/canvas-task-state";
 
 export type CanvasStorageTombstones = {
     projects: Record<string, number>;
@@ -118,6 +120,45 @@ function isRecord(value: unknown): value is Record<string, unknown> {
     return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function mergeLayerOrder(base: string[], local: string[], durable: string[], onConflict?: () => void) {
+    const baseIds = new Set(base);
+    const localIds = new Set(local);
+    const durableIds = new Set(durable);
+    // 一方移除的已有图层不能由另一份快照带回。两方的新图层均按 ID 纳入。
+    const survives = (id: string) => !baseIds.has(id) || (localIds.has(id) && durableIds.has(id));
+    const originalOrder = base.filter(survives);
+    const localOrder = local.filter((id) => baseIds.has(id) && survives(id));
+    const durableOrder = durable.filter((id) => baseIds.has(id) && survives(id));
+    const localReordered = !deepEqual(originalOrder, localOrder);
+    const durableReordered = !deepEqual(originalOrder, durableOrder);
+    if (localReordered && durableReordered && !deepEqual(localOrder, durableOrder)) onConflict?.();
+    const [primary, secondary] = localReordered && !durableReordered ? [local, durable] : [durable, local];
+    const order = [...new Set(primary.filter(survives))];
+    const remaining = secondary.filter(survives);
+    for (const [index, id] of remaining.entries()) {
+        if (order.includes(id)) continue;
+        const next = remaining.slice(index + 1).find((candidate) => order.includes(candidate));
+        order.splice(next === undefined ? order.length : order.indexOf(next), 0, id);
+    }
+    return order;
+}
+
+function mergeImageLayerGroup(base: Record<string, unknown>, local: Record<string, unknown>, durable: Record<string, unknown>, onConflict?: () => void) {
+    const layersById = (value: unknown) => new Map((Array.isArray(value) ? (value as CanvasImageLayer[]) : []).map((layer) => [layer.nodeId, layer]));
+    const original = layersById(base.layers);
+    const changed = layersById(local.layers);
+    const persisted = layersById(durable.layers);
+    const order = mergeLayerOrder([...original.keys()], [...changed.keys()], [...persisted.keys()], onConflict);
+    return {
+        ...mergeRecord(base, local, durable, new Set(["layers"]), onConflict),
+        layers: order.map((id) => {
+            const localLayer = changed.get(id);
+            const durableLayer = persisted.get(id);
+            return localLayer && durableLayer ? mergeRecord(original.get(id) || {}, localLayer, durableLayer, new Set(), onConflict) : (localLayer ?? durableLayer);
+        }),
+    };
+}
+
 function mergeValue(base: unknown, local: unknown, durable: unknown, key?: string, onConflict?: () => void): unknown {
     if (deepEqual(local, base)) return durable;
     if (deepEqual(durable, base)) return local;
@@ -125,6 +166,9 @@ function mergeValue(base: unknown, local: unknown, durable: unknown, key?: strin
     if (key === "updatedAt") return durable;
     if (key === "generationEffectKeys" && Array.isArray(local) && Array.isArray(durable)) {
         return [...new Set([...durable, ...local])];
+    }
+    if (key === "imageLayerGroup" && isRecord(local) && isRecord(durable) && Array.isArray(local.layers) && Array.isArray(durable.layers)) {
+        return mergeImageLayerGroup(isRecord(base) ? base : {}, local, durable, onConflict);
     }
     if (isRecord(base) && isRecord(local) && isRecord(durable)) return mergeRecord(base, local, durable, new Set(), onConflict);
     if (!isRecord(base) && isRecord(local) && isRecord(durable)) return mergeRecord({}, local, durable, new Set(), onConflict);
@@ -140,6 +184,10 @@ function mergeRecord(base: Record<string, unknown>, local: Record<string, unknow
         const baseHas = Object.prototype.hasOwnProperty.call(base, key) && base[key] !== undefined;
         const localHas = Object.prototype.hasOwnProperty.call(local, key) && local[key] !== undefined;
         const durableHas = Object.prototype.hasOwnProperty.call(durable, key) && durable[key] !== undefined;
+        if (key === "batchChildIds" && isRecord(local.imageLayerGroup) && isRecord(durable.imageLayerGroup) && Array.isArray(local[key]) && Array.isArray(durable[key])) {
+            merged[key] = mergeLayerOrder(Array.isArray(base[key]) ? base[key] : [], local[key], durable[key], onConflict);
+            continue;
+        }
         if (!localHas && baseHas) {
             if (durableHas && !deepEqual(durable[key], base[key])) {
                 onConflict?.();
@@ -321,6 +369,128 @@ function mergeSessions(input: {
     });
 }
 
+function pendingImageLayerGroupId(node: CanvasNodeData | undefined) {
+    const metadata = node?.metadata;
+    if (!metadata?.imagePromptEditSource?.newLayer || !metadata.imageLayer) return undefined;
+    if (metadata.status === "loading" || (metadata.taskClientOperationId && !metadata.taskId) || canvasNodeCanResyncTask(metadata)) return metadata.imageLayer.groupId;
+    return undefined;
+}
+
+function reconcileMergedImageLayerGroups(nodes: CanvasNodeData[], baseNodes: CanvasNodeData[], local: CanvasProject, durable: CanvasProject, conflicts: CanvasStorageConflict[]) {
+    const nodesById = new Map(nodes.map((node) => [node.id, node]));
+    const baseById = new Map(baseNodes.map((node) => [node.id, node]));
+    const localById = new Map(local.nodes.map((node) => [node.id, node]));
+    const durableById = new Map(durable.nodes.map((node) => [node.id, node]));
+    const detached = new Map<string, string>();
+    const released = new Set<string>();
+    const pendingByGroup = new Map<string, string[]>();
+    for (const node of nodes) {
+        const groupId = pendingImageLayerGroupId(node);
+        if (!groupId) continue;
+        const pending = pendingByGroup.get(groupId);
+        if (pending) pending.push(node.id);
+        else pendingByGroup.set(groupId, [node.id]);
+    }
+    const roots = nodes.map((node) => {
+        const metadata = node.metadata;
+        const group = metadata?.imageLayerGroup;
+        if (!group) return node;
+        const base = baseById.get(node.id)?.metadata;
+        const localGroup = localById.get(node.id)?.metadata?.imageLayerGroup;
+        const durableGroup = durableById.get(node.id)?.metadata?.imageLayerGroup;
+        const baseChildren = new Set(base?.batchChildIds);
+        const belongsToGroup = (id: string) => {
+            const child = nodesById.get(id);
+            const owner = child?.metadata?.imageLayer?.groupId ?? child?.metadata?.batchRootId;
+            return child && child.id !== node.id && (owner === undefined || owner === node.id);
+        };
+        let layers = group.layers.filter((layer, index) => belongsToGroup(layer.nodeId) && group.layers.findIndex((item) => item.nodeId === layer.nodeId) === index);
+        const batchChildIds = new Set(metadata.batchChildIds?.filter(belongsToGroup));
+        const plan = metadata.experimentalLayerPlan;
+        const requests = plan?.requests.filter(({ nodeId }) => belongsToGroup(nodeId) && (!baseChildren.has(nodeId) || batchChildIds.has(nodeId)));
+        const plannedIds = requests?.map(({ nodeId }) => nodeId) ?? [];
+        const claims = new Set([...layers.map(({ nodeId }) => nodeId), ...plannedIds, ...(pendingByGroup.get(node.id) ?? [])]);
+        const limit = Math.min(MAX_IMAGE_LAYERS, Math.floor(MAX_GROUP_PIXELS / (group.width * group.height)));
+        if (claims.size > limit) {
+            const original = new Set([...(base?.imageLayerGroup?.layers.map(({ nodeId }) => nodeId) ?? []), ...(base?.experimentalLayerPlan?.requests.map(({ nodeId }) => nodeId) ?? [])]);
+            const isOriginal = (id: string) => original.has(id) || pendingImageLayerGroupId(baseById.get(id)) === node.id;
+            const branchClaims = (branch: Map<string, CanvasNodeData>, layerIds: string[] | undefined) => {
+                const ids = new Set(layerIds);
+                return (id: string) => ids.has(id) || pendingImageLayerGroupId(branch.get(id)) === node.id;
+            };
+            const localClaims = branchClaims(
+                localById,
+                localGroup?.layers.map(({ nodeId }) => nodeId),
+            );
+            const durableClaims = branchClaims(
+                durableById,
+                durableGroup?.layers.map(({ nodeId }) => nodeId),
+            );
+            const addedLocally = [...claims].some((id) => !isOriginal(id) && localClaims(id) && !durableClaims(id));
+            const addedDurably = [...claims].some((id) => !isOriginal(id) && durableClaims(id) && !localClaims(id));
+            if (addedLocally && addedDurably) {
+                // 原有图层、历史任务和先落盘的预留优先占用空位。
+                const existingTask = (id: string) => {
+                    const candidate = nodesById.get(id);
+                    return pendingImageLayerGroupId(candidate) === node.id && Boolean(candidate?.metadata?.taskId || candidate?.metadata?.status === "error");
+                };
+                const kept = new Set([...plannedIds, ...[...claims].filter((id) => isOriginal(id) || durableClaims(id) || existingTask(id))]);
+                const overflow = new Set<string>();
+                for (const id of claims) {
+                    if (kept.has(id)) continue;
+                    if (kept.size < limit) {
+                        kept.add(id);
+                        continue;
+                    }
+                    overflow.add(id);
+                    batchChildIds.delete(id);
+                    const child = nodesById.get(id);
+                    if (pendingImageLayerGroupId(child) === node.id && !child?.metadata?.taskId && !child?.metadata?.content && !child?.metadata?.storageKey) released.add(id);
+                    else detached.set(id, node.id);
+                }
+                layers = layers.filter(({ nodeId }) => !overflow.has(nodeId));
+                if (!conflicts.some((conflict) => conflict.kind === "node" && conflict.id === node.id && conflict.projectId === local.id && conflict.reason === "concurrent-update")) {
+                    conflicts.push({ kind: "node", id: node.id, projectId: local.id, reason: "concurrent-update" });
+                }
+            }
+        }
+        for (const layer of layers) batchChildIds.add(layer.nodeId);
+        for (const { nodeId } of requests || []) batchChildIds.add(nodeId);
+        for (const id of baseChildren) {
+            if (!batchChildIds.has(id) && belongsToGroup(id)) detached.set(id, node.id);
+        }
+        const nextGroup = { ...group, layers, incomplete: requests?.length ? group.incomplete : undefined };
+        const signature = imageLayerCompositeSignature(
+            nextGroup,
+            layers.map(({ nodeId }) => nodesById.get(nodeId)!),
+        );
+        const combinedLayers = !deepEqual(layers, localGroup?.layers) && !deepEqual(layers, durableGroup?.layers);
+        const needsCompose = signature !== group.compositeSignature && (group.compositeStatus !== "error" || combinedLayers || !deepEqual(group.layers, layers));
+        const nextMetadata = {
+            ...metadata,
+            imageLayerGroup: needsCompose ? { ...nextGroup, compositeStatus: "updating" as const, compositeError: undefined } : nextGroup,
+            batchChildIds: [...batchChildIds],
+        };
+        if (!requests?.length && (plan || base?.experimentalLayerPlan) && !layers.length && metadata.status === "error" && (metadata.content || metadata.storageKey) && signature === group.compositeSignature) {
+            nextMetadata.status = "success";
+            nextMetadata.errorDetails = undefined;
+        }
+        if (plan && requests && requests.length !== plan.requests.length) {
+            nextMetadata.experimentalLayerPlan = requests.length ? { ...plan, requests, composedSignature: undefined, errorSignature: undefined } : undefined;
+        }
+        return deepEqual(nextMetadata, metadata) ? node : { ...node, metadata: nextMetadata };
+    });
+    const reconciled = roots
+        .filter((node) => !released.has(node.id))
+        .map((node) => {
+            const groupId = detached.get(node.id);
+            if (!groupId || (node.metadata?.batchRootId !== groupId && node.metadata?.imageLayer?.groupId !== groupId)) return node;
+            // 节点的并发编辑仍可保留为独立图片，已删除的图层归属随合并清除。
+            return { ...node, metadata: { ...node.metadata, batchRootId: undefined, imageLayer: undefined, layerExtraction: undefined, imagePromptEditSource: undefined } };
+        });
+    return { nodes: reconciled, detached, released };
+}
+
 function mergeProject(base: CanvasProject | undefined, local: CanvasProject, durable: CanvasProject, document: CanvasStorageDocument, baseRevision: number, nextRevision: number, conflicts: CanvasStorageConflict[]) {
     if (local.revision !== durable.revision && local.revision === base?.revision && sameCanvasContent(base, local)) return { ...durable, viewport: local.viewport };
     const common = {
@@ -345,14 +515,51 @@ function mergeProject(base: CanvasProject | undefined, local: CanvasProject, dur
         tombstones: nestedTombstones(document.tombstones.nodes, local.id),
         merge: (baseNode, localNode, durableNode) => {
             let conflictRecorded = false;
-            return mergeRecord((baseNode || {}) as unknown as Record<string, unknown>, localNode as unknown as Record<string, unknown>, durableNode as unknown as Record<string, unknown>, new Set(), () => {
+            const node = mergeRecord((baseNode || {}) as unknown as Record<string, unknown>, localNode as unknown as Record<string, unknown>, durableNode as unknown as Record<string, unknown>, new Set(), () => {
                 if (conflictRecorded) return;
                 conflictRecorded = true;
                 conflicts.push({ kind: "node", id: localNode.id, projectId: local.id, reason: "concurrent-update" });
             }) as unknown as CanvasNodeData;
+            const metadata = node.metadata;
+            if (!metadata) return node;
+            const rejection = metadata.taskId ? [durableNode.metadata, localNode.metadata, baseNode?.metadata].find((item) => item?.taskId === metadata.taskId && item?.rejectedImageLayerTaskId === metadata.taskId) : undefined;
+            if (rejection) {
+                // 已拒收的同一个任务不能被旧进度恢复为生成中。
+                return {
+                    ...node,
+                    metadata: {
+                        ...metadata,
+                        status: "error",
+                        taskStatus: rejection.taskStatus,
+                        taskStage: rejection.taskStage,
+                        errorDetails: rejection.errorDetails,
+                        rejectedImageLayerTaskId: rejection.rejectedImageLayerTaskId,
+                        resourceReloadAvailable: undefined,
+                        taskCanRecoverMedia: undefined,
+                    },
+                };
+            }
+            if (!metadata.rejectedImageLayerTaskId) return node;
+            const activeTask = [localNode.metadata, durableNode.metadata].find((item) => item?.taskId === metadata.taskId && item?.taskClientOperationId === metadata.taskClientOperationId);
+            return {
+                ...node,
+                metadata: {
+                    ...metadata,
+                    status: activeTask?.status ?? metadata.status,
+                    taskStatus: activeTask?.taskStatus,
+                    taskStage: activeTask?.taskStage,
+                    errorDetails: activeTask?.errorDetails,
+                    resourceReloadAvailable: activeTask?.resourceReloadAvailable,
+                    taskCanRecoverMedia: activeTask?.taskCanRecoverMedia,
+                    rejectedImageLayerTaskId: undefined,
+                },
+            };
         },
         conflict: (id) => ({ kind: "node", id, projectId: local.id }),
     });
+    const layerGroups = reconcileMergedImageLayerGroups(merged.nodes, base?.nodes || [], local, durable, conflicts);
+    merged.nodes = layerGroups.nodes;
+    for (const id of layerGroups.released) nestedTombstones(document.tombstones.nodes, local.id)[id] = nextRevision;
     merged.connections = mergeEntities<CanvasConnection>({
         ...common,
         base: base?.connections || [],
@@ -368,7 +575,7 @@ function mergeProject(base: CanvasProject | undefined, local: CanvasProject, dur
                 concurrentConflictRecorder(conflicts, { kind: "connection", id: localConnection.id, projectId: local.id }),
             ) as unknown as CanvasConnection,
         conflict: (id) => ({ kind: "connection", id, projectId: local.id }),
-    });
+    }).filter((connection) => !layerGroups.released.has(connection.fromNodeId) && !layerGroups.released.has(connection.toNodeId) && layerGroups.detached.get(connection.toNodeId) !== connection.fromNodeId);
     merged.chatSessions = mergeSessions({
         ...common,
         base: base?.chatSessions || [],

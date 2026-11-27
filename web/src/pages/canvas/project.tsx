@@ -5,8 +5,11 @@ import { CanvasNodeResizeMotionProvider } from "@/components/canvas/canvas-node-
 import "@/lib/plugins/builtin/ai-art-critique";
 import "@/lib/plugins/builtin/media-conversion";
 import { useCanvasImageLayerGroups } from "./use-canvas-image-layer-groups";
+import { useCanvasImageLayerEditor } from "./use-canvas-image-layer-editor";
+import { CanvasImageLayerEditorDialog } from "@/components/canvas/canvas-image-layer-editor-dialog";
 import { useCanvasImageLayerMaterials } from "./use-canvas-image-layer-materials";
 import { isCanvasNodeGenerating } from "@/lib/canvas/canvas-node-task-state";
+import { isCanvasImageLayerRegeneration } from "@/lib/canvas/canvas-task-state";
 import { createCanvasStateWriter } from "@/lib/canvas/canvas-editor-state";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { canCancelGenerationTask } from "@/lib/generation-task-display";
@@ -1001,6 +1004,8 @@ function CanvasViewportPage() {
         editTextImageNode,
         editAnnotatedImageNode,
         editImageNode,
+        regenerateImageLayer,
+        generateImageLayer,
         setUpscaleNodeId,
         splitImageNode,
         openVideoFrameExtractor,
@@ -1131,6 +1136,11 @@ function CanvasViewportPage() {
         setDialogNodeId,
         onNodesDeleted: handleNodesDeleted,
     });
+    const {
+        open: openImageLayerEditor,
+        props: imageLayerEditorProps,
+        picker: imageLayerAssetPicker,
+    } = useCanvasImageLayerEditor(nodes, nodesRef, setNodes, persistLocalEdits, regenerateImageLayer, { projectId, setConnections, deleteNodes, generate: generateImageLayer });
 
     const handleReplaceNodeReference = useCallback(
         (targetNodeId: string, oldReference: { id: string; nodeId?: string; label?: string; title?: string }, sourceNodeId: string) => {
@@ -1866,8 +1876,8 @@ function CanvasViewportPage() {
     }, [clearCanvasFiles, deselectCanvas, message, nodesRef, projectId, setEmotionNodeId]);
 
     useCanvasKeyboard({
-        // 资产视图覆盖画布时，删除、粘贴、撤销等画布快捷键不能作用到看不见的节点上。
-        enabled: projectLoaded && canvasView === "canvas",
+        // 图层编辑及其素材选择器内的按键不操作底层画布。
+        enabled: projectLoaded && canvasView === "canvas" && !imageLayerEditorProps && !imageLayerAssetPicker,
         nodesRef,
         selectedNodeIdsRef,
         selectedConnectionId,
@@ -2646,7 +2656,7 @@ function CanvasViewportPage() {
                 void generateScriptRows(node.id, prompt);
                 return;
             }
-            if (node.metadata?.experimentalLayerPlan || node.metadata?.layerExtraction) {
+            if (node.metadata?.experimentalLayerPlan || node.metadata?.layerExtraction || isCanvasImageLayerRegeneration(node)) {
                 void handleRetryNode(node);
                 return;
             }
@@ -2674,7 +2684,13 @@ function CanvasViewportPage() {
         },
         [openNodeTaskDetails],
     );
-    const viewCanvasNodeImage = useCallback((node: CanvasNodeData) => setPreviewNodeId(node.id), []);
+    const viewCanvasNodeImage = useCallback(
+        (node: CanvasNodeData) => {
+            if (node.metadata?.imageLayerGroup) openImageLayerEditor(node);
+            else setPreviewNodeId(node.id);
+        },
+        [openImageLayerEditor],
+    );
     const editCanvasPrevis = useCallback((node: CanvasNodeData) => openPrevisWorkbench(node.id), [openPrevisWorkbench]);
     const storyboardAssetNode = nodes.find((node) => node.id === storyboardAssetTarget?.nodeId);
     const storyboardAssetRow = storyboardAssetNode?.metadata?.storyboard?.rows.find((row) => row.id === storyboardAssetTarget?.rowId);
@@ -3966,6 +3982,8 @@ function CanvasViewportPage() {
                                 onUpscale={(node, params) => void upscaleImageNode(node, params)}
                                 config={effectiveConfig}
                             />
+                            {imageLayerEditorProps ? <CanvasImageLayerEditorDialog {...imageLayerEditorProps} config={effectiveConfig} /> : null}
+                            {imageLayerAssetPicker ? <AssetPickerModal open imagesOnly multiple={false} {...imageLayerAssetPicker} /> : null}
 
                             <CanvasProjectStatusDialogs
                                 theme={theme}

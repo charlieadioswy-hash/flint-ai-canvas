@@ -3,6 +3,7 @@ import type { ThinkingRequest } from "@/lib/text-thinking";
 import { createClientUUID } from "@/lib/client-id";
 import { normalizeAudioFormatForConfig, normalizeAudioVoiceForConfig } from "@/lib/audio-generation";
 import { imageParameterRequest } from "@/lib/image-parameters";
+import { assertCurrentUserSession, captureUserSession, type UserSessionSnapshot } from "@/lib/user-scope";
 import { getMediaBlob } from "@/services/file-storage";
 import { getImageBlob } from "@/services/image-storage";
 import { importResourceFromUrl, resourceIdFromStorageKey, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
@@ -418,26 +419,36 @@ async function prepareBackendMediaReference(media: ReferenceVideo | ReferenceAud
     }
 }
 
-async function prepareBackendImageReference(image: ReferenceImage, preferArkAssetUrl = false, persistResource = false) {
+export async function prepareDurableImageGenerationReferences(images: readonly ReferenceImage[]) {
+    const session = captureUserSession();
+    const references = await Promise.all(images.map((image) => prepareBackendImageReference(image, false, true, session)));
+    assertCurrentUserSession(session);
+    return references;
+}
+
+async function prepareBackendImageReference(image: ReferenceImage, preferArkAssetUrl = false, persistResource = false, session?: UserSessionSnapshot) {
     if (preferArkAssetUrl && image.arkAssetId) return backendImageReference(image, { url: `asset://${image.arkAssetId}`, sourceResourceId: resourceIdFromStorageKey(image.storageKey) || undefined });
     if (resourceIdFromStorageKey(image.storageKey)) return backendImageReference(image, { storageKey: image.storageKey });
+    const uploadScope = session ? { expectedUserId: session.scope, signal: session.signal } : undefined;
     const sourceUrl = image.url || image.dataUrl;
     if (/^https?:\/\//i.test(sourceUrl)) {
         if (!persistResource) return backendImageReference(image, { url: sourceUrl });
-        const resource = await importResourceFromUrl(sourceUrl, "image");
+        const resource = await importResourceFromUrl(sourceUrl, "image", uploadScope);
         return backendImageReference(image, { storageKey: resourceStorageKey(resource.id), type: resource.mimeType || image.type });
     }
     let blob = image.storageKey ? await getImageBlob(image.storageKey) : null;
+    if (session) assertCurrentUserSession(session);
     if (!blob && sourceUrl) {
-        const response = await fetch(sourceUrl);
+        const response = await fetch(sourceUrl, { signal: session?.signal });
         if (!response.ok) throw new Error("参考图片无法读取，请重新上传后再生成");
         blob = await response.blob();
     }
     if (!blob) throw new Error("参考图片尚未保存，请重新上传后再生成");
     try {
-        const resource = await uploadResourceFile(blob, "image", { fileName: image.name });
+        const resource = await uploadResourceFile(blob, "image", { fileName: image.name, ...uploadScope });
         return backendImageReference(image, { storageKey: resourceStorageKey(resource.id), type: resource.mimeType || image.type || blob.type });
     } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") throw error;
         throw new Error(error instanceof Error ? `参考图片上传失败：${error.message}` : "参考图片上传失败");
     }
 }

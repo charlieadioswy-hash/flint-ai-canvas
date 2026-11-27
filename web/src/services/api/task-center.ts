@@ -79,6 +79,7 @@ export type GenerationTask = {
         conversationId?: string;
         messageId?: string;
         nodeId?: string;
+        layerCreation?: boolean;
         /** 工作台一次提交拆出的多个任务共用的批次 ID；batchIndex 为 0 时后端省略该字段。 */
         batchId?: string;
         batchIndex?: number;

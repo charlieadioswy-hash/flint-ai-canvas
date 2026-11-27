@@ -2,13 +2,16 @@ import { afterEach, expect, test } from "bun:test";
 import { createRequire } from "node:module";
 import { runInNewContext } from "node:vm";
 import { applyMaterializedGenerationTaskResultToNodes, generationTaskOutputsApplied } from "../src/lib/canvas/canvas-generation-task-sync";
+import { CanvasImageLayerValidationError } from "../src/lib/canvas/canvas-image-layers";
+import { canvasNodeCanResyncTask } from "../src/lib/canvas/canvas-task-state";
+import * as canvasGenerationConsumer from "../src/services/canvas-generation-consumer";
 import { applyGenerationConsumerEffect } from "../src/services/generation-consumer-dedupe";
 import { attachNodeEffectKey, createGenerationTaskMaterializer } from "../src/services/generation-task-materializer";
 import * as assetSync from "../src/services/project-asset-sync";
 import { useAssetStore, withAssetStorePersistenceSuppressed, type ImageAsset } from "../src/stores/use-asset-store";
 import type { GenerationTask } from "../src/services/api/task-center";
 import type { CanvasNodeData } from "../src/types/canvas";
-import type { useCanvasGeneration } from "../src/pages/canvas/use-canvas-generation";
+import { recoverCanvasGenerationTaskNode, type useCanvasGeneration } from "../src/pages/canvas/use-canvas-generation";
 
 const build = await Bun.build({ entrypoints: [new URL("../src/pages/canvas/use-canvas-generation.ts", import.meta.url).pathname], target: "node", format: "cjs", external: ["*"] });
 if (!build.success) throw new Error(build.logs.map(String).join("\n"));
@@ -69,9 +72,16 @@ async function recoveryHarness() {
     };
     const source: CanvasNodeData = { ...image, id: "source", type: "config", metadata: { status: "loading", imageGenerationRootId: image.id, errorDetails: "结果待同步" } };
     const nodesRef = { current: [source, image] };
+    const setNodes: Parameters<typeof useCanvasGeneration>[0]["setNodes"] = (value) => {
+        const mutate = beforeStateUpdate;
+        beforeStateUpdate = undefined;
+        mutate?.();
+        nodesRef.current = typeof value === "function" ? value(nodesRef.current) : value;
+    };
     const claims: string[] = [];
     let consumerCalls = 0;
     let failConfirmation = false;
+    let layerDeliveryFailure: Error | undefined;
     let beforeStateUpdate: (() => void) | undefined;
     const materializer = createGenerationTaskMaterializer({
         effects: {
@@ -107,6 +117,14 @@ async function recoveryHarness() {
             if (name === "react") return { useCallback: (fn: unknown) => fn, useRef: (current: unknown) => ({ current }), useState: (current: unknown) => [current, () => undefined], useEffect() {} };
             if (name === "antd") return { App: { useApp: () => ({ message: { warning() {} } }) } };
             if (name === "@tanstack/react-query") return { useQueryClient: () => ({ invalidateQueries() {} }) };
+            if (name === "@/services/canvas-generation-consumer")
+                return {
+                    ...canvasGenerationConsumer,
+                    applyCanvasGenerationTaskNodeEffect: async (input: Parameters<typeof canvasGenerationConsumer.applyCanvasGenerationTaskNodeEffect>[0]) => {
+                        if (layerDeliveryFailure) throw layerDeliveryFailure;
+                        await canvasGenerationConsumer.applyCanvasGenerationTaskNodeEffect(input);
+                    },
+                };
             if (name === "@/services/project-asset-sync")
                 return {
                     ...assetSync,
@@ -131,12 +149,7 @@ async function recoveryHarness() {
         projectLoaded: false,
         nodes: nodesRef.current,
         nodesRef,
-        setNodes: (value) => {
-            const mutate = beforeStateUpdate;
-            beforeStateUpdate = undefined;
-            mutate?.();
-            nodesRef.current = typeof value === "function" ? value(nodesRef.current) : value;
-        },
+        setNodes,
     });
     expect(generationTaskOutputsApplied(image, task, nodesRef.current)).toBe(true);
     const replay = await applyMaterializedGenerationTaskResultToNodes(nodesRef.current, task, task.outputs![0], effectKey, image.id);
@@ -152,8 +165,28 @@ async function recoveryHarness() {
         node: () => nodesRef.current.find((node) => node.id === image.id)!,
         source: () => nodesRef.current.find((node) => node.id === source.id)!,
         recover: () => api.applyGenerationTaskResult(image.id, task),
+        refresh: (node: CanvasNodeData, completed = task) =>
+            recoverCanvasGenerationTaskNode({ projectId: "fixture", node, completed, continuationOnly: false, nodesRef, setNodes, applyGenerationTaskResult: api.applyGenerationTaskResult, signal: new AbortController().signal }),
         failConfirmation: (value: boolean) => {
             failConfirmation = value;
+        },
+        failLayerDelivery: (error: Error) => {
+            layerDeliveryFailure = error;
+            nodesRef.current = nodesRef.current.map((item) =>
+                item.id === image.id
+                    ? {
+                          ...item,
+                          metadata: {
+                              status: "loading",
+                              taskId: task.id,
+                              taskStatus: task.status,
+                              content: "/previous-layer.png",
+                              imageLayer: { groupId: "group", outputIndex: 1, kind: "transparent" },
+                              imagePromptEditSource: { nodeId: item.id },
+                          },
+                      }
+                    : item,
+            );
         },
         replaceTaskAtCommit: () => {
             beforeStateUpdate = () => {
@@ -206,3 +239,51 @@ test("confirming an old batch cannot finish a newer generation from the same con
     expect(h.node().metadata?.resourceReloadAvailable).toBeUndefined();
     expect(h.source().metadata).toMatchObject({ imageGenerationRootId: "new-image", status: "loading", errorDetails: "新一批待同步" });
 });
+
+test("layer delivery keeps failed I/O recoverable and treats invalid image content as terminal", async () => {
+    const unavailable = await recoveryHarness();
+    unavailable.failLayerDelivery(new Error("Network Error"));
+    await expect(unavailable.recover()).rejects.toBeInstanceOf(canvasGenerationConsumer.CanvasGenerationDurableAckError);
+    expect(unavailable.node().metadata).toMatchObject({ status: "error", taskId: "task", content: "/previous-layer.png", resourceReloadAvailable: true });
+    expect(unavailable.node().metadata?.rejectedImageLayerTaskId).toBeUndefined();
+
+    const invalid = await recoveryHarness();
+    invalid.failLayerDelivery(new CanvasImageLayerValidationError("透明度不合格"));
+    await expect(invalid.recover()).rejects.toBeInstanceOf(CanvasImageLayerValidationError);
+    expect(invalid.node().metadata).toMatchObject({ status: "error", taskId: "task", content: "/previous-layer.png", resourceReloadAvailable: undefined, rejectedImageLayerTaskId: "task" });
+    expect(canvasNodeCanResyncTask(invalid.node().metadata)).toBe(false);
+    const claims = [...invalid.claims];
+    await invalid.refresh(invalid.node());
+    await invalid.recover();
+    expect(invalid.claims).toEqual(claims);
+});
+
+test("a deleted layer result is permanently rejected and cannot be recovered as the same task", async () => {
+    const h = await recoveryHarness();
+    h.failLayerDelivery(new assetSync.GenerationOutputAssetDeletedError());
+    await expect(h.recover()).rejects.toBeInstanceOf(assetSync.GenerationOutputAssetDeletedError);
+    expect(h.node().metadata).toMatchObject({ status: "error", taskId: "task", content: "/previous-layer.png", resourceReloadAvailable: undefined, rejectedImageLayerTaskId: "task" });
+    expect(canvasNodeCanResyncTask(h.node().metadata)).toBe(false);
+});
+
+test("refresh keeps the original layer result available for retry after a temporary error", async () => {
+    const h = await recoveryHarness();
+    h.failLayerDelivery(new Error("Network Error"));
+    await h.refresh(h.node());
+    expect(h.node().metadata).toMatchObject({ status: "error", taskId: "task", content: "/previous-layer.png", resourceReloadAvailable: true });
+    expect(canvasNodeCanResyncTask(h.node().metadata)).toBe(true);
+});
+
+for (const status of ["failed", "cancelled"] as const) {
+    test(`refresh of an older ${status} task cannot modify a new layer operation`, async () => {
+        const h = await recoveryHarness();
+        h.failLayerDelivery(new Error("not needed"));
+        const previous = h.node();
+        const next = { ...previous, metadata: { ...previous.metadata, taskId: undefined, taskClientOperationId: "new-operation", status: "loading" as const } };
+        h.nodesRef.current = h.nodesRef.current.map((node) => (node.id === previous.id ? next : node));
+
+        await h.refresh(previous, { ...h.task, status, error: "Old task error" });
+
+        expect(h.node()).toEqual(next);
+    });
+}

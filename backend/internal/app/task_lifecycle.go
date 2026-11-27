@@ -12,6 +12,8 @@ import (
 	"yingce/backend/internal/repository"
 )
 
+const canvasLayerCreationEdit = "layer-create"
+
 // taskLifecycleCoordinator 负责任务重试与取消这类会改变任务状态的写命令。
 // 读模型和 worker 执行细节留在各自边界，避免写命令跨层拼接状态更新。
 type taskLifecycleCoordinator struct {
@@ -92,8 +94,11 @@ func (w *taskLifecycleCoordinator) retryTask(userID string, id string) (*model.T
 	if err := json.Unmarshal([]byte(decryptedInput), &billingInput); err != nil {
 		return nil, err
 	}
+	metadata, _ := billingInput["metadata"].(map[string]any)
+	if task.Type == "canvas_image" && metadataString(metadata, "edit") == canvasLayerCreationEdit {
+		return nil, BadAuthRequest("请回到原画布的图层节点重试，以检查图层组是否还有空间")
+	}
 	if task.ProjectID != "" {
-		metadata, _ := billingInput["metadata"].(map[string]any)
 		isDramaPipeline, err := s.repo.IsDramaJobTask(task.ProjectID, task.ID)
 		if err != nil {
 			return nil, err

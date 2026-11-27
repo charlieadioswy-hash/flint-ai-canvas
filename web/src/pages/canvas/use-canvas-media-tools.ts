@@ -29,7 +29,16 @@ import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-s
 import { cancelIncompleteImageBatch, reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
 import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
 import { appendImageEditVersion, canPromptEditCanvasImage, currentMediaVersion, imageEditSourceNode, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
-import { experimentalLayerPrompt, imageLayerGenerationConfig, imageLayerProviderMetadata, parseExperimentalLayerTargets, layerDecompositionConfig, supportsExperimentalLayerExtraction, supportsLayerDecomposition } from "@/lib/canvas/canvas-image-layers";
+import {
+    experimentalLayerPrompt,
+    imageLayerGenerationConfig,
+    imageLayerProviderMetadata,
+    parseExperimentalLayerTargets,
+    layerDecompositionConfig,
+    imageLayerGroupCapacityError,
+    supportsExperimentalLayerExtraction,
+    supportsLayerDecomposition,
+} from "@/lib/canvas/canvas-image-layers";
 import {
     applyImageLayerPlanningPurpose,
     imageLayerOutputSize,
@@ -51,9 +60,12 @@ import {
     buildGenerationConfig,
     buildImageGenerationMetadata,
     canvasGenerationSubmissionRejected,
+    canvasImageEditModelRequirements,
     canvasImageReferenceLimitError,
     nodeReferenceImage,
     isGenerationCanceled,
+    resolveCanvasGenerationModel,
+    resolveCanvasImageEditModel,
     runBackendCanvasGenerationTask,
     runCanvasGenerationTaskToConsumer,
     runDurableCanvasImageEdit,
@@ -72,11 +84,12 @@ import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import { defaultImageParamsForModel, modelCompatibilityError } from "@/lib/model-selection";
 import { navigateToSettings } from "@/lib/settings-navigation";
 import { storeGeneratedVideo } from "@/services/api/video";
+import { prepareDurableImageGenerationReferences } from "@/services/api/generation-task";
 import { getTool } from "@/services/api/tools";
 import { getMediaBlob, uploadMediaFile } from "@/services/file-storage";
 import { getImageBlob, uploadImage } from "@/services/image-storage";
 import { ensureCanvasNodeAsset } from "@/services/project-asset-sync";
-import { isCanvasGenerationDurableAckError, prepareCanvasMediaNodeAsset } from "@/services/canvas-generation-consumer";
+import { isCanvasGenerationDurableAckError, persistCanvasImageLayerSubmission, prepareCanvasMediaNodeAsset } from "@/services/canvas-generation-consumer";
 import { runGenerationConsumer } from "@/services/generation-consumer-lifecycle";
 import { runImageLayerExtraction } from "@/services/canvas-image-layer-extraction";
 import { inspectImageLayer } from "@/services/canvas-image-layer-compositor";
@@ -84,7 +97,7 @@ import { calibrateImageLayerPlan } from "@/services/canvas-image-layer-source";
 import { prepareImageLayerPlanningReference, readImageLayerPlanningHistory } from "@/services/canvas-image-layer-planning";
 import { resolveImageRequestSize } from "@/services/api/image-validation";
 import { getActiveUserScope } from "@/lib/user-scope";
-import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
+import { canvasNodeCanResyncTask, resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
 import type { GenerationTask } from "@/services/api/task-center";
 
 function normalizeRegionEditQuality(quality: string | undefined, size: string | undefined) {
@@ -102,6 +115,7 @@ function normalizeRegionEditQuality(quality: string | undefined, size: string | 
 }
 import { defaultConfig, useConfigStore, useEffectiveConfig, type AiConfig } from "@/stores/use-config-store";
 import { CanvasNodeType, type CanvasConnection, type CanvasMediaVersion, type CanvasNodeData, type ContextMenuState } from "@/types/canvas";
+import type { ReferenceImage } from "@/types/image";
 import type { StartCanvasUploadStatus } from "./use-canvas-upload";
 import { translate } from "@/i18n";
 
@@ -127,6 +141,8 @@ type UseCanvasMediaToolsOptions = {
     bindGenerationTask: (targetNodeId: string, task: GenerationTask) => void;
     applyGenerationTaskResult: (targetNodeId: string, task: GenerationTask) => Promise<void>;
 };
+
+type CanvasLayerEditOptions = { rootId: string; references?: ReferenceImage[]; newLayer?: true };
 
 const NODE_STATUS_LOADING = "loading" as const;
 const NODE_STATUS_SUCCESS = "success" as const;
@@ -949,60 +965,136 @@ export function useCanvasMediaTools({
     }, []);
 
     const editImageNode = useCallback(
-        async (node: CanvasNodeData, payload: CanvasImageEditPayload, version?: CanvasMediaVersion | null) => {
+        async (node: CanvasNodeData, payload: CanvasImageEditPayload, version?: CanvasMediaVersion | null, layerEdit?: CanvasLayerEditOptions) => {
             const live = nodesRef.current.find((item) => item.id === node.id);
-            if (!live || !payload.prompt.trim()) return;
-            const sourceNode = imageEditSourceNode(live, version);
-            if (!canPromptEditCanvasImage(sourceNode)) return;
+            if (!live || !payload.prompt.trim()) {
+                if (layerEdit) throw new Error("当前图层或图层组已不存在。");
+                return;
+            }
+            const layerRoot = layerEdit && nodesRef.current.find((item) => item.id === layerEdit.rootId);
+            const layerGroup = layerRoot?.metadata?.imageLayerGroup;
+            const newLayer = layerEdit?.newLayer;
+            if (layerEdit && (!layerGroup || (!newLayer && (!layerGroup.layers.some((layer) => layer.nodeId === live.id) || live.metadata?.imageLayer?.groupId !== layerEdit.rootId)))) {
+                throw new Error("当前图层或图层组已不存在。");
+            }
+            const capacityError = newLayer && layerRoot ? imageLayerGroupCapacityError(layerRoot, nodesRef.current) : "";
+            if (capacityError) throw new Error(capacityError);
+            if (layerGroup && !newLayer && ((live.metadata?.taskClientOperationId && !live.metadata.taskId) || canvasNodeCanResyncTask(live.metadata))) {
+                throw new Error("上一次图层任务仍待确认，请先在图层节点上恢复原任务。");
+            }
+            const sourceVersion = layerGroup ? currentMediaVersion(live) : version;
+            const sourceNode = imageEditSourceNode(live, sourceVersion);
+            if (!newLayer && !canPromptEditCanvasImage(sourceNode)) {
+                if (layerGroup) throw new Error("当前图层不可编辑，或已有任务正在运行。");
+                return;
+            }
             const source = nodeReferenceImage(sourceNode);
-            if (!source) return;
-            const baseGenerationConfig = { ...buildGenerationConfig(effectiveConfig, sourceNode, "image", undefined, false, canvasImageNodeDimensions(sourceNode)), count: "1" };
-            const selectedModel = payload.generationConfig?.model || payload.generationConfig?.imageModel || baseGenerationConfig.model;
-            const generationConfig = { ...baseGenerationConfig, ...payload.generationConfig, model: selectedModel, imageModel: payload.generationConfig?.imageModel || selectedModel, count: "1" };
+            const requestedReferences = layerEdit?.references ?? (source ? [source] : []);
+            if (!source && layerEdit?.references === undefined) {
+                if (layerGroup) throw new Error("当前图层缺少可用的图片资源。");
+                return;
+            }
+            const requestedModel = payload.generationConfig?.imageModel;
+            const selectedModel = requestedModel ? resolveCanvasGenerationModel(effectiveConfig, requestedModel, "image") : resolveCanvasImageEditModel(effectiveConfig, sourceNode.metadata?.model);
+            const requirements = layerEdit ? { ...canvasImageEditModelRequirements, input: { textCount: 1, imageCount: requestedReferences.length, videoCount: 0, audioCount: 0, characterCount: 0 } } : canvasImageEditModelRequirements;
+            if (!selectedModel || modelCompatibilityError(effectiveConfig, selectedModel, requirements)) {
+                if (layerGroup) throw new Error("所选模型不支持当前提示词与参考图组合。");
+                message.error("当前没有可用的图生图模型。");
+                return;
+            }
+            const baseGenerationConfig = buildGenerationConfig(effectiveConfig, sourceNode, "image", undefined, true, canvasImageNodeDimensions(sourceNode));
+            const generationConfig = { ...baseGenerationConfig, ...payload.generationConfig, model: selectedModel, imageModel: selectedModel, count: "1" };
+            if (layerGroup) {
+                const size = imageLayerOutputSize(generationConfig, selectedModel, layerGroup);
+                if (!size) throw new Error("所选模型无法保留当前图层组的画幅。");
+                Object.assign(generationConfig, { size, taskWorkflowProvider: "model", transparentBackground: live.metadata?.imageLayer?.kind === "base" ? "false" : "true" });
+            }
             if (!isAiConfigReady(generationConfig, generationConfig.model)) {
+                if (layerGroup) throw new Error("当前模型尚未配置完成。");
                 navigateToSettings({ continueCreation: true });
                 return;
             }
-            const referenceLimitError = canvasImageReferenceLimitError(generationConfig, [source]);
+            const referenceLimitError = canvasImageReferenceLimitError(generationConfig, requestedReferences);
             if (referenceLimitError) {
+                if (layerGroup) throw new Error(referenceLimitError);
                 message.error(referenceLimitError);
                 return;
             }
-            const styleExecution = resolveImageEditStyle(sourceNode, payload.prompt.trim(), generationConfig);
-            if (!styleExecution) return;
+            const userPrompt = payload.prompt.trim();
+            const layerInstruction = newLayer
+                ? "生成一个独立前景图层。输出真实透明背景 PNG，不添加底色、场景或绘制棋盘格。"
+                : live.metadata?.imageLayer?.kind === "base"
+                  ? "输出完整不透明的背景底图，不绘制前景对象。"
+                  : "只重绘这一个前景图层。保留真实透明背景，不添加底色、场景或绘制棋盘格。";
+            const providerPrompt = layerGroup ? `使用全画布画幅 ${layerGroup.width}×${layerGroup.height}，保持图层的构图与对齐。\n${layerInstruction}\n创作要求：${userPrompt}` : userPrompt;
+            const styleExecution = resolveImageEditStyle(sourceNode, providerPrompt, generationConfig);
+            if (!styleExecution) {
+                if (layerGroup) throw new Error("当前图层的风格配置不可用。");
+                return;
+            }
             const { prompt, metadata: styleMetadata } = styleExecution;
-            const childId = nanoid();
-            const operationId = `canvas-image-edit:${childId}`;
-            const imageSpec = { width: sourceNode.width, height: sourceNode.height };
-            const generationMetadata = buildImageGenerationMetadata("edit", generationConfig, 1, [source]);
-            const imagePromptEditSource = { nodeId: node.id, mediaVersionId: version?.id };
-            closeImageEditNode();
-            setRunningNodeId(childId);
-            setNodes((current) =>
-                appendImageEditVersion(current, node.id, {
-                    id: childId,
-                    type: CanvasNodeType.Image,
-                    title: payload.prompt.trim().slice(0, 32) || translate("canvasPage.mediaTools.imageEditResult"),
-                    position: findAvailableGenerationGroupPosition(current, { x: live.position.x + live.width + 96, y: live.position.y }, imageSpec),
-                    width: imageSpec.width,
-                    height: imageSpec.height,
-                    metadata: {
-                        ...canvasGenerationPromptMetadata(payload.prompt.trim(), prompt),
-                        status: NODE_STATUS_LOADING,
-                        imagePromptEditSource,
-                        taskClientOperationId: operationId,
-                        taskStage: "submission_unconfirmed",
-                        ...generationMetadata,
-                        ...styleMetadata,
-                    },
-                }),
-            );
-            setConnections((current) => [...current, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
-            setSelectedNodeIds(new Set([childId]));
-            setSelectedConnectionId(null);
-            setDialogNodeId(childId);
-            const controller = startGenerationRequest(childId, node.id, childId);
             const scope = getActiveUserScope();
+            const currentLayer = () => {
+                if (!layerEdit || !layerGroup) return true;
+                const group = nodesRef.current.find((item) => item.id === layerEdit.rootId)?.metadata?.imageLayerGroup;
+                return Boolean(group && group.width === layerGroup.width && group.height === layerGroup.height && (newLayer || group.layers.some((layer) => layer.nodeId === node.id)));
+            };
+            const references = layerEdit ? await prepareDurableImageGenerationReferences(requestedReferences) : requestedReferences;
+            if (scope !== getActiveUserScope() || !currentLayer()) throw new Error("账号或图层组已变化，请重新开始生成。");
+            if (newLayer && layerEdit) {
+                const latest = nodesRef.current.find((item) => item.id === layerEdit.rootId);
+                const latestCapacityError = latest && imageLayerGroupCapacityError(latest, nodesRef.current);
+                if (latestCapacityError) throw new Error(latestCapacityError);
+            }
+            const childId = layerGroup && !newLayer ? node.id : nanoid();
+            const operationId = `canvas-image-edit:${layerGroup ? nanoid() : childId}`;
+            const imageSpec = { width: sourceNode.width, height: sourceNode.height };
+            const generationMetadata = buildImageGenerationMetadata(references.length ? "edit" : "generation", generationConfig, 1, references);
+            const imagePromptEditSource = { nodeId: newLayer ? childId : node.id, mediaVersionId: newLayer ? undefined : sourceVersion?.id, ...(newLayer ? { newLayer } : {}), ...(layerEdit ? { referenceImages: references } : {}) };
+            if (!layerGroup) closeImageEditNode();
+            setRunningNodeId(childId);
+            const taskMetadata = {
+                ...canvasGenerationPromptMetadata(userPrompt, prompt),
+                status: NODE_STATUS_LOADING,
+                imagePromptEditSource,
+                taskClientOperationId: operationId,
+                taskStage: "submission_unconfirmed",
+                ...generationMetadata,
+                ...(layerGroup ? { imageResolution: generationConfig.imageResolution, imageParameters: generationConfig.imageParameters ?? "{}" } : {}),
+                ...styleMetadata,
+            };
+            if (newLayer && layerEdit && layerGroup) {
+                setNodes((current) => [
+                    ...current,
+                    {
+                        id: childId,
+                        type: CanvasNodeType.Image,
+                        title: userPrompt.slice(0, 32),
+                        position: findAvailableGenerationGroupPosition(current, { x: live.position.x + live.width + 96, y: live.position.y }, imageSpec),
+                        ...imageSpec,
+                        metadata: { ...taskMetadata, batchRootId: layerEdit.rootId, imageLayer: { groupId: layerEdit.rootId, outputIndex: layerGroup.layers.length, kind: "transparent" } },
+                    },
+                ]);
+            } else if (layerGroup) {
+                setNodes((current) => current.map((item) => (item.id === childId ? { ...item, metadata: { ...resetGenerationTaskMetadata(item.metadata), ...taskMetadata } } : item)));
+            } else {
+                setNodes((current) =>
+                    appendImageEditVersion(current, node.id, {
+                        id: childId,
+                        type: CanvasNodeType.Image,
+                        title: userPrompt.slice(0, 32) || translate("canvasPage.mediaTools.imageEditResult"),
+                        position: findAvailableGenerationGroupPosition(current, { x: live.position.x + live.width + 96, y: live.position.y }, imageSpec),
+                        width: imageSpec.width,
+                        height: imageSpec.height,
+                        metadata: taskMetadata,
+                    }),
+                );
+                setConnections((current) => [...current, { id: nanoid(), fromNodeId: node.id, toNodeId: childId }]);
+                setSelectedNodeIds(new Set([childId]));
+                setSelectedConnectionId(null);
+                setDialogNodeId(childId);
+            }
+            const controller = startGenerationRequest(childId, node.id, childId);
             let dispatched = false;
             let taskId: string | undefined;
             try {
@@ -1013,14 +1105,22 @@ export function useCanvasMediaTools({
                         mode: "image",
                         prompt,
                         config: generationConfig,
-                        referenceImages: [source],
+                        referenceImages: references,
                         clientOperationId: operationId,
                         signal: controller.signal,
-                        metadata: { sourceNodeId: node.id, sourceMediaVersionId: version?.id, edit: "text", ...styleMetadata },
+                        metadata: { sourceNodeId: imagePromptEditSource.nodeId, sourceMediaVersionId: imagePromptEditSource.mediaVersionId, edit: newLayer ? "layer-create" : layerGroup ? "layer-regeneration" : "text", ...styleMetadata },
                     },
                     {
-                        persist: persistImageEditSubmission,
-                        isCurrent: () => !controller.signal.aborted && scope === getActiveUserScope() && nodesRef.current.some((item) => item.id === childId && item.metadata?.taskClientOperationId === operationId),
+                        persist:
+                            newLayer && layerEdit && layerGroup
+                                ? () => persistCanvasImageLayerSubmission({ scope, projectId, rootId: layerEdit.rootId, nodeId: childId, width: layerGroup.width, height: layerGroup.height, operationId }, persistImageEditSubmission)
+                                : persistImageEditSubmission,
+                        isCurrent: () => !controller.signal.aborted && scope === getActiveUserScope() && currentLayer() && nodesRef.current.some((item) => item.id === childId && item.metadata?.taskClientOperationId === operationId),
+                        recordRequestFingerprint: layerGroup
+                            ? (requestFingerprint) => {
+                                  setNodes((current) => current.map((item) => (item.id === childId ? { ...item, metadata: { ...item.metadata, imagePromptEditSource: { ...imagePromptEditSource, requestFingerprint } } } : item)));
+                              }
+                            : undefined,
                         onDispatch: () => {
                             dispatched = true;
                         },
@@ -1034,7 +1134,7 @@ export function useCanvasMediaTools({
             } catch (error) {
                 if (!controller.signal.aborted && scope === getActiveUserScope() && !isGenerationCanceled(error)) {
                     const details = generationErrorMessage(error);
-                    message.error(details);
+                    if (!layerGroup) message.error(details);
                     const rejected = canvasGenerationSubmissionRejected(error);
                     if (!isCanvasGenerationDurableAckError(error)) {
                         setNodes((current) =>
@@ -1055,10 +1155,12 @@ export function useCanvasMediaTools({
                         );
                     }
                 }
+                if (layerGroup) throw error;
             } finally {
                 finishGenerationRequest(childId, controller);
                 setRunningNodeId((current) => (current === childId ? null : current));
             }
+            return childId;
         },
         [
             applyGenerationTaskResult,
@@ -1080,6 +1182,49 @@ export function useCanvasMediaTools({
             setSelectedNodeIds,
             startGenerationRequest,
         ],
+    );
+
+    const regenerateImageLayer = useCallback(
+        async (rootId: string, nodeId: string, prompt: string, model: string, references?: ReferenceImage[]) => {
+            const layer = nodesRef.current.find((item) => item.id === nodeId);
+            if (!layer || !prompt.trim() || !model.trim()) throw new Error("请选择有效图层和模型，并填写修改要求。");
+            if (layerSubmissionIds.current.has(nodeId)) throw new Error("当前图层已有任务正在运行。");
+            layerSubmissionIds.current.add(nodeId);
+            try {
+                await editImageNode(layer, { prompt, generationConfig: { imageModel: model } }, undefined, { rootId, references });
+            } finally {
+                layerSubmissionIds.current.delete(nodeId);
+            }
+        },
+        [editImageNode, nodesRef],
+    );
+
+    const generateImageLayer = useCallback(
+        async (rootId: string, prompt: string, model: string, references: ReferenceImage[] = []) => {
+            const root = nodesRef.current.find((item) => item.id === rootId);
+            if (!root || !prompt.trim() || !model.trim()) throw new Error("请选择有效的图层组和模型，并填写创作要求。");
+            if (layerSubmissionIds.current.has(rootId)) throw new Error("当前图层组已有任务正在运行。");
+            const members = new Set(root.metadata?.imageLayerGroup?.layers.map((member) => member.nodeId));
+            const pending = nodesRef.current.some((item) => {
+                const metadata = item.metadata;
+                return (
+                    metadata?.imageLayer?.groupId === rootId &&
+                    metadata.imagePromptEditSource?.newLayer &&
+                    !members.has(item.id) &&
+                    (metadata.status === "loading" || (metadata.taskClientOperationId && !metadata.taskId) || canvasNodeCanResyncTask(metadata))
+                );
+            });
+            if (pending) throw new Error("上一次新图层任务仍待确认，请先恢复原任务。");
+            layerSubmissionIds.current.add(rootId);
+            try {
+                const nodeId = await editImageNode(root, { prompt, generationConfig: { imageModel: model } }, undefined, { rootId, references, newLayer: true });
+                if (!nodeId) throw new Error("新图层未生成。");
+                return nodeId;
+            } finally {
+                layerSubmissionIds.current.delete(rootId);
+            }
+        },
+        [editImageNode, nodesRef],
     );
 
     const detectImageText = useCallback(
@@ -2230,6 +2375,8 @@ export function useCanvasMediaTools({
         editTextImageNode,
         editAnnotatedImageNode,
         editImageNode,
+        regenerateImageLayer,
+        generateImageLayer,
         setUpscaleNodeId,
         splitImageNode,
         openVideoFrameExtractor,

@@ -5,6 +5,8 @@ import { assertCurrentUserSession, captureUserSession, getActiveUserScope, isUse
 import { apiClient, http } from "../src/services/api/request";
 import { getAuthSession, invalidateAuthSessionCache } from "../src/services/api/auth";
 import { subscribeAgentEvents } from "../src/services/api/agent";
+import { prepareDurableImageGenerationReferences } from "../src/services/api/generation-task";
+import { importResourceFromUrl } from "../src/services/api/resources";
 
 const scopeKey = "yingce:active-user-scope";
 const originalWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
@@ -156,6 +158,41 @@ describe("account identity across browser tabs", () => {
         await expect(request).rejects.toMatchObject({ name: "AbortError" });
         await expect(http.post("/mcp/connections", {})).rejects.toMatchObject({ name: "AbortError" });
         expect(calls).toBe(1);
+    });
+
+    test("blocks an old account's pending layer reference from uploading after switching accounts", async () => {
+        const pending = deferred<Response>();
+        let signal: AbortSignal | null | undefined;
+        let uploads = 0;
+        globalThis.fetch = (async (_input, init) => {
+            signal = init?.signal;
+            return pending.promise;
+        }) as typeof fetch;
+        apiClient.request = (async () => {
+            uploads += 1;
+            return response({ resource: { id: "accidental-upload" } });
+        }) as typeof apiClient.request;
+
+        const preparing = prepareDurableImageGenerationReferences([{ id: "layer-reference", name: "参考图", type: "image/png", dataUrl: "blob:layer-reference" }]);
+        setActiveUserScope("user-b");
+        expect(signal?.aborted).toBe(true);
+        pending.resolve(new Response(new Blob(["old-account-image"], { type: "image/png" })));
+
+        await expect(preparing).rejects.toMatchObject({ name: "AbortError" });
+        expect(uploads).toBe(0);
+    });
+
+    test("rejects a remote reference import when it belongs to an old account", async () => {
+        const session = captureUserSession();
+        let imports = 0;
+        apiClient.request = (async () => {
+            imports += 1;
+            return response({ resource: { id: "accidental-import" } });
+        }) as typeof apiClient.request;
+        setActiveUserScope("user-b");
+
+        await expect(importResourceFromUrl("https://images.example/reference.png", "image", { expectedUserId: session.scope, signal: session.signal })).rejects.toMatchObject({ name: "AbortError" });
+        expect(imports).toBe(0);
     });
 
     test("allows explicit session recovery while invalidated without sending the old expected-user header", async () => {

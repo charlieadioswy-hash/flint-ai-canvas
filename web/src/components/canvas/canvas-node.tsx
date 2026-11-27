@@ -314,6 +314,11 @@ export const CanvasNode = React.memo(function CanvasNode({
                 }
                 onMouseDown={(event) => onMouseDown(event, data.id)}
                 onDoubleClick={(event) => {
+                    if (hasImageContent && data.metadata?.imageLayerGroup && !readOnly && !data.metadata?.locked && onViewImage) {
+                        event.stopPropagation();
+                        onViewImage(data);
+                        return;
+                    }
                     if (isBatchRoot) {
                         event.stopPropagation();
                         onToggleBatch?.(data.id);

@@ -44,11 +44,12 @@ export type InsertAssetPayload = { originalFileName?: string } & (
 type Props = {
     open: boolean;
     multiple?: boolean;
+    imagesOnly?: boolean;
     onInsert: (payloads: InsertAssetPayload[]) => Promise<void> | void;
     onClose: () => void;
 };
 
-export function AssetPickerModal({ open, multiple = true, onInsert, onClose }: Props) {
+export function AssetPickerModal({ open, multiple = true, imagesOnly = false, onInsert, onClose }: Props) {
     const { t } = useTranslation();
     const assets = useAssetStore((state) => state.assets);
     const externalAssetSources = useExternalAssetSources(open);
@@ -75,9 +76,10 @@ export function AssetPickerModal({ open, multiple = true, onInsert, onClose }: P
     return (
         <AssetLibraryPickerModal
             remoteLibrary
-            allowCharacters
+            allowCharacters={!imagesOnly}
             acceptRemoteItems
             open={open}
+            imagesOnly={imagesOnly}
             mediaKinds={["image", "video", "audio", "text"]}
             items={items}
             categoryLabels={{ ...categoryLabels, ...externalAssetSources.categoryLabels }}
@@ -88,7 +90,9 @@ export function AssetPickerModal({ open, multiple = true, onInsert, onClose }: P
             emptyDescription={t("canvasA.assetPicker.emptyDescription")}
             onClose={onClose}
             onConfirm={async (ids, pickedItems) => {
-                await onInsert(await assetPickerSelectionToInsertPayloads(ids, pickedItems || items));
+                const payloads = await assetPickerSelectionToInsertPayloads(ids, pickedItems || items);
+                if (imagesOnly && (!payloads.length || payloads.some((payload) => payload.kind !== "image"))) throw new Error("请选择图片素材");
+                await onInsert(payloads);
                 onClose();
             }}
         />

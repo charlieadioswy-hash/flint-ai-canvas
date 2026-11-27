@@ -1,14 +1,17 @@
 import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
 import {
     inspectLayerAlpha,
     validateLayerRasters,
     imageLayerCompositeSignature,
+    imageLayerGroupCapacityError,
     copyImageLayerSources,
     supportsLayerDecomposition,
     supportsExperimentalLayerExtraction,
     parseExperimentalLayerTargets,
     experimentalLayerPrompt,
     experimentalLayerSignature,
+    isAcceptedExperimentalLayer,
     layerDecompositionConfig,
     imageLayerProviderMetadata,
     validateImageLayerRole,
@@ -58,6 +61,28 @@ function sample() {
     };
     return { root, children, nodes: [root, ...children] };
 }
+
+test("新增图层预留拆分计划容量，重试按当前已使用和正在处理的层计算", () => {
+    const { root, children } = sample();
+    const planned = ["layer-0", "layer-1", "failed-a", "failed-b"];
+    const group: CanvasNodeData = {
+        ...root,
+        metadata: {
+            ...root.metadata,
+            imageLayerGroup: { ...root.metadata!.imageLayerGroup!, width: 4096, height: 4096 },
+            experimentalLayerPlan: { sourceNodeId: "source", requests: planned.map((nodeId) => ({ nodeId, target: nodeId })) },
+        },
+    };
+    expect(imageLayerGroupCapacityError(group, children)).toContain("容量不足");
+    expect(imageLayerGroupCapacityError(group, children, "new-ai-layer")).toContain("容量不足");
+    expect(imageLayerGroupCapacityError(group, children, "failed-a")).toBe("");
+    const previousLayers = group.metadata!.imageLayerGroup!.layers;
+    group.metadata!.imageLayerGroup!.layers = [...previousLayers, { nodeId: "manual", x: 0, y: 0, visible: true }];
+    const pending = { ...children[0], id: "failed-b", metadata: { status: "loading" as const } };
+    expect(imageLayerGroupCapacityError(group, [...children, pending], "failed-a")).toContain("容量不足");
+    expect(imageLayerGroupCapacityError(group, [...children, pending], "failed-b")).toBe("");
+    expect(imageLayerGroupCapacityError(group, [...children, pending], "layer-0")).toBe("");
+});
 
 describe("独立透明图层验收", () => {
     test("原图底板输入仍要求不透明，去背景触发仍不能用单个透明像素冒充", () => {
@@ -150,6 +175,12 @@ describe("独立透明图层验收", () => {
 });
 
 describe("图层组状态与画布操作", () => {
+    test("计划重试与失败状态保留新增图层", () => {
+        const result = Bun.spawnSync([process.execPath, "test", "./test/fixtures/canvas-image-layer-reassembly.harness.ts"], { cwd: resolve(import.meta.dir, ".."), timeout: 30000 });
+        const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
+        expect(result.exitCode, output).toBe(0);
+        expect(output).toContain("3 pass");
+    }, 30000);
     test("进行中或失败的拆层计划也收纳在组内，不把底图设为成功主图或批量收费重试", () => {
         const { root, children, nodes } = sample();
         const pending = {
@@ -195,6 +226,33 @@ describe("图层组状态与画布操作", () => {
         expect(isHiddenBatchChild(children[0], [root])).toBe(true);
         expect(isHiddenBatchChild(children[0], [{ ...root, metadata: { ...root.metadata, imageBatchExpanded: true } }])).toBe(false);
     });
+    test("按合成图像素记录图层位移和缩放，旧的默认缩放可继续使用已合成的图片", () => {
+        const { root, nodes } = sample();
+        const group = root.metadata!.imageLayerGroup!;
+        const [base, foreground] = group.layers;
+        const signature = imageLayerCompositeSignature(group, nodes);
+        expect(imageLayerCompositeSignature({ ...group, layers: [base, { ...foreground, scale: 1 }] }, nodes)).toBe(signature);
+        expect(imageLayerCompositeSignature({ ...group, layers: [base, { ...foreground, x: 60, y: -24 }] }, nodes)).not.toBe(signature);
+        expect(imageLayerCompositeSignature({ ...group, layers: [base, { ...foreground, scale: 1.5 }] }, nodes)).not.toBe(signature);
+    });
+    test("原位重生等待或失败时保留已验收图层，资源更新后重新合成", () => {
+        const { root, children } = sample();
+        const group = {
+            ...root,
+            metadata: { ...root.metadata, experimentalLayerPlan: { sourceNodeId: "source", requests: children.map((child) => ({ nodeId: child.id, target: child.id })) } },
+        };
+        const [base, foreground] = children.map((child) => ({ ...child, metadata: { ...child.metadata, status: "success" as const } }));
+        const pending = { ...foreground, metadata: { ...foreground.metadata, status: "loading" as const, imagePromptEditSource: { nodeId: foreground.id } } };
+        const failed = { ...pending, metadata: { ...pending.metadata, status: "error" as const } };
+        const replaced = { ...foreground, metadata: { ...foreground.metadata, storageKey: "resource:regenerated" } };
+        const signature = experimentalLayerSignature(group, [base, foreground]);
+        expect(isAcceptedExperimentalLayer(group, pending)).toBe(true);
+        expect(isAcceptedExperimentalLayer(group, { ...failed, metadata: { ...failed.metadata, imagePromptEditSource: undefined } })).toBe(false);
+        expect(isAcceptedExperimentalLayer({ ...group, metadata: { ...group.metadata, imageLayerGroup: undefined } }, pending)).toBe(false);
+        expect(experimentalLayerSignature(group, [base, pending])).toBe(signature);
+        expect(experimentalLayerSignature(group, [base, failed])).toBe(signature);
+        expect(experimentalLayerSignature(group, [base, replaced])).not.toBe(signature);
+    });
     test("删除子层不替换合成图，删除组清理全部子层，MJ 主图逻辑不介入", () => {
         const { root, children, nodes } = sample();
         expect(applyBatchPrimaryImage(root, children[0])).toBe(root);
@@ -209,10 +267,13 @@ describe("图层组状态与画布操作", () => {
         const { root, children, nodes } = sample();
         expect(copyImageLayerSources(root, nodes)).toEqual(nodes);
         const mapping = new Map(nodes.map((node) => [node.id, `copy-${node.id}`]));
-        const copy = isolateCopiedNodeMetadata(root, mapping);
+        const group = root.metadata!.imageLayerGroup!;
+        const movedLayer = { ...group.layers[1], x: -10, y: 20, scale: 1.5 };
+        const copy = isolateCopiedNodeMetadata({ ...root, metadata: { ...root.metadata, imageLayerGroup: { ...group, layers: [group.layers[0], movedLayer] } } }, mapping);
         expect(copy.taskId).toBeUndefined();
         expect(copy.batchChildIds).toEqual(["copy-layer-0", "copy-layer-1"]);
         expect(copy.imageLayerGroup?.layers[0].nodeId).toBe("copy-layer-0");
+        expect(copy.imageLayerGroup?.layers[1]).toEqual({ ...movedLayer, nodeId: "copy-layer-1" });
         expect(isolateCopiedNodeMetadata(children[0], mapping).imageLayer?.groupId).toBe("copy-root");
         const detached = isolateCopiedNodeMetadata(children[0], new Map([[children[0].id, "single"]]));
         expect(detached.imageLayer).toBeUndefined();

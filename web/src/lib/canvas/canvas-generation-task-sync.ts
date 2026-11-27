@@ -20,11 +20,11 @@ import { commitProducedModel } from "@/lib/canvas/produced-model";
 import { requiresMaterializedCanvasAsset } from "@/lib/canvas/canvas-node-asset";
 import { generationAssetId } from "@/lib/generation-asset-id";
 import { materializeEffectKey } from "@/services/generation-task-materializer";
-import { experimentalLayerSignature, hasUsableLayerTransparency, imageLayerCompositeSignature, validateImageLayerOutput } from "@/lib/canvas/canvas-image-layers";
+import { CanvasImageLayerValidationError, experimentalLayerSignature, hasUsableLayerTransparency, imageLayerCompositeSignature, isAcceptedExperimentalLayer, validateImageLayerOutput, validateImageLayerRole } from "@/lib/canvas/canvas-image-layers";
 import { composeCanvasImageLayerGroup, decodeAndComposeImageLayers, inspectImageLayer, normalizeImageLayerCanvas } from "@/services/canvas-image-layer-compositor";
 import { patchImageLayerBackground } from "@/services/canvas-image-layer-source";
 import { imageLayerTargetName } from "@/lib/canvas/canvas-image-layer-plan";
-import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
+import { isCanvasImageLayerRegeneration, resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
 import { CanvasNodeType, type CanvasGenerationMode, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
 export function generationTaskInput(task: GenerationTask) {
@@ -40,11 +40,24 @@ export function generationTaskNodeId(task: GenerationTask) {
     return task.clientContext?.nodeId || generationTaskInput(task)?.metadata?.nodeId || "";
 }
 
+function generationTaskOperationId(task: GenerationTask) {
+    return task.clientOperationId || task.clientContext?.clientOperationId || generationTaskInput(task)?.metadata?.clientOperationId;
+}
+
+export function isCurrentCanvasLayerTask(node: CanvasNodeData | undefined, task: GenerationTask) {
+    if (!node) return false;
+    const edit = generationTaskInput(task)?.metadata?.edit;
+    if (!isCanvasImageLayerRegeneration(node) && edit !== "layer-create" && edit !== "layer-regeneration") return true;
+    if (node.metadata?.taskId) return node.metadata.taskId === task.id;
+    const operationId = node.metadata?.taskClientOperationId;
+    return Boolean(operationId && operationId === generationTaskOperationId(task));
+}
+
 export function findCanvasPromptEditSubmission(node: CanvasNodeData, tasks: GenerationTask[]) {
     const operationId = node.metadata?.taskClientOperationId;
     if (!node.metadata?.imagePromptEditSource || !operationId) return undefined;
     return tasks.find((task) => {
-        const taskOperationId = task.clientOperationId || task.clientContext?.clientOperationId || generationTaskInput(task)?.metadata?.clientOperationId;
+        const taskOperationId = generationTaskOperationId(task);
         return task.type === "canvas_image" && generationTaskNodeId(task) === node.id && taskOperationId === operationId;
     });
 }
@@ -194,6 +207,7 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
     const mode = generationTaskMode(task, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image");
     const prompt = node.metadata?.prompt || task.prompt;
     const result = parseBackendGenerationResult(task);
+    const layerRegeneration = isCanvasImageLayerRegeneration(node);
     const storedKey = mode === "image" && (result.images?.length || 0) <= 1 ? result.images?.[outputIndex]?.storageKey : mode === "video" ? result.video?.storageKey : mode === "audio" ? result.audio?.storageKey : undefined;
     const registeredAssetId = generationTaskAssetId(task, storedKey, outputIndex);
     // 同一不可变资源已回填时只补登记身份；恢复不能重算用户调整过的尺寸和位置。
@@ -203,9 +217,19 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
 
     if (mode === "image") {
         const sourceResultStorageKey = result.images?.[outputIndex]?.storageKey;
-        let extraction = node.metadata?.layerExtraction;
+        let extraction = layerRegeneration ? undefined : node.metadata?.layerExtraction;
         let needsRemoval = false;
-        if (node.metadata?.layerExtraction) {
+        if (layerRegeneration) {
+            const layer = node.metadata!.imageLayer!;
+            const group = nodes.find((item) => item.id === layer.groupId)?.metadata?.imageLayerGroup;
+            if (!group || (!node.metadata?.imagePromptEditSource?.newLayer && !group.layers.some((item) => item.nodeId === node.id))) {
+                throw new Error("原图层或图层组已不存在，已停止更新。");
+            }
+            if (result.images?.length !== 1) throw new CanvasImageLayerValidationError("单个图层必须返回一张图片。");
+            const normalized = await normalizeImageLayerCanvas(result.images[0], group);
+            validateImageLayerRole(normalized.info, layer.kind === "base" ? 0 : 1);
+            result.images[0] = normalized.image;
+        } else if (extraction) {
             if (result.images?.length !== 1) throw new Error("逐层提取必须返回一张独立图片，不能返回拼版或多张候选图");
             const normalized = await normalizeImageLayerCanvas(result.images[0], extraction?.canvas);
             const info = normalized.info;
@@ -223,7 +247,7 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
         const image = listed.dataUrl ? listed : { ...listed, dataUrl: await resolveImageUrl(listed.storageKey, "") };
         if (!image.dataUrl) throw new Error("图片结果资源不可用");
         let resultDataUrl = image.dataUrl;
-        const emotionEdit = node.metadata?.emotionEdit;
+        const emotionEdit = layerRegeneration ? undefined : node.metadata?.emotionEdit;
         if (emotionEdit) {
             if (!emotionEdit.editRegion) throw new Error("情绪编辑任务缺少局部合成区域，已拒绝使用整图重绘结果");
             const sourceNode = nodes.find((item) => item.id === emotionEdit.sourceNodeId);
@@ -235,16 +259,17 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
         const uploaded =
             image.storageKey && !emotionEdit
                 ? { url: await resolveImageUrl(image.storageKey, image.dataUrl), storageKey: image.storageKey, width: image.width || 0, height: image.height || 0, bytes: image.bytes || 0, mimeType: image.mimeType || "image/png" }
-                : extraction || emotionEdit
+                : layerRegeneration || extraction || emotionEdit
                   ? await uploadDerivedImageResult(resultDataUrl)
                   : await uploadImage(resultDataUrl);
         const imageConfig = NODE_DEFAULT_SIZE[CanvasNodeType.Image];
         if (extraction) extraction = { ...extraction, sourceResultStorageKey: uploaded.storageKey !== sourceResultStorageKey ? sourceResultStorageKey : undefined };
-        const directEdit = ["mask", "region", "annotation", "text"].includes(generationTaskInput(task)?.metadata?.edit || "");
+        const directEdit = layerRegeneration || ["mask", "region", "annotation", "text"].includes(generationTaskInput(task)?.metadata?.edit || "");
         const requestedImageSize = directEdit ? null : imageNodeSizeFromRatio(node.metadata?.size || "auto");
         // 未报告文件像素时只用请求比例安排预览；不能把预览宽高冒充原图像素。
         const displaySize = uploaded.width > 0 && uploaded.height > 0 ? fitImageNodeSize(uploaded.width, uploaded.height) : requestedImageSize || fitImageNodeSize(node.width || imageConfig.width, node.height || imageConfig.height);
-        const imageSize = preserveImageNodeSize(node, displaySize);
+        const imageSize = layerRegeneration ? node : preserveImageNodeSize(node, displaySize);
+        const editSource = layerRegeneration ? node.metadata?.imagePromptEditSource : undefined;
         return {
             ...node,
             type: CanvasNodeType.Image,
@@ -259,6 +284,13 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
                     ...completedTaskMetadata(task),
                     generationOutputCount: 1,
                     assetId: generationTaskAssetId(task, uploaded.storageKey, outputIndex),
+                    ...(editSource
+                        ? {
+                              previewContent: undefined,
+                              imageRotation: undefined,
+                              imagePromptEditSource: { ...editSource, sourceResultStorageKey: uploaded.storageKey !== sourceResultStorageKey ? sourceResultStorageKey : undefined },
+                          }
+                        : {}),
                     ...(extraction ? { layerExtraction: extraction, status: needsRemoval ? "idle" : "success" } : {}),
                 },
                 task.model,
@@ -415,6 +447,10 @@ export async function applyMaterializedGenerationTaskResultToNodes(nodes: Canvas
 
 export function generationTaskOutputsApplied(node: CanvasNodeData, task: GenerationTask, nodes: CanvasNodeData[] = [node]) {
     if (batchOutputResultPending(node.metadata)) return false;
+    if (node.metadata?.imagePromptEditSource?.newLayer && node.metadata.imageLayer) {
+        const group = nodes.find((item) => item.id === node.metadata?.imageLayer?.groupId)?.metadata?.imageLayerGroup;
+        if (!group?.layers.some((layer) => layer.nodeId === node.id)) return false;
+    }
     if (generationTaskMode(task) !== "text") {
         const assets = useAssetStore.getState().assets;
         const hasBoundAsset = (item: CanvasNodeData) => Boolean(item.metadata?.assetId && findCanvasNodeAsset(assets, item, task.projectId || "")?.id === item.metadata.assetId);
@@ -610,76 +646,92 @@ export async function buildImageLayerTaskResult(node: CanvasNodeData, task: Gene
     };
 }
 
-/** 仅合成已验收的层，保留失败项身份；重试新增结果不会覆盖已有排序与可见性。 */
+/** 将计划重试结果插入现有图层顺序，保留用户添加的图层和已有变换。 */
 export async function buildExperimentalImageLayerResult(root: CanvasNodeData, nodes: CanvasNodeData[]) {
     const plan = root.metadata?.experimentalLayerPlan;
     if (!plan || !plan.requests.length || plan.requests.length > 8) throw new Error("实验拆层计划无效");
-    const candidates = plan.requests.flatMap((request, index) => {
-        const node = nodes.find((node) => node.id === request.nodeId);
-        return node?.metadata?.content && node.metadata.status === "success" && (!node.metadata.layerExtraction?.phase || node.metadata.layerExtraction.phase === "complete") ? [{ node, index: node.metadata.layerExtraction?.index ?? index }] : [];
-    });
-    const ready: typeof candidates = [];
+    const previous = root.metadata?.imageLayerGroup;
+    const nodesById = new Map(nodes.map((node) => [node.id, node]));
+    const plannedIds = new Set(plan.requests.map((request) => request.nodeId));
+    const ready = new Map<string, { node: CanvasNodeData; index: number; removeFromBackground?: boolean }>();
     const rejected: CanvasNodeData[] = [];
-    for (const item of candidates) {
+    let canvas: { width: number; height: number } | undefined = previous;
+    for (const [index, request] of plan.requests.entries()) {
+        const node = nodesById.get(request.nodeId);
+        if (!isAcceptedExperimentalLayer(root, node)) continue;
         try {
-            validateImageLayerOutput(await inspectImageLayer({ dataUrl: item.node.metadata!.content!, storageKey: item.node.metadata?.storageKey }));
-            ready.push(item);
+            const info = await inspectImageLayer({ dataUrl: node.metadata.content, storageKey: node.metadata.storageKey });
+            validateImageLayerOutput(info);
+            if (canvas && (info.width !== canvas.width || info.height !== canvas.height)) throw new Error("图层尺寸与图层组不一致，无法合成");
+            canvas ??= { width: info.width, height: info.height };
+            const layerIndex = node.metadata.layerExtraction?.index ?? index;
+            ready.set(node.id, {
+                node: {
+                    ...node,
+                    title: node.metadata.imageLayer ? node.title : imageLayerTargetName(request.target),
+                    metadata: {
+                        ...node.metadata,
+                        batchRootId: root.id,
+                        imageLayer: { groupId: root.id, outputIndex: layerIndex, kind: layerIndex === 0 ? "base" : "transparent" },
+                    },
+                },
+                index: layerIndex,
+                removeFromBackground: request.removeFromBackground,
+            });
         } catch (error) {
             rejected.push({
-                ...item.node,
+                ...node,
                 metadata: {
-                    ...item.node.metadata,
+                    ...node.metadata,
                     status: "error",
                     errorDetails: error instanceof Error ? error.message : "图层资源验收失败",
-                    ...(item.node.metadata?.layerExtraction ? { layerExtraction: { ...item.node.metadata.layerExtraction, rejectedTaskId: item.node.metadata.taskId } } : {}),
+                    ...(node.metadata.layerExtraction ? { layerExtraction: { ...node.metadata.layerExtraction, rejectedTaskId: node.metadata.taskId } } : {}),
                 },
             });
         }
     }
-    if (!ready.length) throw new Error("没有已验收的图层可生成合成图");
-    const previous = root.metadata?.imageLayerGroup;
-    const order = previous?.layers.flatMap((layer) => ready.filter((item) => item.node.id === layer.nodeId)) || [];
-    for (const item of ready) {
-        if (order.some((existing) => existing.node.id === item.node.id)) continue;
-        const before = order.findIndex((existing) => existing.index > item.index);
-        order.splice(before < 0 ? order.length : before, 0, item);
+    const compositeNodes = new Map([...ready].map(([id, item]) => [id, item.node]));
+    const existingLayers = new Map<string, NonNullable<CanvasNodeMetadata["imageLayerGroup"]>["layers"][number]>();
+    for (const layer of previous?.layers || []) {
+        if (!plannedIds.has(layer.nodeId)) {
+            const node = nodesById.get(layer.nodeId);
+            if (node?.metadata?.content && node.metadata.imageLayer?.groupId === root.id) compositeNodes.set(layer.nodeId, node);
+        }
+        if (compositeNodes.has(layer.nodeId)) existingLayers.set(layer.nodeId, layer);
     }
-    const sources = order.map((item) => item.node);
-    const decoded = await decodeAndComposeImageLayers(
-        sources.map((node) => ({ dataUrl: node.metadata!.content!, storageKey: node.metadata?.storageKey })),
-        order.map((item) => item.index),
-    );
-    const updatedChildren = sources.map((node, index) => ({
-        ...node,
-        title: node.metadata?.imageLayer ? node.title : imageLayerTargetName(plan.requests.find((request) => request.nodeId === node.id)!.target),
-        metadata: { ...node.metadata, batchRootId: root.id, imageLayer: { groupId: root.id, outputIndex: order[index].index, kind: order[index].index === 0 ? ("base" as const) : ("transparent" as const) } },
-    }));
-    const completed = sources.length;
+    if (!canvas || !compositeNodes.size) throw new Error("没有已验收的图层可生成合成图");
+    const layers = [...existingLayers.values()];
+    const hasBackground = [...ready.values()].some((item) => item.index === 0);
+    for (const [nodeId, item] of ready) {
+        if (existingLayers.has(nodeId)) continue;
+        const before = layers.findIndex((layer) => (ready.get(layer.nodeId)?.index ?? -1) > item.index);
+        const index = before < 0 ? layers.findLastIndex((layer) => ready.has(layer.nodeId)) + 1 : before;
+        layers.splice(index, 0, { nodeId, x: 0, y: 0, visible: !hasBackground || item.index === 0 || item.removeFromBackground !== false });
+    }
+    const completed = ready.size;
     const group: NonNullable<CanvasNodeMetadata["imageLayerGroup"]> = {
-        width: decoded.width,
-        height: decoded.height,
+        width: canvas.width,
+        height: canvas.height,
         compositeStatus: "ready",
-        layers: decoded.order.map(
-            (index) =>
-                previous?.layers.find((layer) => layer.nodeId === sources[index].id) || {
-                    nodeId: sources[index].id,
-                    x: 0,
-                    y: 0,
-                    visible: !order.some((item) => item.index === 0) || order[index].index === 0 || plan.requests.find((request) => request.nodeId === sources[index].id)?.removeFromBackground !== false,
-                },
-        ),
-        ...(completed < plan.requests.length ? { incomplete: { completed, total: plan.requests.length, failed: plan.requests.length - completed, missingBackground: !order.some((item) => item.index === 0) } } : {}),
+        layers,
+        ...(completed < plan.requests.length ? { incomplete: { completed, total: plan.requests.length, failed: plan.requests.length - completed, missingBackground: !hasBackground } } : {}),
     };
-    const composite = await uploadDerivedImageResult(previous || group.layers.some((layer) => !layer.visible) ? await composeCanvasImageLayerGroup(group, updatedChildren) : decoded.composite);
-    group.compositeSignature = imageLayerCompositeSignature(group, updatedChildren);
+    const sources = [...compositeNodes.values()];
+    const composite = await uploadDerivedImageResult(await composeCanvasImageLayerGroup(group, sources));
+    group.compositeSignature = imageLayerCompositeSignature(group, sources);
+    const batchChildIds = new Set([...plannedIds].filter((nodeId) => nodesById.has(nodeId)));
+    for (const nodeId of root.metadata?.batchChildIds || []) {
+        if (nodesById.get(nodeId)?.metadata?.batchRootId === root.id) batchChildIds.add(nodeId);
+    }
+    layers.forEach((layer) => batchChildIds.add(layer.nodeId));
     return {
         node: {
             ...root,
-            ...preserveImageNodeSize(root, fitImageNodeSize(decoded.width, decoded.height)),
+            ...preserveImageNodeSize(root, fitImageNodeSize(group.width, group.height)),
             metadata: applyGeneratedMediaResultMetadata(root, imageMetadata(composite), {
                 imageLayerGroup: group,
                 isBatchRoot: true,
-                batchChildIds: plan.requests.map((request) => request.nodeId),
+                batchChildIds: [...batchChildIds],
                 imageBatchExpanded: root.metadata?.imageBatchExpanded ?? false,
                 primaryImageId: undefined,
                 experimentalLayerPlan: {
@@ -693,10 +745,10 @@ export async function buildExperimentalImageLayerResult(root: CanvasNodeData, no
                 status: "success",
                 errorDetails: undefined,
                 batchFailedCount: plan.requests.length - completed,
-                generationOutputCount: sources.length,
+                generationOutputCount: completed,
             }),
         },
-        additionalNodes: [...updatedChildren, ...rejected],
+        additionalNodes: [...Array.from(ready.values(), ({ node }) => node), ...rejected],
     };
 }
 
@@ -754,7 +806,8 @@ export async function syncGenerationTaskToCanvasStore(task: GenerationTask) {
 
 function findGenerationTaskNode(nodes: CanvasNodeData[], task: GenerationTask, targetNodeId?: string) {
     const nodeId = targetNodeId || generationTaskNodeId(task);
-    return nodeId ? nodes.find((node) => node.id === nodeId) : nodes.find((node) => node.metadata?.taskId === task.id);
+    const node = nodeId ? nodes.find((node) => node.id === nodeId) : nodes.find((node) => node.metadata?.taskId === task.id);
+    return node?.metadata?.rejectedImageLayerTaskId !== task.id && isCurrentCanvasLayerTask(node, task) ? node : undefined;
 }
 
 function completedTaskMetadata(task: GenerationTask): CanvasNodeMetadata {

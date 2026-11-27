@@ -15,3 +15,8 @@ test("Canvas keyboard keeps node copy as the fallback when no text is selected",
     expect(source).toContain("if (hasCanvasTextSelection(window.getSelection())) return;");
     expect(source).toContain("event.preventDefault();\n                copySelectedNodes();");
 });
+
+test("Canvas project suspends shortcuts for the layer editor and its asset picker", async () => {
+    const source = await Bun.file(new URL("../src/pages/canvas/project.tsx", import.meta.url)).text();
+    expect(source).toMatch(/useCanvasKeyboard\(\{[^}]*enabled: projectLoaded && canvasView === "canvas" && !imageLayerEditorProps && !imageLayerAssetPicker,/);
+});

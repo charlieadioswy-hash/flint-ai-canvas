@@ -12,6 +12,7 @@ import { canvasNodeMentionToken, canvasResourceMentionToken, type CanvasResource
 import { getNodeDefinition } from "@/lib/canvas/node-registry";
 import { batchReferenceHandleY } from "@/lib/canvas/canvas-batch-table";
 import { reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
+import { imageLayerCompositeSignature } from "@/lib/canvas/canvas-image-layers";
 import { scopedLocalStorage } from "@/lib/user-scope";
 import type { GenerationTask } from "@/services/api/task-center";
 import { synchronizeGenerationSpec } from "@/lib/canvas/generation-contract";
@@ -614,6 +615,7 @@ export function removeCanvasNodes(nodes: CanvasNodeData[], requestedIds: Set<str
     nodes.forEach((node) => {
         if (requestedIds.has(node.id)) node.metadata?.batchChildIds?.forEach((childId) => removedIds.add(childId));
         if (requestedIds.has(node.id)) node.metadata?.experimentalLayerPlan?.requests.forEach((request) => removedIds.add(request.nodeId));
+        if (node.metadata?.imagePromptEditSource?.newLayer && node.metadata.imageLayer && requestedIds.has(node.metadata.imageLayer.groupId)) removedIds.add(node.id);
     });
     const remainingNodes = nodes.filter((node) => !removedIds.has(node.id));
     const cleanedNodes = remainingNodes.map((node) => {
@@ -658,15 +660,26 @@ export function removeCanvasNodes(nodes: CanvasNodeData[], requestedIds: Set<str
             ...cleaned,
             metadata: { ...cleaned.metadata, batchChildIds: childIds, primaryImageId, ...(plan ? { experimentalLayerPlan: requests?.length ? { ...plan, requests, composedSignature: undefined, errorSignature: undefined } : undefined } : {}) },
         };
-        if (cleaned.metadata.imageLayerGroup)
+        const imageLayerGroup = cleaned.metadata.imageLayerGroup;
+        if (imageLayerGroup) {
+            const clearsPlan = Boolean(plan && !requests?.length);
+            const restoresEmpty =
+                clearsPlan && !imageLayerGroup.layers.length && cleaned.metadata.status === "error" && (cleaned.metadata.content || cleaned.metadata.storageKey) && imageLayerGroup.compositeSignature === imageLayerCompositeSignature(imageLayerGroup, []);
             return {
                 ...batchRoot,
                 metadata: {
                     ...batchRoot.metadata,
                     primaryImageId: undefined,
-                    imageLayerGroup: { ...cleaned.metadata.imageLayerGroup, compositeStatus: "updating" as const, layers: cleaned.metadata.imageLayerGroup.layers.filter((layer) => !removedIds.has(layer.nodeId)) },
+                    ...(restoresEmpty ? { status: "success" as const, errorDetails: undefined } : {}),
+                    imageLayerGroup: {
+                        ...imageLayerGroup,
+                        compositeStatus: "updating" as const,
+                        layers: imageLayerGroup.layers.filter((layer) => !removedIds.has(layer.nodeId)),
+                        incomplete: clearsPlan ? undefined : imageLayerGroup.incomplete,
+                    },
                 },
             };
+        }
         return primaryNode ? applyBatchPrimaryImage(batchRoot, primaryNode) : batchRoot;
     });
     const nextNodes = cleanedNodes.map((node) => reconcileImageBatchRoot(node, cleanedNodes));
