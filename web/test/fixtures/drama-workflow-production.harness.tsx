@@ -33,6 +33,7 @@ const calls = {
     videos: [] as Array<[string, string, string | undefined]>,
     actions: [] as DramaStudioActionRequest[],
     changed: 0,
+    deleted: [] as Array<[string, string]>,
     episodes: [] as string[],
     renders: [] as Array<[string, number]>,
     storyboards: [] as string[],
@@ -43,6 +44,8 @@ const calls = {
 let episodeOverride: ((episodeId: string) => Promise<DramaEpisodeDetail>) | undefined;
 let readinessOverride: (() => Promise<DramaWorkflowReadiness>) | undefined;
 let ensureOverride: ((episodeId: string) => Promise<DramaEpisodeDetail>) | undefined;
+let deleteShotOverride: (() => Promise<void>) | undefined;
+const shotConfirmations: Array<{ onOk?: () => unknown }> = [];
 const userStore = create(() => ({ user: { id: "user" } }));
 const subject = { id: "cast-1", projectId: "project", kind: "character", name: "林夏" } as DramaCast;
 let casts = [subject];
@@ -101,6 +104,7 @@ beforeEach(() => {
     calls.videos = [];
     calls.actions = [];
     calls.changed = 0;
+    calls.deleted = [];
     calls.episodes = [];
     calls.renders = [];
     calls.storyboards = [];
@@ -111,6 +115,8 @@ beforeEach(() => {
     episodeOverride = undefined;
     readinessOverride = undefined;
     ensureOverride = undefined;
+    deleteShotOverride = undefined;
+    shotConfirmations.length = 0;
     details.clear();
     for (const [id, value] of initialDetails) details.set(id, value);
 });
@@ -119,6 +125,7 @@ mock.module("antd", () => ({
     App: {
         useApp: () => ({
             message: { success: () => undefined, info: () => undefined, error: () => undefined, warning: (value: string) => calls.warnings.push(value) },
+            modal: { confirm: (options: (typeof shotConfirmations)[number]) => shotConfirmations.push(options) },
         }),
     },
     Button: ({ children, icon, loading: _loading, size: _size, type: _type, ...props }: { children?: ReactNode; icon?: ReactNode; loading?: boolean; size?: string; type?: string } & Record<string, unknown>) =>
@@ -177,6 +184,11 @@ mock.module("@/services/api/drama", () => ({
     },
     insertDramaShot: async () => {
         throw new Error("本专项不执行插镜");
+    },
+    deleteDramaShot: async (projectId: string, shotId: string) => {
+        if (!deleteShotOverride) throw new Error("此用例未配置删镜请求");
+        calls.deleted.push([projectId, shotId]);
+        return deleteShotOverride();
     },
 }));
 mock.module("@/services/api/drama-shot-media", () => ({ getDramaShotMedia: async () => ({ status: "idle", takes: [], config: {} }) }));
@@ -1228,6 +1240,58 @@ test("镜头媒体草稿或提交中阻止队列定位，明确内部返回给�
         expect(`${allowed.pathname}${allowed.search}`).toBe(view.host.querySelector("[data-location]")?.getAttribute("data-location"));
         expect(view.host.querySelector('[aria-label="制作流程引导"]')?.textContent).toContain("分镜流程提示");
     } finally {
+        await view.dispose();
+    }
+});
+
+test("删除镜头后等待制作页重新读取本集，更新卡片后恢复结构操作", async () => {
+    const initial = details.get(ready.id)!;
+    const keep = { ...initial.shots[0], name: "保留镜头" };
+    const remove = { ...keep, id: "shot-to-delete", position: 1, name: "待删除镜头" };
+    const current = { ...initial, shots: [keep, remove, ...initial.shots.slice(1)], segments: [{ ...initial.segments[0], shotIds: [keep.id, remove.id] }, ...initial.segments.slice(1)] };
+    const updated = { ...current, shots: current.shots.filter((item) => item.id !== remove.id), segments: [{ ...current.segments[0], shotIds: [keep.id] }, ...current.segments.slice(1)] };
+    details.set(ready.id, current);
+    const view = await renderProduction("story", summary("completed", [ready]), `/projects/project/e/${ready.id}?step=story&segment=0`);
+    const deleteResponse = deferred<void>();
+    const refreshedEpisode = deferred<DramaEpisodeDetail>();
+    let confirmation: Promise<unknown> | undefined;
+    const insertButton = () => view.host.querySelector<HTMLButtonElement>('button[aria-label="在此后增加镜头：保留镜头"]');
+    const deleteButton = () => view.host.querySelector<HTMLButtonElement>('button[aria-label="删除镜头：待删除镜头"]');
+
+    try {
+        expect(insertButton()?.disabled).toBe(false);
+        expect(deleteButton()?.disabled).toBe(false);
+        const previousReads = calls.episodes.length;
+        deleteShotOverride = () => deleteResponse.promise;
+        episodeOverride = (episodeId) => (episodeId === ready.id ? refreshedEpisode.promise : Promise.resolve(details.get(episodeId)!));
+
+        await click(view.host, "删除镜头：待删除镜头");
+        expect(calls.deleted).toEqual([]);
+        const onOk = shotConfirmations.at(-1)?.onOk;
+        expect(onOk).toBeFunction();
+        await act(async () => {
+            confirmation = Promise.resolve(onOk?.());
+        });
+        await waitFor(() => calls.deleted.length === 1 && insertButton()?.disabled === true);
+        expect(calls.deleted).toEqual([["project", remove.id]]);
+        expect(calls.episodes).toHaveLength(previousReads);
+
+        await act(async () => deleteResponse.resolve());
+        await waitFor(() => calls.episodes.length > previousReads);
+        expect(calls.episodes.slice(previousReads)).toEqual([ready.id]);
+        expect(insertButton()?.disabled).toBe(true);
+        expect(deleteButton()?.disabled).toBe(true);
+
+        await act(async () => {
+            refreshedEpisode.resolve(updated);
+            await confirmation;
+        });
+        await waitFor(() => !deleteButton() && insertButton()?.disabled === false);
+        expect(calls.changed).toBe(1);
+        expect(view.host.querySelector<HTMLButtonElement>('button[aria-label="删除镜头：保留镜头"]')?.disabled).toBe(true);
+    } finally {
+        deleteResponse.resolve();
+        refreshedEpisode.resolve(updated);
         await view.dispose();
     }
 });

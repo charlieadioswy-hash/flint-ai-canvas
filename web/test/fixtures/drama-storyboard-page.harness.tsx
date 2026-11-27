@@ -7,10 +7,11 @@ import type { DramaEpisodeDetail, DramaEpisodeStyle, DramaGenerationConfiguratio
 const browser = new Window({ url: "http://localhost/projects/p?step=story" });
 for (const [key, value] of Object.entries({ window: browser, document: browser.document, navigator: browser.navigator, HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, Event: browser.Event, IS_REACT_ACT_ENVIRONMENT: true }))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
-const { act } = await import("react");
+const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider, useQuery } = await import("@tanstack/react-query");
 const userStore = create(() => ({ user: { id: "user" } }));
+const shotConfirmations: Array<{ title?: ReactNode; onOk?: () => unknown; onCancel?: () => unknown }> = [];
 mock.module("@/pages/projects/studio/drama-media-action-context", () => ({
     DramaMediaActionProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
     DramaMediaEpisodeScope: ({ children }: { children: React.ReactNode }) => <>{children}</>,
@@ -23,7 +24,17 @@ mock.module("@/pages/projects/studio/drama-media-action-context", () => ({
 }));
 mock.module("@/stores/use-user-store", () => ({ useUserStore: userStore }));
 mock.module("antd", () => ({
-    App: { useApp: () => ({ message: { error: () => undefined } }) },
+    App: {
+        useApp: () => ({
+            message: { error: () => undefined },
+            modal: {
+                confirm: (options: (typeof shotConfirmations)[number]) => {
+                    shotConfirmations.push(options);
+                    return { destroy: () => undefined };
+                },
+            },
+        }),
+    },
     Button: ({ children, loading: _loading, type: _type, size: _size, icon: _icon, ...props }: Record<string, unknown>) => createElement("button", props, children as ReactNode),
     Select: ({ options, onChange, ...props }: { options: { value: string; label: string }[]; onChange: (value: string) => void }) =>
         createElement(
@@ -128,7 +139,10 @@ mock.module("@/pages/projects/drama-model-picker", () => ({
             </button>
         ),
 }));
-const inserted: string[] = [];
+const inserted: Array<{ projectId: string; shotId: string; position: "before" | "after" }> = [];
+const deleted: Array<{ projectId: string; shotId: string }> = [];
+let insertResponse: Promise<void> | undefined;
+let deleteResponseError: Error | undefined;
 const draftApplies: Array<{ id: string; groups?: Array<{ firstShot: number; lastShot: number; title: string }>; allowMissingDialogue?: boolean }> = [];
 const draftRescripts: string[] = [];
 const shotWrites: Array<{ projectId: string; shotId: string; patch: { name?: string; expectedRevision?: number } }> = [];
@@ -139,9 +153,16 @@ let generationFailure = false;
 let generationHold: Promise<void> | undefined;
 let generationBase: DramaSummary | undefined;
 mock.module("@/services/api/drama", () => ({
-    insertDramaShot: async (_projectId: string, shotId: string) => {
-        inserted.push(shotId);
-        return { shot: { ...shots[0], id: "inserted", position: 3 } };
+    insertDramaShot: async (projectId: string, shotId: string, position: "before" | "after") => {
+        inserted.push({ projectId, shotId, position });
+        await insertResponse;
+        const anchor = shots.find((shot) => shot.id === shotId)!;
+        return { shot: { ...anchor, id: "inserted", position: anchor.position + (position === "after" ? 1 : 0) } };
+    },
+    deleteDramaShot: async (projectId: string, shotId: string) => {
+        deleted.push({ projectId, shotId });
+        if (deleteResponseError) throw deleteResponseError;
+        return { deleted: true };
     },
     rescriptDramaEpisode: async (_projectId: string, episodeId: string) => {
         draftRescripts.push(episodeId);
@@ -239,7 +260,7 @@ test("同一剧情段直接展示全部镜头且不再提供段视频生成入�
         expect(view.host.textContent).not.toContain("视频片段");
         expect(view.host.textContent).not.toContain("生成本段视频");
         await click(view.host, "新增镜头");
-        expect(inserted.at(-1)).toBe("s3");
+        expect(inserted.at(-1)).toEqual({ projectId: "p", shotId: "s3", position: "after" });
         expect(edited).toEqual(["inserted"]);
     } finally {
         inserted.length = 0;
@@ -469,7 +490,7 @@ test("按真实段导航，段内跨场景仍显示完整镜头，新增定位�
         await click(view.host, "编辑分镜 1 的媒体");
         expect(opened).toEqual([["s1", "video"]]);
         await click(view.host, "新增镜头");
-        expect(inserted).toEqual(["s2"]);
+        expect(inserted).toEqual([{ projectId: "p", shotId: "s2", position: "after" }]);
         expect(edited).toEqual(["inserted"]);
         await act(async () => {
             view.host.querySelectorAll<HTMLButtonElement>("nav[aria-label*='段列表'] .drama-storyboard-segment-row > button")[1].click();
@@ -480,6 +501,248 @@ test("按真实段导航，段内跨场景仍显示完整镜头，新增定位�
         expect(view.host.querySelector("[data-split-segment='1']")).toBeTruthy();
         expect(view.host.querySelectorAll(".drama-storyboard-shot")).toHaveLength(1);
     } finally {
+        await view.close();
+    }
+});
+
+const secondSegmentDetail: DramaEpisodeDetail = {
+    ...detail,
+    shots: [...shots.slice(0, 2), { ...shots[2], name: "开灯" }, { ...shots[2], id: "s4", name: "门口停留", position: 3, action: "在门口停留" }],
+    segments: [detail.segments[0], { ...detail.segments[1], shotIds: ["s3", "s4"], durationMs: 8000 }],
+};
+
+test("卡片加号在当前镜头后插入并保留当前段", async () => {
+    const insertedBefore = inserted.length;
+    const edited: DramaShot[] = [];
+    const opened: string[] = [];
+    let changed = 0;
+    const view = await mount(
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={secondSegmentDetail}
+            castById={new Map()}
+            status="all"
+            videoAllowed
+            onChanged={() => {
+                changed += 1;
+            }}
+            onOpenShot={(shot) => opened.push(shot.id)}
+            onEditShot={(shot) => edited.push(shot)}
+            onOpenCast={() => undefined}
+        />,
+    );
+    try {
+        await click(view.host, "查看第 2 段：打开灯");
+        const firstCard = view.host.querySelectorAll<HTMLElement>(".drama-storyboard-shot")[0];
+        await click(firstCard, "在此后增加镜头：开灯");
+
+        expect(inserted.slice(insertedBefore)).toEqual([{ projectId: "p", shotId: "s3", position: "after" }]);
+        expect(edited).toEqual([expect.objectContaining({ id: "inserted", position: 3, segmentIndex: 1 })]);
+        expect(changed).toBe(1);
+        expect(opened).toEqual([]);
+        expect(view.host.querySelector('nav button[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("查看第 2 段：打开灯");
+    } finally {
+        await view.close();
+    }
+});
+
+test("卡片减号在确认后只删除当前镜头并保留当前段", async () => {
+    const confirmationsBefore = shotConfirmations.length;
+    const deletedBefore = deleted.length;
+    const opened: string[] = [];
+    const edited: string[] = [];
+    const selectionChanges: string[][] = [];
+    const selectedSegmentIds = new Set(["segment2"]);
+    let changed = 0;
+    const page = (episode: DramaEpisodeDetail) => (
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={episode}
+            castById={new Map()}
+            status="all"
+            videoAllowed
+            selectedSegmentIds={selectedSegmentIds}
+            onSelectSegments={(ids) => selectionChanges.push(ids)}
+            onChanged={() => {
+                changed += 1;
+            }}
+            onOpenShot={(shot) => opened.push(shot.id)}
+            onEditShot={(shot) => edited.push(shot.id)}
+            onOpenCast={() => undefined}
+        />
+    );
+    const view = await mount(page(secondSegmentDetail));
+    try {
+        await click(view.host, "查看第 2 段：打开灯");
+        const firstCard = view.host.querySelectorAll<HTMLElement>(".drama-storyboard-shot")[0];
+        await click(firstCard, "删除镜头：开灯");
+        expect(shotConfirmations).toHaveLength(confirmationsBefore + 1);
+        const first = shotConfirmations.at(-1)!;
+        expect(first.title).toBe("删除镜头");
+        expect(deleted).toHaveLength(deletedBefore);
+
+        await act(async () => {
+            await first.onCancel?.();
+            await settle();
+        });
+        expect(deleted).toHaveLength(deletedBefore);
+        expect(changed).toBe(0);
+
+        await click(firstCard, "删除镜头：开灯");
+        expect(shotConfirmations).toHaveLength(confirmationsBefore + 2);
+        const { onOk } = shotConfirmations.at(-1)!;
+        expect(onOk).toBeFunction();
+        await act(async () => {
+            await onOk?.();
+            await settle();
+        });
+        expect(deleted.slice(deletedBefore)).toEqual([{ projectId: "p", shotId: "s3" }]);
+        expect(changed).toBe(1);
+        expect(opened).toEqual([]);
+        expect(edited).toEqual([]);
+        expect(selectionChanges).toEqual([]);
+
+        await view.render(
+            page({
+                ...secondSegmentDetail,
+                shots: secondSegmentDetail.shots.filter((shot) => shot.id !== "s3"),
+                segments: [secondSegmentDetail.segments[0], { ...secondSegmentDetail.segments[1], shotIds: ["s4"], durationMs: 4000 }],
+            }),
+        );
+        expect(view.host.querySelector('nav button[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("查看第 2 段：打开灯");
+        expect(view.host.querySelector<HTMLInputElement>('input[aria-label="选择第 1 集第 2 段"]')?.checked).toBe(true);
+        expect([...view.host.querySelectorAll(".drama-storyboard-shot h5")].map((name) => name.textContent)).toEqual(["门口停留"]);
+    } finally {
+        await view.close();
+    }
+});
+
+test("删除响应丢失时刷新实际结果，刷新前锁住镜头增删", async () => {
+    const refresh = Promise.withResolvers<void>();
+    const deletedBefore = deleted.length;
+    const insertedBefore = inserted.length;
+    const confirmationsBefore = shotConfirmations.length;
+    let refreshed = 0;
+    function StoryboardFromServer() {
+        const [episode, setEpisode] = useState(secondSegmentDetail);
+        return (
+            <WorkflowStoryboardPage
+                {...segmentActions}
+                summary={summary}
+                detail={episode}
+                castById={new Map()}
+                status="all"
+                videoAllowed
+                onChanged={async () => {
+                    refreshed += 1;
+                    await refresh.promise;
+                    setEpisode({
+                        ...secondSegmentDetail,
+                        shots: secondSegmentDetail.shots.filter((shot) => shot.id !== "s3"),
+                        segments: [secondSegmentDetail.segments[0], { ...secondSegmentDetail.segments[1], shotIds: ["s4"], durationMs: 4000 }],
+                    });
+                }}
+                onOpenShot={() => undefined}
+                onEditShot={() => undefined}
+                onOpenCast={() => undefined}
+            />
+        );
+    }
+    const view = await mount(<StoryboardFromServer />);
+    let confirmationResult: Promise<unknown> | undefined;
+    try {
+        deleteResponseError = new Error("删除已执行，回包未收到");
+        await click(view.host, "查看第 2 段：打开灯");
+        await click(view.host, "删除镜头：开灯");
+        expect(shotConfirmations).toHaveLength(confirmationsBefore + 1);
+        const { onOk } = shotConfirmations.at(-1)!;
+        expect(onOk).toBeFunction();
+        await act(async () => {
+            confirmationResult = Promise.resolve(onOk?.()).catch((error) => error);
+            await settle();
+        });
+
+        expect(deleted.slice(deletedBefore)).toEqual([{ projectId: "p", shotId: "s3" }]);
+        expect(refreshed).toBe(1);
+        expect(view.host.querySelector<HTMLButtonElement>('[aria-label="在此后增加镜头：门口停留"]')?.disabled).toBe(true);
+        expect(view.host.querySelector<HTMLButtonElement>('[aria-label="删除镜头：门口停留"]')?.disabled).toBe(true);
+        await click(view.host, "在此后增加镜头：门口停留");
+        await click(view.host, "删除镜头：门口停留");
+        expect(inserted).toHaveLength(insertedBefore);
+        expect(shotConfirmations).toHaveLength(confirmationsBefore + 1);
+
+        await act(async () => {
+            refresh.resolve();
+            await confirmationResult;
+            await settle();
+        });
+        expect([...view.host.querySelectorAll(".drama-storyboard-shot h5")].map((name) => name.textContent)).toEqual(["门口停留"]);
+        expect(view.host.querySelector<HTMLButtonElement>('[aria-label="在此后增加镜头：门口停留"]')?.disabled).toBe(false);
+    } finally {
+        deleteResponseError = undefined;
+        await act(async () => {
+            refresh.resolve();
+            await confirmationResult;
+        });
+        await view.close();
+    }
+});
+
+test("新增期间用户打开本段编辑时，回执只刷新分镜", async () => {
+    const response = Promise.withResolvers<void>();
+    const refresh = Promise.withResolvers<void>();
+    const insertedBefore = inserted.length;
+    const editorSegments: number[] = [];
+    const editedShots: string[] = [];
+    let refreshed = 0;
+    const view = await mount(
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={secondSegmentDetail}
+            castById={new Map()}
+            status="all"
+            videoAllowed
+            onChanged={() => {
+                refreshed += 1;
+                return refresh.promise;
+            }}
+            onOpenSegment={(index) => editorSegments.push(index)}
+            onOpenShot={() => undefined}
+            onEditShot={(shot) => editedShots.push(shot.id)}
+            onOpenCast={() => undefined}
+        />,
+    );
+    try {
+        insertResponse = response.promise;
+        await click(view.host, "查看第 2 段：打开灯");
+        await click(view.host, "在此后增加镜头：开灯");
+        expect(inserted.slice(insertedBefore)).toEqual([{ projectId: "p", shotId: "s3", position: "after" }]);
+        expect(refreshed).toBe(0);
+
+        await click(view.host, "编辑本段");
+        expect(editorSegments).toEqual([1]);
+        await act(async () => {
+            response.resolve();
+            await settle();
+        });
+        expect(refreshed).toBe(1);
+        expect(editedShots).toEqual([]);
+        await act(async () => {
+            refresh.resolve();
+            await settle();
+        });
+        expect(editorSegments).toEqual([1]);
+        expect(editedShots).toEqual([]);
+    } finally {
+        await act(async () => {
+            response.resolve();
+            refresh.resolve();
+            await settle();
+        });
+        insertResponse = undefined;
         await view.close();
     }
 });

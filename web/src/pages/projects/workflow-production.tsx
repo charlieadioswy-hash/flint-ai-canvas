@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Select } from "antd";
 import { Clapperboard, Film, Package, RefreshCw } from "lucide-react";
-import { useNavigate, useParams, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
 import { ensureDramaEpisodeStoryboard, getDramaEpisode, getDramaWorkflowReadiness, renderDramaEpisode, retryFailedDrama, type DramaEpisodeDetail, type DramaEpisodeRow, type DramaJob, type DramaSegment, type DramaSummary } from "@/services/api/drama";
@@ -87,6 +87,9 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
     const { episodeId: routeEpisodeId = "" } = useParams();
     const navigate = useNavigate();
     const [search, setSearch] = useSearchParams();
+    const location = useLocation();
+    const navigation = useRef({ location, version: 0 });
+    if (navigation.current.location !== location) navigation.current = { location, version: navigation.current.version + 1 };
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const operation = useDramaOperationScope(projectId);
@@ -111,16 +114,13 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
     const castQuery = useDramaCast(projectId, jobsActive, summary.production.revision);
     const canOpenVideo = useWorkflowShotVideoGate(castQuery);
     const navigateToJob = useWorkflowJobNavigation(projectId, canOpenVideo);
-    const refresh = useCallback(
-        (episodeId?: string) => {
-            void invalidate(episodeId);
-            void queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) });
-            void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "workflow-readiness"] });
-            void queryClient.invalidateQueries({ queryKey: ["drama-shot-media", userId, projectId] });
-            return onChanged();
-        },
-        [invalidate, onChanged, projectId, queryClient, userId],
-    );
+    const refresh = useCallback(async () => {
+        await queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) });
+        void invalidate();
+        void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "workflow-readiness"] });
+        void queryClient.invalidateQueries({ queryKey: ["drama-shot-media", userId, projectId] });
+        await onChanged();
+    }, [invalidate, onChanged, projectId, queryClient, userId]);
     const media = useDramaMediaAction({ projectId, revision: summary.production.revision, refreshKey: JSON.stringify(summary.jobCounts), onChanged: refresh });
     const episodes = summary.episodes;
     const queryEpisodeId = search.get("episode");
@@ -144,7 +144,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
         const last = previous.current;
         previous.current = summary;
         if (last.project.id === projectId && (last.episodes !== summary.episodes || last.production.revision !== summary.production.revision)) {
-            void queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) });
+            void queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) }, { cancelRefetch: false });
         }
     }, [projectId, queryClient, summary]);
 
@@ -158,9 +158,9 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
             }
             return retryFailedDrama(ticket.projectId, episodeId, target);
         },
-        onSuccess: (result, { episodeId, target, ticket }) => {
+        onSuccess: (result, { target, ticket }) => {
             if (!operation.isCurrent(ticket)) return;
-            void refresh(episodeId);
+            void refresh();
             if (result.jobs > 0) message.success(target === "render" ? "已提交本集成片合成重试" : "已提交本集重试");
             else message.info(target === "render" ? "本集没有可重试的失败合成任务，已刷新最新状态" : "本集没有可重试的失败文字任务，已刷新最新状态");
         },
@@ -187,7 +187,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
         onSuccess: (detail, { episodeId, ticket }) => {
             if (!operation.isCurrent(ticket)) return;
             queryClient.setQueryData(dramaKeys.episode(projectId, episodeId), detail);
-            void refresh(episodeId);
+            void refresh();
             message.success("已开始生成本集分镜");
         },
         onError: (error, { ticket }) => {
@@ -357,7 +357,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                         canOpenVideo={canOpenVideo}
                         onSelectShot={(shot, kind) => openShot(shot.episodeId, shot.id, kind, true)}
                         onClose={() => openShot(mediaShot.episodeId, undefined, undefined, true)}
-                        onChanged={() => void refresh(mediaShot.episodeId)}
+                        onChanged={() => void refresh()}
                         onDirtyChange={mediaEditingChanged}
                     />
                 ) : (
@@ -490,7 +490,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                       <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集`}>
                                           {query?.isError ? <WorkspaceErrorState description="本集内容读取失败" onRetry={() => void query.refetch()} /> : null}
                                           {query?.isLoading ? <WorkspaceLoadingState label="正在读取本集分镜" /> : null}
-                                          {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft projectId={projectId} detail={detail} onChanged={() => void refresh(episode.id)} /> : null}
+                                          {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft projectId={projectId} detail={detail} onChanged={() => void refresh()} /> : null}
                                           {scriptError ? (
                                               <div className="drama-workflow-production-error" role="alert">
                                                   <strong>第 {episode.number} 集剧本与分镜未就绪</strong>
@@ -538,7 +538,9 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                                   castById={castQuery.byId}
                                                   status={status}
                                                   videoAllowed={episodeCanGenerate}
-                                                  onChanged={() => void refresh(episode.id)}
+                                                  onChanged={refresh}
+                                                  navigationVersion={navigation.current.version}
+                                                  shotEditingUnavailable={Boolean(query?.isError)}
                                                   onOpenShot={(shot, kind) => {
                                                       if (kind !== "video" || canOpenVideo(shot)) openShot(episode.id, shot.id, kind);
                                                   }}
@@ -634,7 +636,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                                               ? renderReadiness.renderBlockingReason || (renderReadiness.canRender ? "" : renderReadiness.blockingReason || "本集视频或合成任务尚未就绪")
                                                               : mediaBlocker(episode.id) || (!textConfirmed ? "本集视频或合成任务尚未就绪" : "")
                                                       }
-                                                      onChanged={() => refresh(episode.id)}
+                                                      onChanged={refresh}
                                                   />
                                               </div>
                                           </div>
@@ -678,7 +680,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                         cast={castQuery.cast}
                         castId={castSelection.id}
                         onClose={() => setCastSelection(undefined)}
-                        onChanged={() => void refresh(castSelection.episodeId)}
+                        onChanged={() => void refresh()}
                     />
                 ) : null}
                 {exportProjectId === projectId ? <AssetPackageModal key={projectId} open projectId={projectId} episodes={episodes} onClose={() => setExportProjectId(undefined)} /> : null}

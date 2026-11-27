@@ -192,14 +192,14 @@
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--storyboard-card-min)), 1fr));
     align-items: start;
-    gap: var(--space-3);
+    gap: var(--space-3) var(--space-7);
 }
 
 .drama-storyboard-shot {
+    position: relative;
     display: flex;
     flex-direction: column;
     min-width: 0;
-    overflow: hidden;
     border: 1px solid var(--drama-line);
     border-radius: var(--radius-sm);
     background: var(--surface);
@@ -207,7 +207,58 @@
 
 .drama-storyboard-shot:focus-within,
 .drama-storyboard-shot:hover {
+    z-index: 1;
     border-color: var(--drama-line-strong);
+}
+
+.drama-storyboard-shot-action {
+    position: absolute;
+    top: 50%;
+    display: grid;
+    place-items: center;
+    width: var(--space-7);
+    height: var(--space-7);
+    padding: 0;
+    border: 1px solid var(--drama-line-strong);
+    border-radius: var(--r-full);
+    background: var(--surface);
+    color: var(--foreground);
+    cursor: pointer;
+}
+
+.drama-storyboard-shot-action.is-delete {
+    left: 0;
+    transform: translate(-50%, -50%);
+}
+
+.drama-storyboard-shot-action.is-insert {
+    right: 0;
+    transform: translate(50%, -50%);
+}
+
+.drama-storyboard-shot-action:not(:disabled):hover {
+    background: var(--surface-hover);
+}
+
+.drama-storyboard-shot-action.is-delete:not(:disabled):hover {
+    color: var(--drama-err);
+}
+
+.drama-storyboard-shot-action:disabled {
+    color: var(--drama-faint);
+    cursor: not-allowed;
+}
+
+.drama-storyboard-shot-action > svg {
+    width: var(--space-4);
+    height: var(--space-4);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .drama-storyboard-shot:not(:hover, :focus-within) .drama-storyboard-shot-action {
+        opacity: 0;
+        pointer-events: none;
+    }
 }
 
 .drama-storyboard-shot-cover {
@@ -218,6 +269,8 @@
     aspect-ratio: 16 / 9;
     min-width: 0;
     overflow: hidden;
+    border-top-left-radius: inherit;
+    border-top-right-radius: inherit;
     background: var(--drama-sunken);
     color: var(--drama-faint);
 }

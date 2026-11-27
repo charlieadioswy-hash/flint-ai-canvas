@@ -1,11 +1,11 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
-import { Clapperboard, Pencil, Play, Plus, RefreshCw } from "lucide-react";
+import { Clapperboard, Minus, Pencil, Play, Plus, RefreshCw } from "lucide-react";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
-import { insertDramaShot, updateDramaShot, type DramaCast, type DramaEpisodeDetail, type DramaSegment, type DramaShot, type DramaSummary } from "@/services/api/drama";
+import { deleteDramaShot, insertDramaShot, updateDramaShot, type DramaCast, type DramaEpisodeDetail, type DramaSegment, type DramaShot, type DramaSummary } from "@/services/api/drama";
 import { getDramaShotMedia, type DramaShotMedia } from "@/services/api/drama-shot-media";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -28,16 +28,36 @@ type Props = {
     onWriteSegmentPrompt: (segment: DramaSegment) => void;
     selectedSegmentIds: ReadonlySet<string>;
     onSelectSegments: (ids: string[], checked: boolean) => void;
-    onChanged: () => void;
+    onChanged: () => void | Promise<void>;
     onOpenShot: (shot: DramaShot, kind?: "image" | "video" | "audio") => void;
     onEditShot: (shot: DramaShot) => void;
     onOpenCast: (id: string) => void;
+    navigationVersion?: number;
+    shotEditingUnavailable?: boolean;
 };
 
 const MEDIA_STATE: Record<string, string> = { idle: "待生成", ready: "已就绪", succeeded: "已就绪", queued: "排队中", running: "生成中", failed: "生成失败", cancelled: "已取消", stale: "待更新" };
 
-export function WorkflowStoryboardPage({ summary, detail, castById, status, videoAllowed, segmentIndex, onSegmentChange, onOpenSegment, onWriteSegmentPrompt, selectedSegmentIds, onSelectSegments, onChanged, onOpenShot, onEditShot, onOpenCast }: Props) {
-    const { message } = App.useApp();
+export function WorkflowStoryboardPage({
+    summary,
+    detail,
+    castById,
+    status,
+    videoAllowed,
+    segmentIndex,
+    onSegmentChange,
+    onOpenSegment,
+    onWriteSegmentPrompt,
+    selectedSegmentIds,
+    onSelectSegments,
+    onChanged,
+    onOpenShot,
+    onEditShot,
+    onOpenCast,
+    navigationVersion,
+    shotEditingUnavailable = false,
+}: Props) {
+    const { message, modal } = App.useApp();
     const operation = useDramaOperationScope(summary.project.id);
     const queryClient = useQueryClient();
     const segments = detail.segments.toSorted((left, right) => left.index - right.index);
@@ -57,7 +77,6 @@ export function WorkflowStoryboardPage({ summary, detail, castById, status, vide
     const shotsBySegment = Map.groupBy(detail.shots, (shot) => shot.segmentIndex);
     const shots = segment ? shotsBySegment.get(segment.index) || [] : [];
     const storyIndex = storyOf(shots[0]);
-    const first = shots[0];
     const selectSegment = (item: DramaSegment) => {
         setSelectedSegmentId(item.id);
         onSegmentChange?.(item.index);
@@ -66,23 +85,54 @@ export function WorkflowStoryboardPage({ summary, detail, castById, status, vide
     };
     const activeSegment = useRef(segment?.id);
     activeSegment.current = segment?.id;
-    const insertLock = useRef(false);
+    const activeNavigationVersion = useRef(navigationVersion);
+    activeNavigationVersion.current = navigationVersion;
+    const editorIntent = useRef(0);
+    const shotEditLock = useRef(false);
+    const openSegmentEditor = (index: number) => {
+        editorIntent.current += 1;
+        onOpenSegment(index);
+    };
+    const finishShotEdit = async (ticket: ReturnType<typeof operation.capture>, afterRefresh?: () => void) => {
+        try {
+            if (!operation.isCurrent(ticket)) return;
+            await onChanged();
+            if (operation.isCurrent(ticket)) afterRefresh?.();
+        } catch {
+            if (operation.isCurrent(ticket)) message.error("刷新镜头列表失败，请刷新制作进度");
+        } finally {
+            shotEditLock.current = false;
+        }
+    };
     const insert = useMutation({
-        mutationFn: ({ anchor, ticket }: { anchor: DramaShot; ticket: ReturnType<typeof operation.capture>; segmentId: string }) => {
+        mutationFn: ({ anchor, ticket }: { anchor: DramaShot; ticket: ReturnType<typeof operation.capture>; segmentId: string; navigationVersion?: number; editorIntent: number }) => {
             if (!operation.isCurrent(ticket)) throw new Error("作品或账号已切换，请重新操作");
             return insertDramaShot(summary.project.id, anchor.id, "after");
-        },
-        onSuccess: ({ shot }, { ticket, segmentId }) => {
-            if (!operation.isCurrent(ticket)) return;
-            onChanged();
-            if (activeSegment.current === segmentId) onEditShot(shot);
         },
         onError: (error, { ticket }) => {
             if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "新增镜头失败");
         },
-        onSettled: () => {
-            insertLock.current = false;
+        onSettled: (result, _, target) => {
+            const segmentStillSelected = activeSegment.current === target.segmentId;
+            return finishShotEdit(target.ticket, () => {
+                if (!result || !segmentStillSelected || activeNavigationVersion.current !== target.navigationVersion || editorIntent.current !== target.editorIntent) return;
+                const { shot } = result;
+                const episode = queryClient.getQueryState<DramaEpisodeDetail>(dramaKeys.episode(shot.projectId, shot.episodeId));
+                if (episode?.status === "error") return;
+                const refreshedShot = episode?.data ? episode.data.shots.find((item) => item.id === shot.id) : shot;
+                if (refreshedShot) onEditShot(refreshedShot);
+            });
         },
+    });
+    const remove = useMutation({
+        mutationFn: ({ shot, ticket }: { shot: DramaShot; ticket: ReturnType<typeof operation.capture> }) => {
+            if (!operation.isCurrent(ticket)) throw new Error("作品或账号已切换，请重新操作");
+            return deleteDramaShot(shot.projectId, shot.id);
+        },
+        onError: (error, { ticket }) => {
+            if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "删除镜头失败");
+        },
+        onSettled: (_, __, { ticket }) => finishShotEdit(ticket),
     });
     const rename = useMutation({
         mutationFn: ({ shot, name, revision, ticket }: { shot: DramaShot; name: string; revision: number; ticket: ReturnType<typeof operation.capture> }) => {
@@ -111,7 +161,33 @@ export function WorkflowStoryboardPage({ summary, detail, castById, status, vide
 
     if (!segments.length) return <p role="status">本集暂无剧情段，请先完成剧本与分镜。</p>;
     const writing = segment?.promptStatus === "queued" || segment?.promptStatus === "running";
-    const currentBusy = insert.isPending || writing;
+    const editingShots = insert.isPending || remove.isPending;
+    const shotActionsDisabled = editingShots || shotEditingUnavailable;
+    const currentBusy = editingShots || writing;
+    const insertAfter = (anchor?: DramaShot) => {
+        if (!segment || !anchor || shotEditLock.current || shotActionsDisabled) return;
+        shotEditLock.current = true;
+        insert.mutate({ anchor, ticket: operation.capture(), segmentId: segment.id, navigationVersion, editorIntent: editorIntent.current });
+    };
+    const confirmDelete = (shot: DramaShot) => {
+        if (!segment || shots.length <= 1 || shotEditLock.current || shotActionsDisabled) return;
+        const ticket = operation.capture();
+        modal.confirm({
+            title: "删除镜头",
+            content: `确定删除「${shot.name || `分镜 ${shot.position + 1}`}」？本段视频提示词与视频会标记过期。`,
+            okText: "删除",
+            okButtonProps: { danger: true },
+            cancelText: "取消",
+            centered: true,
+            onOk: async () => {
+                if (shotEditLock.current || activeSegment.current !== segment.id || activeNavigationVersion.current !== navigationVersion || !operation.isCurrent(ticket)) return;
+                if (queryClient.getQueryState(dramaKeys.episode(shot.projectId, shot.episodeId))?.status === "error") return;
+                shotEditLock.current = true;
+                // 回包失败后也要重新从刷新过的列表选择镜头。
+                await remove.mutateAsync({ shot, ticket }).catch(() => undefined);
+            },
+        });
+    };
     return (
         <div className="drama-storyboard-page">
             <nav className="drama-storyboard-segments thin-scrollbar" aria-label={`第 ${detail.episode.number} 集段列表`}>
@@ -142,7 +218,7 @@ export function WorkflowStoryboardPage({ summary, detail, castById, status, vide
                     return (
                         <div key={item.id} className="drama-storyboard-segment-row" data-selected={item.id === segment?.id}>
                             <input type="checkbox" aria-label={`选择第 ${detail.episode.number} 集第 ${labelNumber} 段`} checked={selectedSegmentIds.has(item.id)} onChange={(event) => onSelectSegments([item.id], event.target.checked)} />
-                            <button type="button" aria-pressed={item.id === segment?.id} aria-label={`查看第 ${labelNumber} 段${title ? `：${title}` : ""}`} disabled={insert.isPending || boardOpen} onClick={() => selectSegment(item)}>
+                            <button type="button" aria-pressed={item.id === segment?.id} aria-label={`查看第 ${labelNumber} 段${title ? `：${title}` : ""}`} disabled={editingShots || boardOpen} onClick={() => selectSegment(item)}>
                                 <span>
                                     <strong>
                                         第 {labelNumber} 段{title ? ` · ${title}` : ""}
@@ -195,21 +271,10 @@ export function WorkflowStoryboardPage({ summary, detail, castById, status, vide
                             {segment ? (
                                 <>
                                     <span>调整</span>
-                                    <Button size="small" icon={<Pencil className="size-4" />} onClick={() => onOpenSegment(segment.index)}>
+                                    <Button size="small" icon={<Pencil className="size-4" />} onClick={() => openSegmentEditor(segment.index)}>
                                         编辑本段
                                     </Button>
-                                    <Button
-                                        size="small"
-                                        icon={<Plus className="size-4" />}
-                                        loading={insert.isPending}
-                                        disabled={!first}
-                                        onClick={() => {
-                                            const anchor = shots.at(-1);
-                                            if (!anchor || insertLock.current) return;
-                                            insertLock.current = true;
-                                            insert.mutate({ anchor, ticket: operation.capture(), segmentId: segment.id });
-                                        }}
-                                    >
+                                    <Button size="small" icon={<Plus className="size-4" />} loading={insert.isPending} disabled={!shots.length || shotActionsDisabled} onClick={() => insertAfter(shots.at(-1))}>
                                         新增镜头
                                     </Button>
                                     <Button
@@ -221,7 +286,7 @@ export function WorkflowStoryboardPage({ summary, detail, castById, status, vide
                                     </Button>
                                 </>
                             ) : null}
-                            <WorkflowSceneSplits summary={summary} detail={detail} initialSegmentIndex={segment?.index} triggerVisible={Boolean(segment)} buttonLabel="重拆本段" onChanged={onChanged} onOpenSegment={onOpenSegment} />
+                            <WorkflowSceneSplits summary={summary} detail={detail} initialSegmentIndex={segment?.index} triggerVisible={Boolean(segment)} buttonLabel="重拆本段" onChanged={onChanged} onOpenSegment={openSegmentEditor} />
                         </div>
                         {segment ? (
                             <div className="drama-storyboard-action-group" role="group" aria-label="本段视图">
@@ -255,6 +320,10 @@ export function WorkflowStoryboardPage({ summary, detail, castById, status, vide
                                 onOpen={(kind) => onOpenShot(shot, kind)}
                                 onRename={() => setNameEdit({ shot, draft: shot.name || "", revision: summary.production.revision, ticket: operation.capture() })}
                                 onOpenCast={onOpenCast}
+                                onInsert={() => insertAfter(shot)}
+                                onDelete={() => confirmDelete(shot)}
+                                actionsDisabled={shotActionsDisabled}
+                                canDelete={shots.length > 1}
                             />
                         ))}
                     </div>
@@ -335,6 +404,10 @@ function StoryboardShotCard({
     onOpen,
     onRename,
     onOpenCast,
+    onInsert,
+    onDelete,
+    actionsDisabled,
+    canDelete,
 }: {
     shot: DramaShot;
     castById: Map<string, DramaCast>;
@@ -343,6 +416,10 @@ function StoryboardShotCard({
     onOpen: (kind?: "image" | "video" | "audio") => void;
     onRename: () => void;
     onOpenCast: (id: string) => void;
+    onInsert: () => void;
+    onDelete: () => void;
+    actionsDisabled: boolean;
+    canDelete: boolean;
 }) {
     const userId = useUserStore((state) => state.user?.id || "");
     const [previewOpen, setPreviewOpen] = useState(false);
@@ -432,6 +509,12 @@ function StoryboardShotCard({
                     编辑分镜名称
                 </Button>
             </footer>
+            <button type="button" className="drama-storyboard-shot-action is-delete" aria-label={`删除镜头：${name}`} title={canDelete ? "删除镜头" : "本段至少保留一个镜头"} disabled={actionsDisabled || !canDelete} onClick={onDelete}>
+                <Minus aria-hidden="true" />
+            </button>
+            <button type="button" className="drama-storyboard-shot-action is-insert" aria-label={`在此后增加镜头：${name}`} title="在此后增加镜头" disabled={actionsDisabled} onClick={onInsert}>
+                <Plus aria-hidden="true" />
+            </button>
             {previewOpen ? (
                 <AppModal open centered title={`预览分镜视频：${name}`} width={760} footer={null} onCancel={() => setPreviewOpen(false)}>
                     {videoUrl ? <video className="drama-storyboard-shot-video-preview" controls src={videoUrl} preload="metadata" playsInline /> : <p role="status">正在读取视频…</p>}
