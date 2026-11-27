@@ -581,6 +581,7 @@ export type DramaEpisodeDetail = {
         groups: DramaStoryGroup[];
         shots: { scene: string; action: string; dialogue: string }[];
         durations: number[];
+        videoDurationWarning?: string;
         dialogueCheck?: DramaDialogueCheck;
         stale?: boolean;
         blocked?: boolean;

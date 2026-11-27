@@ -3,10 +3,13 @@ package app
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
@@ -31,15 +34,16 @@ type DramaStoryboardDraftRequest struct {
 }
 
 type DramaStoryboardDraftView struct {
-	ID            string                    `json:"id"`
-	Story         bool                      `json:"story"`
-	Groups        []production.StorySegment `json:"groups"`
-	Shots         []production.ScriptShot   `json:"shots"`
-	Durations     []int64                   `json:"durations"`
-	DialogueCheck *DramaDialogueCheck       `json:"dialogueCheck,omitempty"`
-	Stale         bool                      `json:"stale,omitempty"`
-	Error         string                    `json:"error,omitempty"`
-	Blocked       bool                      `json:"blocked,omitempty"`
+	ID                   string                    `json:"id"`
+	Story                bool                      `json:"story"`
+	Groups               []production.StorySegment `json:"groups"`
+	Shots                []production.ScriptShot   `json:"shots"`
+	Durations            []int64                   `json:"durations"`
+	DialogueCheck        *DramaDialogueCheck       `json:"dialogueCheck,omitempty"`
+	Stale                bool                      `json:"stale,omitempty"`
+	Error                string                    `json:"error,omitempty"`
+	Blocked              bool                      `json:"blocked,omitempty"`
+	VideoDurationWarning string                    `json:"videoDurationWarning,omitempty"`
 }
 
 const dramaStoryboardStaleMessage = "当前原文、分镜或视频已更新，请重新编排以预览最新影响"
@@ -85,16 +89,91 @@ func dramaStoryboardDurations(settings production.StoryboardSettings, shots []pr
 	return durations
 }
 
-func validateFiveSecondDialogue(rules production.StoryboardSettings, shots []production.ScriptShot) error {
+func validateGeneratedShotDialogue(rules production.StoryboardSettings, shots []production.ScriptShot) error {
 	if rules.Pacing != production.PacingFiveSeconds {
 		return nil
 	}
+	_, maxMs := rules.BoundsMs()
 	for i, shot := range shots {
-		if ms := rules.SpokenMs(shot.Dialogue); ms > 5000 {
-			return fmt.Errorf("第 %d 镜台词约需 %.1f 秒，请在原文停顿处拆到连续镜头", i+1, float64(ms)/1000)
+		if ms := rules.SpokenMs(shot.Dialogue); ms > maxMs {
+			return fmt.Errorf("第 %d 镜台词约需 %g 秒，超过单镜 %d 秒上限，请在原文停顿处拆到连续镜头", i+1, float64(ms)/1000, maxMs/1000)
 		}
 	}
 	return nil
+}
+
+func validateStoryboardDraftShots(rules production.StoryboardSettings, draft *dramaStoryboardDraft, imported bool) error {
+	if imported {
+		return nil
+	}
+	if rules.HasFixedShotCount() && len(draft.Shots) != rules.TargetShotCount {
+		return fmt.Errorf("模型返回 %d 镜，未满足固定的 %d 镜；请调整镜头数或重新生成新稿", len(draft.Shots), rules.TargetShotCount)
+	}
+	return validateGeneratedShotDialogue(rules, draft.Shots)
+}
+
+func failedFirstDramaStoryboardDraft(tx *repository.Repository, episode *model.DramaEpisode, job *model.DramaJob) (*dramaStoryboardDraft, error) {
+	if episode.Stage != model.DramaEpisodeScript || episode.ShotCount != 0 || episode.StoryboardDraftJSON == "" {
+		return nil, nil
+	}
+	var draft dramaStoryboardDraft
+	if json.Unmarshal([]byte(episode.StoryboardDraftJSON), &draft) != nil || draft.ID == "" {
+		return nil, nil
+	}
+	if job == nil {
+		var err error
+		job, err = tx.DramaJob(episode.ProjectID, draft.ID)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	var payload dramaRevisionPayload
+	if job.ID != draft.ID || job.EpisodeID != episode.ID || job.Kind != model.DramaJobScript || job.Status != model.DramaJobFailed || !job.ResultUnusable() ||
+		json.Unmarshal([]byte(job.PayloadJSON), &payload) != nil || payload.Preview {
+		return nil, nil
+	}
+	return &draft, nil
+}
+
+func keepFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction) repository.KeepDramaScriptDraft {
+	return func(episode *model.DramaEpisode, job *model.DramaJob) (bool, error) {
+		draft, err := failedFirstDramaStoryboardDraft(tx, episode, job)
+		if err != nil || draft == nil {
+			return false, err
+		}
+		return usableFailedDramaStoryboardDraft(tx, p, episode, draft)
+	}
+}
+
+func usableFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode, draft *dramaStoryboardDraft) (bool, error) {
+	if !draft.Story || draft.Revision != episode.Revision || draft.Snapshot == "" || draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard {
+		return false, nil
+	}
+	rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
+	if rules.Pacing != production.PacingFiveSeconds || validateStoryboardDraftShots(rules, draft, false) != nil {
+		return false, nil
+	}
+	// Old jobs persisted only the error text. Match the exact legacy rejection
+	// for the first overlong shot so a missing-dialogue failure can still retry.
+	minMs, _ := rules.BoundsMs()
+	legacyFailure := ""
+	for i, shot := range draft.Shots {
+		if spoken := rules.SpokenMs(shot.Dialogue); spoken > minMs {
+			legacyFailure = fmt.Sprintf("第 %d 镜台词约需 %.1f 秒，请在原文停顿处拆到连续镜头", i+1, float64(spoken)/1000)
+			break
+		}
+	}
+	if legacyFailure == "" || episode.Error != legacyFailure {
+		return false, nil
+	}
+	if production.ValidateStorySegments(draft.Groups, dramaStoryboardDurations(rules, draft.Shots, false)) != nil {
+		return false, nil
+	}
+	snapshot, err := dramaStoryboardSnapshot(tx, episode)
+	return err == nil && draft.Snapshot == snapshot, err
 }
 
 func assignDramaStorySegments(shots []model.DramaShot, groups []production.StorySegment) error {
@@ -225,12 +304,14 @@ func (r *dramaRun) saveStoryboardDraft(episode *model.DramaEpisode, draft dramaS
 	return err
 }
 
-func dramaStoryboardDraftView(repo *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode, chapters []model.ProjectUnit) *DramaStoryboardDraftView {
+func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *model.DramaEpisode, chapters []model.ProjectUnit) *DramaStoryboardDraftView {
+	repo := s.repo
 	var draft dramaStoryboardDraft
 	if episode.StoryboardDraftJSON == "" || json.Unmarshal([]byte(episode.StoryboardDraftJSON), &draft) != nil {
 		return nil
 	}
-	rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
+	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
+	rules := settings.Storyboard
 	imported := draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
 	groups := draft.Groups
 	if groups == nil {
@@ -246,16 +327,22 @@ func dramaStoryboardDraftView(repo *repository.Repository, p *model.DramaProduct
 	if check, err := dramaDialogueCheckWithRepo(repo, episode.ProjectID, episode, chapters, dramaDraftDialogues(draft.Shots)); err == nil {
 		view.DialogueCheck = check
 	}
-	if !imported && rules.HasFixedShotCount() && len(draft.Shots) != rules.TargetShotCount {
+	if err := validateStoryboardDraftShots(rules, &draft, imported); err != nil {
 		view.Blocked = true
-		view.Error = fmt.Sprintf("模型返回 %d 镜，未满足固定的 %d 镜；请调整镜头数或重新生成新稿", len(draft.Shots), rules.TargetShotCount)
+		view.Error = err.Error()
 		return view
 	}
-	if !imported && draft.Story {
-		if err := validateFiveSecondDialogue(rules, draft.Shots); err != nil {
-			view.Blocked = true
-			view.Error = err.Error()
-			return view
+	if !imported {
+		if minMs, _ := rules.BoundsMs(); rules.Pacing == production.PacingFiveSeconds && slices.ContainsFunc(view.Durations, func(ms int64) bool { return ms > minMs }) {
+			if profile, err := s.dramaVideoProfileFor(repo, settings.Models.Video); err == nil && profile.durationSupported {
+				limit := profile.maxSeconds()
+				for i, duration := range view.Durations {
+					if duration > max(minMs, int64(limit)*1000) {
+						view.VideoDurationWarning = fmt.Sprintf("第 %d 镜需 %g 秒，当前视频模型单次最长 %d 秒。应用新稿后，请为超时镜头选用支持所需时长的模型。", i+1, float64(duration)/1000, limit)
+						break
+					}
+				}
+			}
 		}
 	}
 	if draft.Story {

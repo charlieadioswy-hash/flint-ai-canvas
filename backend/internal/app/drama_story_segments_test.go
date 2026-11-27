@@ -39,9 +39,9 @@ func TestDramaStorySegmentsPreviewAndApplyWithoutVideoModelKeepsCurrentUntilConf
 	if err != nil || applied.StoryboardDraft != nil || len(applied.Shots) != 2 {
 		t.Fatalf("application should replace the current shots: %+v %v", applied, err)
 	}
-	for _, shot := range applied.Shots {
-		if shot.StoryIndex != 1 || shot.DurationMs != 5000 {
-			t.Fatalf("expected a five-second shot in the first story: %+v", shot)
+	for i, duration := range []int64{5000, 8000} {
+		if shot := applied.Shots[i]; shot.StoryIndex != 1 || shot.DurationMs != duration {
+			t.Fatalf("expected a %dms shot in the first story: %+v", duration, shot)
 		}
 	}
 	repeated, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, request)
@@ -149,7 +149,7 @@ func TestDramaStorySegmentsRetryClearsFailedDraftAndAvoidsGhostScriptError(t *te
 		t.Fatalf("failed non-preview story run should expose fixable draft and script error: %+v %v", detail, err)
 	}
 	// Branch 1: retrying text clears the stale failed draft and allows a fresh valid script to succeed even if settings changed.
-	if _, err := f.svc.repo.RetryDramaEpisodeText(projectID, episodeID); err != nil {
+	if _, err := f.svc.RetryFailedDramaEpisode("usr-drama", projectID, episodeID); err != nil {
 		t.Fatal(err)
 	}
 	afterRetry, err := f.svc.repo.DramaEpisode(projectID, episodeID)
@@ -239,6 +239,40 @@ func TestDramaStorySegmentsPreviewHonorsFixedSegmentModeAndFlagsStaleDraft(t *te
 	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: freshDetail.StoryboardDraft.ID})
 	if err != nil || len(applied.Shots) != 2 || applied.Shots[0].StoryIndex != 0 {
 		t.Fatalf("fixed mode draft should apply without story index: %+v %v", applied.Shots, err)
+	}
+}
+
+func TestDramaStorySegmentsFixedPreviewKeepsDurationWithShortVideoModel(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := f.svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := parseDramaSettings(p.SettingsJSON)
+	settings.Storyboard.SegmentMode, settings.Storyboard.Pacing = production.SegmentFixed, production.PacingFiveSeconds
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"shot_count": 1, "stage": model.DramaEpisodeReview, "settings_json": encodeDramaSettings(settings)}); err != nil {
+		t.Fatal(err)
+	}
+	video := dramaVideoFixture()
+	video.Duration = VideoDurationConfig{Selection: "enum", Values: []int{5}, Default: 5}
+	setDramaVideoCapability(t, f.svc, f.fake, video)
+	if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, projectID, 3)
+	detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || detail.StoryboardDraft == nil || detail.StoryboardDraft.Blocked || detail.StoryboardDraft.Story ||
+		len(detail.StoryboardDraft.Durations) != 2 || detail.StoryboardDraft.Durations[1] != 8000 ||
+		!strings.Contains(detail.StoryboardDraft.VideoDurationWarning, "当前视频模型单次最长 5 秒") {
+		t.Fatalf("preview should keep the 8s duration and warn about video model: %+v, %v", detail.StoryboardDraft, err)
+	}
+	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID})
+	if err != nil || len(applied.Shots) != 2 || applied.Shots[1].DurationMs != 8000 {
+		t.Fatalf("apply should preserve the longer duration shown in preview: %+v, %v", applied.Shots, err)
 	}
 }
 
@@ -364,6 +398,84 @@ func TestDramaStorySegmentsFirstCompilationKeepsOmittedDialogueAsDraft(t *testin
 	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req)
 	if err != nil || len(applied.Shots) != 2 || applied.StoryboardDraft != nil || applied.Episode.Error != "" {
 		t.Fatalf("cannot apply the reviewed first compilation: %+v %v", applied, err)
+	}
+}
+
+func TestDramaStorySegmentsRecoveredDraftUsesFiveToTenSecondShots(t *testing.T) {
+	line := strings.Repeat("话", 26)
+	f, detail := compileFirstDramaStoryboard(t, "她说：「"+line+"」")
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored dramaStoryboardDraft
+	if err := json.Unmarshal([]byte(episode.StoryboardDraftJSON), &stored); err != nil {
+		t.Fatal(err)
+	}
+	if len(stored.Shots) != 2 || len(detail.Shots) != 0 {
+		t.Fatalf("fixture must have two draft shots and no applied shots: %+v", detail)
+	}
+	setDialogue := func(dialogue string) {
+		t.Helper()
+		stored.Shots[0].Dialogue = dialogue
+		stored.Shots[0].DurationSeconds = 5
+		encoded, err := json.Marshal(stored)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(map[string]any{
+			"storyboard_draft_json": string(encoded),
+			"error":                 "第 1 镜台词约需 6.1 秒，请在原文停顿处拆到连续镜头",
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDialogue(strings.Repeat("话", 46))
+	blocked, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || blocked.StoryboardDraft == nil || !blocked.StoryboardDraft.Blocked ||
+		!strings.Contains(blocked.StoryboardDraft.Error, "单镜 10 秒上限") {
+		t.Fatalf("preview should block dialogue longer than ten seconds: %+v %v", blocked.StoryboardDraft, err)
+	}
+	req := DramaStoryboardDraftRequest{ID: stored.ID}
+	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req); !isAppErrorStatus(err, 400) ||
+		!strings.Contains(err.Error(), "单镜 10 秒上限") {
+		t.Fatalf("apply should reject dialogue longer than ten seconds: %v", err)
+	}
+
+	setDialogue(line)
+	preview, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || preview.StoryboardDraft == nil || preview.StoryboardDraft.Blocked || preview.StoryboardDraft.Error != "" {
+		t.Fatalf("existing draft should be applicable with the new duration: %+v %v", preview.StoryboardDraft, err)
+	}
+	want := preview.StoryboardDraft.Durations[0]
+	if want <= 5000 || want >= 10000 {
+		t.Fatalf("preview should extend the shot to fit the dialogue, got %d ms", want)
+	}
+	if result, err := f.svc.RetryFailedDramaEpisode("usr-drama", projectID, episodeID); err != nil || result["jobs"] != 0 {
+		t.Fatalf("single-episode retry must preserve the usable draft: %+v %v", result, err)
+	}
+	otherEpisode := model.DramaEpisode{ID: newID(), ProjectID: projectID, Number: 2, Stage: model.DramaEpisodeScript, Revision: 1, Error: "模型没有返回可解析的 JSON"}
+	otherJob := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: otherEpisode.ID, Kind: model.DramaJobScript, Status: model.DramaJobFailed, PayloadJSON: encodeDramaRevision(otherEpisode.Revision), Error: otherEpisode.Error}
+	for _, row := range []any{&otherEpisode, &otherJob} {
+		if err := f.fake.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if result, err := f.svc.RetryDramaProjectText("usr-drama", projectID); err != nil || result["jobs"] != 1 {
+		t.Fatalf("project retry should only retry the other episode: %+v %v", result, err)
+	}
+	if _, err := f.svc.RetryFailedDrama("usr-drama", projectID); err != nil {
+		t.Fatal(err)
+	}
+	current, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil || current.StoryboardDraftJSON == "" || current.Error == "" {
+		t.Fatalf("all retry entry points must preserve the original draft and error until apply: %+v %v", current, err)
+	}
+	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req)
+	if err != nil || len(applied.Shots) != 2 || applied.Shots[0].DurationMs != want ||
+		applied.Shots[0].Dialogue != line || applied.StoryboardDraft != nil || applied.Episode.Error != "" {
+		t.Fatalf("apply should keep the full dialogue and clear the previous episode error: %+v %v", applied, err)
 	}
 }
 

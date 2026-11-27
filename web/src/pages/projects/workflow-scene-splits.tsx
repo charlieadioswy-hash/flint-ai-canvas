@@ -367,7 +367,7 @@ function SceneSplitResult({ row, disabled, onAdopt }: { row: DramaSceneSplitResu
             {row.error ? <p role="alert">{row.error}</p> : null}
             {row.text ? (
                 <details>
-                    <summary>查看文字方案</summary>
+                    <summary>{row.modelOutput ? "查看模型原稿" : "查看文字方案"}</summary>
                     <SceneShotPreview text={row.text} />
                 </details>
             ) : null}

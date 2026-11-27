@@ -125,22 +125,25 @@ func TestParseScriptDropsEmptyShotsAndClearsSpeaker(t *testing.T) {
 
 func TestShotDurationFollowsDialogue(t *testing.T) {
 	if got := ShotDurationMs(3, "台词"); got != 5000 {
-		t.Fatalf("script hint wins over a short line, got %d", got)
+		t.Fatalf("script hint is raised to the 5s minimum, got %d", got)
 	}
 	if got := ShotDurationMs(0, ""); got != 5000 {
 		t.Fatalf("default duration, got %d", got)
 	}
-	if got := ShotDurationMs(40, ""); got != 5000 {
+	if got := ShotDurationMs(7.5, ""); got != 7500 {
+		t.Fatalf("script hint within the pacing range is preserved, got %d", got)
+	}
+	if got := ShotDurationMs(40, ""); got != 10000 {
 		t.Fatalf("script hints are clamped to the pacing max, got %d", got)
 	}
-	// 台词比上限更长时以说完为准，不截断台词；仍受单镜绝对上限约束（默认对白密集气口 300ms）。
-	if got := ShotDurationMs(0, strings.Repeat("话", 90)); got != 20300 {
-		t.Fatalf("long dialogue must not be cut, got %d", got)
+	if got := ShotDurationMs(5, strings.Repeat("话", 26)); got != 6077 {
+		t.Fatalf("a line longer than 5s extends the generated shot, got %d", got)
 	}
-	if got := ShotDurationMs(0, strings.Repeat("话", 400)); got != MaxStoryboardShotSeconds*1000 {
-		t.Fatalf("absolute shot cap, got %d", got)
+	if got := ShotDurationMs(0, strings.Repeat("话", 90)); got != 10000 {
+		t.Fatalf("generated duration stays capped while validation handles the long line, got %d", got)
 	}
 }
+
 func TestImportedShotKeepsWrittenDuration(t *testing.T) {
 	// Pin legacy-standard defaults so this asserts duration fitting, not site-wide create defaults.
 	rules := StoryboardSettings{Pacing: PacingFast, Dialogue: DialogueStandard}
@@ -155,6 +158,32 @@ func TestImportedShotKeepsWrittenDuration(t *testing.T) {
 	}
 	if got := rules.ImportedShotMs(90, ""); got != MaxStoryboardShotSeconds*1000 {
 		t.Fatalf("same 60s cap as manual edits, got %d", got)
+	}
+	defaultRules := StoryboardSettings{}
+	if got := defaultRules.ImportedShotMs(15, ""); got != 15000 {
+		t.Fatalf("the default pacing cap does not apply to imported shot hints, got %d", got)
+	}
+	if got := defaultRules.ImportedShotMs(0, strings.Repeat("话", 90)); got != 20300 {
+		t.Fatalf("an imported shot without a hint still fits the full line, got %d", got)
+	}
+	if got := defaultRules.ImportedShotMs(0, strings.Repeat("话", 400)); got != MaxStoryboardShotSeconds*1000 {
+		t.Fatalf("an imported shot without a hint still uses the 60s cap, got %d", got)
+	}
+}
+
+func TestFiveSecondPacingScriptPrompt(t *testing.T) {
+	settings := Settings{EpisodeSeconds: 60, Storyboard: StoryboardSettings{Pacing: PacingFiveSeconds, Dialogue: DialogueDense}}
+	ctx := ScriptContext{Settings: settings, Segment: settings.Storyboard.SegmentLimits(DurationOptions{})}
+	prompt := ScriptPrompt(ctx)
+	for _, want := range []string{"输出约 12 个镜头", "建议每镜 5 秒", "5–10 秒内调整", "预计超过 10 秒", "单镜台词建议约 12 字"} {
+		if !strings.Contains(prompt, want) {
+			t.Fatalf("script prompt is missing %q:\n%s", want, prompt)
+		}
+	}
+	for _, obsolete := range []string{"超出 5 秒", "超过 5 秒", "超过 12 字"} {
+		if strings.Contains(prompt, obsolete) {
+			t.Fatalf("script prompt still includes the former split rule %q:\n%s", obsolete, prompt)
+		}
 	}
 }
 

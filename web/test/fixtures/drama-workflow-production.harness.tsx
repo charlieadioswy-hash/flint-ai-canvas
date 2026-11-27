@@ -572,6 +572,62 @@ test("失败且没有分镜的集保留错误和重试本集文字", async () =>
     }
 });
 
+test("原先超出 5 秒的新稿现在可应用时收起对应的旧错误和重试入口", async () => {
+    const legacyError = "第 1 镜台词约需 6.1 秒，请在原文停顿处拆到连续镜头";
+    const row = { ...failed, error: legacyError };
+    const job = { id: "script-failed", kind: "script", status: "failed", error: legacyError } as const;
+    const storyboardDraft = {
+        id: job.id,
+        story: true,
+        groups: [{ firstShot: 1, lastShot: 2, title: "街口" }],
+        shots: [
+            { scene: "街口", action: "林夏回头", dialogue: "这个路口太危险了，过了桥有个能停下来说话的地方。" },
+            { scene: "街口", action: "林夏往前跑", dialogue: "" },
+        ],
+        durations: [6100, 5000],
+    };
+    const recovered = { ...detail(row, []), storyboardDraft, scriptJob: job as NonNullable<DramaEpisodeDetail["scriptJob"]> };
+    details.set(row.id, recovered);
+    const pendingDetail = deferred<DramaEpisodeDetail>();
+    episodeOverride = () => pendingDetail.promise;
+    const view = await renderProduction("story", summary("story", [row]), "/projects/project/guide", false);
+    try {
+        const retryButton = actionButton(view.host, "重试本集文字");
+        expect(retryButton?.disabled).toBe(true);
+        retryButton?.click();
+        expect(calls.retried).toEqual([]);
+        pendingDetail.resolve(recovered);
+        await waitFor(() => Boolean(actionButton(view.host, "预览新稿")));
+        expect(actionButton(view.host, "预览新稿")).toBeTruthy();
+        expect(view.host.textContent).toContain("分镜新稿待应用");
+        expect(view.host.textContent).not.toContain(legacyError);
+        expect(actionButton(view.host, "重试本集文字")).toBeUndefined();
+        expect(calls.retried).toEqual([]);
+    } finally {
+        pendingDetail.resolve(recovered);
+        episodeOverride = undefined;
+        await view.dispose();
+    }
+
+    const unrelatedError = "本集其他剧本错误";
+    const cases: Array<[DramaEpisodeDetail, string]> = [
+        [{ ...recovered, storyboardDraft: { ...storyboardDraft, blocked: true } }, legacyError],
+        [{ ...recovered, storyboardDraft: { ...storyboardDraft, stale: true } }, legacyError],
+        [{ ...recovered, storyboardDraft: { ...storyboardDraft, id: "other-draft" } }, legacyError],
+        [{ ...recovered, episode: { ...recovered.episode, error: unrelatedError } }, unrelatedError],
+    ];
+    for (const [value, error] of cases) {
+        details.set(row.id, value);
+        const failedView = await renderProduction("story", summary("story", [row]));
+        try {
+            expect(failedView.host.textContent).toContain(error);
+            expect(actionButton(failedView.host, "重试本集文字")?.disabled).toBe(false);
+        } finally {
+            await failedView.dispose();
+        }
+    }
+});
+
 test("分镜默认选中首集并保留真实分集选项，状态筛选不隐藏标题引导或固定队列", async () => {
     const data = summary("story", [failed, ready]);
     data.production.chapterCount = 2;

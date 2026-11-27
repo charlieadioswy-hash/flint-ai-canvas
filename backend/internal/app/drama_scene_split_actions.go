@@ -124,16 +124,17 @@ func (s *Service) ExecuteDramaSceneSplit(userID, projectID, episodeID string, re
 }
 
 type DramaSceneSplitResult struct {
-	TakeID   string                    `json:"takeId"`
-	TaskID   string                    `json:"taskId"`
-	ShotIDs  []string                  `json:"shotIds"`
-	Status   model.TaskStatus          `json:"status"`
-	Progress int                       `json:"progress"`
-	Text     string                    `json:"text,omitempty"`
-	Error    string                    `json:"error,omitempty"`
-	Stale    bool                      `json:"stale"`
-	Applied  bool                      `json:"applied"`
-	Snapshot *model.DramaSceneRevision `json:"snapshot,omitempty"`
+	TakeID      string                    `json:"takeId"`
+	TaskID      string                    `json:"taskId"`
+	ShotIDs     []string                  `json:"shotIds"`
+	Status      model.TaskStatus          `json:"status"`
+	Progress    int                       `json:"progress"`
+	Text        string                    `json:"text,omitempty"`
+	ModelOutput bool                      `json:"modelOutput,omitempty"`
+	Error       string                    `json:"error,omitempty"`
+	Stale       bool                      `json:"stale"`
+	Applied     bool                      `json:"applied"`
+	Snapshot    *model.DramaSceneRevision `json:"snapshot,omitempty"`
 }
 
 func (s *Service) DramaSceneSplits(userID, projectID, episodeID string) ([]DramaSceneSplitResult, error) {
@@ -157,6 +158,7 @@ func (s *Service) DramaSceneSplits(userID, projectID, episodeID string) ([]Drama
 	if err != nil {
 		return nil, err
 	}
+	rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
 	result := []DramaSceneSplitResult{}
 	for _, take := range takes {
 		task, err := s.repo.TaskForUser(userID, take.TaskID)
@@ -169,21 +171,93 @@ func (s *Service) DramaSceneSplits(userID, projectID, episodeID string) ([]Drama
 		}
 		_, scopeErr := dramaSceneRange(shots, meta.ShotIDs)
 		row := DramaSceneSplitResult{TakeID: take.ID, TaskID: task.ID, ShotIDs: meta.ShotIDs, Status: task.Status, Progress: task.Progress, Error: task.Error, Stale: scopeErr != nil || meta.SourceHash != dramaSceneSourceHash(*p, *episode, shots, segments)}
-		if task.Status == model.TaskStatusSucceeded {
-			row.Text, err = dramaTaskText(task)
-			if err != nil {
-				row.Error = err.Error()
-			}
-		}
 		snapshot, err := s.repo.DramaSceneRevision(projectID, task.ID)
 		if err == nil {
 			row.Applied, row.Snapshot = true, snapshot
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
+		if task.Status == model.TaskStatusSucceeded {
+			row.Text, err = dramaTaskText(task)
+			if err != nil {
+				row.Error = err.Error()
+			} else if row.Applied {
+				row.Text, row.ModelOutput = dramaSceneSplitAppliedText(row.Text, snapshot, shots)
+			} else if !row.Stale && rules.Pacing == production.PacingFiveSeconds {
+				row.Text, err = dramaSceneSplitPreviewText(rules, row.Text)
+				if err != nil {
+					row.Error = err.Error()
+				}
+			}
+		}
 		result = append(result, row)
 	}
 	return result, nil
+}
+
+func dramaSceneSplitPreviewText(rules production.StoryboardSettings, raw string) (string, error) {
+	shots, err := production.ParseScript(raw)
+	if err != nil {
+		return raw, BadAuthRequest("重拆结果无法解析：" + err.Error())
+	}
+	durations, err := dramaSceneSplitDurations(rules, shots)
+	if err != nil {
+		return raw, err
+	}
+	return dramaSceneSplitTextWithDurations(shots, durations)
+}
+
+func dramaSceneSplitAppliedText(raw string, snapshot *model.DramaSceneRevision, current []model.DramaShot) (text string, modelOutput bool) {
+	var durations []int64
+	if snapshot.NewShotDurationsJSON == "" {
+		durations = legacyDramaSceneDurations(snapshot, current)
+	} else if json.Unmarshal([]byte(snapshot.NewShotDurationsJSON), &durations) != nil {
+		return raw, true
+	}
+	shots, err := production.ParseScript(raw)
+	if err != nil || len(durations) != len(shots) {
+		return raw, true
+	}
+	for _, duration := range durations {
+		if duration <= 0 {
+			return raw, true
+		}
+	}
+	text, err = dramaSceneSplitTextWithDurations(shots, durations)
+	if err != nil {
+		return raw, true
+	}
+	return text, false
+}
+
+func legacyDramaSceneDurations(snapshot *model.DramaSceneRevision, current []model.DramaShot) []int64 {
+	var ids []string
+	if snapshot.CreatedAt.IsZero() || json.Unmarshal([]byte(snapshot.NewShotIDsJSON), &ids) != nil {
+		return nil
+	}
+	byID := make(map[string]model.DramaShot, len(current))
+	for _, shot := range current {
+		byID[shot.ID] = shot
+	}
+	durations := make([]int64, len(ids))
+	for i, id := range ids {
+		shot, exists := byID[id]
+		if !exists || shot.UpdatedAt.IsZero() || shot.UpdatedAt.After(snapshot.CreatedAt) {
+			return nil
+		}
+		durations[i] = shot.DurationMs
+	}
+	return durations
+}
+
+func dramaSceneSplitTextWithDurations(shots []production.ScriptShot, durations []int64) (string, error) {
+	for i, duration := range durations {
+		shots[i].DurationSeconds = float64(duration) / 1000
+	}
+	encoded, err := json.Marshal(struct {
+		Shots []production.ScriptShot `json:"shots"`
+	}{Shots: shots})
+	return string(encoded), err
 }
 
 type DramaSceneSplitAdoptRequest struct {

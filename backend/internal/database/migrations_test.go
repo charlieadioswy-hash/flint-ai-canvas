@@ -85,6 +85,38 @@ func TestMigrateSchemaV124PreservesExistingDramaTake(t *testing.T) {
 	}
 }
 
+func TestMigrateSchemaV137PreservesExistingSceneRevisions(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-drama-scene-revision-v137?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropColumn(&model.DramaSceneRevision{}, "NewShotDurationsJSON"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version = ?", 137).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`INSERT INTO drama_scene_revisions (id, project_id, task_id, new_shot_ids_json) VALUES ('old-revision', 'project', 'task', '["shot"]')`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatalf("upgrade from v136: %v", err)
+	}
+	if !db.Migrator().HasColumn(&model.DramaSceneRevision{}, "NewShotDurationsJSON") {
+		t.Fatal("v137 did not add the adopted duration column")
+	}
+	var revision model.DramaSceneRevision
+	if err := db.First(&revision, "id = ?", "old-revision").Error; err != nil {
+		t.Fatal(err)
+	}
+	if revision.NewShotIDsJSON != `["shot"]` || revision.NewShotDurationsJSON != "" {
+		t.Fatalf("migration changed the historical revision: %+v", revision)
+	}
+}
+
 type channelModelProtocolV58 struct {
 	ID       string `gorm:"primaryKey;size:36"`
 	Protocol string `gorm:"size:32;index"`

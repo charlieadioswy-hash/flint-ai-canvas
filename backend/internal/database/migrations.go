@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 136
+const CurrentSchemaVersion int64 = 137
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -512,6 +512,12 @@ var schemaMigrations = []migration{
 			return err
 		}
 		return retireQueuedDramaSegmentVideos(tx)
+	}},
+	{version: 137, name: "drama_scene_revision_shot_durations", checksum: "sha256:drama-scene-revision-shot-durations-v1", apply: func(tx *gorm.DB) error {
+		if tx.Migrator().HasColumn(&model.DramaSceneRevision{}, "NewShotDurationsJSON") {
+			return nil
+		}
+		return tx.Migrator().AddColumn(&model.DramaSceneRevision{}, "NewShotDurationsJSON")
 	}},
 }
 

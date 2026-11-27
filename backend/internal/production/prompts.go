@@ -381,7 +381,6 @@ func ScriptPrompt(ctx ScriptContext) string {
 	settings := ctx.Settings.Normalized()
 	format := NormalizeSourceFormat(ctx.SourceFormat)
 	shotTarget := settings.Storyboard.ShotTarget(settings.EpisodeSeconds)
-	maxLine := settings.Storyboard.MaxLineRunes()
 	var b strings.Builder
 	fmt.Fprintf(&b, "作品：%s\n第 %d 集《%s》\n画幅：%s · 单集约 %d 秒 · 对白语言：%s\n", ctx.Title, ctx.EpisodeNumber, ctx.EpisodeTitle, settings.AspectRatio, settings.EpisodeSeconds, settings.Language)
 	writeProductionStyle(&b, settings)
@@ -431,7 +430,6 @@ func ScriptPrompt(ctx ScriptContext) string {
 	if ctx.Segment.Mode == SegmentStory {
 		b.WriteString("storySegments 使用 shots 中从 1 起的首尾镜号，含两端。每镜恰好属于一个连续剧情段，按最终镜头的时长检查每段达到 10 秒。\n")
 	}
-	fmt.Fprintf(&b, "台词规则：每个镜头最多一句台词；一句台词超过 %d 字时，在原文标点处拆到同一说话人的连续镜头里，拆开后按顺序拼起来必须与原文一字不差；对话用正反打拆成多个镜头。\n", maxLine)
 	if format == SourceNovel {
 		b.WriteString("结构：第一个镜头就是钩子，最后一个镜头停在悬念，只调整镜头取舍与顺序，不改台词。\n")
 	} else {

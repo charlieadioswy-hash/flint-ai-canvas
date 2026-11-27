@@ -658,7 +658,7 @@ func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID 
 			views = append(views, dramaJobView(job))
 		}
 	}
-	detail := DramaEpisodeDetail{Episode: *episode, Shots: shots, Chapters: refs, Jobs: views, StoryboardDraft: dramaStoryboardDraftView(s.repo, productionRow, episode, chapters)}
+	detail := DramaEpisodeDetail{Episode: *episode, Shots: shots, Chapters: refs, Jobs: views, StoryboardDraft: s.dramaStoryboardDraftView(productionRow, episode, chapters)}
 	casts, err := s.repo.DramaCasts(project.ID)
 	if err != nil {
 		return DramaEpisodeDetail{}, err

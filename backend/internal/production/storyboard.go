@@ -9,7 +9,7 @@ import (
 // 分镜规则：剧情段时长（一次视频调用的长度）、镜头节奏、对白密度与转场。剧本提示词、镜头时长、
 // 剧情段切分、费用预估与成片渲染都读同一份规则，用户在设置里看到的就是实际执行的约束。
 const (
-	// 镜头节奏。新作品的默认镜头为 5 秒。
+	// 镜头节奏。新作品默认建议单镜 5 秒，可在 5–10 秒内调整。
 	PacingFiveSeconds = "five_seconds"
 	PacingRapid       = "rapid"
 	PacingFast        = "fast"
@@ -234,7 +234,7 @@ type pacingRule struct {
 }
 
 var pacingRules = map[string]pacingRule{
-	PacingFiveSeconds: {5000, 5000, 5, "每镜 5 秒，按这个时长组织动作、对白和反应"},
+	PacingFiveSeconds: {5000, 10000, 5, "建议每镜 5 秒，按动作、对白和反应所需时长在 5–10 秒内调整"},
 	PacingRapid:       {MinShotMs, 3000, 2.0, "极快节奏：1.5–3 秒短镜连切，冲突与反转处密集切换，几乎不用长镜头"},
 	PacingFast:        {MinShotMs, 4000, 2.5, "快节奏：多用 2–4 秒短镜，冲突处密集切换"},
 	PacingStandard:    {2000, 6000, 3.5, "标准节奏：2–5 秒为主，关键台词可放到 6 秒"},
@@ -314,21 +314,26 @@ func (s StoryboardSettings) LineTarget(episodeSeconds int) int {
 	return max(1, int(math.Round(float64(episodeSeconds)/s.LineEverySeconds())))
 }
 
-// ShotMs 计算模型写的镜头时长：剧本建议按节奏夹到上下限内，台词只会把镜头拉长、不会截断。
+// ShotMs 计算模型写的镜头时长。默认节奏的 10 秒上限也约束台词，超过上限的台词由调用方拦截。
 func (s StoryboardSettings) ShotMs(hintSeconds float64, dialogue string) int64 {
-	low, high := s.BoundsMs()
+	s = s.Normalized()
+	rule := pacingRules[s.Pacing]
 	target := int64(math.Round(hintSeconds * 1000))
 	if target <= 0 {
 		target = DefaultShotMs
 	}
-	return s.fitDialogue(max(low, min(high, target)), dialogue)
+	duration := s.fitDialogue(max(rule.minMs, min(rule.maxMs, target)), dialogue)
+	if s.Pacing == PacingFiveSeconds {
+		return min(duration, rule.maxMs)
+	}
+	return duration
 }
 
 // ImportedShotMs 计算用户分镜里的镜头时长：写了秒数就按写的执行（与手动改时长同为 1–60 秒），
 // 不按镜头节奏夹紧；没写时按节奏规则估算。台词同样只会把镜头拉长，保证逐字台词说得完。
 func (s StoryboardSettings) ImportedShotMs(seconds float64, dialogue string) int64 {
 	if seconds <= 0 {
-		return s.ShotMs(0, dialogue)
+		return s.fitDialogue(s.ShotMs(0, ""), dialogue)
 	}
 	target := max(1000, min(int64(MaxStoryboardShotSeconds)*1000, int64(math.Round(seconds*1000))))
 	return s.fitDialogue(target, dialogue)
@@ -445,10 +450,15 @@ func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimit
 	}
 	// 密度只是节奏参考：台词必须来自原文，原文对白不足时宁可少，不能为凑数编造或改写。
 	fmt.Fprintf(&b, "对白密度（%s）：短剧靠台词推动，尽量每 %s 秒有一句台词或旁白（参考全集 %d 句）；台词与旁白只能逐字取自原文，原文对白不足时宁可少也不要编造，用动作与反应镜头承接；无台词镜头要有明确的动作或反应。\n", dialogueLabels[s.Dialogue], formatDecimal(s.LineEverySeconds()), s.LineTarget(episodeSeconds))
-	// 每个镜头只放一句台词，镜头时长 = 说完台词 + 气口；长句只能按标点拆到连续镜头，不能改字。
-	fmt.Fprintf(&b, "单镜台词不超过 %d 字，更长的台词在原文标点处拆到连续镜头，不改动字词；对手戏用正反打来回切。有台词的镜头时长按每秒 %s 个字说完再留 %s 秒气口计算。\n", s.MaxLineRunes(), formatDecimal(s.CharsPerSecond()), formatDecimal(float64(s.DialoguePauseMs())/1000))
+	b.WriteString("台词规则：每镜最多一句台词或旁白，对手戏用正反打来回切。")
+	if s.Pacing == PacingFiveSeconds && s.Dialogue != DialogueCustom {
+		fmt.Fprintf(&b, "单镜台词建议约 %d 字，优先完整保留原文台词。", s.MaxLineRunes())
+	} else {
+		fmt.Fprintf(&b, "单镜台词不超过 %d 字，更长的台词在原文标点处拆到同一说话人的连续镜头，保持原字词和先后顺序。", s.MaxLineRunes())
+	}
+	fmt.Fprintf(&b, "有台词的镜头时长按每秒 %s 个字说完再留 %s 秒气口计算。\n", formatDecimal(s.CharsPerSecond()), formatDecimal(float64(s.DialoguePauseMs())/1000))
 	if s.Pacing == PacingFiveSeconds {
-		b.WriteString("超过 5 秒的长句按原文停顿拆到连续镜头，保持原字词和先后顺序。\n")
+		fmt.Fprintf(&b, "5 秒内说不完的台词可延长该镜头。预计超过 %d 秒的台词须按原文停顿拆到同一说话人的连续镜头，保持原字词和先后顺序。\n", pacingRules[s.Pacing].maxMs/1000)
 	}
 	fmt.Fprintf(&b, "表演：%saction 与 videoPrompt 写清本镜人物的表情、眼神与肢体反应，说话的人写出语气，不说话的人也要有反应。\n", PerformanceRule(s.Performance))
 	fmt.Fprintf(&b, "运镜：%s%s。\n", CameraMotionRule(s.CameraMotion), cameraScriptHints[directionBand(s.CameraMotion)])

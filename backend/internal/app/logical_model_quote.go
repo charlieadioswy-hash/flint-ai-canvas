@@ -52,7 +52,11 @@ func (s *Service) QuoteChannelModel(userID string, req ChannelModelQuoteRequest)
 	if err != nil {
 		return nil, err
 	}
-	config = input["config"].(map[string]any)
+	return s.quoteResolvedChannelModel(userID, req, input)
+}
+
+func (s *Service) quoteResolvedChannelModel(userID string, req ChannelModelQuoteRequest, input map[string]any) (*LogicalModelQuote, error) {
+	config := input["config"].(map[string]any)
 	if err := s.validateLiblibLoRAQuote(input); err != nil {
 		return nil, err
 	}

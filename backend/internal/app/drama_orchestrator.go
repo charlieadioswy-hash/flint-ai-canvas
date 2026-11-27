@@ -1595,10 +1595,8 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 	sourceStoryboard := imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
 	if sourceStoryboard {
 		shotMs = settings.Storyboard.ImportedShotMs
-	} else if groups != nil {
-		if err := validateFiveSecondDialogue(settings.Storyboard, scripted); err != nil {
-			return &dramaResultIssue{message: err.Error()}
-		}
+	} else if err := validateGeneratedShotDialogue(settings.Storyboard, scripted); err != nil {
+		return &dramaResultIssue{message: err.Error()}
 	}
 	casts, err := r.s.repo.DramaCasts(r.project.ID)
 	if err != nil {
@@ -1716,8 +1714,8 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 		if err != nil {
 			return err
 		}
-		// 旧段视频布局按模型单次上限限制镜头时长，保留台词供用户拆镜。
-		if limit := int64(profile.maxSeconds()) * 1000; limit > 0 {
+		// 默认生成节奏保留新稿的镜头时长，逐镜出片时再校验模型能否覆盖。
+		if limit := int64(profile.maxSeconds()) * 1000; limit > 0 && (sourceStoryboard || settings.Storyboard.Pacing != production.PacingFiveSeconds) {
 			for i := range shots {
 				shots[i].DurationMs = min(shots[i].DurationMs, limit)
 			}

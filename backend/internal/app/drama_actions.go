@@ -1226,7 +1226,7 @@ func (s *Service) RetryFailedDramaEpisode(userID, projectID, episodeID string) (
 		if dramaGuideActive(productionRow) && !dramaGuideActive(current) {
 			return repository.ErrDramaGuideChanged
 		}
-		count, err = tx.RetryDramaEpisodeText(projectID, episodeID)
+		count, err = tx.RetryDramaEpisodeText(projectID, episodeID, keepFailedDramaStoryboardDraft(tx, current))
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return NewAppError(http.StatusNotFound, "剧集不存在或不属于当前短剧")
 		}
@@ -1357,11 +1357,18 @@ func (s *Service) RetryFailedDrama(userID, projectID string) (map[string]any, er
 				continue
 			}
 			fields := map[string]any{"error": ""}
-			failedDraft, err := dramaFailedFirstStoryboardDraft(tx, episode)
+			failedDraft, err := failedFirstDramaStoryboardDraft(tx, &episode, nil)
 			if err != nil {
 				return err
 			}
-			if failedDraft {
+			if failedDraft != nil {
+				keep, err := usableFailedDramaStoryboardDraft(tx, p, &episode, failedDraft)
+				if err != nil {
+					return err
+				}
+				if keep {
+					continue
+				}
 				fields["storyboard_draft_json"] = ""
 			}
 			// Retry changes status only. Compatible results must still match the episode revision.
@@ -1378,26 +1385,6 @@ func (s *Service) RetryFailedDrama(userID, projectID string) (map[string]any, er
 	}
 	s.wakeTaskDispatcher()
 	return map[string]any{"segments": segmentCount, "casts": castCount}, s.requestDramaWork(p)
-}
-
-func dramaFailedFirstStoryboardDraft(tx *repository.Repository, episode model.DramaEpisode) (bool, error) {
-	if episode.Stage != model.DramaEpisodeScript || episode.ShotCount != 0 || episode.StoryboardDraftJSON == "" {
-		return false, nil
-	}
-	var draft dramaStoryboardDraft
-	if json.Unmarshal([]byte(episode.StoryboardDraftJSON), &draft) != nil || draft.ID == "" {
-		return false, nil
-	}
-	job, err := tx.DramaJob(episode.ProjectID, draft.ID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
-	if err != nil {
-		return false, err
-	}
-	var payload dramaRevisionPayload
-	return job.EpisodeID == episode.ID && job.Kind == model.DramaJobScript && job.ResultUnusable() &&
-		json.Unmarshal([]byte(job.PayloadJSON), &payload) == nil && !payload.Preview, nil
 }
 
 type GenerateDramaSegmentsRequest struct {

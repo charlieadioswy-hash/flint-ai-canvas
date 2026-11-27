@@ -125,6 +125,23 @@ func wangsuVideoCapability(protocolID, modelName string, fallback *VideoCapabili
 	return &video
 }
 
+func wangsuVideoDurationError(modelName, seconds, resolution, operation string, hasImages bool) error {
+	name := strings.ToLower(strings.TrimSpace(modelName))
+	if (name != "minimax-hailuo-02" && name != "minimax-hailuo-2.3") || strings.TrimSpace(seconds) != "10" {
+		return nil
+	}
+	switch normalizeResolution(resolution) {
+	case "768p":
+		return nil
+	case "512p":
+		// 512P/10s was verified for Hailuo 02 image-to-video only.
+		if name == "minimax-hailuo-02" && hasImages && operation != "text_to_video" {
+			return nil
+		}
+	}
+	return BadAuthRequest("MiniMax Hailuo 的 10 秒视频仅支持 768P，Hailuo 02 图生视频另支持 512P；其他组合请选择 6 秒")
+}
+
 func validateWangsuVideoTask(profile *VideoCapabilityConfig, input canvasGenerationInput) error {
 	if input.Config.InterfaceType != "wangsu-videos" && input.Config.InterfaceType != "wangsu-openai-videos" {
 		return nil
@@ -142,12 +159,8 @@ func validateWangsuVideoTask(profile *VideoCapabilityConfig, input canvasGenerat
 	if isAutomaticVideoResolution(resolution) {
 		resolution = profile.DefaultResolution
 	}
-	if (name == "minimax-hailuo-02" || name == "minimax-hailuo-2.3") && strings.TrimSpace(input.Config.VideoSeconds) == "10" && normalizeResolution(resolution) != "768p" {
-		// 512P/10s was verified for Hailuo 02 image-to-video, not text-to-video.
-		imageToVideo512 := name == "minimax-hailuo-02" && normalizeResolution(resolution) == "512p" && len(input.ReferenceImages) > 0 && operation != "text_to_video"
-		if !imageToVideo512 {
-			return BadAuthRequest("MiniMax Hailuo 的 10 秒视频仅支持 768P，Hailuo 02 图生视频另支持 512P；其他组合请选择 6 秒")
-		}
+	if err := wangsuVideoDurationError(name, input.Config.VideoSeconds, resolution, operation, len(input.ReferenceImages) > 0); err != nil {
+		return err
 	}
 	if name == "veo-3.1-generate-001" || name == "veo-3.1-fast-generate-001" {
 		if endID != "" && startID == "" {

@@ -23,7 +23,7 @@ export const DEFAULT_STORYBOARD: DramaStoryboardSettings = {
 /** 镜头节奏的平均镜头长度（秒），与后端 production.pacingRules 一致。 */
 const PACING_AVERAGE_SECONDS: Record<DramaPacing, number> = { rapid: 2, fast: 2.5, standard: 3.5, relaxed: 4.5, five_seconds: 5, slow: 5.5 };
 export const PACING_ORDER = Object.keys(PACING_AVERAGE_SECONDS) as DramaPacing[];
-export const PACING_LABEL: Record<DramaPacing, string> = { rapid: "极快节奏", fast: "快节奏", standard: "标准节奏", relaxed: "舒缓节奏", five_seconds: "每镜 5 秒", slow: "慢节奏" };
+export const PACING_LABEL: Record<DramaPacing, string> = { rapid: "极快节奏", fast: "快节奏", standard: "标准节奏", relaxed: "舒缓节奏", five_seconds: "每镜 5–10 秒", slow: "慢节奏" };
 /** 转场时长下限，也是默认值；与后端 DefaultTransitionMs 一致。 */
 export const MIN_TRANSITION_MS = 150;
 
@@ -38,7 +38,7 @@ function directionLevel(value: unknown, fallback: number) {
 
 export const EPISODE_PRESETS = [60, 90, 120, 180, 300, 600];
 
-/** 一档对白：语速（字/秒）、平均每隔多少秒一句、单句字数上限、台词后的气口（毫秒）。 */
+/** 一档对白：语速（字/秒）、平均每隔多少秒一句、单句字数、台词后的气口（毫秒）。 */
 export type DialogueRule = { speechRate: number; lineSeconds: number; lineMaxRunes: number; linePauseMs: number };
 /** 三档预设，与后端 production.dialogueRules 一致：语速都是每秒 4.5 字，最长一句恰好在间隔内说完。 */
 export const DIALOGUE_PRESETS: Record<Exclude<DramaDialogue, "custom">, DialogueRule> = {

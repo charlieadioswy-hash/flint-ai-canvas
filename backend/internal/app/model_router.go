@@ -206,7 +206,10 @@ func (s *Service) ResolveLogicalModel(access *userGroupAccess, logicalModelID st
 	if err != nil {
 		return nil, err
 	}
-	selected := weightedRouteForKey(eligible, intent.audioRouteKey)
+	return routedLogicalModel(cached, weightedRouteForKey(eligible, intent.audioRouteKey), intent)
+}
+
+func routedLogicalModel(cached cachedLogicalModel, selected cachedLogicalRoute, intent ModelRequestIntent) (*RoutedModel, error) {
 	var priceTier *model.ChannelModelPriceTier
 	if cached.Model.PricePolicy == "channel" {
 		priceTier = channelModelPriceTierForIntent(selected.ChannelModel, intent, selected.CapabilitySpec)

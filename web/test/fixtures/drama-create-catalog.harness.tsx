@@ -3,7 +3,7 @@ import { Window } from "happy-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ButtonHTMLAttributes, InputHTMLAttributes, ReactNode } from "react";
 import { formatDramaSourceMarkdown } from "@/lib/drama/source-reference-markdown";
-import type { DramaDraft, DramaEpisodeRow, DramaModelCatalog, DramaSourceFormat } from "@/services/api/drama";
+import type { CreateDramaInput, DramaDraft, DramaEpisodeRow, DramaModelCatalog, DramaSourceFormat } from "@/services/api/drama";
 
 const browser = new Window({ url: "http://localhost/projects/new" });
 const originals = new Map<string, PropertyDescriptor | undefined>();
@@ -24,8 +24,9 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter } = await import("react-router");
 type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> & { type?: string; size?: string; block?: boolean; icon?: ReactNode; loading?: boolean };
+const errors: string[] = [];
 mock.module("antd", () => ({
-    App: { useApp: () => ({ message: { success() {}, error() {}, warning() {} } }) },
+    App: { useApp: () => ({ message: { success() {}, error: (message: string) => errors.push(message), warning() {} } }) },
     Button: ({ type: _type, size: _size, block: _block, loading, icon, children, ...props }: ButtonProps) => (
         <button {...props} type="button" disabled={loading || props.disabled}>
             {icon}
@@ -33,7 +34,9 @@ mock.module("antd", () => ({
         </button>
     ),
     Input: ({ size: _size, ...props }: Omit<InputHTMLAttributes<HTMLInputElement>, "size"> & { size?: string }) => <input {...props} />,
-    InputNumber: ({ value }: { value?: number }) => <input readOnly value={value ?? ""} />,
+    InputNumber: ({ value, onChange, "aria-label": label }: { value?: number; onChange?: (value: number | null) => void; "aria-label"?: string }) => (
+        <input aria-label={label} readOnly value={value ?? ""} onInput={(event) => onChange?.(event.currentTarget.value === "" ? null : Number(event.currentTarget.value))} />
+    ),
     Select: () => null,
     Dropdown: ({ children }: { children: ReactNode }) => children,
 }));
@@ -59,7 +62,10 @@ const model = { channelId: "fixture", modelKey: "fixture", label: "测试模型"
 const catalog = { defaults: { text: model, image: model, video: model }, options: { text: [], image: [], video: [{ choice: model, videoRatios: ["9:16"], tailFrameChain: false }] } } as unknown as DramaModelCatalog;
 mock.module("@/pages/projects/drama-model-picker", () => ({ DramaModelPicker: () => null, useDramaModelCatalog: () => ({ data: catalog }) }));
 mock.module("@/pages/projects/step-settings", () => ({ DramaAssetImageModels: () => null, DramaTextSteps: () => null, VideoResolutionField: () => null }));
-mock.module("@/pages/projects/storyboard-rules", () => ({ EpisodeDurationInput: () => null, StoryboardRules: () => null }));
+mock.module("@/pages/projects/storyboard-rules", () => ({
+    EpisodeDurationInput: ({ value, onChange }: { value: number; onChange: (seconds: number) => void }) => <button type="button" aria-label="测试修改单集时长" onClick={() => onChange(value + 30)} />,
+    StoryboardRules: () => null,
+}));
 mock.module("@/lib/drama/model-choice", () => ({
     dramaChoiceKey: (choice?: typeof model) => (choice?.channelId ? `${choice.channelId}:${choice.modelKey}` : ""),
     dramaVideoOptionFits: () => true,
@@ -82,17 +88,19 @@ mock.module("@/pages/projects/drama-shared", () => ({
 }));
 const sourceText = Array.from({ length: 9 }, (_, index) => `第${index + 1}集 测试${index + 1}\n△角色走进场景${index + 1}。\n角色：这是第${index + 1}集。`).join("\n\n");
 let draft: DramaDraft | undefined;
-const estimates: Array<{ chapterCount: number }> = [];
-const saves: Array<{ id?: string; input: { chapters: Array<{ title: string; text: string }>; referenceText?: string; sourceFormat: DramaSourceFormat; selectedChapters?: number[]; start: boolean } }> = [];
+const estimates: Array<{ chapterCount: number; settings: { episodeSeconds: number } }> = [];
+let estimateBudgetOverride: ((input: (typeof estimates)[number]) => Promise<number>) | undefined;
+const saves: Array<{ id?: string; input: CreateDramaInput }> = [];
 mock.module("@/services/api/drama", () => ({
     getDramaDraft: async () => draft,
-    estimateDrama: async (input: { chapterCount: number }) => {
+    estimateDrama: async (input: (typeof estimates)[number]) => {
         estimates.push(input);
-        return { episodes: input.chapterCount, durationMinutes: 9, shots: 18, priced: false, minMicrocredits: 0, maxMicrocredits: 0 };
+        const maxMicrocredits = estimateBudgetOverride ? await estimateBudgetOverride(input) : input.settings.episodeSeconds * 100_000;
+        return { episodes: input.chapterCount, durationMinutes: 9, shots: 18, priced: true, minMicrocredits: 0, maxMicrocredits };
     },
     createDrama: async (input: (typeof saves)[number]["input"]) => {
         saves.push({ input });
-        return { project: { id: "saved-project" } };
+        return { project: { id: "saved-project" }, production: { budgetMicrocredits: input.budgetMicrocredits } };
     },
     saveDramaDraft: async (id: string, input: (typeof saves)[number]["input"]) => {
         saves.push({ id, input });
@@ -166,6 +174,105 @@ test("新建九集原文全部进入报价与提交，点击第九集只切预�
     }
 });
 
+test("自动预算随报价更新，手动预算按输入提交", async () => {
+    estimates.length = 0;
+    saves.length = 0;
+    const view = await mount(<DramaCreatePage />, [{ pathname: "/projects/new", state: { prefill: { name: "预算测试", sourceFormat: "script", text: sourceText } } }]);
+    try {
+        await flushQueries();
+        const budget = view.host.querySelector<HTMLInputElement>("input[aria-label='预算上限']")!;
+        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='测试修改单集时长']")!;
+        expect(budget.value).toBe("9");
+        await act(() => duration.click());
+        await flushQueries();
+        expect(estimates.at(-1)?.settings.episodeSeconds).toBe(120);
+        expect(budget.value).toBe("12");
+
+        await act(() => {
+            budget.value = "3";
+            budget.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        });
+        await act(() => duration.click());
+        await flushQueries();
+        expect(estimates.at(-1)?.settings.episodeSeconds).toBe(150);
+        expect(budget.value).toBe("3");
+        await act(() => saveButton(view.host).click());
+        await flushQueries();
+        expect(saves[0].input.budgetMicrocredits).toBe(3_000_000);
+    } finally {
+        await view.close();
+    }
+});
+
+test("更改配置后立即保存使用该配置的自动预算估价", async () => {
+    estimates.length = 0;
+    saves.length = 0;
+    let finishEstimate!: (budget: number) => void;
+    const pendingEstimate = new Promise<number>((resolve) => {
+        finishEstimate = resolve;
+    });
+    estimateBudgetOverride = async ({ settings }) => (settings.episodeSeconds === 120 ? pendingEstimate : 9_000_000);
+    const view = await mount(<DramaCreatePage />, [{ pathname: "/projects/new", state: { prefill: { name: "即时保存", sourceFormat: "script", text: sourceText } } }]);
+    try {
+        await flushQueries();
+        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='测试修改单集时长']")!;
+        await act(() => duration.click());
+        await act(() => saveButton(view.host).click());
+        expect(saves).toHaveLength(0);
+        expect(estimates.filter(({ settings }) => settings.episodeSeconds === 120)).toHaveLength(1);
+        finishEstimate(12_250_000);
+        await flushQueries();
+        expect(saves[0]?.input.settings?.episodeSeconds).toBe(120);
+        expect(saves[0]?.input.budgetMicrocredits).toBe(13_000_000);
+    } finally {
+        estimateBudgetOverride = undefined;
+        finishEstimate(12_250_000);
+        await view.close();
+    }
+});
+
+test("当前配置估价失败时须修复报价或明确输入预算，清空输入恢复自动估价", async () => {
+    estimates.length = 0;
+    saves.length = 0;
+    errors.length = 0;
+    estimateBudgetOverride = async ({ settings }) => {
+        if (settings.episodeSeconds === 120) throw new Error("报价暂时不可用");
+        return settings.episodeSeconds * 100_000;
+    };
+    const view = await mount(<DramaCreatePage />, [{ pathname: "/projects/new", state: { prefill: { name: "估价失败", sourceFormat: "script", text: sourceText } } }]);
+    try {
+        await flushQueries();
+        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='测试修改单集时长']")!;
+        await act(() => duration.click());
+        await flushQueries();
+        const budget = view.host.querySelector<HTMLInputElement>("input[aria-label='预算上限']")!;
+        expect(budget.value).toBe("");
+        await act(() => saveButton(view.host).click());
+        await flushQueries();
+        expect(saves).toHaveLength(0);
+        expect(errors.at(-1)).toContain("无法自动估算预算");
+
+        await act(() => {
+            budget.value = "0";
+            budget.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        });
+        await act(() => saveButton(view.host).click());
+        await flushQueries();
+        expect(saves[0]?.input.budgetMicrocredits).toBe(0);
+
+        await act(() => duration.click());
+        await flushQueries();
+        await act(() => {
+            budget.value = "";
+            budget.dispatchEvent(new browser.Event("input", { bubbles: true }) as unknown as Event);
+        });
+        expect(budget.value).toBe("15");
+    } finally {
+        estimateBudgetOverride = undefined;
+        await view.close();
+    }
+});
+
 test("旧草稿重新保存包含全部九集，并单独保存开头的参考资料", async () => {
     estimates.length = 0;
     saves.length = 0;
@@ -193,6 +300,7 @@ test("旧草稿重新保存包含全部九集，并单独保存开头的参考�
         expect(saves[0].id).toBe("old-draft");
         expect(saves[0].input.chapters).toHaveLength(9);
         expect(saves[0].input.referenceText).toBe(referenceText);
+        expect(saves[0].input.budgetMicrocredits).toBe(0);
         expect(saves[0].input.selectedChapters).toBeUndefined();
         expect(saves[0].input.start).toBe(false);
     } finally {

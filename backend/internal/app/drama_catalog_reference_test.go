@@ -1,9 +1,11 @@
 package app
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
@@ -143,17 +145,112 @@ func TestEstimateDramaPricesOneVideoPerShot(t *testing.T) {
 	for _, mode := range []string{"", "reference_video", "storyboard"} {
 		settings.Storyboard.GenerationMode = mode
 		estimate, err := svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 2, WordCount: 4000, Settings: settings})
-		// Only video is priced in this fixture. Each of two episodes has 18
-		// five-second requests at 10 microcredits per second.
+		// Only video is priced. Each episode has 18 requests at 10 microcredits
+		// per second. The usual estimate uses 5s, and the budget covers 10s.
 		if err != nil || estimate.Episodes != 2 || estimate.Shots != 36 || estimate.Videos != 36 || estimate.TextCalls != 22 ||
-			!estimate.Priced || estimate.SampleMicrocredit != 900 || estimate.MaxMicrocredits != 2520 {
+			!estimate.Priced || estimate.MinMicrocredits != 1620 || estimate.SampleMicrocredit != 900 || estimate.MaxMicrocredits != 5040 {
 			t.Fatalf("mode %q estimate: %+v, error: %v", mode, estimate, err)
 		}
 	}
 	video.Duration.Values, video.Duration.Default = []int{8, 12}, 8
 	setDramaVideoCapability(t, svc, fake, video)
 	estimate, err := svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 2, WordCount: 4000, Settings: settings})
-	if err != nil || estimate.Videos != 36 || estimate.TextCalls != 22 || estimate.SampleMicrocredit != 1440 || estimate.MaxMicrocredits != 4032 {
-		t.Fatalf("estimate with eight-second model minimum: %+v, error: %v", estimate, err)
+	if err != nil || estimate.Videos != 36 || estimate.TextCalls != 22 || estimate.SampleMicrocredit != 1440 || estimate.MaxMicrocredits != 6048 {
+		t.Fatalf("estimate with eight- and twelve-second model options: %+v, error: %v", estimate, err)
+	}
+	settings.Storyboard.Pacing = production.PacingSlow
+	estimate, err = svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 2, WordCount: 4000, Settings: settings})
+	if err != nil || estimate.Videos != 32 || estimate.SampleMicrocredit != 1280 || estimate.MaxMicrocredits != 3584 {
+		t.Fatalf("estimate with another pacing preset: %+v, error: %v", estimate, err)
+	}
+
+	const hailuo = "minimax-hailuo-02"
+	if err := fake.db.Model(&model.ChannelModel{}).Where("id = ?", "drama-video").Updates(map[string]any{
+		"protocol": "wangsu-videos", "provider_model_key": hailuo,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	video = *DefaultModelCapabilityConfigForModel("wangsu-videos", hailuo).Video
+	video.Ratios, video.DefaultRatio = []string{"9:16"}, "9:16"
+	setDramaVideoCapability(t, svc, fake, video)
+	settings.Storyboard.Pacing = production.PacingFiveSeconds
+	for _, tc := range []struct {
+		resolution, mode string
+		maximum          int64
+	}{
+		{"1080P", "", 3024},
+		{"768P", "", 5040},
+		{"512P", "", 3024},
+		{"512P", "storyboard", 5040},
+	} {
+		settings.VideoResolution, settings.Storyboard.GenerationMode = tc.resolution, tc.mode
+		estimate, err = svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 2, WordCount: 4000, Settings: settings})
+		if err != nil || estimate.Videos != 36 || estimate.SampleMicrocredit != 1080 || estimate.MaxMicrocredits != tc.maximum {
+			t.Fatalf("Hailuo estimate with %s/%s = %+v, error: %v", tc.resolution, tc.mode, estimate, err)
+		}
+	}
+}
+
+func TestDramaVideoEstimateWithoutCapability(t *testing.T) {
+	for _, choice := range []DramaModelChoice{{}, fakeDramaModels.Video, {LogicalModelID: "unavailable"}} {
+		if low, high, priced := (&Service{}).quoteDramaVideoEstimate("usr-drama", choice, dramaVideoProfile{}, ModelRequestIntent{}); low != 0 || high != 0 || priced {
+			t.Fatalf("model without a capability profile had a quote: %+v costs %d–%d, priced=%t", choice, low, high, priced)
+		}
+	}
+}
+
+func TestEstimateDramaUsesHighestValidLogicalVideoRoute(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	if err := fake.db.Create(&model.ModelChannel{ID: "ch", Scope: model.ChannelScopeSystem, Enabled: true, Name: "视频测试"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	video := dramaVideoFixture()
+	video.Duration.Values, video.Duration.Default = []int{6, 10}, 6
+	video.Resolutions, video.DefaultResolution = []string{"1080P"}, "1080P"
+	video.Operations, video.DefaultOperation = []string{"text_to_video"}, "text_to_video"
+	config := &ModelCapabilityConfig{Version: 1, Video: &video}
+	spec, err := CapabilitySpecFromModelCapabilityConfig(config, "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var routes []cachedLogicalRoute
+	for _, tc := range []struct {
+		modelKey, providerKey string
+		protocol              model.ChannelInterfaceType
+		unitPrice             int64
+	}{
+		{"cheaper", "", model.ChannelInterfaceVolcengineArkVideo, 10},
+		{"longer", "", model.ChannelInterfaceVolcengineArkVideo, 20},
+		{"hailuo", "MiniMax-Hailuo-02", "wangsu-videos", 30},
+	} {
+		row := model.ChannelModel{ID: tc.modelKey, ModelKey: tc.modelKey, ProviderModelKey: tc.providerKey, ChannelID: "ch", Capability: "video", Protocol: tc.protocol, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, config), BillingMode: "per_second", Enabled: true, PriceConfigured: true}
+		tier := model.ChannelModelPriceTier{ID: tc.modelKey + "-price", ChannelModelID: row.ID, SelectorKey: "{}", SelectorJSON: "{}", BillingMode: "per_second", UnitPriceMicrocredits: tc.unitPrice, PriceConfigured: true, Enabled: true}
+		for _, record := range []any{&row, &tier} {
+			if err := fake.db.Create(record).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		row.PriceTiers = []model.ChannelModelPriceTier{tier}
+		routes = append(routes, cachedLogicalRoute{Route: model.LogicalModelRoute{ID: row.ID, Enabled: true, Weight: 1}, CapabilitySpec: spec, ChannelModel: row})
+	}
+	logical := model.LogicalModel{ID: "logical-video", Capability: "video", PricePolicy: "channel"}
+	encodedSpec, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision := model.LogicalModelRevision{CapabilitySpecJSON: string(encodedSpec)}
+	svc.routeCatalogTTL = time.Hour
+	svc.routeCatalog = &routeCatalogSnapshot{
+		LoadedAt: time.Now(), CatalogVersion: svc.currentRouteCatalogVersion(),
+		Models: map[string]cachedLogicalModel{logical.ID: {Model: logical, Revision: revision, ProductSpec: spec, Routes: routes}},
+	}
+	settings := DramaSettings{EpisodeMode: DramaEpisodeModeChapter, ChaptersPerEpisode: 1, Models: fakeDramaModels, VideoResolution: "1080P"}
+	settings.Models.Video = DramaModelChoice{LogicalModelID: logical.ID}
+	settings.EpisodeSeconds = 90
+	estimate, err := svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 1, WordCount: 2000, Settings: settings})
+	// The usual estimate uses the cheapest 6s route. The upper budget uses
+	// the 20-microcredit/sec 10s route, since Hailuo cannot deliver 10s at 1080P.
+	if err != nil || estimate.Videos != 18 || estimate.SampleMicrocredit != 1080 || estimate.MaxMicrocredits != 5040 {
+		t.Fatalf("estimate with mixed logical routes: %+v, error: %v", estimate, err)
 	}
 }

@@ -118,7 +118,7 @@ const PACING: Array<{ value: DramaPacing; label: string; detail: string }> = [
     { value: "fast", label: "快", detail: "2–4 秒短镜为主，冲突处密集切换" },
     { value: "standard", label: "标准", detail: "2–5 秒为主，关键台词可到 6 秒" },
     { value: "relaxed", label: "舒缓", detail: "3–6 秒为主，情绪戏可到 8 秒" },
-    { value: "five_seconds", label: "5 秒", detail: "每镜按 5 秒安排动作、对白和反应" },
+    { value: "five_seconds", label: "5–10 秒", detail: "每镜默认 5 秒，按动作、对白和反应需要可延长至 10 秒" },
     { value: "slow", label: "慢", detail: "4–8 秒长镜，可用空镜营造情绪" },
 ];
 /** 具体数值由 dialogueRule 给出，这里只写适用场景。 */
@@ -130,8 +130,9 @@ const DIALOGUE: Array<{ value: DramaDialogue; label: string; detail: string }> =
 ];
 
 /** 对白参数的一句话说明：直接写出语速，回答“这一档说多快”。 */
-function dialogueRuleText(rule: DialogueRule) {
-    return `约每 ${rule.lineSeconds} 秒一句，单句不超过 ${rule.lineMaxRunes} 字，语速每秒 ${rule.speechRate} 字，气口 ${rule.linePauseMs / 1000} 秒`;
+function dialogueRuleText(rule: DialogueRule, useLineLengthAsGuide: boolean) {
+    const lineLength = useLineLengthAsGuide ? `单句参考 ${rule.lineMaxRunes} 字` : `单句不超过 ${rule.lineMaxRunes} 字`;
+    return `约每 ${rule.lineSeconds} 秒一句，${lineLength}，语速每秒 ${rule.speechRate} 字，气口 ${rule.linePauseMs / 1000} 秒`;
 }
 /** 1–10 档按五段说明，与后端 production.performanceBands / cameraBands 同一口径：1–2、3–4、5–6、7–8、9–10。 */
 type LevelBand = { label: string; detail: string };
@@ -252,6 +253,7 @@ export function StoryboardRules({
     const set = (patch: Partial<DramaStoryboardSettings>) => onChange(normalizeStoryboard({ ...rules, ...patch }));
     const dialogue = dialogueRule(rules);
     const effectiveLineSeconds = lineEverySeconds(rules);
+    const useLineLengthAsGuide = rules.pacing === "five_seconds" && rules.dialogue !== "custom";
     const longest = longestLineSeconds(dialogue);
     // 第一次切到自定义时从当前档位的数值起步；填过的自定义值保留。
     const chooseDialogue = (next: DramaDialogue) => {
@@ -381,7 +383,7 @@ export function StoryboardRules({
                         </>
                     ) : null}
                     <span className="drama-sbrules-hint">
-                        {DIALOGUE.find((item) => item.value === rules.dialogue)?.label}：{dialogueRuleText({ ...dialogue, lineSeconds: effectiveLineSeconds })}
+                        {DIALOGUE.find((item) => item.value === rules.dialogue)?.label}：{dialogueRuleText({ ...dialogue, lineSeconds: effectiveLineSeconds }, useLineLengthAsGuide)}
                         {rules.dialogue === "custom" ? `；最长一句约 ${longest} 秒说完` : `，${DIALOGUE.find((item) => item.value === rules.dialogue)?.detail}`}
                     </span>
                 </div>

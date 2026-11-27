@@ -151,6 +151,33 @@ func TestDramaShotMediaNormalizesSelectedModelDuration(t *testing.T) {
 	}
 }
 
+func TestDramaShotMediaPreflightRequiresTimeForExtendedShot(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("duration_ms", 6077).Error; err != nil {
+		t.Fatal(err)
+	}
+	capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+	setDurations := func(values []int) {
+		t.Helper()
+		capability.Video.Duration = VideoDurationConfig{Selection: "enum", Values: values, Default: values[0]}
+		if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", mustEncodeModelCapabilityConfig(t, capability)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setDurations([]int{5})
+	view, err := s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{})
+	if err != nil || view.Ready || view.Priced || !strings.Contains(view.Reason, "本镜头需 6.077 秒，当前视频为 5 秒") {
+		t.Fatalf("preflight should stop before pricing a too-short request: %+v, %v", view, err)
+	}
+	setDurations([]int{5, 7})
+	draft := saved.Config
+	draft.Seconds = 7
+	view, err = s.QuoteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{Config: draft, ExpectedRevision: &saved.Revision})
+	if err != nil || !view.Ready || !view.Priced || view.Config.Seconds != 7 {
+		t.Fatalf("preflight should admit a duration that covers the shot: %+v, %v", view, err)
+	}
+}
+
 func TestDramaShotMediaUsesLogicalModelDuration(t *testing.T) {
 	s, db, saved := shotMediaFixture(t)
 	capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")

@@ -27,6 +27,18 @@ func dramaSceneSourceScenes(before []model.DramaShot) (map[string]model.DramaSho
 	return scenes, nil
 }
 
+func dramaSceneSplitDurations(rules production.StoryboardSettings, scripted []production.ScriptShot) ([]int64, error) {
+	for _, shot := range scripted {
+		if shot.DurationSeconds < 1 || shot.DurationSeconds > production.MaxStoryboardShotSeconds {
+			return nil, BadAuthRequest("重拆镜头时长需为1到60秒")
+		}
+	}
+	if err := validateGeneratedShotDialogue(rules, scripted); err != nil {
+		return nil, BadAuthRequest(err.Error())
+	}
+	return dramaStoryboardDurations(rules, scripted, rules.Pacing != production.PacingFiveSeconds), nil
+}
+
 func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before []model.DramaShot, scripted []production.ScriptShot, casts []model.DramaCast, segments []model.DramaSegment) ([]model.DramaShot, []model.DramaSegment, error) {
 	scenes, err := dramaSceneSourceScenes(before)
 	if err != nil {
@@ -34,6 +46,10 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 	}
 	if len(scripted) == 0 {
 		return nil, nil, BadAuthRequest("本段至少保留1镜")
+	}
+	durations, err := dramaSceneSplitDurations(settings.Storyboard, scripted)
+	if err != nil {
+		return nil, nil, err
 	}
 	castIndex, propIndex := dramaKindIndex(casts, "character"), dramaKindIndex(casts, "prop")
 	lookup := func(index *production.CastIndex, name string) (string, error) {
@@ -66,9 +82,6 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 			if utf8.RuneCountInString(field.value) > field.limit {
 				return nil, nil, BadAuthRequest("重拆结果单镜内容过长，请重新生成")
 			}
-		}
-		if item.DurationSeconds < 1 || item.DurationSeconds > production.MaxStoryboardShotSeconds {
-			return nil, nil, BadAuthRequest("重拆镜头时长需为1到60秒")
 		}
 		castIDs, lookIDs, propIDs := []string{}, []string{}, []string{}
 		for _, name := range append(append([]string{}, item.Characters...), item.Speaker) {
@@ -112,7 +125,7 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 		shot.Scene, shot.SceneCastID = scene.Scene, scene.SceneCastID
 		shot.CastIDsJSON, shot.LookCastIDsJSON, shot.PropIDsJSON = encodeStringList(castIDs), encodeStringList(lookIDs), encodeStringList(propIDs)
 		shot.Speaker, shot.Dialogue, shot.Action, shot.ShotSize, shot.Camera = item.Speaker, item.Dialogue, item.Action, item.ShotSize, item.Camera
-		shot.DurationMs, shot.Transition = settings.Storyboard.ImportedShotMs(item.DurationSeconds, item.Dialogue), production.NormalizeTransition(item.Transition)
+		shot.DurationMs, shot.Transition = durations[i], production.NormalizeTransition(item.Transition)
 		shot.ImagePrompt, shot.VideoPrompt, shot.SourceQuote = item.ImagePrompt, item.VideoPrompt, item.SourceQuote
 		after = append(after, shot)
 	}

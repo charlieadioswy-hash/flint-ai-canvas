@@ -1940,9 +1940,11 @@ func (r *Repository) retryDramaResultJobs(projectID string, jobIDs []string) err
 	})
 }
 
+type KeepDramaScriptDraft func(*model.DramaEpisode, *model.DramaJob) (bool, error)
+
 // RetryDramaEpisodeText 在持有制作行锁的事务内恢复本集最新、版本仍匹配的失败文字槽位。
 // 旧失败作业只保留为历史，不能因一次重试将同槽位的历次任务一起复活。
-func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string) (int, error) {
+func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string, keepDraft KeepDramaScriptDraft) (int, error) {
 	episode, err := r.DramaEpisode(projectID, episodeID)
 	if err != nil {
 		return 0, err
@@ -1982,6 +1984,11 @@ func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string) (int, er
 		switch job.Kind {
 		case model.DramaJobScript:
 			if episode.Stage != model.DramaEpisodeScript || episode.Error == "" || payload.Revision != episode.Revision {
+				continue
+			}
+			if keep, err := keepDraft(episode, &job); err != nil {
+				return 0, err
+			} else if keep {
 				continue
 			}
 			if applied, err := r.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"error": "", "storyboard_draft_json": ""}); err != nil {

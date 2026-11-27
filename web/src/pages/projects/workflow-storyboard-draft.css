@@ -30,6 +30,11 @@
     gap: var(--space-2);
 }
 
+.drama-storyboard-draft-warning {
+    margin: var(--space-3) 0 0;
+    color: var(--status-warning);
+}
+
 .drama-storyboard-draft-group {
     margin: var(--space-3) 0 0;
     padding: var(--space-3);

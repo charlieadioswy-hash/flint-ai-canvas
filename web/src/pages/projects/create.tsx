@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { App, Button, Input, InputNumber, Select } from "antd";
 import { AlertTriangle, ArrowLeft, BookOpenText, ClipboardPaste, FileUp, Cpu, Play } from "lucide-react";
@@ -137,7 +137,7 @@ export default function DramaCreatePage() {
     const [textThinking, setTextThinking] = useState<DramaTextThinking>({});
     const [videoResolution, setVideoResolution] = useState<string>();
     const [models, setModels] = useState<Partial<DramaModels>>({});
-    const [budgetCredits, setBudgetCredits] = useState<number | null>(null);
+    const [budgetOverride, setBudgetOverride] = useState<number | null>(null);
     const assetCatalog = useAssetSchemes();
     const [assetDraft, setAssetDraft] = useState<DramaAssetSettings>();
     const assets = assetDraft || defaultAssetSettings(assetCatalog.data);
@@ -198,28 +198,18 @@ export default function DramaCreatePage() {
         chaptersPerEpisode,
         ...(assets ? { assets } : {}),
     };
-    const estimateQuery = useQuery({
-        queryKey: [
-            "drama-estimate",
-            selectedIndexes.length,
-            selectedWords,
-            episodeMode,
-            chaptersPerEpisode,
-            episodeSeconds,
-            aspectRatio,
-            JSON.stringify(storyboard),
-            [assets?.resolution, assets?.propResolution, assets?.sceneResolution, assets?.characterRatio].join("|"),
-            effectiveVideoResolution || "",
-            JSON.stringify(resolvedModels || {}),
-        ],
-        queryFn: ({ signal }) => estimateDrama({ chapterCount: selectedIndexes.length, wordCount: selectedWords, settings, episodeMode }, signal),
-        enabled: Boolean(analysis && resolvedModels && selectedIndexes.length),
+    const queryClient = useQueryClient();
+    const estimateInput = { chapterCount: selectedIndexes.length, wordCount: selectedWords, settings, episodeMode };
+    const estimateOptions = queryOptions({
+        queryKey: ["drama-estimate", estimateInput],
+        queryFn: ({ signal }) => estimateDrama(estimateInput, signal),
         staleTime: 30_000,
     });
+    const estimateQuery = useQuery({ ...estimateOptions, enabled: Boolean(analysis && resolvedModels && selectedIndexes.length) });
     const estimate = estimateQuery.data;
-    useEffect(() => {
-        if (estimate && budgetCredits === null && estimate.maxMicrocredits > 0) setBudgetCredits(Math.ceil(estimate.maxMicrocredits / 1_000_000));
-    }, [estimate, budgetCredits]);
+    const estimateMax = estimate?.maxMicrocredits ?? 0;
+    const estimatedBudget = estimateMax > 0 ? Math.ceil(estimateMax / 1_000_000) : null;
+    const budgetCredits = budgetOverride ?? estimatedBudget;
 
     const loadText = (text: string, fileName?: string, preferredFormat?: DramaSourceFormat) => {
         if (!fileName) {
@@ -241,7 +231,6 @@ export default function DramaCreatePage() {
         }
         setSourceFormat(explicitFormat || result.sourceFormat || format);
         setSourceText(text);
-        setBudgetCredits(null);
         if (fileName && !name) setName(titleFromFileName(fileName));
         if (!fileName && !name) setName(result.chapters[0]?.title.slice(0, 20) || "未命名短剧");
     };
@@ -303,7 +292,7 @@ export default function DramaCreatePage() {
         setVideoResolution(saved.videoResolution || undefined);
         if (saved.models) setModels(saved.models);
         if (saved.assets) setAssetDraft(saved.assets);
-        setBudgetCredits(Math.ceil(draft.budgetMicrocredits / 1_000_000));
+        setBudgetOverride(draft.budgetMicrocredits / 1_000_000);
         setSourceText(draft.form.sourceText);
     }, [draftQuery.data]);
     const onDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -315,13 +304,22 @@ export default function DramaCreatePage() {
 
     // start=false 保存为草稿（status=draft），连同原始正文与画风一起保存，之后从作品列表回到这里继续编辑。
     const create = useMutation({
-        mutationFn: (start: boolean) => {
+        mutationFn: async (start: boolean) => {
+            let budget = budgetOverride;
+            if (budget === null) {
+                const currentEstimate = await queryClient.fetchQuery(estimateOptions).catch(() => undefined);
+                const maxEstimate = currentEstimate?.maxMicrocredits ?? 0;
+                if (!Number.isFinite(maxEstimate) || maxEstimate <= 0) {
+                    throw new Error("暂时无法自动估算预算，请重试或手动填写预算上限。输入 0 表示不限预算。");
+                }
+                budget = Math.ceil(maxEstimate / 1_000_000);
+            }
             const input = {
                 name: name.trim(),
                 chapters: analysis!.chapters.map((chapter) => ({ title: chapter.title, text: chapter.text })),
                 referenceText: analysis!.referenceText,
                 settings: { ...settings, models: resolvedModels },
-                budgetMicrocredits: Math.max(0, Math.round((budgetCredits || 0) * 1_000_000)),
+                budgetMicrocredits: Math.max(0, Math.round(budget * 1_000_000)),
                 start,
                 sourceFormat,
                 episodeMode,
@@ -344,6 +342,7 @@ export default function DramaCreatePage() {
             // 新建的草稿换成草稿地址，再次保存时替换同一个草稿而不是再建一个。
             if (!draftId) {
                 hydratedRef.current = summary.project.id;
+                setBudgetOverride(summary.production.budgetMicrocredits / 1_000_000);
                 navigate(`/projects/new?draft=${encodeURIComponent(summary.project.id)}`, { replace: true });
             }
         },
@@ -775,9 +774,9 @@ export default function DramaCreatePage() {
                         <div className="drama-field">
                             <div className="drama-field-label">
                                 <span>预算上限</span>
-                                <small>留空或 0 为不限，达到后自动暂停</small>
+                                <small>默认按估价填写，手动输入 0 为不限，达到上限后自动暂停</small>
                             </div>
-                            <InputNumber className="!w-full" min={0} precision={0} value={budgetCredits} onChange={(value) => setBudgetCredits(value ?? 0)} suffix="积分" aria-label="预算上限" />
+                            <InputNumber className="!w-full" min={0} precision={0} value={budgetCredits} onChange={setBudgetOverride} suffix="积分" aria-label="预算上限" />
                         </div>
                         {unavailableCapabilities.length ? (
                             <p className="flex items-start gap-2 text-[var(--fs-tiny)] leading-5 text-[var(--status-error)]">

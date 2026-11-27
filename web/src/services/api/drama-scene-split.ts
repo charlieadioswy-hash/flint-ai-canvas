@@ -21,6 +21,7 @@ export type DramaSceneSplitResult = {
     status: string;
     progress: number;
     text?: string;
+    modelOutput?: boolean;
     error?: string;
     stale: boolean;
     applied: boolean;

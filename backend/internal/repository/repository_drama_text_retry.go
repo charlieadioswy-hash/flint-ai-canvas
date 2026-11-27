@@ -8,7 +8,7 @@ import (
 )
 
 // RetryDramaProjectText runs under the production lock and only reopens current text slots.
-func (r *Repository) RetryDramaProjectText(p *model.DramaProduction) (int, error) {
+func (r *Repository) RetryDramaProjectText(p *model.DramaProduction, keepDraft KeepDramaScriptDraft) (int, error) {
 	var jobs []model.DramaJob
 	if err := r.db.Where("project_id = ? AND kind IN ?", p.ProjectID, []string{model.DramaJobBible, model.DramaJobPlan}).
 		Order("created_at desc, id desc").Find(&jobs).Error; err != nil {
@@ -64,7 +64,7 @@ func (r *Repository) RetryDramaProjectText(p *model.DramaProduction) (int, error
 		return 0, err
 	}
 	for _, episode := range episodes {
-		retried, err := r.RetryDramaEpisodeText(p.ProjectID, episode.ID)
+		retried, err := r.RetryDramaEpisodeText(p.ProjectID, episode.ID, keepDraft)
 		if err != nil {
 			return 0, err
 		}

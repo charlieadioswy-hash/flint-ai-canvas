@@ -154,6 +154,11 @@ function DraftDialog({
             ) : null}
             {regenerateError ? <p role="alert">{regenerateError instanceof Error ? regenerateError.message : "重新生成未能提交"}</p> : null}
             {apply.error ? <p role="alert">{apply.error instanceof Error ? apply.error.message : "无法应用分镜新稿"}</p> : null}
+            {draft.videoDurationWarning ? (
+                <p className="drama-storyboard-draft-warning" role="status">
+                    {draft.videoDurationWarning}
+                </p>
+            ) : null}
             {isStory ? (
                 groups.map((group, index) => {
                     const boundary = splitBoundary(draft.durations, group, lengths[index]);
@@ -217,7 +222,7 @@ function DraftDialog({
                                 <summary>展开镜头</summary>
                                 {draft.shots.slice(group.firstShot - 1, group.lastShot).map((shot, offset) => (
                                     <p key={offset}>
-                                        第 {group.firstShot + offset} 镜 · {shot.scene} · {shot.action || shot.dialogue}
+                                        第 {group.firstShot + offset} 镜（{(draft.durations[group.firstShot + offset - 1] || 0) / 1000} 秒）· {shot.scene} · {shot.action || shot.dialogue}
                                     </p>
                                 ))}
                             </details>

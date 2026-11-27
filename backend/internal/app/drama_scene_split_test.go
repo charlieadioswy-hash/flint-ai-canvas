@@ -201,6 +201,103 @@ func TestDramaSceneSplitRejectsChangedDialogueAssetsCountAndDuration(t *testing.
 	}
 }
 
+func TestDramaSceneSplitUsesFiveToTenSecondsInPreviewAndAdoption(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		characters int
+		wantError  string
+	}{
+		{name: "fit dialogue and cap hint", characters: 26},
+		{name: "reject overlong dialogue", characters: 46, wantError: "超过单镜 10 秒上限"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, req := sceneSplitFixture(t)
+			line := strings.Repeat("话", tc.characters)
+			if err := db.Model(&model.DramaShot{}).Where("id = ?", "scene-shot-1").Update("dialogue", line).Error; err != nil {
+				t.Fatal(err)
+			}
+			shots := sceneSplitShots(3)
+			shots[0].Dialogue = line
+			shots[0].DurationSeconds = 5
+			shots[1].DurationSeconds = 12
+			result := sceneSplitComplete(t, s, db, req, shots)
+			_, err := s.AdoptDramaSceneSplit("user", "scene-project", "scene-episode", DramaSceneSplitAdoptRequest{ExpectedRevision: req.ExpectedRevision, EpisodeRevision: req.EpisodeRevision, TakeID: result.TakeID})
+			current, readErr := s.repo.DramaShots("scene-episode")
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.wantError != "" {
+				if !strings.Contains(result.Error, tc.wantError) {
+					t.Fatalf("preview error = %q, want %q", result.Error, tc.wantError)
+				}
+				if !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), tc.wantError) || len(current) != 3 || current[0].DurationMs != 2000 {
+					t.Fatalf("overlong dialogue must leave existing shots unchanged: %+v %v", current, err)
+				}
+				return
+			}
+			if err != nil || len(current) != 4 || current[0].Dialogue != line {
+				t.Fatalf("should adopt complete dialogue: %+v %v", current, err)
+			}
+			preview, err := production.ParseScript(result.Text)
+			if err != nil || len(preview) != 3 || result.Error != "" {
+				t.Fatalf("preview = %+v, result error = %q, parse error = %v", preview, result.Error, err)
+			}
+			for i, want := range []int64{6077, 10000, 5000} {
+				if preview[i].DurationSeconds != float64(want)/1000 || current[i].DurationMs != want {
+					t.Fatalf("shot %d preview = %gs, saved = %dms, want %dms", i+1, preview[i].DurationSeconds, current[i].DurationMs, want)
+				}
+			}
+		})
+	}
+}
+
+func TestDramaSceneSplitHistoryPreservesAdoptedDurations(t *testing.T) {
+	s, db, req := sceneSplitFixture(t)
+	shots := sceneSplitShots(3)
+	shots[0].DurationSeconds = 12
+	result := sceneSplitComplete(t, s, db, req, shots)
+	if _, err := s.AdoptDramaSceneSplit("user", "scene-project", "scene-episode", DramaSceneSplitAdoptRequest{ExpectedRevision: req.ExpectedRevision, EpisodeRevision: req.EpisodeRevision, TakeID: result.TakeID}); err != nil {
+		t.Fatal(err)
+	}
+	checkHistory := func(wantSeconds float64, modelOutput bool) *model.DramaSceneRevision {
+		t.Helper()
+		history, err := s.DramaSceneSplits("user", "scene-project", "scene-episode")
+		if err != nil || len(history) != 1 || !history[0].Applied || history[0].Snapshot == nil {
+			t.Fatalf("applied history = %+v %v", history, err)
+		}
+		applied, err := production.ParseScript(history[0].Text)
+		if err != nil || len(applied) != 3 || applied[0].DurationSeconds != wantSeconds || history[0].ModelOutput != modelOutput {
+			t.Fatalf("history duration should be %gs (unadjusted model output = %t): %+v, got flag %t, err %v", wantSeconds, modelOutput, applied, history[0].ModelOutput, err)
+		}
+		return history[0].Snapshot
+	}
+	snapshot := checkHistory(10, false)
+	if snapshot.NewShotDurationsJSON != "[10000,5000,5000]" {
+		t.Fatalf("saved durations = %s", snapshot.NewShotDurationsJSON)
+	}
+	setSnapshotDurations := func(value any) {
+		t.Helper()
+		if err := db.Model(&model.DramaSceneRevision{}).Where("id = ?", snapshot.ID).Update("new_shot_durations_json", value).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	setSnapshotDurations(nil)
+	checkHistory(10, false)
+	setSnapshotDurations(snapshot.NewShotDurationsJSON)
+
+	settings := DramaSettings{}
+	settings.Storyboard.Pacing = production.PacingFast
+	if err := s.repo.UpdateDramaEpisodeUser("scene-episode", map[string]any{"settings_json": encodeDramaSettings(settings)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", "scene-shot-1").Updates(map[string]any{"duration_ms": 7000, "updated_at": snapshot.CreatedAt.Add(time.Second)}).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkHistory(10, false)
+	setSnapshotDurations(nil)
+	checkHistory(12, true)
+}
+
 func TestDramaSceneSplitCameraPresetReachesVideoRequest(t *testing.T) {
 	s, _, _ := sceneSplitFixture(t)
 	input, err := s.dramaShotMediaInput(s.repo, "user", model.DramaShot{ProjectID: "scene-project", EpisodeID: "scene-episode", ID: "scene-shot-1", Camera: "希区柯克镜头"}, "video", DramaShotMediaConfig{Prompt: "秦子文站在门口", Operation: "text_to_video"})

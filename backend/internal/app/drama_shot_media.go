@@ -694,6 +694,17 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 		if err := s.validateDramaShotVideoScreen(config); err != nil {
 			return blocked(err.Error())
 		}
+		if config.Seconds > 0 && int64(config.Seconds)*1000 < shot.DurationMs {
+			episode, err := repo.DramaEpisode(projectID, shot.EpisodeID)
+			if err != nil {
+				return plan, err
+			}
+			rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
+			minMs, maxMs := rules.BoundsMs()
+			if production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard && rules.Pacing == production.PacingFiveSeconds && shot.DurationMs > minMs && shot.DurationMs <= maxMs {
+				return blocked(fmt.Sprintf("本镜头需 %g 秒，当前视频为 %d 秒。请选择能覆盖镜头时长的档位或更换模型。", float64(shot.DurationMs)/1000, config.Seconds))
+			}
+		}
 	}
 	input, err := s.dramaShotMediaInput(repo, userID, *shot, kind, config)
 	if err != nil {

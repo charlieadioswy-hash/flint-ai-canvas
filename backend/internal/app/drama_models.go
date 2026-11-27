@@ -601,6 +601,11 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 	if settings.Storyboard.TargetShotCount > 0 {
 		shotSeconds = float64(settings.EpisodeSeconds) / float64(shotsPerEpisode)
 	}
+	minShotMs, maxShotMs := settings.Storyboard.BoundsMs()
+	flexiblePacing := settings.Storyboard.Pacing == production.PacingFiveSeconds
+	if flexiblePacing {
+		shotSeconds = max(float64(minShotMs)/1000, min(shotSeconds, float64(maxShotMs)/1000))
+	}
 	videoSeconds, _ := dramaShotVideoSeconds(max(1, int(math.Ceil(shotSeconds))), profile)
 	operation := dramaShotVideoOperation(settings.Storyboard.GenerationMode)
 	if settings.Storyboard.GenerationMode == "" && profile.video != nil && (!profile.supports(operation) || profile.MinImages > 0) {
@@ -612,16 +617,42 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 		inputs = map[string]int{"image": max(1, profile.MinImages)}
 	}
 	videoOptions := map[string]any{"videoSeconds": itoa(videoSeconds), "videoGenerateAudio": "false"}
-	if screen := profile.screen(settings.AspectRatio, profile.effectiveResolution(settings.VideoResolution)); screen.Issue == "" {
+	screen := profile.screen(settings.AspectRatio, profile.effectiveResolution(settings.VideoResolution))
+	if screen.Issue == "" {
 		screen.apply(videoOptions)
 	}
-	videoCost, okVideo := s.quoteDramaChoice(userID, models.Video, ModelRequestIntent{Capability: "video", Operation: operation, Inputs: inputs, Options: videoOptions})
-	total := int64(estimate.TextCalls)*textCost + int64(estimate.Images)*imageCost + int64(estimate.Videos)*videoCost
+	videoIntent := ModelRequestIntent{Capability: "video", Operation: operation, Inputs: inputs, Options: videoOptions}
+	var videoCost, maxVideoCost int64
+	var okVideo bool
+	if flexiblePacing {
+		// Different durations can select different SKUs or routes, so compare their actual quotes.
+		videoCost, maxVideoCost, okVideo = s.quoteDramaVideoEstimate(userID, models.Video, profile, videoIntent)
+		seen := map[int]bool{videoSeconds: true}
+		for seconds := int(minShotMs / 1000); seconds <= int(maxShotMs/1000); seconds++ {
+			candidate, _ := dramaShotVideoSeconds(seconds, profile)
+			if seen[candidate] {
+				continue
+			}
+			seen[candidate] = true
+			videoIntent.Options["videoSeconds"] = itoa(candidate)
+			if cost, upperCost, priced := s.quoteDramaVideoEstimate(userID, models.Video, profile, videoIntent); priced {
+				if !okVideo {
+					videoCost, okVideo = cost, true
+				}
+				maxVideoCost = max(maxVideoCost, upperCost)
+			}
+		}
+	} else {
+		videoCost, okVideo = s.quoteDramaChoice(userID, models.Video, videoIntent)
+		maxVideoCost = videoCost
+	}
+	baseTotal := int64(estimate.TextCalls)*textCost + int64(estimate.Images)*imageCost
+	total := baseTotal + int64(estimate.Videos)*videoCost
 	sample := textCost*int64(2+segmentsPerEpisode) + int64(casts)*imageCost + int64(shotsPerEpisode)*videoCost
 	estimate.Priced = okText || okImage || okVideo
 	estimate.MinMicrocredits = total * 9 / 10
 	// 上限包含失败重试与返工的余量。
-	estimate.MaxMicrocredits = total * 14 / 10
+	estimate.MaxMicrocredits = (baseTotal + int64(estimate.Videos)*maxVideoCost) * 14 / 10
 	estimate.SampleMicrocredit = sample
 	notes := []string{}
 	if !(okText && okImage && okVideo) {
@@ -632,6 +663,85 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 	}
 	estimate.Note = strings.Join(notes, "；")
 	return estimate, nil
+}
+
+func (s *Service) quoteDramaVideoEstimate(userID string, choice DramaModelChoice, profile dramaVideoProfile, intent ModelRequestIntent) (lowest, highest int64, priced bool) {
+	if choice.Empty() || profile.video == nil {
+		return 0, 0, false
+	}
+	if choice.LogicalModelID == "" && profile.video.providerID != "wangsu-videos" {
+		cost, ok := s.quoteDramaChoice(userID, choice, intent)
+		return cost, cost, ok
+	}
+	access, err := s.userGroupAccess(userID)
+	if err != nil {
+		return 0, 0, false
+	}
+	if choice.LogicalModelID == "" {
+		input := quoteInput(intent, choice.ModelKey)
+		input["config"].(map[string]any)["channelId"] = choice.ChannelID
+		input, err := s.resolveSystemChannelModelSelection(access, input, "canvas_video", intent.Operation)
+		if err != nil {
+			return 0, 0, false
+		}
+		modelName := stringValue(inputConfigValue(input, "providerModelKey"))
+		seconds := stringValue(inputConfigValue(input, "videoSeconds"))
+		resolution := stringValue(inputConfigValue(input, "vquality"))
+		if wangsuVideoDurationError(modelName, seconds, resolution, intent.Operation, intent.Inputs["image"] > 0) != nil {
+			return 0, 0, false
+		}
+		quote, err := s.quoteResolvedChannelModel(userID, ChannelModelQuoteRequest{ChannelID: choice.ChannelID, ModelKey: choice.ModelKey, Intent: intent}, input)
+		if err != nil || quote == nil {
+			return 0, 0, false
+		}
+		return quote.AmountMicrocredits, quote.AmountMicrocredits, true
+	}
+	snapshot, err := s.routeCatalogSnapshot()
+	if err != nil {
+		return 0, 0, false
+	}
+	cached, ok := snapshot.Models[strings.TrimSpace(choice.LogicalModelID)]
+	if !ok {
+		return 0, 0, false
+	}
+	resolved, eligible, err := s.logicalModelRoutesForIntent(access, cached, intent)
+	if err != nil {
+		return 0, 0, false
+	}
+	for _, candidate := range eligible {
+		route, err := routedLogicalModel(cached, candidate, resolved)
+		if err != nil || !s.dramaVideoDurationAllowedOnRoute(route, resolved) {
+			continue
+		}
+		quote, err := s.quoteLogicalRoute(userID, access, route, resolved)
+		if err != nil || quote == nil {
+			continue
+		}
+		if !priced {
+			lowest = quote.AmountMicrocredits
+		}
+		lowest, highest = min(lowest, quote.AmountMicrocredits), max(highest, quote.AmountMicrocredits)
+		priced = true
+	}
+	return lowest, highest, priced
+}
+
+func (s *Service) dramaVideoDurationAllowedOnRoute(route *RoutedModel, intent ModelRequestIntent) bool {
+	if string(route.ChannelModel.Protocol) != "wangsu-videos" {
+		return true
+	}
+	modelName := firstNonEmpty(route.ChannelModel.ProviderModelKey, route.ChannelModel.ModelKey)
+	if route.PriceTier != nil {
+		modelName = firstNonEmpty(route.PriceTier.ProviderModelKey, modelName)
+	}
+	resolution := stringValue(intent.Options["vquality"])
+	if isAutomaticVideoResolution(resolution) {
+		if capability, err := normalizedChannelModelCapability(&route.ChannelModel, s.protocolRegistry()); err == nil && capability.Video != nil {
+			resolution = capability.Video.DefaultResolution
+		}
+	}
+	seconds := stringValue(intent.Options["videoSeconds"])
+	return wangsuVideoDurationError(modelName, seconds, resolution, intent.Operation, intent.Inputs["image"] > 0) == nil
 }
 
 // dramaImageSpec 读取图片模型的能力合同；与云端 Agent 生图选项同一加载方式。

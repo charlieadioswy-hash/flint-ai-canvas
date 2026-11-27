@@ -47,10 +47,17 @@ function selectedEpisodeId(routeEpisodeId: string, queryEpisodeId: string | null
 
 function textFailure(episode: DramaEpisodeRow, detail?: DramaEpisodeDetail) {
     const current = detail?.episode || episode;
-    const scriptError = !detail?.storyboardPreview && detail?.scriptJob?.status === "failed" ? detail.scriptJob.error || current.error || episode.error : "";
     if (current.stage === "render") return "";
+    const failedJob = !detail?.storyboardPreview && detail?.scriptJob?.status === "failed" ? detail.scriptJob : undefined;
+    const draft = detail?.storyboardDraft;
+    // 首次编排失败时，后台以失败作业 ID 保存新稿。新稿可用时，引导用户先预览。
+    if (current.stage === "script" && failedJob && draft?.id === failedJob.id && draft.shots.length > 0 && !draft.stale && !draft.blocked && (!current.error || current.error === failedJob.error)) {
+        return "";
+    }
+    const scriptError = failedJob ? failedJob.error || current.error || episode.error : "";
     if (current.stage === "script") return current.error || scriptError;
-    return scriptError;
+    const failedWithoutSegments = Boolean(current.error) && (detail ? !detail.segments.length : episode.stats.segments === 0);
+    return scriptError || (failedWithoutSegments ? current.error : "");
 }
 
 function renderFailure(episode: DramaEpisodeRow, detail?: DramaEpisodeDetail) {
@@ -479,21 +486,20 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                   const episodeCanGenerate = videoAllowed(episode.id);
                                   const scriptError = textFailure(episode, detail);
                                   const current = detail?.episode || episode;
-                                  const failedWithoutSegments = Boolean(current.error) && current.stage !== "render" && (detail ? !detail.segments.length : episode.stats.segments === 0);
                                   return (
                                       <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集`}>
                                           {query?.isError ? <WorkspaceErrorState description="本集内容读取失败" onRetry={() => void query.refetch()} /> : null}
                                           {query?.isLoading ? <WorkspaceLoadingState label="正在读取本集分镜" /> : null}
                                           {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft projectId={projectId} detail={detail} onChanged={() => void refresh(episode.id)} /> : null}
-                                          {scriptError || failedWithoutSegments ? (
+                                          {scriptError ? (
                                               <div className="drama-workflow-production-error" role="alert">
                                                   <strong>第 {episode.number} 集剧本与分镜未就绪</strong>
-                                                  <p>{scriptError || current.error}</p>
+                                                  <p>{scriptError}</p>
                                                   <Button
                                                       size="small"
                                                       icon={<RefreshCw className="size-3.5" />}
                                                       loading={retry.isPending && retry.variables?.episodeId === episode.id && retry.variables.target === "text"}
-                                                      disabled={retry.isPending}
+                                                      disabled={retry.isPending || !detail || query?.isError}
                                                       onClick={() => retry.mutate({ episodeId: episode.id, target: "text", ticket: operation.capture() })}
                                                   >
                                                       重试本集文字

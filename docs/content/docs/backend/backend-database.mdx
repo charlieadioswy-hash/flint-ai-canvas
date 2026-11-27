@@ -1046,6 +1046,8 @@ Schema 45 增加五张配置与任务提交表，执行队列复用 `tasks` 的 
 
 迁移 115 新增 `drama_scene_revisions`，仅记录用户审阅后实际采用的一次场景范围替换，包含真实 Task/Take 来源、替换前镜头、原剧情段、镜头媒体槽位与历史 Take 快照，以及采用后镜头 ID。重拆任务仍使用现有 `tasks` 和 `drama_takes(kind=scene_split)`，不另建任务队列。组外镜头的相对顺序和引用保留，数量变化只调整其顺序编号；剧情段 ID、索引和手工参考选择保持。原有媒体槽位与 Take 不删除，范围内媒体标过期，迟到结果不能自动采用。
 
+迁移 137 新增 `new_shot_durations_json`，在采用重拆结果的事务中按镜头 ID 的顺序保存实际时长（毫秒）。旧记录只有在采用后的全部镜头仍可查到且时间戳可验证时才展示实际时长，其余记录仍可查看模型原稿。
+
 ### 参考素材发送策略
 
 渠道默认策略保存于 `system_settings` 的 `channel_media_transport:<channelId>`，与渠道编辑在同一事务提交；未提交字段保持已有值。模型覆盖保存在已有 `capability_config_json.mediaTransport`。字段 `image`、`audio`、`video` 分别支持 `inherit`、`protocol`、`url`、`base64`；不新增数据表、列或迁移版本。渠道复制、导入导出保留策略，不包含素材签名或凭证。执行时由后端重新读取管理员配置，客户端任务不能覆盖系统渠道策略。

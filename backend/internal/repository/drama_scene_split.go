@@ -80,11 +80,12 @@ func (r *Repository) ReplaceDramaScene(episode model.DramaEpisode, before []mode
 			return err
 		}
 		snapshot.TakesJSON = encode(takes)
-		newIDs := []string{}
-		for _, shot := range after {
-			newIDs = append(newIDs, shot.ID)
+		newIDs := make([]string, len(after))
+		newDurations := make([]int64, len(after))
+		for i, shot := range after {
+			newIDs[i], newDurations[i] = shot.ID, shot.DurationMs
 		}
-		snapshot.NewShotIDsJSON = encode(newIDs)
+		snapshot.NewShotIDsJSON, snapshot.NewShotDurationsJSON = encode(newIDs), encode(newDurations)
 		if err := tx.Create(&snapshot).Error; err != nil {
 			return err
 		}
