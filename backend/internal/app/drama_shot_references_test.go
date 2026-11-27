@@ -37,6 +37,18 @@ func TestDramaShotStableImageTokensCompileAgainstActualOrder(t *testing.T) {
 	}
 }
 
+func TestDramaShotTextVideoTreatsReferenceNamesAsLiteralText(t *testing.T) {
+	s, _, saved := shotMediaFixture(t)
+	config := saved.Config
+	config.ReferenceResourceIDs = []string{"ref-one", "ref-two"}
+	config.ReferenceNames = map[string]string{"ref-one": "参考图2", "ref-two": "背景"}
+	config.Prompt = "@[shot-image:ref-one] 位于 @参考图 2 中央"
+	prompt, err := compileDramaShotTextVideoPrompt(s.repo, saved.ProjectID, config)
+	if err != nil || prompt != "参考图2 位于 背景 中央" {
+		t.Fatalf("compiled prompt = %q, %v", prompt, err)
+	}
+}
+
 func assertShotReferencesNoTasksOrCharge(t *testing.T, db *gorm.DB) {
 	t.Helper()
 	for _, entity := range []any{&model.Task{}, &model.BillingOrder{}} {

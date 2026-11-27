@@ -6,6 +6,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"gorm.io/gorm"
@@ -16,10 +17,54 @@ import (
 
 var dramaShotImageToken = regexp.MustCompile(`@\[shot-image:([^\]\r\n]+)\]`)
 
-// Only subject references in reference-to-video follow the adopted asset.
+func dramaShotUsesVideoReferences(kind, operation string) bool {
+	return kind == "video" && (operation == "reference_to_video" || operation == "text_to_video")
+}
+
+func (s *Service) resolveDramaShotMediaReferences(repo *repository.Repository, userID string, shot model.DramaShot, p model.DramaProduction, kind string, config DramaShotMediaConfig) (DramaShotMediaConfig, string, error) {
+	if !dramaShotUsesVideoReferences(kind, config.Operation) {
+		return config, "", nil
+	}
+	if config.CustomReferenceSelection == nil {
+		custom := len(config.ReferenceResourceIDs) > 0
+		config.CustomReferenceSelection = &custom
+	}
+	if *config.CustomReferenceSelection {
+		return resolveDramaShotReferenceImages(repo, userID, shot.ProjectID, kind, config)
+	}
+	episode, err := repo.DramaEpisode(shot.ProjectID, shot.EpisodeID)
+	if err != nil {
+		return config, "", err
+	}
+	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
+	profile, _ := s.dramaVideoProfileFor(repo, config.Model)
+	previous := config
+	config.ReferenceResourceIDs, config.ReferenceNames, config.ReferenceSubjects = []string{}, nil, nil
+	config, err = s.defaultDramaShotVideoReferences(repo, shot, p, settings, profile.video, config)
+	if err != nil {
+		return config, "", err
+	}
+	bySubject := make(map[string]string, len(config.ReferenceSubjects))
+	for id, subject := range config.ReferenceSubjects {
+		bySubject[subject] = id
+	}
+	remapped := map[string]string{}
+	for oldID, subject := range previous.ReferenceSubjects {
+		if id := bySubject[subject]; id != "" && id != oldID {
+			remapped[oldID] = id
+		}
+	}
+	var previousIDs []string
+	if !slices.Equal(previous.ReferenceResourceIDs, config.ReferenceResourceIDs) {
+		previousIDs = previous.ReferenceResourceIDs
+	}
+	return remapDramaShotReferencePrompt(config, remapped, previousIDs), "", nil
+}
+
+// Subject references follow the adopted asset across both video modes.
 // Keep the original config editable if a binding cannot be resolved.
 func resolveDramaShotReferenceImages(repo *repository.Repository, userID, projectID, kind string, config DramaShotMediaConfig) (DramaShotMediaConfig, string, error) {
-	if kind != "video" || config.Operation != "reference_to_video" || len(config.ReferenceSubjects) == 0 {
+	if !dramaShotUsesVideoReferences(kind, config.Operation) || len(config.ReferenceSubjects) == 0 {
 		return config, "", nil
 	}
 	remapped, origins := map[string]string{}, map[string]string{}
@@ -79,7 +124,23 @@ func resolveDramaShotReferenceImages(repo *repository.Repository, userID, projec
 		}
 	}
 	config.ReferenceNames, config.ReferenceSubjects = names, subjects
+	return remapDramaShotReferencePrompt(config, remapped, nil), "", nil
+}
+
+func remapDramaShotReferencePrompt(config DramaShotMediaConfig, remapped map[string]string, previousIDs []string) DramaShotMediaConfig {
+	if len(remapped) == 0 && len(previousIDs) == 0 {
+		return config
+	}
 	before := strings.TrimSpace(config.Prompt)
+	if len(previousIDs) > 0 {
+		config.Prompt = production.ReplaceReferenceTokens(config.Prompt, func(label string) string {
+			ordinal, _ := strconv.Atoi(strings.TrimPrefix(label, "参考图"))
+			if ordinal >= 1 && ordinal <= len(previousIDs) {
+				return "@[shot-image:" + previousIDs[ordinal-1] + "]"
+			}
+			return label
+		})
+	}
 	config.Prompt = dramaShotImageToken.ReplaceAllStringFunc(config.Prompt, func(token string) string {
 		if current := remapped[dramaShotImageToken.FindStringSubmatch(token)[1]]; current != "" {
 			return "@[shot-image:" + current + "]"
@@ -90,11 +151,11 @@ func resolveDramaShotReferenceImages(repo *repository.Repository, userID, projec
 		hash := dramaShotMediaDigest(strings.TrimSpace(config.Prompt))
 		config.PromptSourceHash = &hash
 	}
-	return config, "", nil
+	return config
 }
 
 func lockDramaShotReferenceSubjects(repo *repository.Repository, projectID, kind string, config DramaShotMediaConfig) error {
-	if kind != "video" || config.Operation != "reference_to_video" {
+	if !dramaShotUsesVideoReferences(kind, config.Operation) {
 		return nil
 	}
 	castIDs := []string{}
@@ -137,6 +198,57 @@ func compileDramaShotReferencePrompt(config DramaShotMediaConfig) (string, error
 		return "", BadAuthRequest("提示词引用了未附带的图片：" + strings.Join(unknown, "、"))
 	}
 	return prompt, nil
+}
+
+func compileDramaShotTextVideoPrompt(repo *repository.Repository, projectID string, config DramaShotMediaConfig) (string, error) {
+	if !dramaShotImageToken.MatchString(config.Prompt) && len(production.UnknownReferenceTokens(config.Prompt, 0)) == 0 {
+		return config.Prompt, nil
+	}
+	casts, err := repo.DramaCasts(projectID)
+	if err != nil {
+		return "", err
+	}
+	byID, byImage := map[string]model.DramaCast{}, map[string]model.DramaCast{}
+	for _, cast := range casts {
+		byID[cast.ID] = cast
+		if cast.ImageResourceID != "" {
+			byImage[cast.ImageResourceID] = cast
+		}
+	}
+	names := make(map[string]string, len(config.ReferenceResourceIDs))
+	for _, id := range config.ReferenceResourceIDs {
+		cast, ok := byID[config.ReferenceSubjects[id]]
+		if !ok {
+			cast, ok = byImage[id]
+		}
+		if ok {
+			names[id] = dramaShotSubjectReference(cast, byID).Name
+		}
+		names[id] = firstNonEmpty(names[id], config.ReferenceNames[id], "相关素材")
+	}
+	missing := false
+	numberedName := func(label string) string {
+		ordinal, _ := strconv.Atoi(strings.TrimPrefix(label, "参考图"))
+		if ordinal >= 1 && ordinal <= len(config.ReferenceResourceIDs) {
+			return names[config.ReferenceResourceIDs[ordinal-1]]
+		}
+		missing = true
+		return label
+	}
+	var prompt strings.Builder
+	end := 0
+	for _, token := range dramaShotImageToken.FindAllStringSubmatchIndex(config.Prompt, -1) {
+		prompt.WriteString(production.ReplaceReferenceTokens(config.Prompt[end:token[0]], numberedName))
+		name := names[config.Prompt[token[2]:token[3]]]
+		missing = missing || name == ""
+		prompt.WriteString(name)
+		end = token[1]
+	}
+	prompt.WriteString(production.ReplaceReferenceTokens(config.Prompt[end:], numberedName))
+	if missing {
+		return "", BadAuthRequest("提示词引用的参考图片已被移除，请重新选择引用")
+	}
+	return prompt.String(), nil
 }
 
 func dramaShotReferenceSubjectInstructions(repo *repository.Repository, projectID string, config DramaShotMediaConfig) (string, error) {

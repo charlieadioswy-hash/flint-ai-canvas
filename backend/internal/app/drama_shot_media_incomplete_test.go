@@ -1,6 +1,8 @@
 package app
 
 import (
+	"encoding/json"
+	"slices"
 	"testing"
 
 	"yingce/backend/internal/model"
@@ -101,5 +103,69 @@ func TestDramaShotMediaIncompleteDraftStillValidatesPresentImagesAndMode(t *test
 				t.Fatal("rejected draft changed saved configuration")
 			}
 		})
+	}
+}
+
+func TestDramaShotMediaTextVideoKeepsUnavailableDisplayReferences(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	draft := saved.Config
+	manualPrompt := ""
+	draft.Prompt, draft.PromptSourceHash = "手推开门。", &manualPrompt
+	draft.Operation = "reference_to_video"
+	draft.FirstFrameResourceID, draft.LastFrameResourceID = "", ""
+	draft.ReferenceResourceIDs = []string{"ref-one", "ref-two", "independent-image"}
+	draft.ReferenceSubjects = map[string]string{"ref-one": "hero", "ref-two": "villain"}
+	if err := db.Create(&model.Resource{ID: "independent-image", UserID: "user", Kind: "image", Status: model.ResourceStatusReady, MimeType: "image/png"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for id, image := range map[string]string{"hero": "ref-one", "villain": "ref-two"} {
+		if err := db.Create(&model.DramaCast{ID: id, ProjectID: "drama-project", Kind: "character", ImageResourceID: image}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	reference, err := s.SaveDramaShotMedia("user", "drama-project", "real-shot", "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Two subjects now use the same adopted image, and their previous image disappeared.
+	if err := db.Model(&model.DramaCast{}).Where("id = ?", "villain").Update("image_resource_id", "ref-one").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Delete(&model.Resource{}, "id = ?", "ref-two").Error; err != nil {
+		t.Fatal(err)
+	}
+	draft = reference.Config
+	draft.Operation = "text_to_video"
+	req := DramaShotMediaSaveRequest{ExpectedRevision: &reference.Revision, Config: draft}
+	quote, err := s.QuoteDramaShotMedia("user", "drama-project", "real-shot", "video", req)
+	if err != nil || !quote.Ready || !slices.Equal(quote.Config.ReferenceResourceIDs, draft.ReferenceResourceIDs) {
+		t.Fatalf("text quote lost its display references or blocked generation: %+v, %v", quote, err)
+	}
+	text, err := s.SaveDramaShotMedia("user", "drama-project", "real-shot", "video", req)
+	if err != nil || !slices.Equal(text.Config.ReferenceResourceIDs, draft.ReferenceResourceIDs) {
+		t.Fatalf("text save lost its display references or failed: %+v, %v", text.Config, err)
+	}
+
+	withNewReference := text.Config
+	withNewReference.ReferenceResourceIDs = []string{"ref-one", "private"}
+	withNewReference.ReferenceSubjects = map[string]string{"ref-one": "hero"}
+	if _, err := s.SaveDramaShotMedia("user", "drama-project", "real-shot", "video", DramaShotMediaSaveRequest{ExpectedRevision: &text.Revision, Config: withNewReference}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("a newly submitted foreign image must still be rejected: %v", err)
+	}
+	withNewAssociation := text.Config
+	withNewAssociation.ReferenceResourceIDs = []string{"independent-image"}
+	withNewAssociation.ReferenceSubjects = map[string]string{" independent-image ": "unknown-cast"}
+	if _, err := s.SaveDramaShotMedia("user", "drama-project", "real-shot", "video", DramaShotMediaSaveRequest{ExpectedRevision: &text.Revision, Config: withNewAssociation}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("a new association on an existing image must still be validated: %v", err)
+	}
+
+	request := shotMediaConfirmed(t, s, "text-with-display-references")
+	task, err := s.ExecuteDramaShotMedia("user", "drama-project", "real-shot", "video", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input struct{ ReferenceImages []any }
+	if err := json.Unmarshal([]byte(task.InputJSON), &input); err != nil || len(input.ReferenceImages) != 0 {
+		t.Fatalf("text task sent display-only attachments: %+v, %v", input, err)
 	}
 }

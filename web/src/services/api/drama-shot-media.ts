@@ -14,6 +14,7 @@ export type DramaShotMediaConfig = {
     resolution: string;
     seconds?: number;
     generateAudio: boolean;
+    customReferenceSelection?: boolean;
     referenceResourceIds: string[];
     referenceNames?: Record<string, string>;
     referenceSubjects?: Record<string, string>;

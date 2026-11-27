@@ -228,6 +228,8 @@ func TestDramaShotMediaDefaultsKeepSavedEmptyReferenceSelection(t *testing.T) {
 		t.Fatalf("unexpected initial references: %+v, %v", view.Config, err)
 	}
 	view.Config.ReferenceResourceIDs = []string{}
+	custom := true
+	view.Config.CustomReferenceSelection = &custom
 	if _, err := s.SaveDramaShotMedia("user", "drama-project", "real-shot", "video", DramaShotMediaSaveRequest{ExpectedRevision: &view.Revision, Config: view.Config}); err != nil {
 		t.Fatal(err)
 	}
@@ -237,6 +239,134 @@ func TestDramaShotMediaDefaultsKeepSavedEmptyReferenceSelection(t *testing.T) {
 	stored, err := s.DramaShotMedia("user", "drama-project", "real-shot", "video")
 	if err != nil || stored.ID == "" || len(stored.Config.ReferenceResourceIDs) != 0 || len(stored.Config.ReferenceSubjects) != 0 {
 		t.Fatalf("saved empty references were refilled: %+v, %v", stored.Config, err)
+	}
+}
+
+func TestDramaShotMediaDefaultsRefreshLegacyEmptyVideoReferences(t *testing.T) {
+	for _, operation := range []string{"text_to_video", "reference_to_video"} {
+		t.Run(operation, func(t *testing.T) {
+			s, db, saved := shotMediaFixture(t)
+			cast := model.DramaCast{ID: "hero", ProjectID: saved.ProjectID, Name: "主角", Kind: "character"}
+			newCast := model.DramaCast{ID: "other", ProjectID: saved.ProjectID, Name: "同伴", Kind: "character"}
+			for _, record := range []any{&cast, &newCast, &model.Resource{ID: "other-image", UserID: "user", Kind: "image", Status: model.ResourceStatusReady, MimeType: "image/png"}} {
+				if err := db.Create(record).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("cast_ids_json", `["other","hero"]`).Error; err != nil {
+				t.Fatal(err)
+			}
+			legacy := saved.Config
+			legacy.Operation, legacy.FirstFrameResourceID, legacy.LastFrameResourceID = operation, "", ""
+			legacy.ReferenceResourceIDs = []string{}
+			encoded, err := json.Marshal(legacy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&model.DramaShotMedia{}).Where("id = ?", saved.ID).Update("config_json", string(encoded)).Error; err != nil {
+				t.Fatal(err)
+			}
+			before := mustShotMedia(t, s)
+			if len(before.Config.ReferenceResourceIDs) != 0 {
+				t.Fatalf("asset without adopted image was associated: %+v", before.Config)
+			}
+			if err := db.Model(&cast).Update("image_resource_id", "ref-one").Error; err != nil {
+				t.Fatal(err)
+			}
+			view := mustShotMedia(t, s)
+			if view.Revision != saved.Revision || !slices.Equal(view.Config.ReferenceResourceIDs, []string{"ref-one"}) || view.Config.ReferenceSubjects["ref-one"] != cast.ID || view.Config.CustomReferenceSelection == nil || *view.Config.CustomReferenceSelection {
+				t.Fatalf("legacy empty config did not acquire the adopted image: %+v", view.Config)
+			}
+			view.Config.Prompt = "@[shot-image:ref-one]看向参考图1。"
+			manualPrompt := ""
+			view.Config.PromptSourceHash = &manualPrompt
+			stored, err := s.SaveDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: &view.Revision, Config: view.Config})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&cast).Update("image_resource_id", "ref-two").Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&newCast).Update("image_resource_id", "other-image").Error; err != nil {
+				t.Fatal(err)
+			}
+			plan, err := s.prepareDramaShotMedia(s.repo, "user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{ExpectedRevision: &stored.Revision})
+			if err != nil || !plan.view.Ready || !slices.Equal(plan.view.Config.ReferenceResourceIDs, []string{"other-image", "ref-two"}) || plan.view.Config.Prompt != "@[shot-image:ref-two]看向@[shot-image:ref-two]。" {
+				t.Fatalf("preflight lost automatic image or its prompt binding: %+v, %v", plan.view, err)
+			}
+			refs := plan.request.Input["referenceImages"].([]any)
+			if operation == "text_to_video" {
+				if len(refs) != 0 || !strings.Contains(plan.request.Prompt, "主角看向主角。") || strings.Contains(plan.request.Prompt, "参考图1") {
+					t.Fatalf("text request retained image bindings: %+v", plan.request.Input)
+				}
+			} else if len(refs) != 2 || refs[1].(map[string]any)["storageKey"] != "resource:ref-two" || !strings.Contains(plan.request.Prompt, "参考图2看向参考图2。") {
+				t.Fatalf("reference request lost image bindings: %+v", plan.request.Input)
+			}
+		})
+	}
+}
+
+func TestDramaShotMediaCompletionKeepsResultAfterAutomaticReferenceChanges(t *testing.T) {
+	for _, test := range []struct{ name, updatedCast string }{
+		{"drops_the_old_subject", "earlier"},
+		{"replaces_the_same_subject_image", "later"},
+		{"keeps_the_submitted_image", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const user = "user"
+			s, db, saved := shotMediaFixture(t)
+			production, err := s.repo.DramaProduction(saved.ProjectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := parseDramaSettings(production.SettingsJSON)
+			settings.ReferenceLimit = 1
+			if err := db.Model(production).Update("settings_json", encodeDramaSettings(settings)).Error; err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range []any{
+				&model.DramaSegment{ID: "reference-result-segment", ProjectID: saved.ProjectID, EpisodeID: saved.EpisodeID},
+				&model.DramaCast{ID: "earlier", ProjectID: saved.ProjectID, Name: "同伴", Kind: "character"},
+				&model.DramaCast{ID: "later", ProjectID: saved.ProjectID, Name: "主角", Kind: "character", ImageResourceID: "ref-one"},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("cast_ids_json", `["earlier","later"]`).Error; err != nil {
+				t.Fatal(err)
+			}
+			manual, custom := "", false
+			config := saved.Config
+			config.Operation, config.FirstFrameResourceID, config.LastFrameResourceID = "reference_to_video", "", ""
+			config.CustomReferenceSelection, config.PromptSourceHash = &custom, &manual
+			config.Prompt = "@[shot-image:ref-one]面向镜头"
+			if _, err := s.SaveDramaShotMedia(user, saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: config}); err != nil {
+				t.Fatal(err)
+			}
+			task, err := s.ExecuteDramaShotMedia(user, saved.ProjectID, saved.ShotID, "video", shotMediaConfirmed(t, s, "automatic-reference-completion"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if test.updatedCast != "" {
+				if _, err := s.SetDramaCastImage(user, saved.ProjectID, test.updatedCast, SetDramaCastImageRequest{ResourceID: "ref-two", Source: "upload"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const resultID = "completed-original-reference"
+			completeShotMedia(t, s, db, task.ID, resultID)
+			view := mustShotMedia(t, s)
+			if len(view.Takes) != 1 || view.Takes[0].ResourceID != resultID {
+				t.Fatalf("completed video must stay in history: %+v", view)
+			}
+			if test.updatedCast == "" {
+				if view.Status != model.DramaMediaReady || view.ResourceID != resultID || !view.Takes[0].Current {
+					t.Fatalf("result must be adopted when the reference is unchanged: %+v", view)
+				}
+			} else if view.Status != model.DramaMediaStale || view.ResourceID != "" || view.Takes[0].Current {
+				t.Fatalf("result must not be adopted when the reference changes: %+v", view)
+			}
+		})
 	}
 }
 

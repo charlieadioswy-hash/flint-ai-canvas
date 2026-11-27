@@ -9,14 +9,14 @@ import { ImageCropDialog, type ImageCropRect } from "@/components/image-crop-dia
 import { AppModal } from "@/components/ui/product/app-modal";
 import { cropDataUrl } from "@/lib/canvas/canvas-image-data";
 import { dataUrlToFile } from "@/lib/image-utils";
-import { listDramaCast, listDramaTakes, type DramaCast } from "@/services/api/drama";
+import { listDramaCast, listDramaTakes, type DramaCast, type DramaShot } from "@/services/api/drama";
 import { listDramaCastViews } from "@/services/api/drama-cast-views";
 import type { DramaShotMediaConfig } from "@/services/api/drama-shot-media";
 import { getResource, resourceIdFromStorageKey, uploadResourceFile } from "@/services/api/resources";
 import { downloadBrowserMedia } from "@/services/browser-download";
 import { getCachedResourceBlob } from "@/services/resource-blob-cache";
 
-import { MediaThumb } from "./drama-shared";
+import { MediaThumb, parseList } from "./drama-shared";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { WorkflowShotImagePreview } from "./workflow-shot-image-preview";
 import "./workflow-shot-references.css";
@@ -26,6 +26,7 @@ type PickedImage = { id: string; name: string; castId?: string };
 type Props = {
     projectId: string;
     userId: string;
+    shot: DramaShot;
     kind: "image" | "video";
     config: DramaShotMediaConfig;
     disabled: boolean;
@@ -52,7 +53,7 @@ function withReferenceSubjects(current: DramaShotMediaConfig, patch: Partial<Dra
 }
 
 /** 当前镜头的图片绑定；裁剪、换图均不修改项目主体的原图或采用版本。 */
-export function WorkflowShotReferences({ projectId, userId, kind, config, disabled, onChange, onBusyChange, onRefreshReferences }: Props) {
+export function WorkflowShotReferences({ projectId, userId, shot, kind, config, disabled, onChange, onBusyChange, onRefreshReferences }: Props) {
     const scope = useDramaOperationScope(projectId);
     const latest = useRef({ config, onChange });
     latest.current = { config, onChange };
@@ -68,10 +69,14 @@ export function WorkflowShotReferences({ projectId, userId, kind, config, disabl
     const uploadTarget = useRef<Target>({ role: "reference" });
     const locked = useRef(false);
     const frameMode = kind === "video" && config.operation === "image_to_video";
+    const textVideoMode = kind === "video" && config.operation === "text_to_video";
     const disabledActions = disabled || Boolean(working);
     const castRows = casts.data?.cast || [];
+    const shotSubjectIds = new Set([shot.sceneCastId, ...parseList(shot.castIdsJson), ...parseList(shot.lookCastIdsJson), ...parseList(shot.propIdsJson)]);
+    const automaticImages = kind === "video" && !frameMode && !config.customReferenceSelection && casts.data ? JSON.stringify(castRows.filter((cast) => shotSubjectIds.has(cast.id)).map((cast) => [cast.id, cast.imageResourceId])) : undefined;
+    const previousAutomaticImages = useRef<string | undefined>(undefined);
     const changedReferences =
-        kind === "video" && config.operation === "reference_to_video"
+        kind === "video" && !frameMode
             ? config.referenceResourceIds
                   .flatMap((id) => {
                       const castId = config.referenceSubjects?.[id];
@@ -83,6 +88,10 @@ export function WorkflowShotReferences({ projectId, userId, kind, config, disabl
     useEffect(() => {
         if (changedReferences) onRefreshReferences();
     }, [changedReferences, onRefreshReferences]);
+    useEffect(() => {
+        if (previousAutomaticImages.current !== undefined && automaticImages !== undefined && previousAutomaticImages.current !== automaticImages) onRefreshReferences();
+        previousAutomaticImages.current = automaticImages;
+    }, [automaticImages, onRefreshReferences]);
     useEffect(() => onBusyChange(Boolean(working || crop)), [working, crop, onBusyChange]);
     useEffect(() => () => onBusyChange(false), [onBusyChange]);
     useEffect(() => {
@@ -115,7 +124,19 @@ export function WorkflowShotReferences({ projectId, userId, kind, config, disabl
             if (image.id !== target.replaceId && ids.includes(image.id)) throw new Error("已添加这张参考图");
             const next = target.replaceId ? ids.map((id) => (id === target.replaceId ? image.id : id)) : [...ids, image.id];
             if (next.length > 20) throw new Error("参考图片最多 20 张");
-            latest.current.onChange(withReferenceSubjects(current, { referenceResourceIds: next, referenceNames, firstFrameResourceId: "", lastFrameResourceId: "", operation: kind === "image" ? "image_to_image" : "reference_to_video" }, image));
+            latest.current.onChange(
+                withReferenceSubjects(
+                    current,
+                    {
+                        referenceResourceIds: next,
+                        referenceNames,
+                        firstFrameResourceId: "",
+                        lastFrameResourceId: "",
+                        ...(kind === "image" ? { operation: "image_to_image" } : { customReferenceSelection: true }),
+                    },
+                    image,
+                ),
+            );
         } else {
             latest.current.onChange(withReferenceSubjects(current, { [target.role === "first" ? "firstFrameResourceId" : "lastFrameResourceId"]: image.id, referenceNames, referenceResourceIds: [], operation: "image_to_video" }, image));
         }
@@ -183,8 +204,14 @@ export function WorkflowShotReferences({ projectId, userId, kind, config, disabl
     };
     const remove = (target: Target) => {
         const current = latest.current.config;
-        if (target.role === "reference") onChange(withReferenceSubjects(current, { referenceResourceIds: current.referenceResourceIds.filter((id) => id !== target.replaceId) }));
-        else onChange(withReferenceSubjects(current, { [target.role === "first" ? "firstFrameResourceId" : "lastFrameResourceId"]: "" }));
+        if (target.role === "reference") {
+            onChange(
+                withReferenceSubjects(current, {
+                    referenceResourceIds: current.referenceResourceIds.filter((id) => id !== target.replaceId),
+                    ...(kind === "video" ? { customReferenceSelection: true } : {}),
+                }),
+            );
+        } else onChange(withReferenceSubjects(current, { [target.role === "first" ? "firstFrameResourceId" : "lastFrameResourceId"]: "" }));
     };
     const card = (target: Target, id: string, label: string, index = 0) => {
         const name = id ? nameOf(id, index) : label;
@@ -284,6 +311,7 @@ export function WorkflowShotReferences({ projectId, userId, kind, config, disabl
                         </div>
                     ) : null}
                 </header>
+                {textVideoMode ? <p className="shot-reference-hint">切换到参考生视频后使用这些图片。</p> : null}
                 {frameMode ? (
                     <div className="shot-reference-frames">
                         {card({ role: "first" }, config.firstFrameResourceId || "", "首帧图")}

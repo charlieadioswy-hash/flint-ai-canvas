@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -150,7 +152,8 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 		Config struct {
 			VideoSeconds string `json:"videoSeconds"`
 		} `json:"config"`
-		Metadata struct {
+		ReferenceImages []providerMedia `json:"referenceImages"`
+		Metadata        struct {
 			Source          string `json:"source"`
 			MediaID         string `json:"dramaShotMediaId"`
 			MediaRevision   int64  `json:"dramaShotMediaRevision"`
@@ -227,9 +230,22 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 				}
 				currentInput, err := s.dramaShotMediaInputForCameraVersion(repo, task.UserID, *shot, kind, config, version)
 				if err != nil {
-					return err
+					var invalid *AppError
+					if !errors.As(err, &invalid) || invalid.Status != http.StatusBadRequest {
+						return err
+					}
+					// Current references can become invalid after the paid result was produced.
+					activate = false
+					break
 				}
 				activate = dramaShotMediaDigest(stringValue(currentInput["prompt"])) == input.Metadata.PromptHash
+				if activate && config.Operation == "reference_to_video" {
+					currentReferences := currentInput["referenceImages"].([]any)
+					activate = slices.EqualFunc(input.ReferenceImages, currentReferences, func(submitted providerMedia, current any) bool {
+						image := current.(map[string]any)
+						return submitted.StorageKey == stringValue(image["storageKey"]) && submitted.Role == stringValue(image["role"])
+					})
+				}
 			default:
 				activate = false
 			}

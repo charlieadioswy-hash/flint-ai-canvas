@@ -328,6 +328,7 @@
 }
 
 .shot-reference-variants > p,
+.shot-reference-hint,
 .shot-reference-panel > p[role="status"] {
     margin: 0;
     color: var(--drama-muted, var(--muted-foreground));

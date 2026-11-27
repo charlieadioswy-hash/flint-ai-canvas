@@ -698,14 +698,19 @@ test("镜头视频秒数在失焦或回车时按模型上下限和步长校正",
     }
 });
 
-test("镜头视频按模式筛选模型，切换到参考生视频时改选兼容模型", async () => {
+test("切换到参考生视频时改选兼容模型并保留本镜参考图", async () => {
     const view = await mount(
         false,
         () => {
+            casts = [cast()];
             server.video.config.model = enumVideoChoice;
             server.video.config.seconds = 6;
+            server.video.config.referenceResourceIds = ["cast-current"];
+            server.video.config.referenceSubjects = { "cast-current": "cast-one" };
         },
         "video",
+        undefined,
+        { castIdsJson: '["cast-one"]' },
     );
     const model = () => view.host.querySelector<HTMLSelectElement>('[aria-label="镜头视频模型"]')!;
     const availableModels = () =>
@@ -715,12 +720,23 @@ test("镜头视频按模式筛选模型，切换到参考生视频时改选兼�
     try {
         expect(availableModels()).toEqual([rangeVideoChoice.modelKey, enumVideoChoice.modelKey]);
         expect(model().value).toBe(enumVideoChoice.modelKey);
+        expect(view.host.querySelector('[aria-label="参考内容"] img[data-resource="cast-current"]')).toBeTruthy();
         await click(view.host, "参考生视频");
         expect(availableModels()).toEqual([rangeVideoChoice.modelKey]);
         expect(model().value).toBe(rangeVideoChoice.modelKey);
         await waitPrice(view.host);
         expect(saves).toHaveLength(1);
-        expect(saves[0].input.config).toMatchObject({ operation: "reference_to_video", model: rangeVideoChoice, seconds: 7 });
+        expect(saves[0].input.config).toMatchObject({
+            operation: "reference_to_video",
+            model: rangeVideoChoice,
+            seconds: 7,
+            referenceResourceIds: ["cast-current"],
+            referenceSubjects: { "cast-current": "cast-one" },
+        });
+        expect(view.host.querySelector('[aria-label="参考内容"] img[data-resource="cast-current"]')).toBeTruthy();
+        await click(view.host, "文生视频");
+        await waitPrice(view.host);
+        expect(saves[1]?.input.config).toMatchObject({ operation: "text_to_video", referenceResourceIds: ["cast-current"] });
         await click(view.host, "首尾帧");
         expect(availableModels()).toEqual([rangeVideoChoice.modelKey, enumVideoChoice.modelKey]);
         expect(model().value).toBe(rangeVideoChoice.modelKey);
@@ -1583,13 +1599,14 @@ test("单镜视频在资产换图后刷新参考图和报价，保留引用顺�
     }
 });
 
-test("已保存的空参考内容不回填，只显示并保存具体视频规格", async () => {
+test("已保存的手动空参考内容保留实际选择与具体视频规格", async () => {
     const view = await mount(
         true,
         () => {
             casts = [cast()];
             server.video.config.operation = "reference_to_video";
             server.video.config.resolution = "1080p";
+            server.video.config.customReferenceSelection = true;
         },
         "video",
         undefined,
@@ -1610,7 +1627,91 @@ test("已保存的空参考内容不回填，只显示并保存具体视频规�
             resolutions.dispatchEvent(new Event("change", { bubbles: true }));
         });
         await waitPrice(view.host);
-        expect(saves[0]?.input.config.resolution).toBe("720p");
+        expect(saves[0]?.input.config).toMatchObject({ resolution: "720p", customReferenceSelection: true, referenceResourceIds: [] });
+    } finally {
+        await view.close();
+    }
+});
+
+test("文生视频打开时补入后来采用的镜头资产图片", async () => {
+    const view = await mount(
+        true,
+        () => {
+            casts = [cast({ imageResourceId: "", imageStatus: "idle" })];
+            server.video.config.customReferenceSelection = false;
+        },
+        "video",
+        undefined,
+        { castIdsJson: '["cast-one"]' },
+    );
+    try {
+        const panel = view.host.querySelector('[aria-label="参考内容"]');
+        expect(panel?.querySelector('img[data-resource="cast-current"]')).toBeNull();
+        expect(draftChecks.at(-1)?.config.referenceResourceIds).toEqual([]);
+
+        casts = [cast()];
+        server.video.config = { ...server.video.config, referenceResourceIds: ["cast-current"], referenceSubjects: { "cast-current": "cast-one" } };
+        await act(async () => {
+            await view.client.invalidateQueries({ queryKey: ["drama-shot-reference-cast"] });
+            await settle();
+        });
+
+        for (let attempt = 0; attempt < 50 && !panel?.querySelector('img[data-resource="cast-current"]'); attempt++) await act(settle);
+        await waitPrice(view.host);
+        expect(panel?.querySelector('img[data-resource="cast-current"]')).toBeTruthy();
+        expect(button(view.host, "文生视频").getAttribute("aria-pressed")).toBe("true");
+        expect(draftChecks.at(-1)?.config.referenceResourceIds).toEqual(["cast-current"]);
+        expect(saves).toHaveLength(0);
+        expect(executions).toHaveLength(0);
+    } finally {
+        await view.close();
+    }
+});
+
+test("文生视频可在已带入的镜头参考图上手动添加和移除图片", async () => {
+    const view = await mount(
+        true,
+        () => {
+            casts = [cast()];
+            server.video.config.model = enumVideoChoice;
+            server.video.config.seconds = 6;
+            server.video.config.referenceResourceIds = ["cast-current"];
+            server.video.config.referenceSubjects = { "cast-current": "cast-one" };
+        },
+        "video",
+        undefined,
+        { castIdsJson: '["cast-one"]' },
+    );
+    try {
+        const panel = view.host.querySelector('[aria-label="参考内容"]');
+        expect(button(view.host, "文生视频").getAttribute("aria-pressed")).toBe("true");
+        expect(panel?.querySelector('img[data-resource="cast-current"]')).toBeTruthy();
+        expect(saves).toHaveLength(0);
+
+        await click(view.host, "本地上传");
+        await uploadImage(view.host, "房间参考.png");
+        await waitPrice(view.host);
+        expect(button(view.host, "文生视频").getAttribute("aria-pressed")).toBe("true");
+        expect(saves).toHaveLength(1);
+        expect(saves[0].input.config).toMatchObject({
+            operation: "text_to_video",
+            model: enumVideoChoice,
+            customReferenceSelection: true,
+            referenceResourceIds: ["cast-current", "uploaded-1"],
+            referenceSubjects: { "cast-current": "cast-one" },
+        });
+        await clickLabel(view.host, "移除参考图 1");
+        await waitPrice(view.host);
+        expect(panel?.querySelector('img[data-resource="cast-current"]')).toBeNull();
+        expect(panel?.querySelector('img[data-resource="uploaded-1"]')).toBeTruthy();
+        expect(saves[1]?.input.config).toMatchObject({ operation: "text_to_video", customReferenceSelection: true, referenceResourceIds: ["uploaded-1"] });
+        await clickLabel(view.host, "移除参考图 1");
+        await waitPrice(view.host);
+        expect(saves[2]?.input.config).toMatchObject({ operation: "text_to_video", customReferenceSelection: true, referenceResourceIds: [] });
+        await click(view.host, "参考生视频");
+        await waitPrice(view.host);
+        expect(saves[3]?.input.config).toMatchObject({ operation: "reference_to_video", customReferenceSelection: true, referenceResourceIds: [] });
+        expect(executions).toHaveLength(0);
     } finally {
         await view.close();
     }

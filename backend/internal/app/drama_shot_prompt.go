@@ -84,7 +84,11 @@ func (s *Service) enrichDramaShotMediaPrompt(repo *repository.Repository, shot m
 				}
 				return byResource[resourceID]
 			}
-			for index, id := range config.ReferenceResourceIDs {
+			promptReferenceIDs := config.ReferenceResourceIDs
+			if config.Operation == "text_to_video" {
+				promptReferenceIDs = nil
+			}
+			for index, id := range promptReferenceIDs {
 				label := fmt.Sprintf("参考图%d", index+1)
 				candidates := candidatesFor(id)
 				if len(candidates) == 0 {

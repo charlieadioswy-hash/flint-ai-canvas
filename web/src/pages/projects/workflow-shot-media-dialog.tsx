@@ -456,7 +456,7 @@ function ShotMediaEditor({
         if (!draft && (kind !== "video" || (!query.isFetching && !query.isError))) {
             setDraft(visibleReferenceConfig(current.config, kind));
             setBaseline({ config: JSON.stringify(current.config), revision: current.revision });
-        } else if (draft?.operation === "reference_to_video" && !dirty && !stale && !busy && !saving && !quote?.uncertain && current.config.referenceResourceIds.join("\n") !== draft.referenceResourceIds.join("\n")) {
+        } else if (kind === "video" && draft && draft.operation !== "image_to_video" && !dirty && !stale && !busy && !saving && !quote?.uncertain && current.config.referenceResourceIds.join("\n") !== draft.referenceResourceIds.join("\n")) {
             // An asset adoption can change the effective images without changing this shot's saved revision.
             setDraft(current.config);
             setBaseline({ config: JSON.stringify(current.config), revision: current.revision });
@@ -496,8 +496,9 @@ function ShotMediaEditor({
         if (!current || current.operation === mode) return;
         const change: Partial<DramaShotMediaConfig> = {
             operation: mode,
-            ...(mode === "image_to_video" ? { referenceResourceIds: [] } : { firstFrameResourceId: "", lastFrameResourceId: "" }),
-            ...(["text_to_image", "text_to_video"].includes(mode) ? { referenceResourceIds: [] } : {}),
+            ...(mode === "image_to_video" ? { referenceResourceIds: [], customReferenceSelection: undefined } : { firstFrameResourceId: "", lastFrameResourceId: "" }),
+            ...(mode === "text_to_image" ? { referenceResourceIds: [] } : {}),
+            ...(isVideo && current.operation === "image_to_video" ? { customReferenceSelection: false } : {}),
         };
         if (isVideo && !model?.videoOperations?.includes(mode)) {
             const nextModel = options.find((option) => option.videoOperations?.includes(mode) && dramaVideoOptionFits(option, current.aspectRatio));
@@ -827,7 +828,7 @@ function ShotMediaEditor({
                             <Switch aria-labelledby={generateAudioLabelId} disabled={controlsDisabled} checked={draft.generateAudio} onChange={(value) => patch({ generateAudio: value })} />
                         </div>
                     ) : null}
-                    <WorkflowShotReferences projectId={projectId} userId={userId} kind={kind} config={draft} disabled={configLocked} onChange={patch} onBusyChange={setReferenceBusy} onRefreshReferences={refreshReferences} />
+                    <WorkflowShotReferences projectId={projectId} userId={userId} shot={shot} kind={kind} config={draft} disabled={configLocked} onChange={patch} onBusyChange={setReferenceBusy} onRefreshReferences={refreshReferences} />
                     <WorkflowShotPromptEditor projectId={projectId} userId={userId} shot={shot} kind={kind} config={draft} disabled={controlsDisabled} onChange={patch} />
                     {stale ? <p role="status">镜头媒体有新版本，未保存的配置已保留。重新读取后再操作。</p> : null}
                     {error ? <p role="alert">{error}</p> : null}

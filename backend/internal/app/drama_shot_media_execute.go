@@ -62,11 +62,13 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 		if _, err := repo.DramaProductionForUpdate(projectID); err != nil {
 			return err
 		}
-		if err := lockDramaShotReferenceSubjects(repo, projectID, kind, plan.view.Config); err != nil {
-			return err
-		}
-		if err := repo.LockDramaCastImageReferences(userID, dramaShotMediaReferenceIDs(plan.view.Config)); err != nil {
-			return BadAuthRequest("参考图或首尾帧已变化，请重新预检")
+		if !dramaShotTextWithoutImageMentions(kind, plan.view.Config) {
+			if err := lockDramaShotReferenceSubjects(repo, projectID, kind, plan.view.Config); err != nil {
+				return err
+			}
+			if err := repo.LockDramaCastImageReferences(userID, dramaShotMediaReferenceIDs(plan.view.Config)); err != nil {
+				return BadAuthRequest("参考图或首尾帧已变化，请重新预检")
+			}
 		}
 		fresh, err := s.prepareDramaShotMedia(repo, userID, projectID, shotID, kind, req)
 		if err != nil {
