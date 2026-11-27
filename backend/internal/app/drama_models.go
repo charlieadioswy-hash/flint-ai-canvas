@@ -597,16 +597,14 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 	if imagePriced > 0 {
 		imageCost = imageTotal / int64(imagePriced)
 	}
-	shotSeconds := settings.Storyboard.AverageShotSeconds()
+	const targetSeconds = production.GeneratedShotTargetMs / 1000
+	const maxSeconds = production.GeneratedShotMaxMs / 1000
+	shotSeconds := targetSeconds
 	if settings.Storyboard.TargetShotCount > 0 {
-		shotSeconds = float64(settings.EpisodeSeconds) / float64(shotsPerEpisode)
+		average := int(math.Ceil(float64(settings.EpisodeSeconds) / float64(shotsPerEpisode)))
+		shotSeconds = max(targetSeconds, min(average, maxSeconds))
 	}
-	minShotMs, maxShotMs := settings.Storyboard.BoundsMs()
-	flexiblePacing := settings.Storyboard.Pacing == production.PacingFiveSeconds
-	if flexiblePacing {
-		shotSeconds = max(float64(minShotMs)/1000, min(shotSeconds, float64(maxShotMs)/1000))
-	}
-	videoSeconds, _ := dramaShotVideoSeconds(max(1, int(math.Ceil(shotSeconds))), profile)
+	videoSeconds, _ := dramaShotVideoSeconds(shotSeconds, profile)
 	operation := dramaShotVideoOperation(settings.Storyboard.GenerationMode)
 	if settings.Storyboard.GenerationMode == "" && profile.video != nil && (!profile.supports(operation) || profile.MinImages > 0) {
 		// 尚未选编排模式时，按模型接受的默认方式估算。
@@ -622,29 +620,22 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 		screen.apply(videoOptions)
 	}
 	videoIntent := ModelRequestIntent{Capability: "video", Operation: operation, Inputs: inputs, Options: videoOptions}
-	var videoCost, maxVideoCost int64
-	var okVideo bool
-	if flexiblePacing {
-		// Different durations can select different SKUs or routes, so compare their actual quotes.
-		videoCost, maxVideoCost, okVideo = s.quoteDramaVideoEstimate(userID, models.Video, profile, videoIntent)
-		seen := map[int]bool{videoSeconds: true}
-		for seconds := int(minShotMs / 1000); seconds <= int(maxShotMs/1000); seconds++ {
-			candidate, _ := dramaShotVideoSeconds(seconds, profile)
-			if seen[candidate] {
-				continue
-			}
-			seen[candidate] = true
-			videoIntent.Options["videoSeconds"] = itoa(candidate)
-			if cost, upperCost, priced := s.quoteDramaVideoEstimate(userID, models.Video, profile, videoIntent); priced {
-				if !okVideo {
-					videoCost, okVideo = cost, true
-				}
-				maxVideoCost = max(maxVideoCost, upperCost)
-			}
+	// Different durations can select different SKUs or routes, so compare their actual quotes.
+	videoCost, maxVideoCost, okVideo := s.quoteDramaVideoEstimate(userID, models.Video, profile, videoIntent)
+	seen := map[int]bool{videoSeconds: true}
+	for seconds := targetSeconds; seconds <= maxSeconds; seconds++ {
+		candidate, _ := dramaShotVideoSeconds(seconds, profile)
+		if seen[candidate] {
+			continue
 		}
-	} else {
-		videoCost, okVideo = s.quoteDramaChoice(userID, models.Video, videoIntent)
-		maxVideoCost = videoCost
+		seen[candidate] = true
+		videoIntent.Options["videoSeconds"] = itoa(candidate)
+		if cost, upperCost, priced := s.quoteDramaVideoEstimate(userID, models.Video, profile, videoIntent); priced {
+			if !okVideo {
+				videoCost, okVideo = cost, true
+			}
+			maxVideoCost = max(maxVideoCost, upperCost)
+		}
 	}
 	baseTotal := int64(estimate.TextCalls)*textCost + int64(estimate.Images)*imageCost
 	total := baseTotal + int64(estimate.Videos)*videoCost

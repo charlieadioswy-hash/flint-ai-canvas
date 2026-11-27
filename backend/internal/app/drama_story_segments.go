@@ -16,15 +16,16 @@ import (
 )
 
 type dramaStoryboardDraft struct {
-	ID       string                    `json:"id"`
-	Revision int64                     `json:"revision"`
-	Snapshot string                    `json:"snapshot"`
-	Story    bool                      `json:"story"`
-	Shots    []production.ScriptShot   `json:"shots"`
-	Groups   []production.StorySegment `json:"groups"`
-	Hints    []production.ScriptCast   `json:"hints"`
-	Info     production.ScriptEpisode  `json:"info"`
-	Imported bool                      `json:"imported"`
+	ID                string                    `json:"id"`
+	Revision          int64                     `json:"revision"`
+	Snapshot          string                    `json:"snapshot"`
+	Story             bool                      `json:"story"`
+	Shots             []production.ScriptShot   `json:"shots"`
+	Groups            []production.StorySegment `json:"groups"`
+	Hints             []production.ScriptCast   `json:"hints"`
+	Info              production.ScriptEpisode  `json:"info"`
+	Imported          bool                      `json:"imported"`
+	OriginalShotCount int                       `json:"originalShotCount,omitempty"`
 }
 
 type DramaStoryboardDraftRequest struct {
@@ -61,7 +62,7 @@ func dramaMissingDialogueError(check *DramaDialogueCheck) string {
 func dramaDraftDialogues(shots []production.ScriptShot) []string {
 	dialogues := make([]string, 0, len(shots))
 	for _, shot := range shots {
-		dialogues = append(dialogues, truncateRunes(shot.Dialogue, dramaMaxDialogueRunes))
+		dialogues = append(dialogues, shot.Dialogue)
 	}
 	return dialogues
 }
@@ -89,27 +90,31 @@ func dramaStoryboardDurations(settings production.StoryboardSettings, shots []pr
 	return durations
 }
 
-func validateGeneratedShotDialogue(rules production.StoryboardSettings, shots []production.ScriptShot) error {
-	if rules.Pacing != production.PacingFiveSeconds {
-		return nil
-	}
-	_, maxMs := rules.BoundsMs()
+func legacyGeneratedShotDurationError(rules production.StoryboardSettings, shots []production.ScriptShot) error {
 	for i, shot := range shots {
-		if ms := rules.SpokenMs(shot.Dialogue); ms > maxMs {
-			return fmt.Errorf("第 %d 镜台词约需 %g 秒，超过单镜 %d 秒上限，请在原文停顿处拆到连续镜头", i+1, float64(ms)/1000, maxMs/1000)
+		if ms := rules.SpokenMs(shot.Dialogue); ms > production.GeneratedShotMaxMs {
+			return fmt.Errorf("第 %d 镜台词约需 %g 秒，超过单镜 %d 秒上限，请在原文停顿处拆到连续镜头", i+1, float64(ms)/1000, production.GeneratedShotMaxMs/1000)
 		}
 	}
 	return nil
 }
 
-func validateStoryboardDraftShots(rules production.StoryboardSettings, draft *dramaStoryboardDraft, imported bool) error {
+func validateDramaGeneratedShotCount(rules production.StoryboardSettings, count int) error {
+	if rules.HasFixedShotCount() && count != rules.TargetShotCount {
+		return fmt.Errorf("模型返回 %d 镜，未满足固定的 %d 镜，请调整镜头数或重新生成新稿", count, rules.TargetShotCount)
+	}
+	return nil
+}
+
+func (d dramaStoryboardDraft) validateShotCount(rules production.StoryboardSettings, imported bool) error {
 	if imported {
 		return nil
 	}
-	if rules.HasFixedShotCount() && len(draft.Shots) != rules.TargetShotCount {
-		return fmt.Errorf("模型返回 %d 镜，未满足固定的 %d 镜；请调整镜头数或重新生成新稿", len(draft.Shots), rules.TargetShotCount)
+	count := d.OriginalShotCount
+	if count == 0 {
+		count = len(d.Shots)
 	}
-	return validateGeneratedShotDialogue(rules, draft.Shots)
+	return validateDramaGeneratedShotCount(rules, count)
 }
 
 func failedFirstDramaStoryboardDraft(tx *repository.Repository, episode *model.DramaEpisode, job *model.DramaJob) (*dramaStoryboardDraft, error) {
@@ -153,23 +158,21 @@ func usableFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaP
 		return false, nil
 	}
 	rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
-	if rules.Pacing != production.PacingFiveSeconds || validateStoryboardDraftShots(rules, draft, false) != nil {
-		return false, nil
-	}
-	// Old jobs persisted only the error text. Match the exact legacy rejection
-	// for the first overlong shot so a missing-dialogue failure can still retry.
-	minMs, _ := rules.BoundsMs()
+	// Match the persisted rejection so unrelated text failures can still retry.
+	timingFailure := legacyGeneratedShotDurationError(rules, draft.Shots)
 	legacyFailure := ""
-	for i, shot := range draft.Shots {
-		if spoken := rules.SpokenMs(shot.Dialogue); spoken > minMs {
-			legacyFailure = fmt.Sprintf("第 %d 镜台词约需 %.1f 秒，请在原文停顿处拆到连续镜头", i+1, float64(spoken)/1000)
-			break
+	if rules.Pacing == production.PacingFiveSeconds {
+		for i, shot := range draft.Shots {
+			if spoken := rules.SpokenMs(shot.Dialogue); spoken > production.GeneratedShotTargetMs {
+				legacyFailure = fmt.Sprintf("第 %d 镜台词约需 %.1f 秒，请在原文停顿处拆到连续镜头", i+1, float64(spoken)/1000)
+				break
+			}
 		}
 	}
-	if legacyFailure == "" || episode.Error != legacyFailure {
+	if (legacyFailure == "" || episode.Error != legacyFailure) && (timingFailure == nil || episode.Error != timingFailure.Error()) {
 		return false, nil
 	}
-	if production.ValidateStorySegments(draft.Groups, dramaStoryboardDurations(rules, draft.Shots, false)) != nil {
+	if draft.validateShotCount(rules, false) != nil || production.ValidateStorySegments(draft.Groups, dramaStoryboardDurations(rules, draft.Shots, false)) != nil {
 		return false, nil
 	}
 	snapshot, err := dramaStoryboardSnapshot(tx, episode)
@@ -324,20 +327,20 @@ func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *mo
 		view.Error = dramaStoryboardStaleMessage
 		return view
 	}
-	if check, err := dramaDialogueCheckWithRepo(repo, episode.ProjectID, episode, chapters, dramaDraftDialogues(draft.Shots)); err == nil {
-		view.DialogueCheck = check
-	}
-	if err := validateStoryboardDraftShots(rules, &draft, imported); err != nil {
+	if err := draft.validateShotCount(rules, imported); err != nil {
 		view.Blocked = true
 		view.Error = err.Error()
 		return view
 	}
+	if check, err := dramaDialogueCheckWithRepo(repo, episode.ProjectID, episode, chapters, dramaDraftDialogues(draft.Shots)); err == nil {
+		view.DialogueCheck = check
+	}
 	if !imported {
-		if minMs, _ := rules.BoundsMs(); rules.Pacing == production.PacingFiveSeconds && slices.ContainsFunc(view.Durations, func(ms int64) bool { return ms > minMs }) {
+		if slices.ContainsFunc(view.Durations, func(ms int64) bool { return ms > production.GeneratedShotTargetMs }) {
 			if profile, err := s.dramaVideoProfileFor(repo, settings.Models.Video); err == nil && profile.durationSupported {
 				limit := profile.maxSeconds()
 				for i, duration := range view.Durations {
-					if duration > max(minMs, int64(limit)*1000) {
+					if duration > max(production.GeneratedShotTargetMs, int64(limit)*1000) {
 						view.VideoDurationWarning = fmt.Sprintf("第 %d 镜需 %g 秒，当前视频模型单次最长 %d 秒。应用新稿后，请为超时镜头选用支持所需时长的模型。", i+1, float64(duration)/1000, limit)
 						break
 					}
@@ -384,6 +387,11 @@ func (s *Service) ApplyDramaStoryboardDraft(userID, projectID, episodeID string,
 	if request.ID == "" || json.Unmarshal([]byte(episode.StoryboardDraftJSON), &draft) != nil || draft.ID != request.ID {
 		return DramaEpisodeDetail{}, dramaGuideConflict("分镜新稿已变化，请刷新后再应用")
 	}
+	settings := parseDramaSettings(p.SettingsJSON)
+	imported := draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
+	if err := draft.validateShotCount(dramaEpisodeSettings(settings, *episode).Storyboard, imported); err != nil {
+		return DramaEpisodeDetail{}, BadAuthRequest(err.Error())
+	}
 	var groups []production.StorySegment
 	if draft.Story {
 		groups = draft.Groups
@@ -394,7 +402,7 @@ func (s *Service) ApplyDramaStoryboardDraft(userID, projectID, episodeID string,
 			groups = []production.StorySegment{}
 		}
 	}
-	run := &dramaRun{s: s, project: project, production: p, settings: parseDramaSettings(p.SettingsJSON)}
+	run := &dramaRun{s: s, project: project, production: p, settings: settings}
 	if err := run.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, &draft, request.AllowMissingDialogue); err != nil {
 		if issue, ok := err.(*dramaResultIssue); ok {
 			return DramaEpisodeDetail{}, BadAuthRequest(issue.Error())

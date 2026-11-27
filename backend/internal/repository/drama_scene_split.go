@@ -35,6 +35,12 @@ func (r *Repository) DramaSceneSplitTakes(projectID, episodeID string) ([]model.
 	return result, nil
 }
 
+func (r *Repository) DramaSceneSplitTakeForTask(projectID, ownerID, taskID string) (*model.DramaTake, error) {
+	var row model.DramaTake
+	err := r.db.First(&row, "project_id = ? AND owner_id = ? AND kind = ? AND task_id = ?", projectID, ownerID, "scene_split", taskID).Error
+	return &row, err
+}
+
 func (r *Repository) DramaSceneRevision(projectID, taskID string) (*model.DramaSceneRevision, error) {
 	var row model.DramaSceneRevision
 	err := r.db.First(&row, "project_id = ? AND task_id = ?", projectID, taskID).Error

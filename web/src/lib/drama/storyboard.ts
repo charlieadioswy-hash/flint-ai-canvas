@@ -20,10 +20,11 @@ export const DEFAULT_STORYBOARD: DramaStoryboardSettings = {
     cameraMotion: 3,
 };
 
-/** 镜头节奏的平均镜头长度（秒），与后端 production.pacingRules 一致。 */
-const PACING_AVERAGE_SECONDS: Record<DramaPacing, number> = { rapid: 2, fast: 2.5, standard: 3.5, relaxed: 4.5, five_seconds: 5, slow: 5.5 };
-export const PACING_ORDER = Object.keys(PACING_AVERAGE_SECONDS) as DramaPacing[];
-export const PACING_LABEL: Record<DramaPacing, string> = { rapid: "极快节奏", fast: "快节奏", standard: "标准节奏", relaxed: "舒缓节奏", five_seconds: "每镜 5–10 秒", slow: "慢节奏" };
+/** 自动拆镜的目标和触发重拆的时长（秒），与后端 production 一致。 */
+export const GENERATED_SHOT_TARGET_SECONDS = 5;
+export const GENERATED_SHOT_RETRY_THRESHOLD_SECONDS = 10;
+export const PACING_LABEL: Record<DramaPacing, string> = { rapid: "极快节奏", fast: "快节奏", standard: "标准节奏", relaxed: "舒缓节奏", five_seconds: "自然节奏", slow: "慢节奏" };
+export const PACING_ORDER = Object.keys(PACING_LABEL) as DramaPacing[];
 /** 转场时长下限，也是默认值；与后端 DefaultTransitionMs 一致。 */
 export const MIN_TRANSITION_MS = 150;
 
@@ -92,10 +93,6 @@ export function normalizeStoryboard(input?: Partial<DramaStoryboardSettings>): D
     };
 }
 
-export function averageShotSeconds(settings: DramaStoryboardSettings) {
-    return PACING_AVERAGE_SECONDS[normalizeStoryboard(settings).pacing];
-}
-
 /** 生效的对白参数：预设档取固定值，自定义档取用户设定。 */
 export function dialogueRule(settings: DramaStoryboardSettings): DialogueRule {
     const rules = normalizeStoryboard(settings);
@@ -110,9 +107,7 @@ export function longestLineSeconds(rule: DialogueRule) {
 
 /** 对白密度：平均每隔多少秒至少一句台词或旁白。 */
 export function lineEverySeconds(settings: DramaStoryboardSettings) {
-    const rules = normalizeStoryboard(settings);
-    const { lineSeconds } = dialogueRule(rules);
-    return rules.pacing === "five_seconds" ? Math.max(5, lineSeconds) : lineSeconds;
+    return Math.max(GENERATED_SHOT_TARGET_SECONDS, dialogueRule(settings).lineSeconds);
 }
 
 export type SegmentLimits = { mode: DramaSegmentMode; min: number; max: number };
@@ -137,7 +132,7 @@ export function segmentTargetSeconds(limits: SegmentLimits) {
 
 export function shotTarget(settings: DramaStoryboardSettings, episodeSeconds: number) {
     if (settings.targetShotCount && settings.targetShotCount > 0) return clamp(Math.round(settings.targetShotCount), 1, 240);
-    return clamp(Math.round(episodeSeconds / averageShotSeconds(settings)), 4, 240);
+    return clamp(Math.round(episodeSeconds / GENERATED_SHOT_TARGET_SECONDS), 4, 240);
 }
 
 export function lineTarget(settings: DramaStoryboardSettings, episodeSeconds: number) {

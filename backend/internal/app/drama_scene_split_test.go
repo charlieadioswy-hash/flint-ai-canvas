@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/platform"
 	"yingce/backend/internal/production"
+	"yingce/backend/internal/repository"
 )
 
 func sceneSplitFixture(t *testing.T) (*Service, *gorm.DB, DramaSceneSplitRequest) {
@@ -41,10 +43,10 @@ func sceneSplitFixture(t *testing.T) (*Service, *gorm.DB, DramaSceneSplitRequest
 	return s, db, DramaSceneSplitRequest{ExpectedRevision: &p, EpisodeRevision: &e, ShotIDs: []string{"scene-shot-1", "scene-shot-2"}, TargetShotCount: 3, DirectorTemplate: "smart_drama", Model: settings.Models.Text}
 }
 
-func sceneSplitComplete(t *testing.T, s *Service, db *gorm.DB, req DramaSceneSplitRequest, shots []production.ScriptShot) DramaSceneSplitResult {
+func sceneSplitSubmit(t *testing.T, s *Service, req DramaSceneSplitRequest) *model.Task {
 	t.Helper()
 	preflight, err := s.PreflightDramaSceneSplit("user", "scene-project", "scene-episode", req)
-	if err != nil || !preflight.Ready || !preflight.Priced || preflight.AmountMicrocredits != 100 {
+	if err != nil || !preflight.Ready || !preflight.Priced || preflight.AmountMicrocredits != 200 {
 		t.Fatalf("preflight = %+v %v", preflight, err)
 	}
 	req.ConfirmationToken, req.ClientOperationID = preflight.ConfirmationToken, "split-once"
@@ -59,9 +61,32 @@ func sceneSplitComplete(t *testing.T, s *Service, db *gorm.DB, req DramaSceneSpl
 	if !strings.Contains(task.Prompt, "智能导演·剧集版") {
 		t.Fatal("template did not reach task prompt")
 	}
+	return task
+}
+
+func sceneSplitResultJSON(shots []production.ScriptShot) []byte {
 	text, _ := json.Marshal(map[string]any{"shots": shots})
 	result, _ := json.Marshal(map[string]string{"text": string(text)})
-	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "progress": 100, "result_json": string(result)}).Error; err != nil {
+	return result
+}
+
+func sceneSplitStart(t *testing.T, s *Service, db *gorm.DB, req DramaSceneSplitRequest) *model.Task {
+	t.Helper()
+	task := sceneSplitSubmit(t, s, req)
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Update("status", model.TaskStatusRunning).Error; err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.repo.Task(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task
+}
+
+func sceneSplitComplete(t *testing.T, s *Service, db *gorm.DB, req DramaSceneSplitRequest, shots []production.ScriptShot) DramaSceneSplitResult {
+	t.Helper()
+	task := sceneSplitSubmit(t, s, req)
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "progress": 100, "result_json": string(sceneSplitResultJSON(shots))}).Error; err != nil {
 		t.Fatal(err)
 	}
 	history, err := s.DramaSceneSplits("user", "scene-project", "scene-episode")
@@ -174,8 +199,8 @@ func TestDramaSceneSplitRejectsBadScopesActiveTasksAndStaleInputs(t *testing.T) 
 	}
 }
 
-func TestDramaSceneSplitRejectsChangedDialogueAssetsCountAndDuration(t *testing.T) {
-	for _, mutation := range []string{"dialogue", "asset", "count", "duration"} {
+func TestDramaSceneSplitRejectsChangedDialogueAssetsAndCount(t *testing.T) {
+	for _, mutation := range []string{"dialogue", "asset", "count"} {
 		t.Run(mutation, func(t *testing.T) {
 			s, db, req := sceneSplitFixture(t)
 			shots := sceneSplitShots(3)
@@ -186,8 +211,6 @@ func TestDramaSceneSplitRejectsChangedDialogueAssetsCountAndDuration(t *testing.
 				shots[1].Characters = []string{"猜测人物"}
 			case "count":
 				shots = shots[:2]
-			case "duration":
-				shots[0].DurationSeconds = production.MaxStoryboardShotSeconds + 1
 			}
 			result := sceneSplitComplete(t, s, db, req, shots)
 			if _, err := s.AdoptDramaSceneSplit("user", "scene-project", "scene-episode", DramaSceneSplitAdoptRequest{ExpectedRevision: req.ExpectedRevision, EpisodeRevision: req.EpisodeRevision, TakeID: result.TakeID}); err == nil {
@@ -201,14 +224,14 @@ func TestDramaSceneSplitRejectsChangedDialogueAssetsCountAndDuration(t *testing.
 	}
 }
 
-func TestDramaSceneSplitUsesFiveToTenSecondsInPreviewAndAdoption(t *testing.T) {
+func TestDramaSceneSplitPreservesReportedDurationInPreviewAndAdoption(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		characters int
-		wantError  string
+		want       int64
 	}{
-		{name: "fit dialogue and cap hint", characters: 26},
-		{name: "reject overlong dialogue", characters: 46, wantError: "超过单镜 10 秒上限"},
+		{name: "fit dialogue", characters: 26, want: 6077},
+		{name: "retain overlong dialogue", characters: 46, want: 10522},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, db, req := sceneSplitFixture(t)
@@ -226,15 +249,6 @@ func TestDramaSceneSplitUsesFiveToTenSecondsInPreviewAndAdoption(t *testing.T) {
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
-			if tc.wantError != "" {
-				if !strings.Contains(result.Error, tc.wantError) {
-					t.Fatalf("preview error = %q, want %q", result.Error, tc.wantError)
-				}
-				if !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), tc.wantError) || len(current) != 3 || current[0].DurationMs != 2000 {
-					t.Fatalf("overlong dialogue must leave existing shots unchanged: %+v %v", current, err)
-				}
-				return
-			}
 			if err != nil || len(current) != 4 || current[0].Dialogue != line {
 				t.Fatalf("should adopt complete dialogue: %+v %v", current, err)
 			}
@@ -242,12 +256,150 @@ func TestDramaSceneSplitUsesFiveToTenSecondsInPreviewAndAdoption(t *testing.T) {
 			if err != nil || len(preview) != 3 || result.Error != "" {
 				t.Fatalf("preview = %+v, result error = %q, parse error = %v", preview, result.Error, err)
 			}
-			for i, want := range []int64{6077, 10000, 5000} {
+			for i, want := range []int64{tc.want, 12000, 5000} {
 				if preview[i].DurationSeconds != float64(want)/1000 || current[i].DurationMs != want {
 					t.Fatalf("shot %d preview = %gs, saved = %dms, want %dms", i+1, preview[i].DurationSeconds, current[i].DurationMs, want)
 				}
 			}
 		})
+	}
+}
+
+func TestDramaSceneSplitRetriesOverlongResultOnce(t *testing.T) {
+	for _, succeeded := range []bool{true, false} {
+		name := "fallback"
+		if succeeded {
+			name = "replacement"
+		}
+		t.Run(name, func(t *testing.T) {
+			s, db, req := sceneSplitFixture(t)
+			policy := defaultRuntimePolicy()
+			policy.Task.ActiveTaskLimit = 1
+			encoded, _ := json.Marshal(policy)
+			if err := db.Create(&model.SystemSetting{Key: runtimePolicySettingKey, ValueJSON: string(encoded), UpdatedBy: "admin"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			firstLine, secondLine := strings.Repeat("甲", 23)+" ", strings.Repeat("乙", 23)
+			dialogue := firstLine + secondLine
+			if err := db.Model(&model.DramaShot{}).Where("id = ?", "scene-shot-1").Update("dialogue", dialogue).Error; err != nil {
+				t.Fatal(err)
+			}
+			shots := sceneSplitShots(3)
+			shots[0].Dialogue = dialogue
+			parent := sceneSplitStart(t, s, db, req)
+			initial := *parent
+			resultJSON := sceneSplitResultJSON(shots)
+			if err := s.saveTaskCompletionWithinStorageQuota(parent, resultJSON, nil, false); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.saveTaskCompletionWithinStorageQuota(&initial, resultJSON, nil, false); !errors.Is(err, repository.ErrTaskStateConflict) {
+				t.Fatalf("stale parent completion = %v", err)
+			}
+			retry, err := s.repo.Task(dramaSceneRetryTaskID(parent.ID))
+			if err != nil || !strings.Contains(retry.Prompt, dialogue) || retry.BillingOrderID == "" || retry.BillingOrderID == parent.BillingOrderID {
+				t.Fatalf("invalid retry task: %+v %v", retry, err)
+			}
+			rows, err := s.DramaSceneSplits("user", "scene-project", "scene-episode")
+			if err != nil || len(rows) != 1 || rows[0].Status != retry.Status || rows[0].Text != "" {
+				t.Fatalf("the first draft must wait for retry completion: %+v %v", rows, err)
+			}
+			updates := map[string]any{"status": model.TaskStatusFailed}
+			wantCount := 3
+			if succeeded {
+				first, second := shots[0], shots[0]
+				first.Dialogue, second.Dialogue = firstLine, secondLine
+				first.DurationSeconds, second.DurationSeconds = 6, 6
+				raw, _ := json.Marshal(map[string]any{"replacements": []any{map[string]any{
+					"shotNumber": 1, "shots": []production.ScriptShot{first, second},
+				}}})
+				body, _ := json.Marshal(map[string]string{"text": string(raw)})
+				updates = map[string]any{"status": model.TaskStatusSucceeded, "result_json": string(body)}
+				wantCount = 4
+			}
+			if err := db.Model(&model.Task{}).Where("id = ?", retry.ID).Updates(updates).Error; err != nil {
+				t.Fatal(err)
+			}
+			rows, err = s.DramaSceneSplits("user", "scene-project", "scene-episode")
+			if err != nil || len(rows) != 1 || rows[0].Status != model.TaskStatusSucceeded || rows[0].Error != "" {
+				t.Fatalf("the recovered draft should be available: %+v %v", rows, err)
+			}
+			preview, err := production.ParseScript(rows[0].Text)
+			if err != nil || len(preview) != wantCount {
+				t.Fatalf("preview = %+v, want %d shots: %v", preview, wantCount, err)
+			}
+			if _, err := s.AdoptDramaSceneSplit("user", "scene-project", "scene-episode", DramaSceneSplitAdoptRequest{ExpectedRevision: req.ExpectedRevision, EpisodeRevision: req.EpisodeRevision, TakeID: rows[0].TakeID}); err != nil {
+				t.Fatal(err)
+			}
+			current, err := s.repo.DramaShots("scene-episode")
+			if err != nil || len(current) != wantCount+1 {
+				t.Fatalf("adopted %d shots, want %d: %v", len(current), wantCount+1, err)
+			}
+			persistedDialogue := current[0].Dialogue
+			if succeeded {
+				persistedDialogue += current[1].Dialogue
+				if current[0].DurationMs > production.GeneratedShotMaxMs || current[1].DurationMs > production.GeneratedShotMaxMs {
+					t.Fatal("accepted replacements still exceed the threshold")
+				}
+			} else if current[0].DurationMs <= production.GeneratedShotMaxMs {
+				t.Fatal("fallback truncated the original shot duration")
+			}
+			if persistedDialogue != dialogue {
+				t.Fatalf("adoption altered combining the dialogue: %q", persistedDialogue)
+			}
+		})
+	}
+}
+
+func TestDramaSceneSplitKeepsInitialWhenRetryCannotBeQueued(t *testing.T) {
+	for _, scenario := range []string{"lost parent lease", "changed dialogue", "unknown scene", "budget consumed"} {
+		t.Run(scenario, func(t *testing.T) {
+			s, db, req := sceneSplitFixture(t)
+			parent := sceneSplitStart(t, s, db, req)
+			shots := sceneSplitShots(3)
+			shots[0].DurationSeconds = 12
+			switch scenario {
+			case "lost parent lease":
+				parent.LeaseOwner = "old-worker"
+				if err := db.Model(&model.Task{}).Where("id = ?", parent.ID).Update("lease_owner", "new-worker").Error; err != nil {
+					t.Fatal(err)
+				}
+			case "changed dialogue":
+				shots[0].Dialogue = "改写的台词。"
+			case "unknown scene":
+				shots[0].Scene = "另一处场景"
+			case "budget consumed":
+				if err := db.Model(&model.DramaProduction{}).Where("project_id = ?", parent.ProjectID).Update("budget_microcredits", 100).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			err := s.saveTaskCompletionWithinStorageQuota(parent, sceneSplitResultJSON(shots), nil, false)
+			if scenario == "lost parent lease" {
+				if !errors.Is(err, repository.ErrTaskStateConflict) {
+					t.Fatalf("stale parent completion = %v", err)
+				}
+			} else if err != nil || parent.Status != model.TaskStatusSucceeded {
+				t.Fatalf("initial provider result should still be persisted: %+v, %v", parent, err)
+			}
+			retryID := dramaSceneRetryTaskID(parent.ID)
+			if _, err := s.repo.Task(retryID); !errors.Is(err, gorm.ErrRecordNotFound) {
+				t.Fatalf("unexpected retry task: %v", err)
+			}
+			var orders int64
+			if err := db.Model(&model.BillingOrder{}).Where("task_id = ?", retryID).Count(&orders).Error; err != nil || orders != 0 {
+				t.Fatalf("unexpected retry orders: %d, %v", orders, err)
+			}
+		})
+	}
+}
+
+func TestDramaSceneSplitAllowsInitialQuoteWhenBudgetCannotCoverRetry(t *testing.T) {
+	s, db, req := sceneSplitFixture(t)
+	if err := db.Model(&model.DramaProduction{}).Where("project_id = ?", "scene-project").Update("budget_microcredits", 150).Error; err != nil {
+		t.Fatal(err)
+	}
+	plan, err := s.prepareDramaSceneSplit(s.repo, "user", "scene-project", "scene-episode", req)
+	if err != nil || !plan.view.Ready || plan.view.AmountMicrocredits != 100 || plan.metadata.DurationRetry != nil {
+		t.Fatalf("the initial call fits the project budget: %+v %v", plan, err)
 	}
 }
 
@@ -271,8 +423,8 @@ func TestDramaSceneSplitHistoryPreservesAdoptedDurations(t *testing.T) {
 		}
 		return history[0].Snapshot
 	}
-	snapshot := checkHistory(10, false)
-	if snapshot.NewShotDurationsJSON != "[10000,5000,5000]" {
+	snapshot := checkHistory(12, false)
+	if snapshot.NewShotDurationsJSON != "[12000,5000,5000]" {
 		t.Fatalf("saved durations = %s", snapshot.NewShotDurationsJSON)
 	}
 	setSnapshotDurations := func(value any) {
@@ -282,7 +434,7 @@ func TestDramaSceneSplitHistoryPreservesAdoptedDurations(t *testing.T) {
 		}
 	}
 	setSnapshotDurations(nil)
-	checkHistory(10, false)
+	checkHistory(12, false)
 	setSnapshotDurations(snapshot.NewShotDurationsJSON)
 
 	settings := DramaSettings{}
@@ -293,7 +445,7 @@ func TestDramaSceneSplitHistoryPreservesAdoptedDurations(t *testing.T) {
 	if err := db.Model(&model.DramaShot{}).Where("id = ?", "scene-shot-1").Updates(map[string]any{"duration_ms": 7000, "updated_at": snapshot.CreatedAt.Add(time.Second)}).Error; err != nil {
 		t.Fatal(err)
 	}
-	checkHistory(10, false)
+	checkHistory(12, false)
 	setSnapshotDurations(nil)
 	checkHistory(12, true)
 }

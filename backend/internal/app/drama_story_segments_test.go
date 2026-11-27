@@ -2,6 +2,7 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -383,6 +384,110 @@ func TestDramaStorySegmentsFirstCompilationIgnoresSignText(t *testing.T) {
 	}
 }
 
+func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
+	for _, name := range []string{"valid retry", "overlong retry", "failed retry", "failed retry with very long dialogue", "submission rejected"} {
+		t.Run(name, func(t *testing.T) {
+			line := strings.Repeat("话", 91)
+			wantFallbackDuration := int64(20522)
+			if name == "failed retry with very long dialogue" {
+				line = strings.Repeat("话", dramaMaxDialogueRunes) + "尾"
+				wantFallbackDuration = production.MaxStoryboardShotSeconds * 1000
+			}
+			text, _ := json.Marshal(map[string]any{
+				"shots":         []production.ScriptShot{{Scene: "屋内", Speaker: "旁白", Dialogue: line, DurationSeconds: 10}, {Scene: "屋内", Action: "转身", DurationSeconds: 5}},
+				"storySegments": []production.StorySegment{{FirstShot: 1, LastShot: 2, Title: "屋内对话"}},
+			})
+			f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+			episode, firstTask, job := seedDramaScriptRetry(t, f, string(text), "")
+			chapterIDs := decodeStringList(episode.ChapterIDsJSON)
+			if len(chapterIDs) != 1 {
+				t.Fatalf("expected one source chapter, got %v", chapterIDs)
+			}
+			if err := f.fake.db.Model(&model.ProjectUnit{}).Where("id = ?", chapterIDs[0]).Update("source_text", "她说：「"+line+"」").Error; err != nil {
+				t.Fatal(err)
+			}
+			p, err := f.svc.repo.DramaProduction(episode.ProjectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), episode)
+			settings.Storyboard.ShotCountMode, settings.Storyboard.TargetShotCount = production.ShotCountFixed, 2
+			if err := f.svc.repo.UpdateDramaEpisodeUser(episode.ID, map[string]any{"settings_json": encodeDramaSettings(settings)}); err != nil {
+				t.Fatal(err)
+			}
+			updated, err := f.svc.repo.DramaEpisode(episode.ProjectID, episode.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			payload, _ := json.Marshal(dramaRevisionPayload{Revision: updated.Revision, Story: true})
+			job.Status, job.PayloadJSON = model.DramaJobRunning, string(payload)
+			if err := f.svc.repo.SaveDramaJob(&job); err != nil {
+				t.Fatal(err)
+			}
+			var calls int
+			f.svc.dramaTaskHook = func(_ string, request CreateTaskRequest, _ *renderProject) (*model.Task, error) {
+				calls++
+				if !strings.Contains(request.Prompt, line) || strings.Contains(request.Prompt, "转身") {
+					t.Fatalf("retry should only include the overlong shot: %s", request.Prompt)
+				}
+				if name == "submission rejected" {
+					return nil, errors.New("model is unavailable")
+				}
+				parts := []production.ScriptShot{}
+				for _, count := range []int{23, 23, 23, 22} {
+					parts = append(parts, production.ScriptShot{Speaker: "旁白", Dialogue: strings.Repeat("话", count), Action: "说话", DurationSeconds: 6})
+				}
+				if name == "overlong retry" {
+					parts[0].DurationSeconds = 11
+				}
+				response, _ := json.Marshal(map[string]any{"replacements": []any{map[string]any{"shotNumber": 1, "shots": parts}}})
+				result, _ := json.Marshal(map[string]string{"text": string(response)})
+				retry := &model.Task{ID: newID(), ProjectID: episode.ProjectID, UserID: firstTask.UserID, Status: model.TaskStatusSucceeded, ResultJSON: string(result)}
+				if name == "failed retry" || name == "failed retry with very long dialogue" {
+					retry.Status, retry.Error = model.TaskStatusFailed, "upstream failed"
+				}
+				return retry, f.fake.db.Create(retry).Error
+			}
+			run := &dramaRun{s: f.svc, project: &f.summary.Project, production: p, settings: parseDramaSettings(p.SettingsJSON)}
+			if err := run.syncRunningJob(&job); err != nil {
+				t.Fatal(err)
+			}
+			if name != "submission rejected" {
+				if err := f.fake.db.First(&job, "id = ?", job.ID).Error; err != nil {
+					t.Fatal(err)
+				}
+				if job.Status != model.DramaJobRunning || dramaScriptRetrySource(&job) != firstTask.ID || job.TaskID == firstTask.ID {
+					t.Fatalf("retry must retain its original task across scheduler runs: %+v", job)
+				}
+				if err := run.syncRunningJob(&job); err != nil {
+					t.Fatal(err)
+				}
+			}
+			shots, err := f.svc.repo.DramaShots(episode.ID)
+			if err != nil || job.Status != model.DramaJobSucceeded || calls != 1 {
+				t.Fatalf("the storyboard must complete after one retry: %+v, %d submissions, %v", job, calls, err)
+			}
+			if name == "valid retry" {
+				if len(shots) != 5 {
+					t.Fatalf("expected four dialogue shots and one action shot: %+v", shots)
+				}
+				var dialogue strings.Builder
+				for _, shot := range shots {
+					if shot.StoryIndex != 1 || shot.DurationMs < 5000 || shot.DurationMs > 10000 {
+						t.Fatalf("invalid replacement shot: %+v", shot)
+					}
+					dialogue.WriteString(shot.Dialogue)
+				}
+				if dialogue.String() != line {
+					t.Fatal("replacement lost original dialogue")
+				}
+			} else if len(shots) != 2 || shots[0].Dialogue != line || shots[0].DurationMs != wantFallbackDuration {
+				t.Fatalf("failed retry must preserve original shot and spoken duration: %+v", shots)
+			}
+		})
+	}
+}
+
 func TestDramaStorySegmentsFirstCompilationKeepsOmittedDialogueAsDraft(t *testing.T) {
 	f, detail := compileFirstDramaStoryboard(t, "她说：「请把最后一封信交给我。」")
 	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
@@ -416,7 +521,7 @@ func TestDramaStorySegmentsRecoveredDraftUsesFiveToTenSecondShots(t *testing.T) 
 	if len(stored.Shots) != 2 || len(detail.Shots) != 0 {
 		t.Fatalf("fixture must have two draft shots and no applied shots: %+v", detail)
 	}
-	setDialogue := func(dialogue string) {
+	setDialogue := func(dialogue, episodeError string) {
 		t.Helper()
 		stored.Shots[0].Dialogue = dialogue
 		stored.Shots[0].DurationSeconds = 5
@@ -426,24 +531,21 @@ func TestDramaStorySegmentsRecoveredDraftUsesFiveToTenSecondShots(t *testing.T) 
 		}
 		if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(map[string]any{
 			"storyboard_draft_json": string(encoded),
-			"error":                 "第 1 镜台词约需 6.1 秒，请在原文停顿处拆到连续镜头",
+			"error":                 episodeError,
 		}).Error; err != nil {
 			t.Fatal(err)
 		}
 	}
-	setDialogue(strings.Repeat("话", 46))
-	blocked, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
-	if err != nil || blocked.StoryboardDraft == nil || !blocked.StoryboardDraft.Blocked ||
-		!strings.Contains(blocked.StoryboardDraft.Error, "单镜 10 秒上限") {
-		t.Fatalf("preview should block dialogue longer than ten seconds: %+v %v", blocked.StoryboardDraft, err)
-	}
 	req := DramaStoryboardDraftRequest{ID: stored.ID}
-	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req); !isAppErrorStatus(err, 400) ||
-		!strings.Contains(err.Error(), "单镜 10 秒上限") {
-		t.Fatalf("apply should reject dialogue longer than ten seconds: %v", err)
+	setDialogue(strings.Repeat("话", 91), "第 1 镜台词约需 20.522 秒，超过单镜 10 秒上限，请在原文停顿处拆到连续镜头")
+	longDraft, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || longDraft.StoryboardDraft == nil || longDraft.StoryboardDraft.Blocked || longDraft.StoryboardDraft.Error != "" || longDraft.StoryboardDraft.Durations[0] != 20522 {
+		t.Fatalf("the old draft should allow preview with its actual long duration: %+v %v", longDraft.StoryboardDraft, err)
 	}
-
-	setDialogue(line)
+	if result, err := f.svc.RetryFailedDramaEpisode("usr-drama", projectID, episodeID); err != nil || result["jobs"] != 0 {
+		t.Fatalf("single-episode retry must preserve the repaired draft: %+v %v", result, err)
+	}
+	setDialogue(line, "第 1 镜台词约需 6.1 秒，请在原文停顿处拆到连续镜头")
 	preview, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
 	if err != nil || preview.StoryboardDraft == nil || preview.StoryboardDraft.Blocked || preview.StoryboardDraft.Error != "" {
 		t.Fatalf("existing draft should be applicable with the new duration: %+v %v", preview.StoryboardDraft, err)

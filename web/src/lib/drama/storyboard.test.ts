@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { averageShotSeconds, clampEpisodeSeconds, formatEpisodeSeconds, lineTarget, normalizeStoryboard, parseEpisodeSeconds, segmentLimits, segmentTargetSeconds, shotTarget } from "./storyboard";
+import { clampEpisodeSeconds, formatEpisodeSeconds, lineTarget, normalizeStoryboard, parseEpisodeSeconds, segmentLimits, segmentTargetSeconds, shotTarget } from "./storyboard";
 
 test("parses free-form episode durations", () => {
     assert.equal(parseEpisodeSeconds("90"), 90);
@@ -18,9 +18,8 @@ test("parses free-form episode durations", () => {
 
 test("storyboard rules mirror the backend", () => {
     const fast = normalizeStoryboard({ pacing: "fast", dialogue: "dense", segmentMode: "fixed", segmentSeconds: 10 });
-    assert.equal(averageShotSeconds(fast), 2.5);
-    assert.equal(shotTarget(fast, 300), 120);
-    assert.equal(lineTarget(fast, 300), 100);
+    assert.equal(shotTarget(fast, 300), 60);
+    assert.equal(lineTarget(fast, 300), 60);
     assert.deepEqual(segmentLimits(fast, 15), { mode: "fixed", min: 10, max: 10 });
     assert.deepEqual(segmentLimits(normalizeStoryboard({ segmentMode: "fixed", segmentSeconds: 30 }), 15), { mode: "fixed", min: 15, max: 15 });
     const defaults = normalizeStoryboard({});

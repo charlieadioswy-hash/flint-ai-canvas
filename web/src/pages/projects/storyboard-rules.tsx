@@ -4,7 +4,6 @@ import { DIRECTOR_TEMPLATES } from "@/lib/drama/director";
 import { ChevronDown, Film, TriangleAlert } from "lucide-react";
 
 import {
-    averageShotSeconds,
     clampEpisodeSeconds,
     DIALOGUE_LIMITS,
     DIALOGUE_PRESETS,
@@ -13,6 +12,8 @@ import {
     DIRECTION_LEVEL_MIN,
     EPISODE_PRESETS,
     formatEpisodeSeconds,
+    GENERATED_SHOT_RETRY_THRESHOLD_SECONDS,
+    GENERATED_SHOT_TARGET_SECONDS,
     lineEverySeconds,
     lineTarget,
     longestLineSeconds,
@@ -112,14 +113,14 @@ export function segmentRuleLabel(limits: SegmentLimits) {
     if (limits.mode === "range") return `每段 ${limits.min}–${limits.max} 秒`;
     return limits.max ? `智能切段 · 单段不超过 ${limits.max} 秒` : "智能切段";
 }
-/** 与后端 production.pacingRules 一致，从快到慢。 */
+/** 镜头节奏描述与后端 production.pacingRules 一致。 */
 const PACING: Array<{ value: DramaPacing; label: string; detail: string }> = [
-    { value: "rapid", label: "极快", detail: "1.5–3 秒短镜连切，冲突与反转处密集切换，几乎不用长镜头" },
-    { value: "fast", label: "快", detail: "2–4 秒短镜为主，冲突处密集切换" },
-    { value: "standard", label: "标准", detail: "2–5 秒为主，关键台词可到 6 秒" },
-    { value: "relaxed", label: "舒缓", detail: "3–6 秒为主，情绪戏可到 8 秒" },
-    { value: "five_seconds", label: "5–10 秒", detail: "每镜默认 5 秒，按动作、对白和反应需要可延长至 10 秒" },
-    { value: "slow", label: "慢", detail: "4–8 秒长镜，可用空镜营造情绪" },
+    { value: "rapid", label: "极快", detail: "冲突与反转处密集切换" },
+    { value: "fast", label: "快", detail: "突出冲突，动作衔接紧凑" },
+    { value: "standard", label: "标准", detail: "按剧情快慢交替，关键台词留出反应" },
+    { value: "relaxed", label: "舒缓", detail: "情绪戏留出反应与停顿" },
+    { value: "five_seconds", label: "自然", detail: "按动作、对白和反应的自然节奏切镜" },
+    { value: "slow", label: "慢", detail: "用人物反应和空镜营造情绪" },
 ];
 /** 具体数值由 dialogueRule 给出，这里只写适用场景。 */
 const DIALOGUE: Array<{ value: DramaDialogue; label: string; detail: string }> = [
@@ -253,7 +254,7 @@ export function StoryboardRules({
     const set = (patch: Partial<DramaStoryboardSettings>) => onChange(normalizeStoryboard({ ...rules, ...patch }));
     const dialogue = dialogueRule(rules);
     const effectiveLineSeconds = lineEverySeconds(rules);
-    const useLineLengthAsGuide = rules.pacing === "five_seconds" && rules.dialogue !== "custom";
+    const useLineLengthAsGuide = rules.dialogue !== "custom";
     const longest = longestLineSeconds(dialogue);
     // 第一次切到自定义时从当前档位的数值起步；填过的自定义值保留。
     const chooseDialogue = (next: DramaDialogue) => {
@@ -334,7 +335,7 @@ export function StoryboardRules({
                         value={rules.targetShotCount || undefined}
                         onChange={(value) => set({ targetShotCount: typeof value === "number" ? value : rules.shotCountMode === "fixed" ? 1 : 0 })}
                     />
-                    <span className="drama-sbrules-hint">{rules.shotCountMode === "fixed" ? "固定模式要求生成指定数量；导入已有分镜保留原镜数。" : "镜头数仅供参考，按剧情和台词完整拆分；留空或填 0 自动估算。"}</span>
+                    <span className="drama-sbrules-hint">{rules.shotCountMode === "fixed" ? "初稿按指定镜数生成，超时镜头重拆后可能增加。导入已有分镜保留原镜数。" : "镜头数仅供参考，按剧情和台词完整拆分；留空或填 0 自动估算。"}</span>
                 </div>
             </div>
             {onEpisodeSecondsChange ? (
@@ -368,7 +369,12 @@ export function StoryboardRules({
             </div>
             <div className="drama-sbrules-row">
                 <span className="drama-sbrules-label">镜头节奏</span>
-                <ChoiceSlider label="镜头节奏" value={rules.pacing} options={PACING} onChange={(pacing) => set({ pacing })} />
+                <div>
+                    <ChoiceSlider label="镜头节奏" value={rules.pacing} options={PACING} onChange={(pacing) => set({ pacing })} />
+                    <span className="drama-sbrules-hint">
+                        自动拆镜以每镜约 {GENERATED_SHOT_TARGET_SECONDS} 秒为目标。超过 {GENERATED_SHOT_RETRY_THRESHOLD_SECONDS} 秒的镜头会自动重拆一次，未能拆开则保留原镜头。
+                    </span>
+                </div>
             </div>
             <div className="drama-sbrules-row">
                 <span className="drama-sbrules-label">对白密度</span>
@@ -419,7 +425,7 @@ export function StoryboardRules({
                     每集约 <b>{shotTarget(rules, episodeSeconds)}</b> 个镜头、至少 <b>{lineTarget(rules, episodeSeconds)}</b> 句台词 · {segmentRuleLabel(limits)}
                     {target ? (
                         <>
-                            ，{limits.mode === "auto" ? "至少" : "约"} <b>{Math.max(1, Math.ceil(episodeSeconds / target))}</b> 段 · 每段约 <b>{Math.max(1, Math.round(target / averageShotSeconds(rules)))}</b> 镜
+                            ，{limits.mode === "auto" ? "至少" : "约"} <b>{Math.max(1, Math.ceil(episodeSeconds / target))}</b> 段 · 每段约 <b>{Math.max(1, Math.round(target / GENERATED_SHOT_TARGET_SECONDS))}</b> 镜
                         </>
                     ) : null}
                 </span>

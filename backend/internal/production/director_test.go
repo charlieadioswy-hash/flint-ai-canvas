@@ -90,7 +90,7 @@ func TestSmartShotCountIsOnlyAReferenceInScriptPrompt(t *testing.T) {
 
 	settings := Settings{EpisodeSeconds: 60, Storyboard: StoryboardSettings{ShotCountMode: ShotCountSmart, Pacing: PacingFast}}
 	prompt := ScriptPrompt(ScriptContext{Settings: settings})
-	if !strings.Contains(prompt, "约 24 个镜头") || !strings.Contains(prompt, "镜头数仅作参考，不是强制数量") {
-		t.Fatal("smart mode without a reference must estimate shots from duration and pacing")
+	if !strings.Contains(prompt, "约 12 个镜头") || !strings.Contains(prompt, "镜头数仅作参考，不是强制数量") {
+		t.Fatal("smart mode without a reference must estimate shots using the 5-second target")
 	}
 }

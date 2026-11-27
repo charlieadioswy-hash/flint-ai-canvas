@@ -160,7 +160,7 @@ func TestEstimateDramaPricesOneVideoPerShot(t *testing.T) {
 	}
 	settings.Storyboard.Pacing = production.PacingSlow
 	estimate, err = svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 2, WordCount: 4000, Settings: settings})
-	if err != nil || estimate.Videos != 32 || estimate.SampleMicrocredit != 1280 || estimate.MaxMicrocredits != 3584 {
+	if err != nil || estimate.Videos != 36 || estimate.SampleMicrocredit != 1440 || estimate.MaxMicrocredits != 6048 {
 		t.Fatalf("estimate with another pacing preset: %+v, error: %v", estimate, err)
 	}
 

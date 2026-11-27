@@ -28,12 +28,13 @@ const dramaTailReferenceLabel = "参考图0"
 const dramaSegmentVideoRetiredMessage = "已不再支持生成剧情段视频，请逐镜生成分镜视频后合成成片"
 
 type dramaRevisionPayload struct {
-	Revision      int64  `json:"revision"`
-	Preview       bool   `json:"preview,omitempty"`
-	Story         bool   `json:"story,omitempty"`
-	Snapshot      string `json:"snapshot,omitempty"`
-	VideoRevision int64  `json:"videoRevision,omitempty"`
-	Seconds       int    `json:"seconds,omitempty"`
+	Revision              int64  `json:"revision"`
+	Preview               bool   `json:"preview,omitempty"`
+	Story                 bool   `json:"story,omitempty"`
+	Snapshot              string `json:"snapshot,omitempty"`
+	VideoRevision         int64  `json:"videoRevision,omitempty"`
+	Seconds               int    `json:"seconds,omitempty"`
+	ShotRetrySourceTaskID string `json:"shotRetrySourceTaskId,omitempty"`
 	// MaxChars 是段提示词正文的字符上限：视频模型提示词上限减去撰写时的参考图说明；0 表示不限。
 	MaxChars int `json:"maxChars,omitempty"`
 	// Condensed 是本次撰写已做的自动精简次数。

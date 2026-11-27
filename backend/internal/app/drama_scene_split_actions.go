@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -71,7 +72,7 @@ func (s *Service) ExecuteDramaSceneSplit(userID, projectID, episodeID string, re
 	plan.metadata.RequestHash = submission.Hash
 	plan.request.Input["metadata"] = plan.metadata
 	prepare := &creationTaskPreparation{}
-	plan.request.creationPrepare, plan.request.admission = prepare, &taskAdmission{ID: submission.ID, MaxCharge: plan.view.AmountMicrocredits}
+	plan.request.creationPrepare, plan.request.admission = prepare, &taskAdmission{ID: submission.ID, MaxCharge: plan.initialCharge}
 	task, err := s.CreateTask(userID, plan.request)
 	if err != nil {
 		return nil, err
@@ -181,13 +182,8 @@ func (s *Service) DramaSceneSplits(userID, projectID, episodeID string) ([]Drama
 			row.Text, err = dramaTaskText(task)
 			if err != nil {
 				row.Error = err.Error()
-			} else if row.Applied {
-				row.Text, row.ModelOutput = dramaSceneSplitAppliedText(row.Text, snapshot, shots)
-			} else if !row.Stale && rules.Pacing == production.PacingFiveSeconds {
-				row.Text, err = dramaSceneSplitPreviewText(rules, row.Text)
-				if err != nil {
-					row.Error = err.Error()
-				}
+			} else if row.Applied || !row.Stale {
+				s.populateDramaSceneSplitResult(task, meta, rules, snapshot, shots, &row)
 			}
 		}
 		result = append(result, row)
@@ -195,27 +191,46 @@ func (s *Service) DramaSceneSplits(userID, projectID, episodeID string) ([]Drama
 	return result, nil
 }
 
-func dramaSceneSplitPreviewText(rules production.StoryboardSettings, raw string) (string, error) {
-	shots, err := production.ParseScript(raw)
+func (s *Service) populateDramaSceneSplitResult(task *model.Task, meta dramaSceneSplitMetadata, rules production.StoryboardSettings, snapshot *model.DramaSceneRevision, current []model.DramaShot, row *DramaSceneSplitResult) {
+	shots, err := production.ParseSceneScript(row.Text)
 	if err != nil {
-		return raw, BadAuthRequest("重拆结果无法解析：" + err.Error())
+		row.ModelOutput = true
+		if !row.Applied {
+			row.Error = "重拆结果无法解析：" + err.Error()
+		}
+		return
 	}
-	durations, err := dramaSceneSplitDurations(rules, shots)
+	shots, status, err := effectiveDramaSceneSplitShots(s.repo, task, meta, shots)
 	if err != nil {
-		return raw, err
+		row.Error = "重拆结果读取失败"
+		return
 	}
-	return dramaSceneSplitTextWithDurations(shots, durations)
+	if status != task.Status {
+		row.Status, row.Progress, row.Text = status, 0, ""
+		return
+	}
+	if row.Applied {
+		row.Text, row.ModelOutput = dramaSceneSplitAppliedText(row.Text, shots, snapshot, current)
+		return
+	}
+	if meta.DurationRetry != nil {
+		rules = meta.DurationRetry.Rules
+	}
+	durations := dramaStoryboardDurations(rules, shots, false)
+	row.Text, err = dramaSceneSplitTextWithDurations(shots, durations)
+	if err != nil {
+		row.Error, row.ModelOutput = err.Error(), true
+	}
 }
 
-func dramaSceneSplitAppliedText(raw string, snapshot *model.DramaSceneRevision, current []model.DramaShot) (text string, modelOutput bool) {
+func dramaSceneSplitAppliedText(raw string, shots []production.ScriptShot, snapshot *model.DramaSceneRevision, current []model.DramaShot) (text string, modelOutput bool) {
 	var durations []int64
 	if snapshot.NewShotDurationsJSON == "" {
 		durations = legacyDramaSceneDurations(snapshot, current)
 	} else if json.Unmarshal([]byte(snapshot.NewShotDurationsJSON), &durations) != nil {
 		return raw, true
 	}
-	shots, err := production.ParseScript(raw)
-	if err != nil || len(durations) != len(shots) {
+	if len(durations) != len(shots) {
 		return raw, true
 	}
 	for _, duration := range durations {
@@ -223,7 +238,7 @@ func dramaSceneSplitAppliedText(raw string, snapshot *model.DramaSceneRevision, 
 			return raw, true
 		}
 	}
-	text, err = dramaSceneSplitTextWithDurations(shots, durations)
+	text, err := dramaSceneSplitTextWithDurations(shots, durations)
 	if err != nil {
 		return raw, true
 	}
@@ -266,19 +281,41 @@ type DramaSceneSplitAdoptRequest struct {
 	TakeID           string `json:"takeId"`
 }
 
-func dramaSceneDialogue(shots []model.DramaShot) string {
-	var b strings.Builder
-	last := ""
-	for _, shot := range shots {
-		if shot.Dialogue != "" {
-			if shot.Speaker != last {
-				b.WriteString("\x00" + shot.Speaker + "\x00")
-				last = shot.Speaker
-			}
-			b.WriteString(strings.TrimSpace(shot.Dialogue))
+type dramaSceneSpeech struct{ speaker, dialogue string }
+
+func dramaSceneDialogue(shots []model.DramaShot) []dramaSceneSpeech {
+	var runs []dramaSceneSpeech
+	var dialogue strings.Builder
+	var speaker string
+	flush := func() {
+		if dialogue.Len() > 0 {
+			runs = append(runs, dramaSceneSpeech{speaker, strings.TrimSpace(dialogue.String())})
+			dialogue.Reset()
 		}
 	}
-	return b.String()
+	for _, shot := range shots {
+		if strings.TrimSpace(shot.Dialogue) == "" {
+			continue
+		}
+		if shot.Speaker != speaker {
+			flush()
+			speaker = shot.Speaker
+		}
+		dialogue.WriteString(shot.Dialogue)
+	}
+	flush()
+	return runs
+}
+
+func validateDramaSceneSplitDialogue(before []model.DramaShot, scripted []production.ScriptShot) error {
+	initialDialogue := make([]model.DramaShot, len(scripted))
+	for i, shot := range scripted {
+		initialDialogue[i].Speaker, initialDialogue[i].Dialogue = shot.Speaker, shot.Dialogue
+	}
+	if !slices.Equal(dramaSceneDialogue(before), dramaSceneDialogue(initialDialogue)) {
+		return BadAuthRequest("重拆结果改写、增减了台词或说话人，已保留原分镜，请重新生成")
+	}
+	return nil
 }
 
 func (s *Service) AdoptDramaSceneSplit(userID, projectID, episodeID string, req DramaSceneSplitAdoptRequest) (DramaSummary, error) {
@@ -361,18 +398,31 @@ func (s *Service) AdoptDramaSceneSplit(userID, projectID, episodeID string, req 
 		if err != nil {
 			return err
 		}
-		scripted, err := production.ParseScript(text)
+		scripted, err := production.ParseSceneScript(text)
 		if err != nil {
 			return BadAuthRequest("重拆结果无法解析：" + err.Error())
 		}
 		if len(scripted) != meta.TargetShotCount {
 			return BadAuthRequest("重拆结果镜头数与确认目标不一致，请重新生成")
 		}
+		if err := validateDramaSceneSplitDialogue(before, scripted); err != nil {
+			return err
+		}
+		scripted, status, err := effectiveDramaSceneSplitShots(repo, task, meta, scripted)
+		if err != nil {
+			return err
+		}
+		if status != task.Status {
+			return dramaGuideConflict("超时镜头正在重拆，请完成后再采用")
+		}
 		cast, err := repo.DramaCasts(projectID)
 		if err != nil {
 			return err
 		}
 		settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
+		if meta.DurationRetry != nil {
+			settings.Storyboard = meta.DurationRetry.Rules
+		}
 		after, affected, err := s.buildDramaSceneReplacement(settings, all, before, scripted, cast, segments)
 		if err != nil {
 			return err

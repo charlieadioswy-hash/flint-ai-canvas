@@ -156,6 +156,15 @@ func TestDramaShotMediaPreflightRequiresTimeForExtendedShot(t *testing.T) {
 	if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("duration_ms", 6077).Error; err != nil {
 		t.Fatal(err)
 	}
+	settings, err := json.Marshal(DramaSettings{Settings: production.Settings{Storyboard: production.StoryboardSettings{Pacing: production.PacingFast}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", "episode").Updates(map[string]any{
+		"source_format": production.SourceScript, "settings_json": string(settings),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
 	capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
 	setDurations := func(values []int) {
 		t.Helper()
@@ -175,6 +184,27 @@ func TestDramaShotMediaPreflightRequiresTimeForExtendedShot(t *testing.T) {
 	view, err = s.QuoteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{Config: draft, ExpectedRevision: &saved.Revision})
 	if err != nil || !view.Ready || !view.Priced || view.Config.Seconds != 7 {
 		t.Fatalf("preflight should admit a duration that covers the shot: %+v, %v", view, err)
+	}
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("duration_ms", 20522).Error; err != nil {
+		t.Fatal(err)
+	}
+	setDurations([]int{10})
+	view, err = s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{})
+	if err != nil || view.Ready || view.Priced || !strings.Contains(view.Reason, "本镜头需 20.522 秒，当前视频为 10 秒") {
+		t.Fatalf("preflight should reject a too-short video for a retained long shot: %+v, %v", view, err)
+	}
+	setDurations([]int{10, 21})
+	draft.Seconds = 21
+	view, err = s.QuoteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{Config: draft, ExpectedRevision: &saved.Revision})
+	if err != nil || !view.Ready || !view.Priced || view.Config.Seconds != 21 {
+		t.Fatalf("preflight should admit a duration covering the retained long shot: %+v, %v", view, err)
+	}
+	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", "episode").Update("source_format", production.SourceStoryboard).Error; err != nil {
+		t.Fatal(err)
+	}
+	view, err = s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{})
+	if err != nil || !view.Ready || !view.Priced || view.Config.Seconds != 10 {
+		t.Fatalf("an imported storyboard keeps its video duration choices: %+v, %v", view, err)
 	}
 }
 

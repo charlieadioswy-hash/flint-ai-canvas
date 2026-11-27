@@ -267,7 +267,7 @@ function SceneSplitDialog({
                     </div>
                     <section aria-label="重拆本段">
                         <h3>重拆本段</h3>
-                        <p>先生成文字方案，审阅后再替换本段全部镜头。保留本段台词，场景仅限本段已有场景；段边界及其他段内容保留。本段视频与镜头图片会标为过期，旧版本保留。</p>
+                        <p>先生成文字方案，审阅后再替换本段全部镜头。初稿按目标镜头数生成，超时镜头重拆后可能增加镜数。方案沿用本段台词和场景，段边界及其他段内容保留。采用后本段视频与镜头图片会标为过期，旧版本仍可查看。</p>
                         <div className="drama-scene-splits-config">
                             <label>
                                 目标镜头数
@@ -297,7 +297,7 @@ function SceneSplitDialog({
                                 quote.ready ? (
                                     <>
                                         <span>
-                                            {quote.estimated ? "预计" : "报价"} {formatCredits(quote.amountMicrocredits)} 积分
+                                            {quote.estimated ? "预计" : "报价"} {formatCredits(quote.amountMicrocredits)} 积分（含最多一次自动重拆）
                                         </span>
                                         <Button type="primary" disabled={disabled || !quote.priced} onClick={() => void run("execute")}>
                                             确认并生成文字方案

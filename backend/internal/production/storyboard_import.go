@@ -35,7 +35,7 @@ func parseStoryboardJSON(text string) ([]ScriptShot, bool) {
 	if json.Unmarshal([]byte(candidate), &payload) != nil || len(payload.Shots) == 0 {
 		return nil, false
 	}
-	shots, err := normalizeScriptShots(payload.Shots)
+	shots, err := normalizeScriptShots(payload.Shots, false)
 	return shots, err == nil
 }
 
@@ -176,7 +176,7 @@ func parseStoryboardTable(text string) ([]ScriptShot, bool) {
 	if columns == nil || len(shots) == 0 {
 		return nil, false
 	}
-	normalized, err := normalizeScriptShots(shots)
+	normalized, err := normalizeScriptShots(shots, false)
 	return normalized, err == nil
 }
 

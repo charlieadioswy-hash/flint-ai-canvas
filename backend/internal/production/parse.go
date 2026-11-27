@@ -439,6 +439,15 @@ func ParsePlan(raw string, batch []Chapter) ([]PlannedEpisode, error) {
 }
 
 func ParseScript(raw string) ([]ScriptShot, error) {
+	return parseScript(raw, false)
+}
+
+// ParseSceneScript keeps spaces at shot boundaries so adjacent dialogue can be rejoined verbatim.
+func ParseSceneScript(raw string) ([]ScriptShot, error) {
+	return parseScript(raw, true)
+}
+
+func parseScript(raw string, preserveDialogueWhitespace bool) ([]ScriptShot, error) {
 	text, err := ExtractJSONObject(raw)
 	if err != nil {
 		if start := strings.Index(raw, "{"); start >= 0 {
@@ -456,16 +465,19 @@ func ParseScript(raw string) ([]ScriptShot, error) {
 	if err := json.Unmarshal([]byte(text), &payload); err != nil {
 		return nil, err
 	}
-	return normalizeScriptShots(payload.Shots)
+	return normalizeScriptShots(payload.Shots, preserveDialogueWhitespace)
 }
 
 // normalizeScriptShots 清理镜头字段。只有台词的镜头必须保留，否则台词会被静默丢掉。
-func normalizeScriptShots(items []ScriptShot) ([]ScriptShot, error) {
+func normalizeScriptShots(items []ScriptShot, preserveDialogueWhitespace bool) ([]ScriptShot, error) {
 	shots := make([]ScriptShot, 0, len(items))
 	for _, shot := range items {
 		shot.ImagePrompt = strings.TrimSpace(shot.ImagePrompt)
 		shot.Action = strings.TrimSpace(shot.Action)
-		shot.Dialogue = strings.TrimSpace(shot.Dialogue)
+		dialogue := strings.TrimSpace(shot.Dialogue)
+		if dialogue == "" || !preserveDialogueWhitespace {
+			shot.Dialogue = dialogue
+		}
 		shot.Speaker = strings.TrimSpace(shot.Speaker)
 		if shot.ImagePrompt == "" && shot.Action == "" && shot.Dialogue == "" {
 			continue

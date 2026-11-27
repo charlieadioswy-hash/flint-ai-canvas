@@ -395,6 +395,9 @@ func (e *dramaSyncDeferred) Error() string { return e.err.Error() }
 func (r *dramaRun) syncRunningJob(job *model.DramaJob) error {
 	task, err := r.s.repo.Task(job.TaskID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if dramaScriptRetrySource(job) != "" {
+			return r.finishJobResult(job, r.applyScript(job, nil))
+		}
 		return r.failJob(job, "任务记录丢失")
 	}
 	if err != nil {
@@ -406,26 +409,7 @@ func (r *dramaRun) syncRunningJob(job *model.DramaJob) error {
 		if err := r.settleTaskAttempt(job, task, ""); err != nil {
 			return err
 		}
-		if applyErr := r.applyJob(job, task); applyErr != nil {
-			var deferred *dramaSyncDeferred
-			if errors.As(applyErr, &deferred) {
-				return applyErr
-			}
-			var next *dramaJobContinued
-			if errors.As(applyErr, &next) {
-				// 本任务的花费已记入历次提交；作业换成新任务继续运行，下一轮读取新任务的结果。
-				job.TaskID, job.CostMicrocredits = next.taskID, 0
-				return r.s.repo.SaveDramaJob(job)
-			}
-			var issue *dramaResultIssue
-			if errors.As(applyErr, &issue) {
-				return r.failJob(job, issue.message)
-			}
-			return r.failJob(job, "结果处理失败（保留原任务，重试不重复生成）："+applyErr.Error())
-		}
-		now := time.Now()
-		job.Status, job.FinishedAt, job.Error = model.DramaJobSucceeded, &now, ""
-		return r.s.repo.SaveDramaJob(job)
+		return r.finishJobResult(job, r.applyJob(job, task))
 	case model.TaskStatusFailed, model.TaskStatusCancelled:
 		// 上游已出结果、仅本地下载/保存失败：若仍有自动重试额度则重新排队恢复，
 		// 不把设定/段标失败，也不因作品暂停而丢掉已付费结果。
@@ -442,9 +426,34 @@ func (r *dramaRun) syncRunningJob(job *model.DramaJob) error {
 		if err := r.settleTaskAttempt(job, task, firstNonEmpty(task.Error, "生成失败")); err != nil {
 			return err
 		}
+		if dramaScriptRetrySource(job) != "" {
+			return r.finishJobResult(job, r.applyScript(job, nil))
+		}
 		return r.failJob(job, firstNonEmpty(task.Error, "生成失败"))
 	}
 	return nil
+}
+
+func (r *dramaRun) finishJobResult(job *model.DramaJob, applyErr error) error {
+	if applyErr != nil {
+		var deferred *dramaSyncDeferred
+		if errors.As(applyErr, &deferred) {
+			return applyErr
+		}
+		var next *dramaJobContinued
+		if errors.As(applyErr, &next) {
+			job.TaskID, job.CostMicrocredits = next.taskID, 0
+			return r.s.repo.SaveDramaJob(job)
+		}
+		var issue *dramaResultIssue
+		if errors.As(applyErr, &issue) {
+			return r.failJob(job, issue.message)
+		}
+		return r.failJob(job, "结果处理失败（保留原任务，重试不重复生成）："+applyErr.Error())
+	}
+	now := time.Now()
+	job.Status, job.FinishedAt, job.Error = model.DramaJobSucceeded, &now, ""
+	return r.s.repo.SaveDramaJob(job)
 }
 
 // settleTaskAttempt 在应用结果前先落库本次任务的去重记录与作业花费，中断恢复时不会重复记账。
@@ -1498,11 +1507,16 @@ func (r *dramaRun) groupRemainingChapters(chapters []model.ProjectUnit) error {
 	return r.s.repo.AdvanceDramaGuideRevision(r.project.ID)
 }
 
-func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
-	text, err := dramaTaskText(task)
-	if err != nil {
-		return err
+func dramaScriptRetrySource(job *model.DramaJob) string {
+	if job.Kind != model.DramaJobScript {
+		return ""
 	}
+	var payload dramaRevisionPayload
+	_ = json.Unmarshal([]byte(job.PayloadJSON), &payload)
+	return payload.ShotRetrySourceTaskID
+}
+
+func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 	episode, err := r.s.repo.DramaEpisode(r.project.ID, job.EpisodeID)
 	if err != nil {
 		return err
@@ -1511,6 +1525,23 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 	_ = json.Unmarshal([]byte(job.PayloadJSON), &payload)
 	if episode.Revision != payload.Revision || (!payload.Preview && episode.Stage != model.DramaEpisodeScript) {
 		return nil
+	}
+	var retryText string
+	if payload.ShotRetrySourceTaskID != "" {
+		if task != nil {
+			retryText, _ = dramaTaskText(task)
+		}
+		task, err = r.s.repo.Task(payload.ShotRetrySourceTaskID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return &dramaResultIssue{message: "初稿任务记录丢失，请重试本集剧本"}
+			}
+			return &dramaSyncDeferred{err: err}
+		}
+	}
+	text, err := dramaTaskText(task)
+	if err != nil {
+		return err
 	}
 	storyMode := payload.Story
 	var scripted []production.ScriptShot
@@ -1537,10 +1568,25 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 	}
 	draft := dramaStoryboardDraft{ID: job.ID, Revision: payload.Revision, Snapshot: payload.Snapshot, Story: storyMode, Shots: scripted, Groups: groups, Hints: production.ParseScriptCast(text), Info: production.ParseScriptEpisode(text), Imported: imported}
 	var applyErr error
-	if payload.Preview {
+	settings := dramaEpisodeSettings(r.settings, *episode)
+	rules := settings.Storyboard
+	sourceStoryboard := imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
+	if !sourceStoryboard {
+		draft.OriginalShotCount = len(scripted)
+		if err := validateDramaGeneratedShotCount(rules, draft.OriginalShotCount); err != nil {
+			applyErr = &dramaResultIssue{message: err.Error()}
+		} else if payload.ShotRetrySourceTaskID != "" {
+			draft.Shots, draft.Groups = rules.ApplyGeneratedShotRetry(scripted, groups, retryText, production.MaxScriptShots)
+		} else if prompt := rules.GeneratedShotRetryPrompt(scripted); prompt != "" {
+			if err := r.retryScriptShots(job, task.ID, payload, settings, prompt); err != nil {
+				return err
+			}
+		}
+	}
+	if applyErr == nil && payload.Preview {
 		applyErr = r.saveStoryboardDraft(episode, draft)
-	} else {
-		applyErr = r.applyScriptShotsWithDraft(episode, scripted, draft.Hints, draft.Info, imported, groups, nil, false)
+	} else if applyErr == nil {
+		applyErr = r.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, imported, draft.Groups, nil, false)
 	}
 	var issue *dramaResultIssue
 	if errors.As(applyErr, &issue) {
@@ -1553,11 +1599,33 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 				return err
 			}
 		}
-		if err := job.MarkResultUnusable(task.ID); err != nil {
+		if err := job.MarkResultUnusable(firstNonEmpty(job.TaskID, task.ID)); err != nil {
 			return err
 		}
 	}
 	return applyErr
+}
+
+// Bind the continuation and its source task in the same transaction. Submission
+// failure leaves the source task bound so its result can be used immediately.
+func (r *dramaRun) retryScriptShots(job *model.DramaJob, sourceTaskID string, payload dramaRevisionPayload, settings DramaSettings, prompt string) error {
+	if r.production.Status != model.DramaStatusRunning {
+		return nil
+	}
+	previousPayload := job.PayloadJSON
+	payload.ShotRetrySourceTaskID = sourceTaskID
+	encoded, _ := json.Marshal(payload)
+	job.PayloadJSON = string(encoded)
+	input := r.textInputWithSettings(job, "你负责重拆超时分镜。只返回指定格式的 JSON。", DramaStepScript, settings)
+	task, err := r.createTaskWith(job, settings.Models.textFor(DramaStepScript), "text", "text", prompt, input)
+	if err != nil {
+		job.PayloadJSON = previousPayload
+		if errors.Is(err, repository.ErrDramaJobChanged) {
+			return &dramaSyncDeferred{err: err}
+		}
+		return nil
+	}
+	return &dramaJobContinued{taskID: task.ID}
 }
 
 // applyDirectStoryboard 用户上传的分镜能直接解析时跳过文本模型，镜头与台词原样入库。返回是否已处理。
@@ -1583,20 +1651,20 @@ func (r *dramaRun) applyDirectStoryboard(e *model.DramaEpisode) (bool, error) {
 // hints 是剧本给出的新设定外观，用于即时建档；info 补齐逐集追加时缺少的梗概。
 // imported 表示镜头来自用户分镜：写明的时长照写执行，只有模型写的剧本才按镜头节奏夹紧。
 func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, scripted []production.ScriptShot, hints []production.ScriptCast, info production.ScriptEpisode, imported bool, groups []production.StorySegment) error {
+	if !imported && production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard {
+		if err := validateDramaGeneratedShotCount(dramaEpisodeSettings(r.settings, *episode).Storyboard, len(scripted)); err != nil {
+			return &dramaResultIssue{message: err.Error()}
+		}
+	}
 	return r.applyScriptShotsWithDraft(episode, scripted, hints, info, imported, groups, nil, false)
 }
 
 func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, scripted []production.ScriptShot, hints []production.ScriptCast, info production.ScriptEpisode, imported bool, groups []production.StorySegment, applyDraft *dramaStoryboardDraft, allowMissingDialogue bool) error {
 	settings := dramaEpisodeSettings(r.settings, *episode)
-	if target := settings.Storyboard.TargetShotCount; !imported && production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard && settings.Storyboard.HasFixedShotCount() && len(scripted) != target {
-		return &dramaResultIssue{message: fmt.Sprintf("模型返回 %d 镜，未满足固定的 %d 镜；请调整镜头数或重试", len(scripted), target)}
-	}
 	shotMs := settings.Storyboard.ShotMs
 	sourceStoryboard := imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
 	if sourceStoryboard {
 		shotMs = settings.Storyboard.ImportedShotMs
-	} else if err := validateGeneratedShotDialogue(settings.Storyboard, scripted); err != nil {
-		return &dramaResultIssue{message: err.Error()}
 	}
 	casts, err := r.s.repo.DramaCasts(r.project.ID)
 	if err != nil {
@@ -1706,7 +1774,7 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 				propIDs = append(propIDs, id)
 			}
 		}
-		shot := model.DramaShot{ID: newID(), ProjectID: r.project.ID, EpisodeID: episode.ID, Position: index, Scene: truncateRunes(item.Scene, 120), SceneCastID: resolve(scenes, "scene", item.Scene), CastIDsJSON: encodeStringList(castIDs), LookCastIDsJSON: encodeStringList(lookIDs), PropIDsJSON: encodeStringList(propIDs), Speaker: truncateRunes(item.Speaker, 60), Dialogue: truncateRunes(item.Dialogue, dramaMaxDialogueRunes), Action: truncateRunes(item.Action, 1000), ShotSize: truncateRunes(item.ShotSize, 30), Camera: truncateRunes(item.Camera, 60), DurationMs: shotMs(item.DurationSeconds, item.Dialogue), ImagePrompt: truncateRunes(item.ImagePrompt, 2000), VideoPrompt: truncateRunes(item.VideoPrompt, 2000), SourceQuote: truncateRunes(item.SourceQuote, 300), Transition: production.NormalizeTransition(item.Transition), CreatedAt: now, UpdatedAt: now}
+		shot := model.DramaShot{ID: newID(), ProjectID: r.project.ID, EpisodeID: episode.ID, Position: index, Scene: truncateRunes(item.Scene, 120), SceneCastID: resolve(scenes, "scene", item.Scene), CastIDsJSON: encodeStringList(castIDs), LookCastIDsJSON: encodeStringList(lookIDs), PropIDsJSON: encodeStringList(propIDs), Speaker: truncateRunes(item.Speaker, 60), Dialogue: item.Dialogue, Action: truncateRunes(item.Action, 1000), ShotSize: truncateRunes(item.ShotSize, 30), Camera: truncateRunes(item.Camera, 60), DurationMs: shotMs(item.DurationSeconds, item.Dialogue), ImagePrompt: truncateRunes(item.ImagePrompt, 2000), VideoPrompt: truncateRunes(item.VideoPrompt, 2000), SourceQuote: truncateRunes(item.SourceQuote, 300), Transition: production.NormalizeTransition(item.Transition), CreatedAt: now, UpdatedAt: now}
 		shots = append(shots, shot)
 	}
 	if groups == nil {
@@ -1715,7 +1783,7 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 			return err
 		}
 		// 默认生成节奏保留新稿的镜头时长，逐镜出片时再校验模型能否覆盖。
-		if limit := int64(profile.maxSeconds()) * 1000; limit > 0 && (sourceStoryboard || settings.Storyboard.Pacing != production.PacingFiveSeconds) {
+		if limit := int64(profile.maxSeconds()) * 1000; limit > 0 && sourceStoryboard {
 			for i := range shots {
 				shots[i].DurationMs = min(shots[i].DurationMs, limit)
 			}
@@ -1816,7 +1884,7 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 	return err
 }
 
-// dramaMaxDialogueRunes 是单镜台词的存储上限；远高于分镜规则的单镜字数，只防异常输入，不用于裁剪正常台词。
+// dramaMaxDialogueRunes 限制手动编辑单镜台词的长度。
 const dramaMaxDialogueRunes = 500
 
 // dramaEpisodeChapterNumbers 返回本集引用的原著章节序号（从 1 起，即 position+1），按序号升序去重。
@@ -2771,7 +2839,7 @@ func (s *Service) persistDramaTask(job *model.DramaJob, task *model.Task, order 
 		if err != nil {
 			return err
 		}
-		if job.Kind == model.DramaJobSegmentPrompt && job.Status == model.DramaJobRunning && current.Status != model.DramaStatusRunning {
+		if (job.Kind == model.DramaJobSegmentPrompt || job.Kind == model.DramaJobScript) && job.Status == model.DramaJobRunning && current.Status != model.DramaStatusRunning {
 			return errDramaContinuationPaused
 		}
 		if job.Kind != model.DramaJobCompose {

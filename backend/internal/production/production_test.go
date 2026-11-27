@@ -133,14 +133,17 @@ func TestShotDurationFollowsDialogue(t *testing.T) {
 	if got := ShotDurationMs(7.5, ""); got != 7500 {
 		t.Fatalf("script hint within the pacing range is preserved, got %d", got)
 	}
-	if got := ShotDurationMs(40, ""); got != 10000 {
-		t.Fatalf("script hints are clamped to the pacing max, got %d", got)
+	if got := ShotDurationMs(40, ""); got != 40000 {
+		t.Fatalf("unrepaired script hint is retained, got %d", got)
 	}
 	if got := ShotDurationMs(5, strings.Repeat("话", 26)); got != 6077 {
 		t.Fatalf("a line longer than 5s extends the generated shot, got %d", got)
 	}
-	if got := ShotDurationMs(0, strings.Repeat("话", 90)); got != 10000 {
-		t.Fatalf("generated duration stays capped while validation handles the long line, got %d", got)
+	if got := ShotDurationMs(0, strings.Repeat("话", 90)); got != 20300 {
+		t.Fatalf("unrepaired duration should still accommodate the line, got %d", got)
+	}
+	if got := ShotDurationMs(100, ""); got != MaxStoryboardShotSeconds*1000 {
+		t.Fatalf("unrepaired duration stays within the storyboard range, got %d", got)
 	}
 }
 
@@ -171,32 +174,37 @@ func TestImportedShotKeepsWrittenDuration(t *testing.T) {
 	}
 }
 
-func TestFiveSecondPacingScriptPrompt(t *testing.T) {
+func TestGeneratedShotDurationScriptPrompt(t *testing.T) {
 	settings := Settings{EpisodeSeconds: 60, Storyboard: StoryboardSettings{Pacing: PacingFiveSeconds, Dialogue: DialogueDense}}
 	ctx := ScriptContext{Settings: settings, Segment: settings.Storyboard.SegmentLimits(DurationOptions{})}
-	prompt := ScriptPrompt(ctx)
-	for _, want := range []string{"输出约 12 个镜头", "建议每镜 5 秒", "5–10 秒内调整", "预计超过 10 秒", "单镜台词建议约 12 字"} {
-		if !strings.Contains(prompt, want) {
-			t.Fatalf("script prompt is missing %q:\n%s", want, prompt)
+	for _, pacing := range []string{PacingFiveSeconds, PacingFast, PacingSlow} {
+		ctx.Settings.Storyboard.Pacing = pacing
+		prompt := ScriptPrompt(ctx)
+		for _, want := range []string{"输出约 12 个镜头", "每镜约 5 秒为目标", "单镜不得超过 10 秒", `"durationSeconds":5`, "预计超过 10 秒", "单镜台词建议约 12 字", "按顺序拼接须与原文逐字一致"} {
+			if !strings.Contains(prompt, want) {
+				t.Fatalf("%s script prompt is missing %q:\n%s", pacing, want, prompt)
+			}
 		}
 	}
-	for _, obsolete := range []string{"超出 5 秒", "超过 5 秒", "超过 12 字"} {
-		if strings.Contains(prompt, obsolete) {
-			t.Fatalf("script prompt still includes the former split rule %q:\n%s", obsolete, prompt)
-		}
+	ctx.SourceFormat = SourceStoryboard
+	if prompt := ScriptPrompt(ctx); strings.Contains(prompt, "单镜不得超过 10 秒") {
+		t.Fatalf("transcription prompt must preserve the storyboard's written durations:\n%s", prompt)
 	}
 }
 
 func TestStoryboardRules(t *testing.T) {
 	fast := StoryboardSettings{Pacing: PacingFast, Dialogue: DialogueDense, SegmentMode: SegmentFixed, SegmentSeconds: 10}
-	if got := fast.ShotMs(9, ""); got != 4000 {
-		t.Fatalf("fast pacing caps shots at 4s, got %d", got)
+	if got := fast.ShotMs(9, ""); got != 9000 {
+		t.Fatalf("fast pacing keeps a valid duration, got %d", got)
 	}
-	if got := fast.ShotTarget(300); got != 120 {
-		t.Fatalf("5 minutes of 2.5s shots is 120 shots, got %d", got)
+	if got := fast.ShotMs(15, strings.Repeat("话", 91)); got != 20522 {
+		t.Fatalf("fast pacing preserves the unrepaired spoken duration, got %d", got)
 	}
-	if got := fast.LineTarget(300); got != 100 {
-		t.Fatalf("dense dialogue is a line every 3 seconds, got %d", got)
+	if got := fast.ShotTarget(300); got != 60 {
+		t.Fatalf("5 minutes of 5s shots is 60 shots, got %d", got)
+	}
+	if got := fast.LineTarget(300); got != 60 {
+		t.Fatalf("dense dialogue target allows one line per 5-second shot, got %d", got)
 	}
 	upTo15 := DurationOptions{Max: 15}
 	if got := fast.SegmentLimits(upTo15); got != (SegmentLimits{Mode: SegmentFixed, MinMs: 10000, MaxMs: 10000}) {
@@ -225,11 +233,11 @@ func TestStoryboardRules(t *testing.T) {
 	if got := (StoryboardSettings{SegmentMode: SegmentRange, SegmentMinSeconds: 4, SegmentMaxSeconds: 4}).SegmentLimits(DurationOptions{Min: 5, Max: 30, Step: 1}); got != (SegmentLimits{Mode: SegmentRange, MinMs: 5000, MaxMs: 5000}) {
 		t.Fatalf("range below the model min becomes the model min: %+v", got)
 	}
-	if auto := (StoryboardSettings{SegmentMode: SegmentAuto}).PromptRules(300, (StoryboardSettings{SegmentMode: SegmentAuto}).SegmentLimits(fiveToTen)); !strings.Contains(auto, "单段 5–10 秒") || !strings.Contains(auto, "最短 5 秒") {
+	if auto := (StoryboardSettings{SegmentMode: SegmentAuto}).PromptRules(300, (StoryboardSettings{SegmentMode: SegmentAuto}).SegmentLimits(fiveToTen), SourceScript); !strings.Contains(auto, "单段 5–10 秒") || !strings.Contains(auto, "最短 5 秒") {
 		t.Fatalf("auto prompt rules must state the model minimum:\n%s", auto)
 	}
-	rules := fast.PromptRules(300, fast.SegmentLimits(upTo15))
-	for _, want := range []string{"每 10 秒一个剧情段", "3–6 个镜头", "每 3 秒有一句", "参考全集 100 句", "逐字取自原文"} {
+	rules := fast.PromptRules(300, fast.SegmentLimits(upTo15), SourceScript)
+	for _, want := range []string{"每 10 秒一个剧情段", "单镜不得超过 10 秒", "每 5 秒一句", "全集约 60 句", "逐字取自原文"} {
 		if !strings.Contains(rules, want) {
 			t.Fatalf("prompt rules missing %q:\n%s", want, rules)
 		}
@@ -241,7 +249,7 @@ func TestStoryboardRules(t *testing.T) {
 	if (StoryboardSettings{}).EffectiveTransition("闪白", false) != TransitionWhite {
 		t.Fatalf("auto mode keeps the script transition")
 	}
-	if !strings.Contains(ScriptPrompt(ScriptContext{Segment: fast.SegmentLimits(upTo15), Settings: Settings{EpisodeSeconds: 300, Storyboard: fast}}), "输出约 120 个镜头") {
+	if !strings.Contains(ScriptPrompt(ScriptContext{Segment: fast.SegmentLimits(upTo15), Settings: Settings{EpisodeSeconds: 300, Storyboard: fast}}), "输出约 60 个镜头") {
 		t.Fatalf("script prompt must use the storyboard shot target")
 	}
 }

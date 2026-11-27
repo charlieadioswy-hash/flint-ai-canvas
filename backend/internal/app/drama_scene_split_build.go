@@ -27,16 +27,16 @@ func dramaSceneSourceScenes(before []model.DramaShot) (map[string]model.DramaSho
 	return scenes, nil
 }
 
-func dramaSceneSplitDurations(rules production.StoryboardSettings, scripted []production.ScriptShot) ([]int64, error) {
-	for _, shot := range scripted {
-		if shot.DurationSeconds < 1 || shot.DurationSeconds > production.MaxStoryboardShotSeconds {
-			return nil, BadAuthRequest("重拆镜头时长需为1到60秒")
+func dramaSceneShotContentFits(shot production.ScriptShot) bool {
+	for _, field := range []struct {
+		value string
+		limit int
+	}{{shot.Speaker, 60}, {shot.Action, 1000}, {shot.ImagePrompt, 2000}, {shot.VideoPrompt, 2000}, {shot.SourceQuote, 300}, {shot.Camera, 60}, {shot.ShotSize, 30}} {
+		if utf8.RuneCountInString(field.value) > field.limit {
+			return false
 		}
 	}
-	if err := validateGeneratedShotDialogue(rules, scripted); err != nil {
-		return nil, BadAuthRequest(err.Error())
-	}
-	return dramaStoryboardDurations(rules, scripted, rules.Pacing != production.PacingFiveSeconds), nil
+	return true
 }
 
 func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before []model.DramaShot, scripted []production.ScriptShot, casts []model.DramaCast, segments []model.DramaSegment) ([]model.DramaShot, []model.DramaSegment, error) {
@@ -47,10 +47,7 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 	if len(scripted) == 0 {
 		return nil, nil, BadAuthRequest("本段至少保留1镜")
 	}
-	durations, err := dramaSceneSplitDurations(settings.Storyboard, scripted)
-	if err != nil {
-		return nil, nil, err
-	}
+	durations := dramaStoryboardDurations(settings.Storyboard, scripted, false)
 	castIndex, propIndex := dramaKindIndex(casts, "character"), dramaKindIndex(casts, "prop")
 	lookup := func(index *production.CastIndex, name string) (string, error) {
 		if strings.TrimSpace(name) == "" || production.IsNarrator(name) {
@@ -75,13 +72,8 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 		if !ok {
 			return nil, nil, BadAuthRequest("重拆只能使用本段已有场景，请在资产与分镜中明确修改场景")
 		}
-		for _, field := range []struct {
-			value string
-			limit int
-		}{{item.Speaker, 60}, {item.Dialogue, dramaMaxDialogueRunes}, {item.Action, 1000}, {item.ImagePrompt, 2000}, {item.VideoPrompt, 2000}, {item.SourceQuote, 300}, {item.Camera, 60}, {item.ShotSize, 30}} {
-			if utf8.RuneCountInString(field.value) > field.limit {
-				return nil, nil, BadAuthRequest("重拆结果单镜内容过长，请重新生成")
-			}
+		if !dramaSceneShotContentFits(item) {
+			return nil, nil, BadAuthRequest("重拆结果单镜内容过长，请重新生成")
 		}
 		castIDs, lookIDs, propIDs := []string{}, []string{}, []string{}
 		for _, name := range append(append([]string{}, item.Characters...), item.Speaker) {
@@ -128,9 +120,6 @@ func (s *Service) buildDramaSceneReplacement(settings DramaSettings, all, before
 		shot.DurationMs, shot.Transition = durations[i], production.NormalizeTransition(item.Transition)
 		shot.ImagePrompt, shot.VideoPrompt, shot.SourceQuote = item.ImagePrompt, item.VideoPrompt, item.SourceQuote
 		after = append(after, shot)
-	}
-	if dramaSceneDialogue(before) != dramaSceneDialogue(after) {
-		return nil, nil, BadAuthRequest("重拆结果改写、增减了台词或说话人，已保留原分镜，请重新生成")
 	}
 	var storyDelta int64
 	for _, shot := range before {

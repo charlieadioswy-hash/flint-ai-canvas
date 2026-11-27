@@ -1396,7 +1396,7 @@ test("已有参考镜头数默认智能，切换固定再切回智能仍保留�
     }
 });
 
-test("智能参考数清空后自动估算，切到固定按当前时长和节奏填入", async () => {
+test("智能参考数清空后按约 5 秒一镜估算，切到固定时填入估算数量", async () => {
     const saved: DramaSettings[] = [];
     const value = { ...summary, production: { ...summary.production, settings: { ...settings, episodeSeconds: 120, storyboard: { ...settings.storyboard, pacing: "relaxed" as const, targetShotCount: 18 } } } };
     const view = await mount(<WorkflowModeDialog open summary={value} onCancel={() => undefined} onConfirm={(draft) => saved.push(draft)} />);
@@ -1407,11 +1407,11 @@ test("智能参考数清空后自动估算，切到固定按当前时长和节�
             input.dispatchEvent(new Event("input", { bubbles: true }));
             await settle();
         });
-        expect(view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!.placeholder).toBe("自动估算 27 镜");
+        expect(view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!.placeholder).toBe("自动估算 24 镜");
         await choose(view.host, "分镜数量方式", "fixed");
-        expect(view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!.value).toBe("27");
+        expect(view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!.value).toBe("24");
         await click(view.host, "确认并进入分镜");
-        expect(saved[0].storyboard).toMatchObject({ shotCountMode: "fixed", targetShotCount: 27 });
+        expect(saved[0].storyboard).toMatchObject({ shotCountMode: "fixed", targetShotCount: 24 });
     } finally {
         await view.close();
     }

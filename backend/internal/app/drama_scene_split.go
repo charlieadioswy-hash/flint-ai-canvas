@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strings"
 	"unicode/utf8"
 
@@ -33,18 +34,28 @@ type DramaSceneSplitPreflight struct {
 }
 
 type dramaSceneSplitMetadata struct {
-	Source          string   `json:"source"`
-	EpisodeID       string   `json:"episodeId"`
-	ShotIDs         []string `json:"shotIds"`
-	SourceHash      string   `json:"sourceHash"`
-	TargetShotCount int      `json:"targetShotCount"`
-	RequestHash     string   `json:"requestHash"`
+	Source          string                `json:"source"`
+	EpisodeID       string                `json:"episodeId"`
+	ShotIDs         []string              `json:"shotIds"`
+	SourceHash      string                `json:"sourceHash"`
+	TargetShotCount int                   `json:"targetShotCount"`
+	RequestHash     string                `json:"requestHash"`
+	DurationRetry   *dramaSceneSplitRetry `json:"durationRetry,omitempty"`
+}
+
+type dramaSceneSplitRetry struct {
+	Model         DramaModelChoice              `json:"model"`
+	Rules         production.StoryboardSettings `json:"rules"`
+	MaxShots      int                           `json:"maxShots"`
+	MaxCharge     int64                         `json:"maxCharge"`
+	ThinkingLevel string                        `json:"thinkingLevel"`
 }
 
 type dramaSceneSplitPlan struct {
-	view     DramaSceneSplitPreflight
-	request  CreateTaskRequest
-	metadata dramaSceneSplitMetadata
+	view          DramaSceneSplitPreflight
+	request       CreateTaskRequest
+	metadata      dramaSceneSplitMetadata
+	initialCharge int64
 }
 
 func dramaSceneRange(shots []model.DramaShot, ids []string) ([]model.DramaShot, error) {
@@ -85,7 +96,7 @@ func taskHasDramaSceneSplitOrigin(raw string) bool {
 			Source string `json:"source"`
 		} `json:"metadata"`
 	}
-	return json.Unmarshal([]byte(raw), &input) == nil && input.Metadata.Source == "drama_scene_split"
+	return json.Unmarshal([]byte(raw), &input) == nil && (input.Metadata.Source == "drama_scene_split" || input.Metadata.Source == "drama_scene_split_retry")
 }
 
 func (s *Service) PreflightDramaSceneSplit(userID, projectID, episodeID string, req DramaSceneSplitRequest) (DramaSceneSplitPreflight, error) {
@@ -188,7 +199,7 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 		}
 	}
 	sceneJSON, _ := json.Marshal(scenes)
-	prompt += fmt.Sprintf("\n【本段重拆的优先约束】\n仅重拆上述原第%d段的全部镜头；恰好%d镜，所有输出仍属于该原段。scene只能使用源段已有场景%s，保留本段场景转换，不能引入其他段场景。角色、造型、道具仅能引用已存在名称，不得新增或猜测资产。不得改写、遗漏或新增台词及说话人，不得将其他段剧情或台词移入。段边界与其他段镜头保持不变。用户要求：%s\n", sourceSegment.SegmentIndex+1, req.TargetShotCount, sceneJSON, strings.TrimSpace(req.Instruction))
+	prompt += fmt.Sprintf("\n【本段重拆的优先约束】\n仅重拆上述原第%d段的全部镜头，恰好%d镜，所有输出仍属于该原段。每镜以%d秒为目标，画面和台词所需时长均不得超过%d秒。优先分配镜头给长台词，在原文停顿处拆到同一说话人的连续镜头。scene只能使用源段已有场景%s，保留本段场景转换，不能引入其他段场景。角色、造型、道具仅能引用已存在名称，不得新增或猜测资产。不得改写、遗漏或新增台词及说话人，不得将其他段剧情或台词移入。段边界与其他段镜头保持不变。用户要求：%s\n", sourceSegment.SegmentIndex+1, req.TargetShotCount, production.GeneratedShotTargetMs/1000, production.GeneratedShotMaxMs/1000, sceneJSON, strings.TrimSpace(req.Instruction))
 	config := map[string]any{"thinking": settings.TextThinking.levelFor(DramaStepScript)}
 	if req.Model.ChannelID != "" {
 		config["channelId"], config["model"], config["channelModelKey"] = req.Model.ChannelID, req.Model.ModelKey, req.Model.ModelKey
@@ -219,16 +230,28 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 	if err != nil || quote == nil {
 		return blocked("当前文字任务无法取得有效报价")
 	}
+	maxShots := production.MaxScriptShots - len(shots) + len(group)
+	canRetry := maxShots > req.TargetShotCount && quote.AmountMicrocredits <= math.MaxInt64/2
 	if p.BudgetMicrocredits > 0 {
 		totals, err := s.dramaBillingTotals(p)
 		if err != nil {
 			return plan, err
 		}
-		if totals.ChargedMicrocredits()+totals.HeldMicrocredits()+quote.AmountMicrocredits > p.BudgetMicrocredits {
+		remaining := p.BudgetMicrocredits - totals.ChargedMicrocredits() - totals.HeldMicrocredits()
+		if quote.AmountMicrocredits > remaining {
 			return blocked("剩余制作预算不足")
 		}
+		canRetry = canRetry && quote.AmountMicrocredits <= remaining/2
 	}
-	plan.view.Ready, plan.view.Priced, plan.view.Estimated, plan.view.AmountMicrocredits = true, true, quote.Estimated, quote.AmountMicrocredits
+	plan.initialCharge = quote.AmountMicrocredits
+	plan.view.Ready, plan.view.Priced, plan.view.Estimated, plan.view.AmountMicrocredits = true, true, quote.Estimated || canRetry, quote.AmountMicrocredits
+	if canRetry {
+		metadata.DurationRetry = &dramaSceneSplitRetry{
+			Model: req.Model, Rules: rules, MaxShots: maxShots, MaxCharge: quote.AmountMicrocredits,
+			ThinkingLevel: settings.TextThinking.levelFor(DramaStepScript),
+		}
+		plan.view.AmountMicrocredits += quote.AmountMicrocredits
+	}
 	req.ConfirmationToken, req.ClientOperationID = "", ""
 	plan.view.ConfirmationToken = dramaShotMediaDigest([]any{metadata, req, prompt, quote, intent})
 	plan.metadata = metadata

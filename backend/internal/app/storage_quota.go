@@ -113,6 +113,7 @@ func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJ
 	if err != nil {
 		return err
 	}
+	retry := s.prepareDramaSceneDurationRetry(task, resultJSON)
 	s.storageMu.Lock()
 	defer s.storageMu.Unlock()
 
@@ -189,10 +190,28 @@ func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJ
 			return writer.registerRecoveredMediaAssets(completed)
 		}
 	}
+	retryCreated := false
+	if retry != nil {
+		previousRegister := register
+		register = func(repo *repository.Repository) error {
+			if previousRegister != nil {
+				if err := previousRegister(repo); err != nil {
+					return err
+				}
+			}
+			// The parent has passed its completion CAS and no longer occupies an active slot.
+			// Admission failure rolls back only the optional retry, keeping the first result.
+			retryCreated = s.saveDramaSceneDurationRetry(repo, retry, policy) == nil
+			return nil
+		}
+	}
 	if err := s.repo.SaveTaskCompletionWithRegistration(&completed, expectedStatus, results, register); err != nil {
 		return err
 	}
 	*task = completed
+	if retryCreated {
+		s.wakeTaskDispatcher()
+	}
 	return nil
 }
 
