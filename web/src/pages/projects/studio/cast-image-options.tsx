@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState, type ReactNode, type SetStateAction } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Select } from "antd";
-import { Plus, X } from "lucide-react";
+import { Plus, Upload, X } from "lucide-react";
 
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { dramaChoiceKey } from "@/lib/drama/model-choice";
+import { assertCurrentUserSession, captureUserSession } from "@/lib/user-scope";
 import { getDrama, getDramaEpisodeStyle, updateDramaCastImageOptions, type DramaCast, type DramaCastImageOptions, type DramaModelOption, type DramaSettings } from "@/services/api/drama";
+import { uploadResourceFile } from "@/services/api/resources";
 import { useUserStore } from "@/stores/use-user-store";
 import { DramaModelPicker, useDramaModelCatalog } from "../drama-model-picker";
 import { MediaThumb } from "../drama-shared";
@@ -92,6 +94,7 @@ export function CastImageOptions({
     disabled,
     onChanged,
     onDirtyChange,
+    onReferenceUploadPendingChange,
     value,
     onChange,
 }: {
@@ -101,14 +104,20 @@ export function CastImageOptions({
     disabled: boolean;
     onChanged: () => void;
     onDirtyChange?: (dirty: boolean) => void;
+    onReferenceUploadPendingChange?: (pending: boolean) => void;
     value?: CastImageOptionsDraft;
     onChange?: (draft: SetStateAction<CastImageOptionsDraft>) => void;
 }) {
     const userId = useUserStore((state) => state.user?.id || "");
-    return <CastImageOptionsSession key={`${userId}:${projectId}:${episodeId || ""}:${cast.id}:${value ? "controlled" : cast.imageOptionsJson || ""}`} {...{ projectId, episodeId, cast, disabled, onChanged, onDirtyChange, userId, value, onChange }} />;
+    return (
+        <CastImageOptionsSession
+            key={`${userId}:${projectId}:${episodeId || ""}:${cast.id}:${value ? "controlled" : cast.imageOptionsJson || ""}`}
+            {...{ projectId, episodeId, cast, disabled, onChanged, onDirtyChange, onReferenceUploadPendingChange, userId, value, onChange }}
+        />
+    );
 }
 
-function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDisabled, onChanged, onDirtyChange, userId, value, onChange }: Parameters<typeof CastImageOptions>[0] & { userId: string }) {
+function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDisabled, onChanged, onDirtyChange, onReferenceUploadPendingChange, userId, value, onChange }: Parameters<typeof CastImageOptions>[0] & { userId: string }) {
     const [localCorrupt, setLocalCorrupt] = useState(false);
     const [localOptions, setLocalOptions] = useState<DramaCastImageOptions>(() => {
         try {
@@ -131,6 +140,12 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
     const castRevision = useRef(cast.revision);
     const savingRef = useRef(false);
     const mounted = useRef(true);
+    const fileRef = useRef<HTMLInputElement>(null);
+    const uploadController = useRef<AbortController | null>(null);
+    const [uploading, setUploading] = useState(false);
+    const [uploadError, setUploadError] = useState("");
+    const uploadPendingChange = useRef(onReferenceUploadPendingChange);
+    uploadPendingChange.current = onReferenceUploadPendingChange;
     const [picker, setPicker] = useState<"subject" | "style">();
     const summary = useQuery({ queryKey: dramaKeys.summary(projectId), queryFn: ({ signal }) => getDrama(projectId, signal) });
     const episodeSettings = useQuery({
@@ -152,6 +167,12 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
         }
         return () => {
             mounted.current = false;
+            const pendingUpload = uploadController.current;
+            if (pendingUpload) {
+                uploadController.current = null;
+                pendingUpload.abort();
+                uploadPendingChange.current?.(false);
+            }
         };
     }, []);
     const dirty = initial.current !== JSON.stringify(options);
@@ -168,6 +189,42 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
     const ratioLabel = options.ratio || defaultRatioLabel;
     const resolutionLabel = options.resolution?.toUpperCase() || defaultResolutionLabel;
     const referenceCount = options.subjectReferenceIds.length + options.styleReferenceIds.length;
+    const addReference = (id: string, group: "subject" | "style") => {
+        const latest = pickerState.current;
+        if (!current() || latest.inputDisabled) throw new Error("当前状态已变化，请重新选择");
+        const references = [...latest.options.subjectReferenceIds, ...latest.options.styleReferenceIds];
+        if (references.includes(id)) throw new Error("这张图已在参考组中");
+        if (references.length >= 8) throw new Error("参考图片最多 8 张");
+        const key = group === "subject" ? "subjectReferenceIds" : "styleReferenceIds";
+        setOptions((current) => ({ ...current, [key]: [...current[key], id] }));
+    };
+    const uploadReference = async (file: File) => {
+        if (!current() || disabled || savingRef.current || uploadController.current || referenceCount >= 8) return;
+        setUploadError("");
+        const controller = new AbortController();
+        let signal = controller.signal;
+        try {
+            if (file.type && !file.type.startsWith("image/")) throw new Error("请选择图片文件");
+            const session = captureUserSession();
+            if (session.userId !== userId) throw new Error("账号已切换，请重新选择图片");
+            signal = AbortSignal.any([session.signal, controller.signal]);
+            uploadController.current = controller;
+            setUploading(true);
+            uploadPendingChange.current?.(true);
+            const resource = await uploadResourceFile(file, "image", { fileName: file.name, expectedUserId: session.scope, signal });
+            if (signal.aborted) return;
+            assertCurrentUserSession(session);
+            if (current()) addReference(resource.id, "subject");
+        } catch (reason) {
+            if (current() && !signal.aborted) setUploadError(reason instanceof Error ? reason.message : "上传参考图失败");
+        } finally {
+            if (uploadController.current === controller) {
+                uploadController.current = null;
+                setUploading(false);
+                uploadPendingChange.current?.(false);
+            }
+        }
+    };
     const save = async () => {
         if (disabled || savingRef.current || !current() || !dirty || corrupt || !summary.data || typeof cast.revision !== "number") return;
         savingRef.current = true;
@@ -276,10 +333,29 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
                                         />
                                     </div>
                                 ))}
-                                <Button size="small" icon={<Plus className="size-3" />} disabled={disabled || saving || referenceCount >= 8} onClick={() => setPicker(group)}>
+                                <Button size="small" icon={<Plus className="size-3" />} disabled={disabled || saving || uploading || referenceCount >= 8} onClick={() => setPicker(group)}>
                                     从资产库添加
                                 </Button>
+                                {group === "subject" ? (
+                                    <>
+                                        <input
+                                            ref={fileRef}
+                                            type="file"
+                                            accept="image/*"
+                                            hidden
+                                            onChange={(event) => {
+                                                const file = event.currentTarget.files?.[0];
+                                                event.currentTarget.value = "";
+                                                if (file) void uploadReference(file);
+                                            }}
+                                        />
+                                        <Button size="small" icon={<Upload className="size-3" />} loading={uploading} disabled={disabled || saving || uploading || referenceCount >= 8} onClick={() => fileRef.current?.click()}>
+                                            本地上传
+                                        </Button>
+                                    </>
+                                ) : null}
                             </div>
+                            {group === "subject" && uploadError ? <p role="alert">{uploadError}</p> : null}
                         </Field>
                     );
                 })}
@@ -302,13 +378,8 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
                     referenceGroup={picker === "subject" ? "主体" : "风格"}
                     onClose={() => setPicker(undefined)}
                     onPick={async (id) => {
-                        const latest = pickerState.current;
-                        if (!current() || latest.inputDisabled || latest.picker !== picker) throw new Error("当前状态已变化，请重新选择");
-                        const references = [...latest.options.subjectReferenceIds, ...latest.options.styleReferenceIds];
-                        if (references.includes(id)) throw new Error("这张图已在参考组中");
-                        if (references.length >= 8) throw new Error("参考图片最多 8 张");
-                        const key = picker === "subject" ? "subjectReferenceIds" : "styleReferenceIds";
-                        setOptions((value) => ({ ...value, [key]: [...value[key], id] }));
+                        if (pickerState.current.picker !== picker) throw new Error("当前状态已变化，请重新选择");
+                        addReference(id, picker);
                     }}
                 />
             ) : null}

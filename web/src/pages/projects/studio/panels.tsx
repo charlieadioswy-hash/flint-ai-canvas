@@ -556,6 +556,7 @@ function CastEditorForm({
     const [from, setFrom] = useState<number | null>(cast.lookFromChapter || null);
     const [to, setTo] = useState<number | null>(cast.lookToChapter || null);
     const [imageOptions, setImageOptions] = useState(() => castImageOptionsDraft(cast.imageOptionsJson));
+    const [referenceUploadPending, setReferenceUploadPending] = useState(false);
     const [baselineCast, setBaselineCast] = useState(cast);
     const summary = useQuery({ queryKey: dramaKeys.summary(projectId), queryFn: ({ signal }) => getDrama(projectId, signal) });
     const [generationNotice, setGenerationNotice] = useState<{ kind: "failed" | "uncertain" | "submitted"; text: string; version: number; resourceId?: string; saved: boolean }>();
@@ -750,6 +751,7 @@ function CastEditorForm({
         mutationFn: async (isCurrent: () => boolean) => {
             const acceptedQuote = imageQuote.data;
             if (imageQuote.disabled || !acceptedQuote) throw new Error("图片费用尚未就绪，请稍后再试");
+            if (referenceUploadPending) throw new Error("主体参考图正在上传，请稍后再生成");
             if (dirty || autoSave.isPending) throw new Error("设定正在自动保存，请稍后再生成");
             const saved = false;
             if (!isCurrent()) return;
@@ -807,7 +809,7 @@ function CastEditorForm({
         setPreviewImage({ resourceId, alt: take ? `${label} · V${take.version}` : label });
     };
     const editBlocked = Boolean(selectedView) || regenerate.isPending || upload.isPending || viewBusy || lock.isPending || lookState.busy || regenerationGuard.busy || mediaBusy(cast.imageStatus);
-    const saving = autoSave.isPending || regenerate.isPending || upload.isPending || lock.isPending || lookState.busy || regenerationGuard.busy;
+    const saving = autoSave.isPending || regenerate.isPending || upload.isPending || referenceUploadPending || lock.isPending || lookState.busy || regenerationGuard.busy;
     const busy = saving || viewBusy || mediaBusy(cast.imageStatus) || dirty;
     const dropDisabled = selectedView ? selectedView.dropDisabled : busy || mainDropDisabled;
     const mainActions = [
@@ -1037,7 +1039,16 @@ function CastEditorForm({
                         selectedView.renderSettings({ status: viewActionStatus, secondary: viewSecondaryActions, buttons: viewActionButtons })
                     ) : (
                         <>
-                            <CastImageOptions projectId={projectId} episodeId={episodeId} cast={cast} disabled={editBlocked} onChanged={onChanged} value={imageOptions} onChange={setImageOptions} />
+                            <CastImageOptions
+                                projectId={projectId}
+                                episodeId={episodeId}
+                                cast={cast}
+                                disabled={editBlocked}
+                                onChanged={onChanged}
+                                value={imageOptions}
+                                onChange={setImageOptions}
+                                onReferenceUploadPendingChange={setReferenceUploadPending}
+                            />
                             <CastImageFields
                                 projectId={projectId}
                                 episodeId={episodeId}

@@ -1209,6 +1209,48 @@ test("首次生成且没有已生成视频依赖时直接生成，不展示影�
     expect(generation.batch).not.toHaveBeenCalled();
 });
 
+test("主体参考图上传期间等待保存，随后按新配置生成图片", async () => {
+    const first = { ...hero, imageResourceId: undefined, imageStatus: "draft" as const };
+    let resolveUpload!: (resource: Awaited<ReturnType<typeof resources.uploadResourceFile>>) => void;
+    const pendingUpload = new Promise<Awaited<ReturnType<typeof resources.uploadResourceFile>>>((resolve) => {
+        resolveUpload = resolve;
+    });
+    const upload = spyOn(resources, "uploadResourceFile").mockReturnValue(pendingUpload);
+    spyOn(viewApi, "listDramaCastViews").mockResolvedValue({ views: [independentView(first, "front-view", "正面图")] });
+    const writes: string[] = [];
+    const save = spyOn(api, "updateDramaCast").mockImplementation(async (_projectId, _castId, input) => {
+        writes.push("save");
+        return { cast: { ...first, revision: first.revision! + 1, imageOptionsJson: JSON.stringify(input.imageOptions) } };
+    });
+    const generation = spyGeneration();
+    generation.single.mockImplementation(async (_projectId, input) => {
+        writes.push("generate");
+        return imageBatchQuote(input, 2_000_000, true);
+    });
+
+    await render(<DialogHarness castId={first.id} items={[first]} />);
+    const editor = document.querySelector(".drama-cast-dialog")!;
+    await settleUntil(() => Boolean(imageGenerationButton(editor) && !imageGenerationButton(editor).disabled));
+    const input = button("本地上传", editor).parentElement!.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File(["image"], "subject.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await settleUntil(() => upload.mock.calls.length === 1 && button("本地上传", editor).disabled);
+    expect(imageGenerationButton(editor).disabled).toBe(true);
+    expect(button("返回", editor).disabled).toBe(true);
+    expect(button("关闭资产设定", editor).disabled).toBe(true);
+    expect(button("选择正面图独立视图", editor).disabled).toBe(true);
+    expect(writes).toEqual([]);
+
+    await act(async () => resolveUpload({ id: "uploaded-subject" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>));
+    await settleUntil(() => save.mock.calls.length === 1);
+    expect(save.mock.calls[0][2].imageOptions?.subjectReferenceIds).toEqual(["uploaded-subject"]);
+    await clickImageGeneration(editor);
+    await settleUntil(() => generation.single.mock.calls.length === 1);
+    expect(generation.single).toHaveBeenCalledWith("current", expectImageRequest(first.id));
+    expect(writes).toEqual(["save", "generate"]);
+});
+
 test("同一主体在不同分集详情生成时始终提交当前分集配置范围", async () => {
     const first = { ...hero, imageResourceId: undefined, imageStatus: "draft" as const };
     const generation = spyGeneration();

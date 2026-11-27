@@ -27,6 +27,8 @@ const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { App } = await import("antd");
 const api = await import("../../src/services/api/drama");
+const resources = await import("../../src/services/api/resources");
+const { setActiveUserScope } = await import("../../src/lib/user-scope");
 const { useUserStore } = await import("../../src/stores/use-user-store");
 const fixtureCatalog = {
     options: {
@@ -69,7 +71,7 @@ mock.module("../../src/pages/projects/studio/cast-library-picker", () => ({
         </div>
     ),
 }));
-const { CastImageOptions, readCastImageOptions } = await import("../../src/pages/projects/studio/cast-image-options");
+const { CastImageOptions, castImageOptionsDraft, readCastImageOptions } = await import("../../src/pages/projects/studio/cast-image-options");
 const fixture: DramaCast = {
     id: "cast",
     revision: 3,
@@ -107,24 +109,35 @@ let host: HTMLDivElement;
 let queries: InstanceType<typeof QueryClient> | undefined;
 let changed = 0;
 let dirty = false;
+let referenceUploadPending = false;
 const onDirty = (value: boolean) => {
     dirty = value;
 };
-async function mount(cast = fixture, disabled = false, episodeId?: string, configuration = summary) {
+const onReferenceUploadPendingChange = (value: boolean) => {
+    referenceUploadPending = value;
+};
+function ControlledCastImageOptions(props: Parameters<typeof CastImageOptions>[0]) {
+    const [value, onChange] = React.useState(() => castImageOptionsDraft(props.cast.imageOptionsJson));
+    return <CastImageOptions {...props} value={value} onChange={onChange} />;
+}
+async function mount(cast = fixture, disabled = false, episodeId?: string, configuration = summary, controlled = false) {
+    setActiveUserScope("user-a");
     useUserStore.setState({ user: { id: "user-a" } as never });
     spyOn(api, "getDrama").mockResolvedValue(configuration);
     changed = 0;
     dirty = false;
+    referenceUploadPending = false;
     pickError = "";
     host = document.createElement("div");
     document.body.append(host);
     root = createRoot(host);
     queries = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const ImageOptions = controlled ? ControlledCastImageOptions : CastImageOptions;
     await act(async () =>
         root!.render(
             <QueryClientProvider client={queries!}>
                 <App>
-                    <CastImageOptions projectId="test" episodeId={episodeId} cast={cast} disabled={disabled} onChanged={() => changed++} onDirtyChange={onDirty} />
+                    <ImageOptions projectId="test" episodeId={episodeId} cast={cast} disabled={disabled} onChanged={() => changed++} onDirtyChange={onDirty} onReferenceUploadPendingChange={onReferenceUploadPendingChange} />
                 </App>
             </QueryClientProvider>,
         ),
@@ -148,6 +161,11 @@ async function click(text: string, index = 0) {
     await act(async () => button(text, index).click());
     await settle();
 }
+async function chooseLocalImage(input: HTMLInputElement, file: File) {
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await settle();
+}
 async function changeModel(value: string) {
     const input = document.querySelector<HTMLSelectElement>('[aria-label="资产图片模型"]')!;
     await act(async () => {
@@ -169,6 +187,7 @@ async function openSelect(label: string) {
 }
 afterEach(async () => {
     if (root) await act(async () => root!.unmount());
+    setActiveUserScope();
     queries?.clear();
     document.body.replaceChildren();
     mock.restore();
@@ -301,6 +320,89 @@ test("只保存新增参考图时不会把显示的默认值写成资产覆盖",
     await click("选用资源");
     await waitForAutoSave();
     expect(save.mock.calls[0]?.[4]).toEqual({ model: {}, ratio: "", resolution: "", subjectReferenceIds: ["picked-resource"], styleReferenceIds: [] });
+    expect(dirty).toBe(false);
+});
+
+test("主体参考本地上传通过单图选择器添加资源并自动保存", async () => {
+    const upload = spyOn(resources, "uploadResourceFile").mockResolvedValue({ id: "uploaded-subject" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
+    const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
+    await mount({ ...fixture, imageOptionsJson: JSON.stringify({ subjectReferenceIds: ["existing-subject"], styleReferenceIds: ["existing-style"] }) });
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    expect(host.querySelectorAll('input[type="file"]')).toHaveLength(1);
+    expect(input.accept).toBe("image/*");
+    expect(input.multiple).toBe(false);
+    const uploadButton = button("本地上传");
+    const subjectField = host.querySelector('[data-resource="existing-subject"]')!.closest(".drama-field");
+    expect(uploadButton.closest(".drama-field")).toBe(subjectField);
+    const openPicker = spyOn(input, "click");
+    await click("本地上传");
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    expect(upload).not.toHaveBeenCalled();
+
+    const file = new File(["image"], "主体参考.png", { type: "image/png" });
+    await chooseLocalImage(input, file);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(upload).toHaveBeenCalledWith(file, "image", expect.objectContaining({ fileName: file.name, expectedUserId: "user-a", signal: expect.any(AbortSignal) }));
+    expect(subjectField?.querySelector('[data-resource="uploaded-subject"]')).not.toBeNull();
+    await waitForAutoSave();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0]?.[4]).toEqual({ model: {}, ratio: "", resolution: "", subjectReferenceIds: ["existing-subject", "uploaded-subject"], styleReferenceIds: ["existing-style"] });
+});
+
+test("主体参考上传失败保留受控草稿，重选文件后只更新主体参考", async () => {
+    const upload = spyOn(resources, "uploadResourceFile")
+        .mockRejectedValueOnce(new Error("参考图上传失败"))
+        .mockResolvedValue({ id: "uploaded-after-retry" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
+    const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
+    await mount({ ...fixture, imageOptionsJson: JSON.stringify({ subjectReferenceIds: ["existing-subject"], styleReferenceIds: ["existing-style"] }) }, false, undefined, summary, true);
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const subjectField = button("本地上传").closest(".drama-field");
+    const file = new File(["image"], "主体参考.png", { type: "image/png" });
+    await chooseLocalImage(input, file);
+    expect(subjectField?.querySelector('[role="alert"]')?.textContent).toContain("参考图上传失败");
+    expect(subjectField?.querySelector('[data-resource="existing-subject"]')).not.toBeNull();
+    expect(dirty).toBe(false);
+
+    await chooseLocalImage(input, file);
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(subjectField?.querySelector('[role="alert"]')).toBeNull();
+    expect(subjectField?.querySelector('[data-resource="uploaded-after-retry"]')).not.toBeNull();
+    expect(host.querySelector('[data-resource="existing-style"]')?.getAttribute("alt")).toBe("风格参考 1");
+    expect(dirty).toBe(true);
+    await waitForAutoSave();
+    expect(save).not.toHaveBeenCalled();
+});
+
+test("切换账号取消在途主体参考上传并忽略迟到的资源", async () => {
+    type UploadedResource = Awaited<ReturnType<typeof resources.uploadResourceFile>>;
+    let resolveUpload!: (resource: UploadedResource) => void;
+    const upload = spyOn(resources, "uploadResourceFile").mockImplementation(
+        () =>
+            new Promise((resolve) => {
+                resolveUpload = resolve;
+            }),
+    );
+    const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
+    await mount(fixture, false, undefined, summary, true);
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await chooseLocalImage(input, new File(["image"], "前一账号的参考.png", { type: "image/png" }));
+    expect(upload).toHaveBeenCalledTimes(1);
+    const meta = upload.mock.calls[0]?.[2];
+    expect(meta?.expectedUserId).toBe("user-a");
+    expect(meta?.signal?.aborted).toBe(false);
+    expect(referenceUploadPending).toBe(true);
+
+    await act(async () => {
+        setActiveUserScope("user-b");
+        expect(meta?.signal?.aborted).toBe(true);
+        useUserStore.setState({ user: { id: "user-b" } as never });
+    });
+    expect(referenceUploadPending).toBe(false);
+    await act(async () => resolveUpload({ id: "previous-account-resource" } as UploadedResource));
+    await waitForAutoSave();
+
+    expect(host.querySelector('[data-resource="previous-account-resource"]')).toBeNull();
+    expect(save).not.toHaveBeenCalled();
     expect(dirty).toBe(false);
 });
 
