@@ -414,19 +414,29 @@ func (s *Service) resolveBillingOrder(actor *model.User, id string, action strin
 	}
 	switch action {
 	case "settle":
-		if order.Capability == "audio" && order.BillingMode == "per_second" {
+		if order.Capability == "audio" && (order.BillingMode == "per_second" || order.CostBillingMode == "per_second") {
 			task, taskErr := s.repo.TaskForUser(order.UserID, order.TaskID)
-			if taskErr != nil {
-				return nil, taskErr
+			if order.BillingMode == "per_second" {
+				if taskErr != nil {
+					return nil, taskErr
+				}
+				if task.Status != model.TaskStatusSucceeded || task.BillingOrderID != id {
+					return nil, BadAuthRequest("该订单缺少对应的成功音频任务")
+				}
+				durationMs, durationErr := s.AudioOutputDurationMs(*task)
+				if durationErr != nil {
+					return nil, durationErr
+				}
+				err = s.repo.ResolveAudioBillingOrder(id, order.ProviderRequestID, durationMs)
+			} else if taskErr == nil && task.Status == model.TaskStatusSucceeded && task.BillingOrderID == id {
+				if durationMs, durationErr := s.AudioOutputDurationMs(*task); durationErr == nil && durationMs > 0 {
+					err = s.repo.ResolveAudioBillingOrder(id, order.ProviderRequestID, durationMs)
+				} else {
+					err = s.SettleBilling(id, order.ProviderRequestID)
+				}
+			} else {
+				err = s.SettleBilling(id, order.ProviderRequestID)
 			}
-			if task.Status != model.TaskStatusSucceeded || task.BillingOrderID != id {
-				return nil, BadAuthRequest("该订单缺少对应的成功音频任务")
-			}
-			durationMs, durationErr := s.AudioOutputDurationMs(*task)
-			if durationErr != nil {
-				return nil, durationErr
-			}
-			err = s.repo.ResolveAudioBillingOrder(id, order.ProviderRequestID, durationMs)
 		} else {
 			err = s.SettleBilling(id, order.ProviderRequestID)
 		}

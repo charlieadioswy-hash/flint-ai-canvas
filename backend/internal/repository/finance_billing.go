@@ -363,6 +363,10 @@ func (r *Repository) ResolveAudioBillingOrder(id string, providerRequestID strin
 }
 
 func (r *Repository) settleBillingOrder(id string, providerRequestID string, audioDurationMs *int64, resolveAudio bool) error {
+	var measuredSeconds int64
+	if audioDurationMs != nil && *audioDurationMs > 0 {
+		measuredSeconds = (*audioDurationMs + 999) / 1000
+	}
 	var observedUsage *BillingUsage
 	var observedUsageSource string
 	var observedActual int64
@@ -455,6 +459,9 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 				"actual_amount_microcredits": actual, "uncapped_amount_microcredits": uncappedActual, "refunded_amount_microcredits": refund,
 				"input_tokens": usage.InputTokens, "output_tokens": usage.OutputTokens, "cached_tokens": usage.CachedTokens, "cache_write_tokens": usage.CacheWriteTokens,
 				"usage_available": usageSource == billingUsageSourceProvider, "usage_source": usageSource, "token_price_rule": priceRule}
+			if order.Capability == "audio" && order.CostBillingMode == "per_second" {
+				updates["cost_quantity"] = measuredSeconds
+			}
 			if providerRequestID != "" {
 				updates["provider_request_id"] = providerRequestID
 			}
@@ -504,10 +511,10 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 			if order.Capability == "video" {
 				mediaLabel = "视频"
 			}
-			if audioDurationMs == nil || *audioDurationMs <= 0 {
+			if measuredSeconds <= 0 {
 				return errors.New(mediaLabel + "实际时长不可用，无法按秒结算")
 			}
-			quantity = (*audioDurationMs + 999) / 1000
+			quantity = measuredSeconds
 			if order.Capability == "video" && order.ReferenceVideoBilled {
 				// 与预留一致：开启参考视频计费的按秒订单 = 输出秒数 + 后端实测的参考视频秒数。
 				quantity += (order.ReferenceVideoMillis + 999) / 1000
@@ -517,6 +524,7 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 			if err != nil {
 				return err
 			}
+			uncappedActual := actual
 			if billingChargeLimitApplies(order) && actual > order.ChargeLimitMicrocredits {
 				if !resolveAudio || order.Capability != "audio" {
 					return errors.New(mediaLabel + "实际费用超过本次授权上限，需人工核对")
@@ -555,7 +563,7 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 			if order.CostBillingMode == "per_second" {
 				costQuantity = quantity
 			}
-			orderUpdates := map[string]any{"status": model.BillingStatusSettled, "quantity": quantity, "actual_amount_microcredits": actual, "uncapped_amount_microcredits": actual, "refunded_amount_microcredits": refund, "cost_quantity": costQuantity, "settled_at": &now, "updated_at": now}
+			orderUpdates := map[string]any{"status": model.BillingStatusSettled, "quantity": quantity, "actual_amount_microcredits": actual, "uncapped_amount_microcredits": uncappedActual, "refunded_amount_microcredits": refund, "cost_quantity": costQuantity, "settled_at": &now, "updated_at": now}
 			if providerRequestID != "" {
 				orderUpdates["provider_request_id"] = providerRequestID
 			}
@@ -606,10 +614,7 @@ func (r *Repository) settleBillingOrder(id string, providerRequestID string, aud
 		now := time.Now()
 		orderUpdates := map[string]any{"status": model.BillingStatusSettled, "actual_amount_microcredits": order.AmountMicrocredits, "uncapped_amount_microcredits": order.AmountMicrocredits, "settled_at": &now, "updated_at": now}
 		if order.Capability == "audio" && order.CostBillingMode == "per_second" {
-			orderUpdates["cost_quantity"] = int64(0)
-			if audioDurationMs != nil && *audioDurationMs > 0 {
-				orderUpdates["cost_quantity"] = (*audioDurationMs + 999) / 1000
-			}
+			orderUpdates["cost_quantity"] = measuredSeconds
 		}
 		if providerRequestID != "" {
 			orderUpdates["provider_request_id"] = providerRequestID

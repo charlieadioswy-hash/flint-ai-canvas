@@ -407,3 +407,45 @@ func TestDramaDirectTextTaskRespectsProjectBudget(t *testing.T) {
 		t.Fatalf("direct task must honor budget: %v", err)
 	}
 }
+
+func TestResolveAudioBillingOrderEnforcesBudgetAndPreservesUncappedAmount(t *testing.T) {
+	s, _, _ := shotMediaFixture(t)
+	const project = "drama-project"
+	if err := s.repo.UpdateDramaProduction(project, map[string]any{"budget_microcredits": 100}); err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{ID: "audio-capped-task", UserID: "user", ProjectID: project, Type: "canvas_audio", Status: model.TaskStatusSucceeded}
+	order := model.BillingOrder{
+		ID:                      "audio-capped-order",
+		UserID:                  "user",
+		TaskID:                  task.ID,
+		IdempotencyKey:          "audio-capped-order",
+		Capability:              "audio",
+		BillingMode:             "per_second",
+		UnitPriceMicrocredits:   50,
+		MultiplierBasisPoints:   10_000,
+		AmountMicrocredits:      60,
+		ChargeLimitMicrocredits: 120,
+		Status:                  model.BillingStatusRunning,
+	}
+	if err := s.repo.CreateTaskWithCreditReservation(&task, &order, 8); err != nil {
+		t.Fatal(err)
+	}
+	// 5 seconds * 50 = 250 uncapped, capped to 120 -> exceeds drama budget 100, must be rejected.
+	if err := s.repo.ResolveAudioBillingOrder(order.ID, "req-audio-resolve", 5000); !errors.Is(err, repository.ErrDramaBudgetInsufficient) {
+		t.Fatalf("ResolveAudioBillingOrder must enforce drama budget: got %v, want ErrDramaBudgetInsufficient", err)
+	}
+	if err := s.repo.UpdateDramaProduction(project, map[string]any{"budget_microcredits": 120}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.repo.ResolveAudioBillingOrder(order.ID, "req-audio-resolve", 5000); err != nil {
+		t.Fatalf("ResolveAudioBillingOrder failed after budget top-up: %v", err)
+	}
+	saved, err := s.repo.BillingOrder(order.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saved.Status != model.BillingStatusSettled || saved.ActualAmountMicrocredits != 120 || saved.UncappedAmountMicrocredits != 250 {
+		t.Fatalf("unexpected settled audio order (want settled actual=120 uncapped=250): %+v", saved)
+	}
+}
