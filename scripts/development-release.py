@@ -11,6 +11,7 @@ from pathlib import Path, PurePosixPath
 import shutil
 import signal
 import subprocess
+import sys
 import tarfile
 import time
 import urllib.error
@@ -303,8 +304,10 @@ def rehearse():
     exists = query("SELECT count(*) FROM pg_database WHERE datname='" + clone + "';")
     require(exists == '0', 'Previous rehearsal database exists; investigate before retry')
     docker('exec', 'flint-ai-canvas-postgres-1', 'sh', '-c', 'exec createdb -U "$POSTGRES_USER" "$1"', 'sh', clone)
+    volume_created = False
     try:
         docker('volume', 'create', media_volume)
+        volume_created = True
         docker('run', '--rm', '--network', 'none', '--user', 'root',
                '--mount', f"type=bind,src={data_root('backend', '/data')},dst=/live-data,readonly",
                '--mount', f'type=volume,src={media_volume},dst=/data',
@@ -320,11 +323,21 @@ def rehearse():
         compare('clone.before.json', 'clone.after.json')
         mark('migration-rehearsed')
     finally:
+        cleanup_err = None
         try:
             docker('exec', 'flint-ai-canvas-postgres-1', 'sh', '-c', 'exec dropdb -U "$POSTGRES_USER" "$1"', 'sh', clone)
+        except Exception as err:
+            cleanup_err = err
         finally:
             (STATE / 'clone.json').unlink(missing_ok=True)
-            docker('volume', 'rm', media_volume)
+            if volume_created:
+                try:
+                    docker('volume', 'rm', media_volume)
+                except Exception as err:
+                    if cleanup_err is None:
+                        cleanup_err = err
+        if cleanup_err is not None and sys.exc_info()[0] is None:
+            raise cleanup_err
 
 
 def verify_http(base='http://127.0.0.1:3000/'):

@@ -94,6 +94,8 @@ func TestSwitchingBeforePublicStartupAllowsRollback(t *testing.T) {
 		if status, err := restarted.StartRollback("test"); err != nil || status.Operation.Phase != PhaseRollingBack {
 			t.Fatalf("pre-public rollback rejected: %+v, %v", status, err)
 		}
+		// Let the rollback finish writing its state before TempDir cleanup.
+		synctest.Wait()
 	})
 }
 

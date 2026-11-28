@@ -201,7 +201,7 @@ FROM (VALUES
   ('asset_versions', 't.id, t.asset_id', 'EXISTS (SELECT 1 FROM public.assets a WHERE a.id = t.asset_id AND left(a.user_id, 2) = ''t:'')'),
   ('resources', 't.id, t.user_id', 'left(t.user_id, 2) = ''t:''')
 ) AS after_migration(relation, keys, filter)
-WHERE '__SCOPES__'::jsonb ? relation
+WHERE '__SCOPES__'::jsonb ? relation AND to_regclass('public.team_canvases') IS NULL
 \gexec
 WITH relations AS (
   SELECT c.oid, n.nspname, c.relname,
@@ -209,7 +209,7 @@ WITH relations AS (
       FROM pg_attribute AS a WHERE a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped),
       ARRAY[]::text[]) AS columns,
     ('__REFERENCE__'::jsonb ? c.relname) AS has_reference,
-    ('__SCOPES__'::jsonb ->> c.relname) AS reference_filter,
+    CASE WHEN to_regclass('public.team_canvases') IS NULL THEN ('__SCOPES__'::jsonb ->> c.relname) END AS reference_filter,
     ARRAY(SELECT jsonb_array_elements_text('__REFERENCE__'::jsonb -> c.relname)) AS reference_columns,
     (SELECT string_agg(format('t.%I', a.attname), ', ' ORDER BY k.ordinality)
       FROM pg_index AS i
