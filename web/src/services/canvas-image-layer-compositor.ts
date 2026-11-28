@@ -1,14 +1,17 @@
 import { CanvasImageLayerValidationError, imageLayerScale, inspectLayerAlpha, MAX_GROUP_PIXELS, MAX_IMAGE_LAYERS, MAX_LAYER_PIXELS, validateLayerRasters, validateImageLayerOutput, type LayerRasterInfo } from "@/lib/canvas/canvas-image-layers";
-import { getImageBlob } from "@/services/image-storage";
+import { isResourceUrl } from "@/services/api/resources";
+import { getImageBlob, resolveImageUrl } from "@/services/image-storage";
 import type { CanvasNodeData, CanvasNodeMetadata } from "@/types/canvas";
 
 export type LayerInput = { dataUrl: string; storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string };
 type DecodedLayer = { bitmap: ImageBitmap; blob: Blob; info: LayerRasterInfo };
 
-export async function decodeLayer(input: LayerInput): Promise<DecodedLayer> {
+export async function decodeLayer(input: LayerInput, signal?: AbortSignal): Promise<DecodedLayer> {
     let blob = input.storageKey ? await getImageBlob(input.storageKey) : null;
     if (!blob) {
-        const response = await fetch(input.dataUrl);
+        const url = input.dataUrl || (input.storageKey ? await resolveImageUrl(input.storageKey, "") : "");
+        if (!url) throw new Error("无法读取完整图层资源");
+        const response = await fetch(url, { credentials: isResourceUrl(url) ? "include" : "same-origin", signal });
         if (!response.ok) throw new Error("无法读取完整图层资源");
         blob = await response.blob();
     }

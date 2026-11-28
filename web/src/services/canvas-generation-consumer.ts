@@ -257,6 +257,17 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
     const liveNode = previousNodes.find((item) => item.id === input.nodeId);
     const completedNode = nodes.find((item) => item.id === input.nodeId);
     const versionPromotion = !editedLayer && liveNode && completedNode?.metadata?.imagePromptEditSource ? generationVersionPromotion(liveNode, completedNode) : undefined;
+    const adapter = imageLayerAttachment ? canvasGenerationLiveAdapters.get(canvasGenerationLiveAdapterKey(scope, input.projectId)) : undefined;
+    const editorState = adapter?.read();
+    const liveAttachment = imageLayerAttachment
+        ? {
+              editor: adapter && editorState?.nodes === previousNodes ? { adapter, previous: editorState } : undefined,
+              previousNodes,
+              readNodes: () => input.nodesRef.current,
+              writeNodes: input.setNodes,
+              canApply: (nodes: CanvasNodeData[]) => !groupChanged(nodes) && isCurrentTask(nodes),
+          }
+        : undefined;
     let persistedProject: CanvasProject;
     try {
         persistedProject = await persistCanvasGenerationEffect({
@@ -266,6 +277,7 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
             nodes,
             imageBatchRootId,
             imageLayerAttachment,
+            liveAttachment,
             nodeTask: { nodeId: input.nodeId, task: input.task },
             versionPromotion,
             completedTaskId: input.task.status === "succeeded" ? input.task.id : undefined,
@@ -276,21 +288,17 @@ export async function applyCanvasGenerationTaskNodeEffect(input: {
         throw new CanvasGenerationDurableAckError(error);
     }
     throwIfAborted(input.signal);
+    if (imageLayerAttachment) {
+        if (scope !== getActiveUserScope()) throw new DOMException("账号已切换", "AbortError");
+        return;
+    }
     // 持久化已完成；最后一次 await 之后仍按节点合并，保留期间发生的编辑。
     input.setNodes((current) => {
         if (groupChanged(current) || !isCurrentTask(current)) return current;
-        const committed = attachGeneratedImageLayer(reconcileMaskBatchRoot(commitCanvasGenerationResult(current, before, node, input.task.id, additionalNodes, options), imageBatchRootId), imageLayerAttachment);
+        const committed = reconcileMaskBatchRoot(commitCanvasGenerationResult(current, before, node, input.task.id, additionalNodes, options), imageBatchRootId);
         const primary = versionPromotion && persistedProject.nodes.find((item) => (item.metadata?.versionOfNodeId || item.id) === versionPromotion.rootId && item.metadata?.versionPrimary);
         return primary && committed.some((item) => item.id === primary.id) ? setCanvasGenerationPrimary(committed, { rootId: versionPromotion.rootId, nodeId: primary.id }) : committed;
     });
-    if (imageLayerAttachment && scope === getActiveUserScope()) {
-        const adapter = canvasGenerationLiveAdapters.get(canvasGenerationLiveAdapterKey(scope, input.projectId));
-        const state = adapter?.read();
-        if (state && !groupChanged(state.nodes) && isCurrentTask(state.nodes)) {
-            const connections = connectGeneratedImageLayer(state.connections, imageLayerAttachment);
-            if (connections !== state.connections) adapter!.write({ ...state, connections });
-        }
-    }
 }
 
 export async function persistCanvasOperationContinuationEffect(input: {
@@ -551,6 +559,13 @@ export type CanvasGenerationEffectInput = {
     completedTaskId?: string;
     imageBatchRootId?: string;
     imageLayerAttachment?: GeneratedImageLayerAttachment;
+    liveAttachment?: {
+        editor?: { adapter: CanvasGenerationLiveProjectAdapter; previous: CanvasGenerationLiveProjectState };
+        previousNodes: CanvasNodeData[];
+        readNodes(): CanvasNodeData[];
+        writeNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
+        canApply(nodes: CanvasNodeData[]): boolean;
+    };
     nodeTask?: { nodeId: string; task: GenerationTask };
     versionPromotion?: { rootId: string; nodeId: string };
     previousNodes?: CanvasNodeData[];
@@ -588,11 +603,51 @@ function generationProjectDelta(input: CanvasGenerationEffectInput, memoryProjec
     return { baseProject, localProject, stamped: stampedNodes.length > 0 || stampedSessions.length > 0 };
 }
 
-function rebaseCommittedCanvasGenerationOntoLiveProject(scope: string, projectId: string, committedDocument: ReturnType<typeof parseCanvasStorageDocument>, liveBaseProject: CanvasProject, baseRevision: number) {
+function rebaseCommittedCanvasGenerationOntoLiveProject(
+    scope: string,
+    projectId: string,
+    committedDocument: ReturnType<typeof parseCanvasStorageDocument>,
+    liveBaseProject: CanvasProject,
+    baseRevision: number,
+    liveAttachment?: CanvasGenerationEffectInput["liveAttachment"],
+    signal?: AbortSignal,
+) {
     const committedProject = committedDocument.state.projects.find((project) => project.id === projectId);
     if (!committedProject) return undefined;
     const storeProject = getActiveUserScope() === scope ? useCanvasStore.getState().projects.find((project) => project.id === projectId) : undefined;
     const liveAdapter = canvasGenerationLiveAdapters.get(canvasGenerationLiveAdapterKey(scope, projectId));
+    if (liveAttachment) {
+        const { editor } = liveAttachment;
+        const canPublish = !signal?.aborted && scope === getActiveUserScope() && (!editor || liveAdapter === editor.adapter);
+        const editorState = canPublish ? editor?.adapter.read() : undefined;
+        const nodes = canPublish ? (editorState?.nodes ?? liveAttachment.readNodes()) : undefined;
+        const canApply = nodes !== undefined && liveAttachment.canApply(nodes);
+        // The storage lock already decided which layer gets the slot. Merge
+        // editor changes into the committed snapshot and publish it directly.
+        const baseProject = {
+            ...liveBaseProject,
+            ...(canApply && { nodes: liveAttachment.previousNodes, connections: editor?.previous.connections ?? liveBaseProject.connections }),
+        };
+        const liveProject = {
+            ...(storeProject ?? baseProject),
+            nodes: canApply ? nodes : (storeProject?.nodes ?? baseProject.nodes),
+            connections: canApply && editorState ? editorState.connections : (storeProject?.connections ?? baseProject.connections),
+            // The editor may already have observed a change its autosave has yet to enqueue.
+            ...(editorState && editorState.chatSessions !== editor?.previous.chatSessions && { chatSessions: editorState.chatSessions }),
+            ...(editorState && editorState.activeChatId !== editor?.previous.activeChatId && { activeChatId: editorState.activeChatId }),
+        };
+        const project = rebaseCanvasProjects({
+            document: committedDocument,
+            baseProjects: [baseProject],
+            localProjects: [liveProject],
+            baseRevision,
+        }).document.state.projects.find((item) => item.id === projectId);
+        if (project && canApply) {
+            if (editor && editorState) editor.adapter.write({ ...editorState, nodes: project.nodes, connections: project.connections });
+            else liveAttachment.writeNodes(project.nodes);
+        }
+        return project;
+    }
     const liveState = liveAdapter?.read();
     const liveProject: CanvasProject = {
         ...(storeProject ?? committedProject),
@@ -726,7 +781,7 @@ export async function persistCanvasGenerationEffect(input: CanvasGenerationEffec
                     const finalDocument = parseCanvasStorageDocument(await storage.getItem(CANVAS_STORE_KEY), rebased.document.state.projects);
                     latestDurable = finalDocument;
                     recordCanvasStorageDocument(scope, finalDocument);
-                    const persistedProject = rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, finalDocument, memoryProject, baseRevision) ?? generationCommittedProject;
+                    const persistedProject = rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, finalDocument, memoryProject, baseRevision, input.liveAttachment, input.signal) ?? generationCommittedProject;
                     if (!persistedProject) throw new Error("画布项目不存在，无法确认生成副作用");
                     if (getActiveUserScope() === scope) {
                         const publish = () => {
@@ -752,7 +807,7 @@ export async function persistCanvasGenerationEffect(input: CanvasGenerationEffec
                     if (generationCommittedProject) {
                         if (latestDurable) {
                             recordCanvasStorageDocument(scope, latestDurable);
-                            return rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, latestDurable, memoryProject, baseRevision) ?? generationCommittedProject;
+                            return rebaseCommittedCanvasGenerationOntoLiveProject(scope, input.projectId, latestDurable, memoryProject, baseRevision, input.liveAttachment, input.signal) ?? generationCommittedProject;
                         }
                         return generationCommittedProject;
                     }

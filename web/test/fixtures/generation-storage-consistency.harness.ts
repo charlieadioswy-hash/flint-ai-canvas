@@ -8,6 +8,8 @@ type Scenario =
     | "audio-commit-race"
     | "canvas-batch-commit-race"
     | "canvas-layer-ordinary-rebase"
+    | "canvas-layer-attachment-rebase"
+    | "canvas-layer-attachment-without-editor"
     | "canvas-multi-output"
     | "canvas-copy-generation"
     | "canvas-version-commit-race"
@@ -42,6 +44,31 @@ test("普通保存发布跨页图层合并并保留编辑，已删除的付费�
     expect(result.refusal).toContain("图层任务已拒收");
     expect(result.rejectedNode.metadata).toMatchObject({ status: "error", rejectedImageLayerTaskId: "task" });
     expect(result.rejectedNode.metadata?.storageKey).toBeUndefined();
+});
+
+test("已生成图层使用另一标签页释放的空位，回填后保存也不会复活已删除图层", async () => {
+    type Project = import("../../src/stores/canvas/use-canvas-store").CanvasProject;
+    type Snapshot = Pick<Project, "nodes" | "connections">;
+    for (const scenario of ["canvas-layer-attachment-rebase", "canvas-layer-attachment-without-editor"] as const) {
+        const { edited, live, published, restored } = await runScenario<{ edited: boolean; live: Snapshot; published: Project; restored: Project }>(scenario);
+        expect(edited).toBe(true);
+        for (const project of [published, restored]) {
+            expect(project.title).toBe("回填期间改画布名称");
+            expect(project.chatSessions.map(({ id }) => id)).toEqual(["new-chat"]);
+            expect(project.activeChatId).toBe("new-chat");
+            expect(project.viewport).toEqual({ x: 20, y: 30, scale: 1 });
+        }
+        for (const { nodes, connections } of [live, restored]) {
+            const layers = nodes.find(({ id }) => id === "group")?.metadata?.imageLayerGroup?.layers;
+            expect(layers?.map(({ nodeId }) => nodeId)).toEqual(["a", "b", "c", "generated"]);
+            expect(layers?.find(({ nodeId }) => nodeId === "b")).toMatchObject({ x: 27, scale: 1.5 });
+            expect(nodes.find(({ id }) => id === "removed")).toBeUndefined();
+            expect(nodes.find(({ id }) => id === "a")?.title).toBe("回填期间改名");
+            expect(nodes.find(({ id }) => id === "generated")?.metadata).toMatchObject({ status: "success", storageKey: "resource:generated", assetId: "generated-asset" });
+            const saved = ["image-layer:a", "image-layer:b", "image-layer:c", "image-layer:generated"];
+            expect(connections.map(({ id }) => id)).toEqual(scenario === "canvas-layer-attachment-rebase" ? [...saved, "new-edge"] : saved);
+        }
+    }
 });
 
 test("视频退出后重进可恢复已完成结果，并保留保存期间的新节点和编辑", async () => {

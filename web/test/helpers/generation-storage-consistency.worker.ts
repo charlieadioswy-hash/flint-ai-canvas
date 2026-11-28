@@ -12,6 +12,8 @@ type Scenario =
     | "audio-commit-race"
     | "canvas-batch-commit-race"
     | "canvas-layer-ordinary-rebase"
+    | "canvas-layer-attachment-rebase"
+    | "canvas-layer-attachment-without-editor"
     | "canvas-multi-output"
     | "canvas-copy-generation"
     | "canvas-version-commit-race"
@@ -45,7 +47,7 @@ function installStorageHarness() {
     const instanceValues = new Map<string, Map<string, unknown>>();
     const localStorageValues = new Map<string, string>();
     const scheduled: Promise<void>[] = [];
-    const hooks: { onSet?: InstanceHook } = {};
+    const hooks: { onSet?: InstanceHook; onGet?: InstanceHook } = {};
     const lockTails = new Map<string, Promise<void>>();
 
     const storeValues = (storeName: string) => {
@@ -57,7 +59,11 @@ function installStorageHarness() {
         return values;
     };
 
-    localforage.getItem = (async (key: string) => defaultValues.get(key) ?? null) as typeof localforage.getItem;
+    localforage.getItem = (async (key: string) => {
+        const value = defaultValues.get(key) ?? null;
+        if (hooks.onGet) await hooks.onGet("app_state", key, value);
+        return value;
+    }) as typeof localforage.getItem;
     localforage.setItem = (async (key: string, value: unknown) => {
         defaultValues.set(key, value);
         await hooks.onSet?.("app_state", key, value);
@@ -1162,8 +1168,135 @@ async function runCanvasLayerOrdinaryRebase() {
     }
 }
 
+async function runCanvasLayerAttachmentRebase(withEditor: boolean) {
+    const previousScope = getActiveUserScope();
+    const harness = installStorageHarness();
+    const scope = "canvas-layer-attachment-rebase";
+    let unregister: (() => void) | undefined;
+    try {
+        setActiveUserScope(scope);
+        const { useCanvasStore, flushCanvasStorePersistence, CANVAS_STORE_KEY, withCanvasStorePersistenceLock } = await import("../../src/stores/canvas/use-canvas-store");
+        const { parseCanvasStorageDocument, serializeCanvasStorageDocument } = await import("../../src/lib/canvas/canvas-storage-revision");
+        const { localForageStorageForScope } = await import("../../src/lib/localforage-storage");
+        const { useAssetStore } = await import("../../src/stores/use-asset-store");
+        const { applyCanvasGenerationTaskNodeEffect, registerCanvasGenerationLiveProject } = await import("../../src/services/canvas-generation-consumer");
+        const { createCanvasStateWriter } = await import("../../src/lib/canvas/canvas-editor-state");
+        const { CanvasNodeType } = await import("../../src/types/canvas");
+        type Node = import("../../src/types/canvas").CanvasNodeData;
+        type Connection = import("../../src/types/canvas").CanvasConnection;
+        const dimensions = { width: 4096, height: 4096 };
+        const layerIds = ["removed", "a", "b", "c"];
+        const image = (id: string, metadata: Node["metadata"]): Node => ({ id, type: CanvasNodeType.Image, title: id, position: { x: 0, y: 0 }, ...dimensions, metadata });
+        const root = image("group", { isBatchRoot: true, batchChildIds: layerIds, imageLayerGroup: { ...dimensions, layers: layerIds.map((nodeId) => ({ nodeId, x: 0, y: 0, visible: true })) } });
+        // A previously materialized result can still be waiting to attach to the group.
+        const generated = image("generated", {
+            status: "success",
+            content: "/generated.png",
+            storageKey: "resource:generated",
+            taskId: "task",
+            batchRootId: root.id,
+            imageLayer: { groupId: root.id, outputIndex: 0, kind: "transparent" },
+            imagePromptEditSource: { nodeId: "generated", newLayer: true },
+        });
+        const nodesRef = { current: [root, ...layerIds.map((id) => image(id, { batchRootId: root.id, imageLayer: { groupId: root.id, outputIndex: 0 } })), generated] };
+        const connectionsRef = { current: layerIds.map((id): Connection => ({ id: `image-layer:${id}`, fromNodeId: root.id, toNodeId: id })) };
+        const setNodes = createCanvasStateWriter(nodesRef, () => {});
+        const projectId = useCanvasStore.getState().createProject("图层回填");
+        const read = async () => parseCanvasStorageDocument(await localForageStorageForScope(scope).getItem(CANVAS_STORE_KEY));
+        useCanvasStore.getState().updateProject(projectId, { nodes: nodesRef.current, connections: connectionsRef.current });
+        await flushCanvasStorePersistence();
+        await withCanvasStorePersistenceLock(scope, async (guard) => {
+            const document = await read();
+            document.storageRevision++;
+            const project = document.state.projects.find((item) => item.id === projectId)!;
+            project.nodes = project.nodes.filter(({ id }) => id !== "removed");
+            const metadata = project.nodes.find(({ id }) => id === root.id)!.metadata!;
+            metadata.imageLayerGroup!.layers = metadata.imageLayerGroup!.layers.filter(({ nodeId }) => nodeId !== "removed");
+            metadata.batchChildIds = layerIds.slice(1);
+            project.connections = project.connections.filter(({ toNodeId }) => toNodeId !== "removed");
+            document.tombstones.nodes[projectId] = { removed: document.storageRevision };
+            document.tombstones.connections[projectId] = { "image-layer:removed": document.storageRevision };
+            await localForageStorageForScope(scope, guard).setItem(CANVAS_STORE_KEY, serializeCanvasStorageDocument(document));
+        });
+        const output = { outputIndex: 0, mediaType: "image" as const, materializedAssetId: "generated-asset" };
+        useAssetStore.setState({
+            assets: [
+                {
+                    id: output.materializedAssetId,
+                    kind: "image",
+                    title: "generated",
+                    coverUrl: "/generated.png",
+                    tags: [],
+                    createdAt: "2026-09-21T00:00:00Z",
+                    updatedAt: "2026-09-21T00:00:00Z",
+                    data: { dataUrl: "/generated.png", storageKey: "resource:generated", ...dimensions, bytes: 100, mimeType: "image/png" },
+                },
+            ],
+        });
+        const chat = { id: "new-chat", title: "保存期间新建的会话", messages: [], createdAt: "2026-09-21T00:00:00Z", updatedAt: "2026-09-21T00:00:00Z" };
+        let chatSessions: import("../../src/types/canvas").CanvasAssistantSession[] = [];
+        let activeChatId: string | null = null;
+        if (withEditor) {
+            unregister = registerCanvasGenerationLiveProject({
+                scope,
+                projectId,
+                adapter: {
+                    read: () => ({ nodes: nodesRef.current, connections: connectionsRef.current, chatSessions, activeChatId }),
+                    write: ({ nodes, connections }) => {
+                        setNodes(nodes);
+                        connectionsRef.current = connections;
+                    },
+                },
+            });
+        }
+        const effectKey = "attach-node:task:generated:0";
+        let edited = false;
+        harness.hooks.onGet = (store, key, value) => {
+            if (edited || store !== "app_state" || key !== scopedStorageKey(CANVAS_STORE_KEY, scope) || typeof value !== "string" || !value.includes(effectKey)) return;
+            edited = true;
+            setNodes((nodes) =>
+                nodes.map((node) => {
+                    if (node.id === "a") return { ...node, title: "回填期间改名" };
+                    const group = node.metadata?.imageLayerGroup;
+                    if (node.id !== root.id || !group) return node;
+                    return { ...node, metadata: { ...node.metadata, imageLayerGroup: { ...group, layers: group.layers.map((layer) => (layer.nodeId === "b" ? { ...layer, x: 27, scale: 1.5 } : layer)) } } };
+                }),
+            );
+            if (withEditor) {
+                connectionsRef.current = [...connectionsRef.current, { id: "new-edge", fromNodeId: "a", toNodeId: "b" }];
+                chatSessions = [chat];
+                activeChatId = chat.id;
+            }
+            useCanvasStore.getState().updateProject(projectId, { title: "回填期间改画布名称", viewport: { x: 20, y: 30, scale: 1 }, ...(!withEditor && { chatSessions: [chat], activeChatId: chat.id }) });
+        };
+        await applyCanvasGenerationTaskNodeEffect({
+            projectId,
+            nodeId: generated.id,
+            nodesRef,
+            setNodes,
+            task: { id: "task", projectId, type: "canvas_image", status: "succeeded", prompt: "test", attempts: 1, createdAt: "", updatedAt: "", resultJson: "{}", outputs: [output] },
+            output,
+            effectKey,
+        });
+        const live = { nodes: nodesRef.current, connections: withEditor ? connectionsRef.current : useCanvasStore.getState().openProject(projectId)!.connections };
+        const published = useCanvasStore.getState().openProject(projectId)!;
+        useCanvasStore.getState().updateProject(projectId, live);
+        await flushCanvasStorePersistence();
+        const restored = (await read()).state.projects.find((project) => project.id === projectId)!;
+        return { edited, live, published, restored };
+    } finally {
+        unregister?.();
+        setActiveUserScope(previousScope);
+        harness.restore();
+    }
+}
+
 async function respond(scenario: Scenario, send: (response: object) => void) {
     try {
+        if (scenario === "canvas-layer-attachment-rebase" || scenario === "canvas-layer-attachment-without-editor") {
+            send({ ok: true, result: await runCanvasLayerAttachmentRebase(scenario === "canvas-layer-attachment-rebase") });
+            return;
+        }
         if (scenario === "canvas-layer-ordinary-rebase") {
             send({ ok: true, result: await runCanvasLayerOrdinaryRebase() });
             return;

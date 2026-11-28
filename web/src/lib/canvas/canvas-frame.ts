@@ -85,7 +85,8 @@ function isValidFrameDropTarget(frame: CanvasNodeData, dragged: CanvasNodeData[]
     const canContain = frame.metadata?.folder?.assetFolderId ? canLinkedFolderArchive : isCanvasFolderNode(frame) ? canFolderContain : canFrameContain;
     if (!dragged.every(canContain)) return false;
     const left = frame.position.x;
-    const top = frame.position.y + (isCanvasFolderNode(frame) && frame.metadata?.frame?.collapsed ? 0 : FRAME_HEADER_HEIGHT);
+    const headerInset = isCanvasFolderNode(frame) && !frame.metadata?.frame?.collapsed ? FRAME_HEADER_HEIGHT : 0;
+    const top = frame.position.y + headerInset;
     const right = frame.position.x + frame.width;
     const bottom = frame.position.y + frame.height;
     return dragged.every((node) => {
@@ -128,6 +129,10 @@ export function applyFrameDrops(nodes: CanvasNodeData[], draggedNodeIds: Set<str
             const archive = archives.get(target.id) || { folder: target, nodes: [] };
             archive.nodes.push(node);
             archives.set(target.id, archive);
+            const previousParent = node.parentId ? byId.get(node.parentId) : undefined;
+            if (previousParent && isFrameNode(previousParent) && !isValidFrameDropTarget(previousParent, [node], draggedNodeIds, { x: 0, y: 0 })) {
+                parentById.set(id, null);
+            }
             continue;
         }
         parentById.set(id, targetId);
@@ -160,9 +165,10 @@ function collectFrameLayoutUpdates(frame: CanvasNodeData, children: CanvasNodeDa
     let top = frame.position.y;
     let right = left + frame.width;
     let bottom = top + frame.height;
+    const headerInset = isCanvasFolderNode(frame) ? FRAME_HEADER_HEIGHT : 0;
     for (const child of children) {
         left = Math.min(left, child.position.x - FRAME_PADDING);
-        top = Math.min(top, child.position.y - FRAME_HEADER_HEIGHT - FRAME_PADDING);
+        top = Math.min(top, child.position.y - headerInset - FRAME_PADDING);
         right = Math.max(right, child.position.x + child.width + FRAME_PADDING);
         bottom = Math.max(bottom, child.position.y + child.height + FRAME_PADDING);
     }

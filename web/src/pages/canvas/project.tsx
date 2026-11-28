@@ -2686,7 +2686,7 @@ function CanvasViewportPage() {
     );
     const viewCanvasNodeImage = useCallback(
         (node: CanvasNodeData) => {
-            if (node.metadata?.imageLayerGroup) openImageLayerEditor(node);
+            if (node.metadata?.imageLayerGroup && !node.metadata.locked) openImageLayerEditor(node);
             else setPreviewNodeId(node.id);
         },
         [openImageLayerEditor],

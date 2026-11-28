@@ -6,6 +6,6 @@ test("生成结果持久化、恢复与清理在独立进程中通过全部用�
     const result = Bun.spawnSync([process.execPath, "test", "./test/fixtures/generation-storage-consistency.harness.ts"], { cwd: resolve(import.meta.dir, ".."), timeout: 60_000 });
     const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
     expect(result.exitCode, output).toBe(0);
-    expect(output).toContain("17 pass");
+    expect(output).toContain("18 pass");
     expect(output).toContain("0 fail");
 }, 65_000);

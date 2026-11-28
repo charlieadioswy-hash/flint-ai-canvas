@@ -132,7 +132,8 @@ const nodes: CanvasNodeData[] = [
         metadata: { content: "Keep this text" },
     },
 ];
-const id = useCanvasStore.getState().importProject({ title: "Imported canvas", createdAt: "2026-10-21T00:00:00Z", nodes, connections: [], appearance: canvasAppearanceForPreset("light") });
+// The ZIP importer saves a separate draft array before binding assets.
+const id = useCanvasStore.getState().importProject({ title: "Imported canvas", createdAt: "2026-10-21T00:00:00Z", nodes: [...nodes], connections: [], appearance: canvasAppearanceForPreset("light") });
 await flushCanvasStorePersistence();
 
 // A retryable registration failure retains the local asset and reports pending

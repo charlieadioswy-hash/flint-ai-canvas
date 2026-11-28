@@ -876,6 +876,7 @@ export function useCanvasGenerationRetry({
                               sourceNodeId: imagePromptEdit.nodeId,
                               sourceMediaVersionId: imagePromptEdit.mediaVersionId,
                               edit: imagePromptEdit.newLayer ? "layer-create" : layerRegeneration ? "layer-regeneration" : "text",
+                              ...(layerRegeneration || imagePromptEdit.newLayer ? imageLayerProviderMetadata(generationConfig, !imagePromptEdit.newLayer && node.metadata?.imageLayer?.kind === "base" ? 0 : 1) : {}),
                               ...styleMetadata,
                           }
                         : {

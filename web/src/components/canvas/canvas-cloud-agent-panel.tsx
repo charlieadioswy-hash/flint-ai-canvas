@@ -730,6 +730,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
         } else lastCanvasPrefillRef.current = canvasPrefillKey;
         if (prefillRequest.entryDraft) {
             const draft = prefillRequest.entryDraft;
+            consumeDraftAttachments();
             newConversation();
             setSelectedSkillIds(hasSkillLibraryAccess() ? draft.skillIds : []);
             const inserted = addComposerFiles(draft.files.map((item) => item.file)) || [];

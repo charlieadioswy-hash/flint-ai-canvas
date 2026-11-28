@@ -1,5 +1,5 @@
 import type { CanvasAssistantMessage, CanvasAssistantSession, CanvasCreationImageHandoff } from "@/types/canvas";
-import { assertCurrentUserSession, captureUserSession } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, type UserSessionSnapshot } from "@/lib/user-scope";
 import { creationHistoryAPI } from "@/services/api/creation-history";
 import { flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { createCanvasProjectWithRemoteSync, hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/user-data-sync";
@@ -22,9 +22,10 @@ type SourceConversation = { id: string; title: string; updatedAt: string; canvas
 
 // Same source IDs merge into the same canvas conversation, without replaying tasks
 // or replacing messages produced by the canvas Agent after the handoff.
-export async function continueCreationConversationOnCanvas(source: SourceConversation, imageAssetIdsByMessage: ReadonlyMap<string, string[]>, imageHandoff?: CanvasCreationImageHandoff | null) {
-    const userSession = captureUserSession();
+export async function continueCreationConversationOnCanvas(source: SourceConversation, imageAssetIdsByMessage: ReadonlyMap<string, string[]>, imageHandoff?: CanvasCreationImageHandoff | null, expectedSession?: UserSessionSnapshot) {
+    const userSession = expectedSession ?? captureUserSession();
     const assertScope = () => assertCurrentUserSession(userSession);
+    assertScope();
     if (!source.id || !source.messages.length) throw new Error("请先开始一段创作对话");
     if (source.messages.some((item) => item.status === "pending" || item.status === "streaming")) throw new Error("当前创作仍在生成，请完成或停止后再转入画布。");
     if (!useCanvasStore.getState().hydrated) throw new Error("画布资料正在加载，请稍后继续。");
@@ -89,6 +90,7 @@ export async function continueCreationConversationOnCanvas(source: SourceConvers
             messages: [...merged, ...incoming.values()],
             ...(imageHandoff !== undefined ? { creationImageHandoff: imageHandoff ?? undefined } : {}),
         };
+        assertScope();
         useCanvasStore.getState().updateProject(project.id, { chatSessions: [...sessions.filter((item) => item.id !== sessionId), session], activeChatId: sessionId });
         id = project.id;
         await flushCanvasStorePersistence();
@@ -107,7 +109,9 @@ export async function continueCreationConversationOnCanvas(source: SourceConvers
             messages,
             ...(imageHandoff ? { creationImageHandoff: imageHandoff } : {}),
         };
+        assertScope();
         const created = await createCanvasProjectWithRemoteSync(source.title || "创作画布", undefined, { chatSessions: [session], activeChatId: sessionId });
+        assertScope();
         id = created.id;
         syncError = created.syncError;
         await flushCanvasStorePersistence();

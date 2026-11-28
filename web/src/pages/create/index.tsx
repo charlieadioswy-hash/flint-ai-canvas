@@ -15,7 +15,7 @@ import { useGenerationBatchLimit } from "@/lib/generation-batch-limit";
 import { isGenerationCostUncertainError } from "@/lib/canvas/canvas-generation-batch";
 import { imageParameterRequest } from "@/lib/image-parameters";
 import { createCanvasImageHandoff, creationCanvasProjectHandoffParams, creationResultAssetIds } from "@/lib/canvas/canvas-asset-handoff";
-import { getActiveUserScope } from "@/lib/user-scope";
+import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { audioUploadTitleFromFileName } from "@/lib/audio-upload-title";
 import { ApiError } from "@/services/api/request";
 import { getResource, resourceIdFromStorageKey } from "@/services/api/resources";
@@ -38,7 +38,7 @@ import { creationHistoryMedia, restoreHistoryMedia } from "@/services/creation-h
 import { resolveModelChannel, resolveModelRequestConfig, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { useCreationPreferencesStore } from "@/stores/use-creation-preferences-store";
 import { useAssetStore } from "@/stores/use-asset-store";
-import { loadAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
+import { hasRemoteUserDataSyncSession, loadAssetsForUse, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useThemePack } from "@/themes/use-theme-pack";
 import { cn } from "@/lib/utils";
@@ -1363,8 +1363,24 @@ export default function CreatePage() {
         if (!activeConversation || openingCanvasRef.current) return;
         openingCanvasRef.current = true;
         setOpeningCanvas(true);
-        const scope = getActiveUserScope();
+        let userSession: ReturnType<typeof captureUserSession>;
+        try {
+            userSession = captureUserSession();
+        } catch {
+            openingCanvasRef.current = false;
+            setOpeningCanvas(false);
+            return;
+        }
+        const scope = userSession.scope;
         const source = activeConversation;
+        const isCurrentSession = () => {
+            try {
+                assertCurrentUserSession(userSession);
+                return scope === getActiveUserScope();
+            } catch {
+                return false;
+            }
+        };
         try {
             const resolveResults = () => {
                 const assets = useAssetStore.getState().assets;
@@ -1408,7 +1424,7 @@ export default function CreatePage() {
                                 ),
                             ),
                         );
-                        if (scope !== getActiveUserScope()) return;
+                        if (!isCurrentSession()) return;
                         if (deleted.some((gone) => !gone)) throw new Error(t("create.page.handoffAssetsPending"));
                     }
                     const matchedTaskIds = ids.map((id) => assets.get(id)?.metadata?.taskId);
@@ -1416,13 +1432,15 @@ export default function CreatePage() {
                 }
                 if (missingTaskIds.size) {
                     const runtime = await loadCreationRuntime();
-                    if (scope !== getActiveUserScope()) return;
+                    if (!isCurrentSession()) return;
                     recoveredIdsByTask = await readCreationResultAssetIds(runtime, [...missingTaskIds]);
+                    if (!isCurrentSession()) return;
                     const ids = [...new Set([...recoveredIdsByTask.values()].flat())];
                     if (ids.length) {
-                        for (const asset of await loadAssetsForUse(ids, { allowMissing: true, refresh: true })) availableRecoveredIds.add(asset.id);
+                        const recoveredAssets = hasRemoteUserDataSyncSession() ? await loadAssetsForUse(ids, { allowMissing: true, refresh: true }) : await loadAssetsForUse(ids, { allowMissing: true });
+                        for (const asset of recoveredAssets) availableRecoveredIds.add(asset.id);
                     }
-                    if (scope !== getActiveUserScope()) return;
+                    if (!isCurrentSession()) return;
                     results = resolveResults();
                 }
             }
@@ -1450,20 +1468,31 @@ export default function CreatePage() {
             const referenceAssetIds = assets.filter((asset) => (asset.kind === "image" || asset.kind === "video") && asset.data.storageKey && referenceKeys.has(asset.data.storageKey)).map((asset) => asset.id);
             const assetIds = [...(selectedAssetIds || generatedAssetIds), ...referenceAssetIds];
             const imageHandoff = selectedAssetIds ? undefined : (createCanvasImageHandoff([...imageAssetIdsByMessage.values()].flat()) ?? null);
-            if (assetIds.length) await saveRemoteUserDataNow([]);
+            let preSyncError = false;
+            if (assetIds.length && hasRemoteUserDataSyncSession()) {
+                try {
+                    await saveRemoteUserDataNow([]);
+                } catch {
+                    preSyncError = true;
+                }
+                if (!isCurrentSession()) return;
+            }
+            if (!isCurrentSession()) return;
             const result = await continueCreationConversationOnCanvas(source, imageAssetIdsByMessage, imageHandoff);
-            if (scope !== getActiveUserScope()) return;
+            if (!isCurrentSession()) return;
             const next = updateCreationConversationSnapshot(conversationsRef.current, source.id, (item) => ({ ...item, canvasId: result.id }));
             conversationsRef.current = next;
             setConversations(next);
             await saveConversationHistory(next);
-            if (scope !== getActiveUserScope()) return;
-            if (result.syncError) toast.warning(t("create.page.handoffSyncPending"));
+            if (!isCurrentSession()) return;
+            if (result.syncError || preSyncError) toast.warning(t("create.page.handoffSyncPending"));
             if (!selectedAssetIds && unavailableResults) toast.warning("部分历史结果已不可用，其他图片仍可在画布中查看。");
             const params = creationCanvasProjectHandoffParams(result.sessionId, assetIds, imageHandoff ?? undefined);
             navigate(workspacePath(`/canvas/${result.id}?${params.toString()}`));
         } catch (cause) {
-            if (scope === getActiveUserScope()) toast.error(cause instanceof Error ? cause.message : t("create.page.handoffFailed"));
+            if (isCurrentSession() && !(cause instanceof DOMException && cause.name === "AbortError")) {
+                toast.error(cause instanceof Error ? cause.message : t("create.page.handoffFailed"));
+            }
         } finally {
             openingCanvasRef.current = false;
             setOpeningCanvas(false);

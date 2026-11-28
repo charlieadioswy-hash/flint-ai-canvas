@@ -478,6 +478,9 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 					return canvasOperationConflict("节点 %q 的字段 %q 已被其他写入修改", op.ID, path)
 				}
 			}
+			wasPrimary := canvasNodeVersionPrimary(nodes[index])
+			prevGroup := canvasNodeVersionGroup(nodes[index])
+			explicitPrimary := canvasPatchSetsVersionPrimary(op.Patch)
 			keys := make([]string, 0, len(op.Patch))
 			for key := range op.Patch {
 				if key == "id" {
@@ -497,9 +500,12 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 					return err
 				}
 			}
-			// Read the stored node, not the patch: a whole-metadata patch and a
-			// dotted path both land there, and only an actual primary counts.
-			versionPromotions = recordVersionPromotion(versionPromotions, nodes[index])
+			// Only record a promotion when this patch newly makes the node primary,
+			// changes its version group, or explicitly sets the versionPrimary field to true.
+			// Unrelated patches on an existing primary must not override another promotion.
+			if canvasNodeVersionPrimary(nodes[index]) && (!wasPrimary || canvasNodeVersionGroup(nodes[index]) != prevGroup || explicitPrimary) {
+				versionPromotions = recordVersionPromotion(versionPromotions, nodes[index])
+			}
 		case "remove_node":
 			if strings.TrimSpace(op.ID) == "" {
 				return fmt.Errorf("删除节点缺少 ID")
@@ -623,6 +629,24 @@ func applyCanvasOperations(payload map[string]json.RawMessage, operations []Canv
 	payload["nodes"], _ = json.Marshal(nodes)
 	payload["connections"], _ = json.Marshal(connections)
 	return nil
+}
+
+func canvasNodeVersionPrimary(node map[string]any) bool {
+	metadata, _ := node["metadata"].(map[string]any)
+	return metadata["versionPrimary"] == true
+}
+
+func canvasNodeVersionGroup(node map[string]any) string {
+	metadata, _ := node["metadata"].(map[string]any)
+	if root := canvasString(metadata["versionOfNodeId"]); root != "" {
+		return root
+	}
+	return canvasString(node["id"])
+}
+
+func canvasPatchSetsVersionPrimary(patch map[string]json.RawMessage) bool {
+	var value bool
+	return json.Unmarshal(patch["metadata.versionPrimary"], &value) == nil && value
 }
 
 func rawJSON(raw json.RawMessage) any {

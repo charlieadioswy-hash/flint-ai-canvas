@@ -372,7 +372,7 @@ function FramePreview({ nodes, frame, theme }: { nodes: CanvasNodeData[]; frame:
         const width = Math.max(right - left, 1);
         const height = Math.max(bottom - top, 1);
         const previewWidth = Math.max(frame.width - 16, 1);
-        const previewHeight = Math.max(frame.height - FRAME_HEADER_HEIGHT - 8, 1);
+        const previewHeight = Math.max(frame.height - 16, 1);
         const scale = Math.min(previewWidth / width, previewHeight / height);
         const offsetX = (previewWidth - width * scale) / 2;
         const offsetY = (previewHeight - height * scale) / 2;
@@ -386,7 +386,7 @@ function FramePreview({ nodes, frame, theme }: { nodes: CanvasNodeData[]; frame:
     }, [frame.height, frame.width, nodes]);
 
     return (
-        <div className="pointer-events-none absolute inset-x-2 bottom-2 overflow-hidden rounded-md" style={{ top: FRAME_HEADER_HEIGHT, background: theme.frame.preview }}>
+        <div className="pointer-events-none absolute inset-2 overflow-hidden rounded-md" style={{ background: theme.frame.preview }}>
             {layout.length ? (
                 layout.map(({ node, ...style }) => {
                     return (

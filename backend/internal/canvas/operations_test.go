@@ -3,6 +3,7 @@ package canvas
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -920,5 +921,75 @@ func TestApplyCanvasOperationsRebindsDeletedAssetWhenResourceIsShared(t *testing
 	}
 	if metadata["taskId"] != "task-still-running" || metadata["taskStatus"] != "running" || metadata["status"] != "error" {
 		t.Fatalf("available media task state was reset: %#v", metadata)
+	}
+}
+
+func TestApplyCanvasOperationsUnrelatedPatchOnOldPrimaryDoesNotDemoteNewPrimary(t *testing.T) {
+	t.Run("unrelated leaf patch", func(t *testing.T) {
+		testUnrelatedPatchOnOldPrimary(t, false)
+	})
+	t.Run("metadata replacement after promotion in the same batch", func(t *testing.T) {
+		testUnrelatedPatchOnOldPrimary(t, true)
+	})
+}
+
+func testUnrelatedPatchOnOldPrimary(t *testing.T, promoteInBatch bool) {
+	t.Helper()
+	svc := newCanvasOperationTestService(t)
+	payload := fmt.Sprintf(`{"nodes":[{"id":"old-primary","type":"image","metadata":{"versionPrimary":true,"prompt":"旧提示词"}},{"id":"new-primary","type":"image","metadata":{"versionOfNodeId":"old-primary","versionPrimary":%t}}],"connections":[]}`, !promoteInBatch)
+	if err := svc.repo.Create(&model.CanvasProject{ID: "canvas", UserID: "user", Revision: 1, PayloadJSON: payload}); err != nil {
+		t.Fatal(err)
+	}
+	request := CanvasOperationsRequest{
+		MutationID: "edit-old-primary-prompt",
+		Operations: []CanvasOperation{{
+			Type:   "patch_node",
+			ID:     "old-primary",
+			Patch:  map[string]json.RawMessage{"metadata.prompt": json.RawMessage(`"改写旧提示词"`)},
+			Before: map[string]json.RawMessage{"metadata.prompt": json.RawMessage(`"旧提示词"`)},
+		}},
+	}
+	if promoteInBatch {
+		request.Operations = []CanvasOperation{
+			{
+				Type: "patch_node", ID: "new-primary",
+				Patch:  map[string]json.RawMessage{"metadata.versionPrimary": json.RawMessage(`true`)},
+				Before: map[string]json.RawMessage{"metadata.versionPrimary": json.RawMessage(`false`)},
+			},
+			{
+				Type: "patch_node", ID: "old-primary",
+				Patch:  map[string]json.RawMessage{"metadata": json.RawMessage(`{"versionPrimary":true,"prompt":"改写旧提示词"}`)},
+				Before: map[string]json.RawMessage{"metadata": json.RawMessage(`{"versionPrimary":true,"prompt":"旧提示词"}`)},
+			},
+		}
+	}
+	if _, err := svc.ApplyUserCanvasOperations("user", "canvas", request); err != nil {
+		t.Fatalf("unrelated patch on old primary failed: %v", err)
+	}
+	stored, err := svc.UserCanvasProject("user", "canvas")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Nodes []struct {
+			ID       string         `json:"id"`
+			Metadata map[string]any `json:"metadata"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(stored, &document); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]map[string]any{}
+	for _, node := range document.Nodes {
+		byID[node.ID] = node.Metadata
+	}
+	if byID["new-primary"]["versionPrimary"] != true {
+		t.Fatalf("unrelated patch on old primary unexpectedly demoted new primary: %#v", byID)
+	}
+	if promoteInBatch && byID["old-primary"]["versionPrimary"] != false {
+		t.Fatalf("old primary was not demoted: %#v", byID)
+	}
+	if byID["old-primary"]["prompt"] != "改写旧提示词" {
+		t.Fatalf("prompt update was lost: %#v", byID["old-primary"])
 	}
 }

@@ -117,6 +117,26 @@ describe("分镜组拖放归属", () => {
         expect(result.archives[0].folder.id).toBe("linked");
         expect(result.archives[0].nodes.map((node) => node.id)).toEqual(["second"]);
     });
+
+    test("从分镜组拖入外部素材库文件夹时解除旧分组归属，不拉伸原分镜组", () => {
+        const linked = { ...frame("linked", 900), metadata: { frame: { collapsed: true }, folder: { style: "glass" as const, createdAt: "2026-11-17", assetFolderId: "library", projectId: "project" } } };
+        const result = applyFrameDrops([frame("group"), linked, image("stay", 100, "group"), image("archived", 1000, "group")], new Set(["stay", "archived"]));
+        expect(result.nodes.find((node) => node.id === "stay")?.parentId).toBe("group");
+        expect(result.nodes.find((node) => node.id === "archived")?.parentId).toBeUndefined();
+        expect(result.nodes.find((node) => node.id === "group")).toMatchObject({ position: { x: 0, y: 0 }, width: 500, height: 400 });
+        expect(result.archives).toHaveLength(1);
+        expect(result.archives[0].nodes.map((node) => node.id)).toEqual(["archived"]);
+    });
+
+    test("外置标题分镜组顶部区域可作为落点，展开文件夹继续避开顶栏", () => {
+        const plain = frame("plain");
+        const expandedFolder = { ...frame("folder", 900), metadata: { frame: { collapsed: false, expandedWidth: 500, expandedHeight: 400 }, folder: { style: "glass" as const, createdAt: "2026-11-17" } } };
+        const topItem = { ...image("top-plain", 100), position: { x: 100, y: 10 }, height: 20 };
+        const folderHeaderItem = { ...image("top-folder", 1000), position: { x: 1000, y: 10 }, height: 20 };
+        const result = applyFrameDrops([plain, expandedFolder, topItem, folderHeaderItem], new Set(["top-plain", "top-folder"]));
+        expect(result.nodes.find((node) => node.id === "top-plain")?.parentId).toBe("plain");
+        expect(result.nodes.find((node) => node.id === "top-folder")?.parentId).toBeUndefined();
+    });
 });
 
 test("真实拖动控制器保持整组移动与逐节点进出", () => {

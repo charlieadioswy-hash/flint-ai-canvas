@@ -82,14 +82,59 @@ export function useCanvasImageLayerEditor(
                 const live = nodesRef.current.find((node) => node.id === session.rootId);
                 const liveGroup = live?.metadata?.imageLayerGroup;
                 if (!live || !liveGroup || live.metadata?.locked) throw new Error("图层组已删除或锁定");
-                const layers = liveGroup.layers.map((layer) => {
+                const appliedTransforms = new Map<string, { before: { x: number; y: number; scale?: number }; after: { x: number; y: number; scale: number } }>();
+                for (const layer of liveGroup.layers) {
                     const draft = session.transforms.get(layer.nodeId);
-                    return draft && (layer.x !== draft.x || layer.y !== draft.y || imageLayerScale(layer) !== draft.scale) ? { ...layer, ...draft } : layer;
-                });
-                if (layers.some((layer, index) => layer !== liveGroup.layers[index])) {
-                    setNodes((current) => current.map((node) => (node.id === live.id ? { ...node, metadata: { ...node.metadata, imageLayerGroup: { ...liveGroup, layers, compositeStatus: "updating", compositeError: undefined } } } : node)));
+                    if (draft && (layer.x !== draft.x || layer.y !== draft.y || imageLayerScale(layer) !== draft.scale)) {
+                        appliedTransforms.set(layer.nodeId, {
+                            before: { x: layer.x, y: layer.y, scale: layer.scale },
+                            after: { x: draft.x, y: draft.y, scale: draft.scale },
+                        });
+                    }
                 }
-                await persist();
+                const changed = appliedTransforms.size > 0;
+                if (changed) {
+                    setNodes((current) =>
+                        current.map((node) => {
+                            const group = node.metadata?.imageLayerGroup;
+                            if (node.id !== live.id || !group) return node;
+                            const layers = group.layers.map((layer) => {
+                                const entry = appliedTransforms.get(layer.nodeId);
+                                return entry ? { ...layer, ...entry.after } : layer;
+                            });
+                            return { ...node, metadata: { ...node.metadata, imageLayerGroup: { ...group, layers } } };
+                        }),
+                    );
+                }
+                try {
+                    await persist();
+                } catch (error) {
+                    if (changed) {
+                        setNodes((current) =>
+                            current.map((node) => {
+                                const group = node.metadata?.imageLayerGroup;
+                                if (node.id !== live.id || !group) return node;
+                                const layers = group.layers.map((layer) => {
+                                    const entry = appliedTransforms.get(layer.nodeId);
+                                    if (!entry || layer.x !== entry.after.x || layer.y !== entry.after.y || imageLayerScale(layer) !== entry.after.scale) return layer;
+                                    const restored = { ...layer, x: entry.before.x, y: entry.before.y };
+                                    if (entry.before.scale === undefined) delete restored.scale;
+                                    else restored.scale = entry.before.scale;
+                                    return restored;
+                                });
+                                return { ...node, metadata: { ...node.metadata, imageLayerGroup: { ...group, layers } } };
+                            }),
+                        );
+                    }
+                    throw error;
+                }
+                if (changed) {
+                    setNodes((current) =>
+                        current.map((node) =>
+                            node.id === live.id && node.metadata?.imageLayerGroup ? { ...node, metadata: { ...node.metadata, imageLayerGroup: { ...node.metadata.imageLayerGroup, compositeStatus: "updating", compositeError: undefined } } } : node,
+                        ),
+                    );
+                }
             }
             setSession(null);
         });

@@ -1108,7 +1108,13 @@ export function useCanvasMediaTools({
                         referenceImages: references,
                         clientOperationId: operationId,
                         signal: controller.signal,
-                        metadata: { sourceNodeId: imagePromptEditSource.nodeId, sourceMediaVersionId: imagePromptEditSource.mediaVersionId, edit: newLayer ? "layer-create" : layerGroup ? "layer-regeneration" : "text", ...styleMetadata },
+                        metadata: {
+                            sourceNodeId: imagePromptEditSource.nodeId,
+                            sourceMediaVersionId: imagePromptEditSource.mediaVersionId,
+                            edit: newLayer ? "layer-create" : layerGroup ? "layer-regeneration" : "text",
+                            ...(layerGroup ? imageLayerProviderMetadata(generationConfig, !newLayer && live.metadata?.imageLayer?.kind === "base" ? 0 : 1) : {}),
+                            ...styleMetadata,
+                        },
                     },
                     {
                         persist:
