@@ -160,10 +160,9 @@ export function WorkflowStoryboardPage({
     };
 
     if (!segments.length) return <p role="status">本集暂无剧情段，请先完成剧本与分镜。</p>;
-    const writing = segment?.promptStatus === "queued" || segment?.promptStatus === "running";
+    const promptFailed = segment?.promptStatus === "failed";
     const editingShots = insert.isPending || remove.isPending;
     const shotActionsDisabled = editingShots || shotEditingUnavailable;
-    const currentBusy = editingShots || writing;
     const insertAfter = (anchor?: DramaShot) => {
         if (!segment || !anchor || shotEditLock.current || shotActionsDisabled) return;
         shotEditLock.current = true;
@@ -254,12 +253,14 @@ export function WorkflowStoryboardPage({
                         </div>
                     ) : null}
                     <div className="drama-storyboard-segment-actions">
-                        {segment ? (
+                        {segment && (promptFailed || segment.videoResourceId) ? (
                             <div className="drama-storyboard-action-group" role="group" aria-label="本段制作">
                                 <span>制作</span>
-                                <Button size="small" icon={<RefreshCw className="size-4" />} disabled={currentBusy} onClick={() => onWriteSegmentPrompt(segment)}>
-                                    {writing ? "撰写中" : segment.promptStatus === "failed" ? "重试本段提示词" : "重新撰写本段提示词"}
-                                </Button>
+                                {promptFailed ? (
+                                    <Button size="small" icon={<RefreshCw className="size-4" />} disabled={editingShots} onClick={() => onWriteSegmentPrompt(segment)}>
+                                        重试本段提示词
+                                    </Button>
+                                ) : null}
                                 {segment.videoResourceId ? (
                                     <Button size="small" icon={<Play className="size-4" />} aria-expanded={previewSegmentId === segment.id} onClick={() => setPreviewSegmentId(previewSegmentId === segment.id ? undefined : segment.id)}>
                                         预览旧版段视频
@@ -271,12 +272,6 @@ export function WorkflowStoryboardPage({
                             {segment ? (
                                 <>
                                     <span>调整</span>
-                                    <Button size="small" icon={<Pencil className="size-4" />} onClick={() => openSegmentEditor(segment.index)}>
-                                        编辑本段
-                                    </Button>
-                                    <Button size="small" icon={<Plus className="size-4" />} loading={insert.isPending} disabled={!shots.length || shotActionsDisabled} onClick={() => insertAfter(shots.at(-1))}>
-                                        新增镜头
-                                    </Button>
                                     <Button
                                         size="small"
                                         disabled={!shots.length}
@@ -328,7 +323,7 @@ export function WorkflowStoryboardPage({
                         ))}
                     </div>
                 ) : null}
-                {segment && !collapsed && !shots.length ? <p role="status">本段暂无镜头，请编辑本段或重新拆分。</p> : null}
+                {segment && !collapsed && !shots.length ? <p role="status">本段暂无镜头。</p> : null}
                 {!segment ? <p role="status">切换“全部状态”查看本集剧情段。</p> : null}
             </section>
             {nameEdit ? (

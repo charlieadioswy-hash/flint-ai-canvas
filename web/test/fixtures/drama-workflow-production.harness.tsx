@@ -858,8 +858,10 @@ test("视频预览只列出分镜就绪的集，切换可预览集不自动生�
     }
 });
 
-test("主工作区编辑真实段，不展示段视频生成且不重复展示连续视频卡片", async () => {
-    const view = await renderProduction("story", summary("completed", [ready]));
+const firstSegmentEditorPath = "/projects/project/e/ep-ready?step=story&segment=0&editor=segment";
+
+test("段编辑深链接打开真实段，主工作区不展示段视频生成或连续视频卡片", async () => {
+    const view = await renderProduction("story", summary("completed", [ready]), firstSegmentEditorPath);
     try {
         expect(view.host.querySelector("[aria-label='第 1 段分镜']")).toBeTruthy();
         expect(view.host.textContent).toContain("【林夏】别回头。");
@@ -869,7 +871,6 @@ test("主工作区编辑真实段，不展示段视频生成且不重复展示�
         const segmentCounts = view.host.querySelector('[aria-label="第 1 集段列表"] header');
         expect(segmentCounts?.querySelector("strong")?.textContent).toBe("共 2 段");
         expect(segmentCounts?.querySelector("span")?.textContent).toBe("2 镜");
-        await click(view.host, "编辑本段");
         expect(view.host.querySelector("[data-editor]")?.getAttribute("data-editor")).toBe("ep-ready:0");
         await click(view.host, "打开资产");
         expect(view.host.querySelector("[role='dialog']")?.textContent).toContain("cast-1");
@@ -912,12 +913,11 @@ test("分镜逐集打开主体使用镜头所属集，切集或切账号后关�
 });
 
 test("文字尚未确认时分镜视频与编辑器生成均不绕过后台", async () => {
-    const view = await renderProduction("story", summary("story", [ready]));
+    const view = await renderProduction("story", summary("story", [ready]), firstSegmentEditorPath);
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
         expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
         expect(view.host.textContent).toContain("本集文字与提示词尚未就绪");
-        await click(view.host, "编辑本段");
         await click(view.host, "编辑器生成");
         expect(calls.videos).toEqual([]);
     } finally {
@@ -927,7 +927,7 @@ test("文字尚未确认时分镜视频与编辑器生成均不绕过后台", as
 
 test("story 中就绪集可解锁逐镜视频与批量提示词/资产，不提供段视频批量项也不等待另一失败集", async () => {
     readinessOverride = async () => workflowReadiness([ready.id]);
-    const view = await renderProduction("story", summary("story", [ready, failed]));
+    const view = await renderProduction("story", summary("story", [ready, failed]), firstSegmentEditorPath);
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
         expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("idle");
@@ -942,7 +942,6 @@ test("story 中就绪集可解锁逐镜视频与批量提示词/资产，不提�
         expect(batchActions).toContain("segment_prompt");
         expect(batchActions).toContain("segment_assets");
         expect(batchActions).not.toContain("segment_video");
-        await click(view.host, "编辑本段");
         await click(view.host, "编辑器生成");
         expect(calls.videos.map((call) => call[0])).toEqual([ready.id]);
         await click(view.host, "视频预览");
@@ -962,10 +961,9 @@ test("本集 readiness 读取失败或 production/episode 版本过期均不放�
             else result.episodes.find((row) => row.episodeId === ready.id)!.revision--;
             return result;
         };
-        const view = await renderProduction("story", summary("story", [ready]));
+        const view = await renderProduction("story", summary("story", [ready]), firstSegmentEditorPath);
         try {
             expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
-            await click(view.host, "编辑本段");
             await click(view.host, "编辑器生成");
             expect(calls.videos).toEqual([]);
             expect(view.host.querySelector("[data-editor]")).not.toBeNull();
@@ -1316,7 +1314,7 @@ test("队列定位的迟到详情不能覆盖用户新选中的集", async () =>
     }
 });
 
-test("URL段仅定位，旧全部集范围收敛为选中单集，编辑关闭后仍停在原段", async () => {
+test("URL段仅定位，旧全部集范围收敛为选中单集", async () => {
     const view = await renderProduction("story", summary("completed", [ready, preview]), "/projects/project/guide?step=story&scope=all&episode=ep-ready&segment=1");
     try {
         const selected = () => view.host.querySelector("[aria-label='第 1 集段列表'] [aria-pressed='true']")?.getAttribute("aria-label");
@@ -1329,12 +1327,19 @@ test("URL段仅定位，旧全部集范围收敛为选中单集，编辑关闭�
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).not.toContain("scope=all");
         expect(view.host.querySelector("[aria-label='第 3 集段列表']")).toBeNull();
         expect(view.host.querySelector("[data-editor]")).toBeNull();
-        await click(view.host, "编辑本段");
-        expect(view.host.querySelector("[data-editor]")?.getAttribute("data-editor")).toBe("ep-ready:0");
-        expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("editor=segment");
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("关闭段编辑深链接后仍停在原段", async () => {
+    const path = "/projects/project/e/ep-ready?step=story&segment=1&editor=segment";
+    const view = await renderProduction("story", summary("completed", [ready]), path);
+    try {
+        expect(view.host.querySelector("[data-editor]")?.getAttribute("data-editor")).toBe("ep-ready:1");
         await click(view.host, "关闭段编辑");
         expect(view.host.querySelector("[data-editor]")).toBeNull();
-        expect(selected()).toBe("查看第 1 段：场景1");
+        expect(view.host.querySelector("[aria-label='查看第 2 段：场景2']")?.getAttribute("aria-pressed")).toBe("true");
     } finally {
         await view.dispose();
     }

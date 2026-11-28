@@ -21,6 +21,7 @@ import { DRAMA_TYPE_OPTIONS, dramaPresetSettings } from "./drama-style-selection
 import { DRAMA_SOURCE_FILE_MAX_BYTES, formatDramaSourceFileSize, readDramaSourceFile } from "./drama-source-file";
 import { WorkflowIdea } from "./workflow-idea";
 import { WorkflowCanvasEntry } from "./workflow-canvas-entry";
+import { WORKFLOW_STEPS } from "./workflow-state";
 import "./workflow.css";
 import "./workflow-entry.css";
 
@@ -31,7 +32,6 @@ const FORMATS: Array<{ value: DramaSourceFormat; icon: typeof ScrollText }> = [
 ];
 const SOURCE_START = { novel: "从小说开始", script: "从剧本开始", storyboard: "从分镜开始" };
 const SOURCE_DETAIL = { novel: "上传小说，改编创作漫剧", script: "上传已有剧本创作漫剧", storyboard: "直接从分镜开始创作漫剧" };
-const WORKFLOW_TITLES = ["上传剧本", "剧本格式", "风格设置", "角色场景", "漫剧分镜", "视频预览"];
 type EntryMode = "script" | "series" | "canvas";
 
 type EntryProps = { initialFile?: File; focusInput?: boolean };
@@ -425,10 +425,10 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                     {sourcePage ? (
                         <nav className="drama-entry-flow" aria-label="短剧制作步骤">
                             <ol className="drama-workflow-entry-steps">
-                                {WORKFLOW_TITLES.map((step, index) => (
-                                    <li key={step} aria-current={index === 0 ? "step" : undefined}>
+                                {WORKFLOW_STEPS.map((step, index) => (
+                                    <li key={step.key} aria-current={index === 0 ? "step" : undefined}>
                                         {index ? <ChevronRight aria-hidden="true" /> : null}
-                                        <span>{step}</span>
+                                        <span>{step.title}</span>
                                     </li>
                                 ))}
                             </ol>

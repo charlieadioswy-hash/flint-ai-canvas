@@ -84,7 +84,26 @@ mock.module("@/components/ui/product/app-modal", () => ({
         ) : null,
 }));
 mock.module("@/pages/projects/workflow-scene-splits", () => ({
-    WorkflowSceneSplits: ({ initialSegmentIndex, buttonLabel }: { initialSegmentIndex: number; buttonLabel: string }) => <button data-split-segment={initialSegmentIndex}>{buttonLabel}</button>,
+    WorkflowSceneSplits: ({ initialSegmentIndex, buttonLabel, onOpenSegment }: { initialSegmentIndex: number; buttonLabel: string; onOpenSegment: (index: number) => void }) => {
+        const [open, setOpen] = useState(false);
+        return (
+            <>
+                <button data-split-segment={initialSegmentIndex} onClick={() => setOpen(true)}>
+                    {buttonLabel}
+                </button>
+                {open ? (
+                    <button
+                        onClick={() => {
+                            setOpen(false);
+                            onOpenSegment(initialSegmentIndex);
+                        }}
+                    >
+                        打开本镜头所在段编辑与媒体生成
+                    </button>
+                ) : null}
+            </>
+        );
+    },
 }));
 mock.module("@/pages/projects/workflow-batch", () => ({
     WorkflowBatch: ({ triggerLabel, targetIds, scopeDescription }: { triggerLabel: string; targetIds: string[]; scopeDescription: string }) => (
@@ -232,26 +251,14 @@ const detail = {
 } as DramaEpisodeDetail;
 const segmentActions = { onOpenSegment: () => undefined, onWriteSegmentPrompt: () => undefined, selectedSegmentIds: new Set<string>(), onSelectSegments: () => undefined };
 
-test("同一剧情段直接展示全部镜头且不再提供段视频生成入口", async () => {
+test("同一剧情段直接展示全部镜头和保留的段工具", async () => {
     const episode = {
         ...detail,
         shots: shots.map((shot) => ({ ...shot, segmentIndex: 0, durationMs: 5000, storyIndex: 1, storyTitle: "退回卧室" })),
         segments: [{ ...detail.segments[0], durationMs: 15000, shotIds: ["s1", "s2", "s3"], request: { ...detail.segments[0].request, seconds: 15 } }],
     };
-    const edited: string[] = [];
     const view = await mount(
-        <WorkflowStoryboardPage
-            {...segmentActions}
-            summary={summary}
-            detail={episode}
-            castById={new Map()}
-            status="all"
-            videoAllowed
-            onChanged={() => undefined}
-            onOpenShot={() => undefined}
-            onEditShot={(shot) => edited.push(shot.id)}
-            onOpenCast={() => undefined}
-        />,
+        <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={episode} castById={new Map()} status="all" videoAllowed onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />,
     );
     try {
         expect(view.host.querySelector("nav")?.textContent).toContain("共 1 段");
@@ -259,11 +266,9 @@ test("同一剧情段直接展示全部镜头且不再提供段视频生成入�
         expect(view.host.querySelectorAll(".drama-storyboard-shot")).toHaveLength(3);
         expect(view.host.textContent).not.toContain("视频片段");
         expect(view.host.textContent).not.toContain("生成本段视频");
-        await click(view.host, "新增镜头");
-        expect(inserted.at(-1)).toEqual({ projectId: "p", shotId: "s3", position: "after" });
-        expect(edited).toEqual(["inserted"]);
+        const toolbar = view.host.querySelector(".drama-storyboard-segment-toolbar");
+        expect([...toolbar!.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["生成故事板", "重拆本段", "收起"]);
     } finally {
-        inserted.length = 0;
         await view.close();
     }
 });
@@ -465,9 +470,8 @@ async function choose(host: HTMLElement, label: string, value: string) {
 }
 const waitGeneration = () => act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
 
-test("按真实段导航，段内跨场景仍显示完整镜头，新增定位本段最后镜头", async () => {
+test("按真实段导航，段内跨场景仍显示完整镜头", async () => {
     const opened: Array<[string, string | undefined]> = [];
-    const edited: string[] = [];
     const view = await mount(
         <WorkflowStoryboardPage
             {...segmentActions}
@@ -478,7 +482,7 @@ test("按真实段导航，段内跨场景仍显示完整镜头，新增定位�
             videoAllowed
             onChanged={() => undefined}
             onOpenShot={(shot, kind) => opened.push([shot.id, kind])}
-            onEditShot={(shot) => edited.push(shot.id)}
+            onEditShot={() => undefined}
             onOpenCast={() => undefined}
         />,
     );
@@ -492,9 +496,6 @@ test("按真实段导航，段内跨场景仍显示完整镜头，新增定位�
         expect(view.host.textContent).not.toContain("主角打开灯");
         await click(view.host, "编辑分镜 1 的媒体");
         expect(opened).toEqual([["s1", "video"]]);
-        await click(view.host, "新增镜头");
-        expect(inserted).toEqual([{ projectId: "p", shotId: "s2", position: "after" }]);
-        expect(edited).toEqual(["inserted"]);
         await act(async () => {
             view.host.querySelectorAll<HTMLButtonElement>("nav[aria-label*='段列表'] .drama-storyboard-segment-row > button")[1].click();
             await settle();
@@ -693,7 +694,7 @@ test("删除响应丢失时刷新实际结果，刷新前锁住镜头增删", as
     }
 });
 
-test("新增期间用户打开本段编辑时，回执只刷新分镜", async () => {
+test("新增期间从重拆窗口打开段编辑时，回执只刷新分镜", async () => {
     const response = Promise.withResolvers<void>();
     const refresh = Promise.withResolvers<void>();
     const insertedBefore = inserted.length;
@@ -725,7 +726,8 @@ test("新增期间用户打开本段编辑时，回执只刷新分镜", async ()
         expect(inserted.slice(insertedBefore)).toEqual([{ projectId: "p", shotId: "s3", position: "after" }]);
         expect(refreshed).toBe(0);
 
-        await click(view.host, "编辑本段");
+        await click(view.host, "重拆本段");
+        await click(view.host, "打开本镜头所在段编辑与媒体生成");
         expect(editorSegments).toEqual([1]);
         await act(async () => {
             response.resolve();
@@ -967,7 +969,6 @@ test("失败、处理中、过期与待生成筛选依据段提示词状态，�
 
 test("提示词重试与旧版段视频预览只操作定位的真实段，勾选传真实段ID且不展示段视频生成按钮", async () => {
     const written: string[] = [];
-    const edited: number[] = [];
     const navigated: number[] = [];
     const selected: Array<[string[], boolean]> = [];
     const data = { ...detail, segments: [detail.segments[0], { ...detail.segments[1], videoStatus: "failed", videoResourceId: "previous-segment-video", promptStatus: "failed" }] } as DramaEpisodeDetail;
@@ -985,7 +986,6 @@ test("提示词重试与旧版段视频预览只操作定位的真实段，勾�
             onEditShot={() => undefined}
             onOpenCast={() => undefined}
             onWriteSegmentPrompt={(segment) => written.push(segment.id)}
-            onOpenSegment={(index) => edited.push(index)}
             onSegmentChange={(index) => navigated.push(index)}
             onSelectSegments={(ids, checked) => selected.push([ids, checked])}
         />,
@@ -996,13 +996,11 @@ test("提示词重试与旧版段视频预览只操作定位的真实段，勾�
         for (const group of ["本段制作", "本段调整", "本段视图"]) expect(view.host.querySelector(`[role="group"][aria-label="${group}"]`)).not.toBeNull();
         expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).not.toContain("重试本段视频");
         expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).not.toContain("生成本段视频");
-        expect(view.host.querySelector('[aria-label="本段调整"]')?.textContent).toContain("编辑本段");
+        expect(view.host.querySelector('[aria-label="本段调整"]')?.textContent).toContain("重拆本段");
         expect(view.host.querySelector('[aria-label="本段制作"]')?.textContent).toContain("预览旧版段视频");
         expect(view.host.querySelector('[aria-label="本段视图"]')?.textContent).toContain("收起");
         await click(view.host, "重试本段提示词");
-        await click(view.host, "编辑本段");
         expect(written).toEqual(["segment2"]);
-        expect(edited).toEqual([1]);
         await click(view.host, "预览旧版段视频");
         expect(view.host.querySelector("[aria-label='第 2 段视频预览'] video")?.getAttribute("src")).toBe("/resources/previous-segment-video");
         await act(async () => {

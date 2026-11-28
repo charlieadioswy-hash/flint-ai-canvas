@@ -1740,7 +1740,7 @@ for (const [label, value, presetId] of [
             expect(view.container.querySelector('[aria-label="选择创作方式"]')).toBeNull();
             await edit(field(view.container, "短剧正文"), "第1集\n入口创建的剧本正文");
             expect(view.container.textContent).not.toContain("转绘出海");
-            expect(view.container.querySelector(".drama-workflow-entry-steps")?.textContent).toBe("上传剧本剧本格式风格设置角色场景漫剧分镜视频预览");
+            expect(view.container.querySelector(".drama-workflow-entry-steps")?.textContent).toBe("上传剧本剧本格式风格设置角色场景剧集分镜视频预览");
             await tap(view.container, "保存并确认正文");
             expect(createCalls).toHaveLength(1);
             expect(createCalls[0].settings.dramaType).toBe(value);

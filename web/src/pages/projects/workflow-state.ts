@@ -8,7 +8,7 @@ export const WORKFLOW_STEPS: ReadonlyArray<{ key: WorkflowStep; title: string }>
     { key: "review", title: "剧本格式" },
     { key: "style", title: "风格设置" },
     { key: "assets", title: "角色场景" },
-    { key: "story", title: "漫剧分镜" },
+    { key: "story", title: "剧集分镜" },
     { key: "preview", title: "视频预览" },
 ];
 

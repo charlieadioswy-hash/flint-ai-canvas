@@ -155,7 +155,7 @@ func dramaShotVideoTimeline(repo *repository.Repository, userID, projectID, epis
 		}
 		view.addSelectedVideo(video, "shot-"+shot.ID, buildTimeline)
 		if video.Problem != "" && firstError == nil {
-			firstError = fmt.Errorf("第 %d 镜%s，请回到漫剧分镜处理", index+1, video.Problem)
+			firstError = fmt.Errorf("第 %d 镜%s，请回到剧集分镜处理", index+1, video.Problem)
 		}
 	}
 	return view, firstError

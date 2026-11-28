@@ -12,8 +12,8 @@ function summary(guideStep: DramaGuideStep | "", chapterCount = 1): DramaSummary
 
 describe("短剧简易工作台步骤", () => {
     test("六步名称与计划一致", () => {
-        expect(WORKFLOW_STEPS.map((step) => step.title)).toEqual(["上传剧本", "剧本格式", "风格设置", "角色场景", "漫剧分镜", "视频预览"]);
-        expect(EPISODE_WORKFLOW_STEPS.map((step) => step.title)).toEqual(["分集剧本", "风格设置", "角色场景", "漫剧分镜", "视频预览"]);
+        expect(WORKFLOW_STEPS.map((step) => step.title)).toEqual(["上传剧本", "剧本格式", "风格设置", "角色场景", "剧集分镜", "视频预览"]);
+        expect(EPISODE_WORKFLOW_STEPS.map((step) => step.title)).toEqual(["分集剧本", "风格设置", "角色场景", "剧集分镜", "视频预览"]);
     });
 
     test("配置中只能浏览正文与风格，不能跳到资产或分镜", () => {
