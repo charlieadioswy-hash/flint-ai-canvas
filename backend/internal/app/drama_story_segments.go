@@ -45,6 +45,7 @@ type DramaStoryboardDraftView struct {
 	Error                string                    `json:"error,omitempty"`
 	Blocked              bool                      `json:"blocked,omitempty"`
 	TailCompleted        bool                      `json:"tailCompleted,omitempty"`
+	Recovered            bool                      `json:"recovered,omitempty"`
 	VideoDurationWarning string                    `json:"videoDurationWarning,omitempty"`
 }
 
@@ -165,7 +166,7 @@ func usableFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaP
 	}
 	durations := dramaStoryboardDurations(rules, draft.Shots, imported)
 	if groupingErr := production.ValidateStorySegments(draft.Groups, durations); groupingErr != nil {
-		if episode.Error != groupingErr.Error() {
+		if episode.Error != groupingErr.Error() && (imported || !matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots)) {
 			return false, nil
 		}
 		groups := production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
@@ -368,8 +369,13 @@ func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *mo
 			view.Error = err.Error()
 		} else if !slices.Equal(view.Groups, groups) {
 			originalError := production.ValidateStorySegments(groups, view.Durations)
-			view.TailCompleted = episode.Error == "" || (originalError != nil && episode.Error == originalError.Error())
+			view.TailCompleted = episode.Error == "" ||
+				(originalError != nil && episode.Error == originalError.Error()) ||
+				(!imported && matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots))
 		}
+	}
+	if view.Error == "" && episode.Error != "" && (view.TailCompleted || (!imported && matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots))) {
+		view.Recovered = true
 	}
 	if view.Error == "" && view.DialogueCheck != nil && view.DialogueCheck.MissingCount > 0 {
 		view.Error = dramaMissingDialogueError(view.DialogueCheck)

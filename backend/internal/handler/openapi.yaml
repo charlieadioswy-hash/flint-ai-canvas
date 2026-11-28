@@ -371,7 +371,7 @@ paths:
     patch:
       tags: [dramas]
       summary: 保存主体设定与图片生成配置
-      description: 省略字段保持原值；imagePrompt 和画风字段传空串清空。传 imageOptions 时必须同时提交 expectedRevision/expectedCastRevision，在同一事务校验并保存文字与图片配置，任一校验失败均不写入。保存保留当前参考图，不自动生成。引导期间须提交 expectedRevision，拒绝进行中的文字任务；制作阶段如提交版本亦须精确匹配。请求体最多 128 KiB。
+      description: 省略字段保持原值；imagePrompt 和画风字段传空串清空。传 imageOptions 时必须同时提交 expectedRevision/expectedCastRevision，在同一事务校验并保存文字与图片配置，任一校验失败均不写入。制作阶段单独提交 locked 和 expectedCastRevision 时，回执中的主体版本取自本次写入事务，可用于后续版本校验。保存保留当前参考图，不自动生成。引导期间须提交 expectedRevision，拒绝进行中的文字任务；制作阶段如提交版本亦须精确匹配。请求体最多 128 KiB。
       requestBody:
         required: true
         content:
@@ -6601,6 +6601,30 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+    delete:
+      tags: [dramas]
+      summary: 删除角色造型
+      description: 镜头及剧情段的造型引用回退到角色本体。造型仍有关联画布节点、独立视图或进行中的生成任务时返回 409。
+      parameters:
+        - { in: query, name: restyleSegments, schema: { type: boolean } }
+      responses:
+        "200":
+          description: 已删除造型，data.affectedSegments 返回标记过期的剧情段数量
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/Envelope"
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        properties:
+                          affectedSegments: { type: integer, minimum: 0 }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
 components:
   requestBodies:
     TeamTransfer:
@@ -7362,6 +7386,7 @@ components:
             stale: {type: boolean}
             blocked: {type: boolean}
             tailCompleted: {type: boolean, description: 已为原草稿遗漏分组的末尾镜头补齐归属}
+            recovered: {type: boolean, description: 旧失败草稿的时长或尾段分组错误已解除。若仍遗漏原文台词，应用前需确认。}
             error: {type: string}
         dialogueCheck: { type: object }
     DramaCastImageSettings:
@@ -7591,7 +7616,7 @@ components:
           properties:
             episodeId: { type: string, maxLength: 36, description: 可选本集配置上下文，必须属于当前作品；图片参数空值按本集默认校验 }
             expectedRevision: {type: integer, minimum: 0, description: 活动引导或传 imageOptions 时必填；制作阶段其他请求可省略，提交时执行版本校验}
-            expectedCastRevision: { type: integer, minimum: 0, description: 传 imageOptions 时与 expectedRevision 一同必填 }
+            expectedCastRevision: { type: integer, minimum: 0, description: 当前主体版本。传 imageOptions 或处于作品引导期间时仍须提交 expectedRevision。主体版本变化或主体图片正在排队或生成时返回 409。 }
             imageOptions: { $ref: "#/components/schemas/DramaCastImageOptions" }
             name: { type: string, minLength: 1, maxLength: 60 }
             appearance: { type: string, minLength: 1, maxLength: 1000 }

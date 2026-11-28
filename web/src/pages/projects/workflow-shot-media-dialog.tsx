@@ -4,6 +4,7 @@ import { App, Button, Input, Select, Switch } from "antd";
 
 import { AntTooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { AppModal } from "@/components/ui/product/app-modal";
+import { createClientUUID } from "@/lib/client-id";
 import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoOptionFits, dramaVideoResolutionTiers, dramaVideoResolutionValue, snapDramaVideoSeconds } from "@/lib/drama/model-choice";
 import { CAMERA_PRESETS, shotVideoCameraValue, withoutLegacyShotVideoCameraIntent } from "@/lib/drama/director";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
@@ -405,7 +406,10 @@ function ShotMediaEditor({
     };
 
     useEffect(() => {
-        if (!draft || !baseline || videoSaveBlocked || needsInitialSave || stale || active || busy || saving || pendingReceipt || quote?.uncertain || (price?.key === draftKey && price.version === priceVersion)) return;
+        if (!draft || !baseline || videoSaveBlocked || needsInitialSave || stale || active || busy || saving || pendingReceipt || quote?.uncertain || (price?.key === draftKey && price.version === priceVersion)) {
+            setPricing("");
+            return;
+        }
         let cancelled = false;
         const controller = new AbortController();
         const ticket = operation.capture();
@@ -550,12 +554,14 @@ function ShotMediaEditor({
     const save = (ticket: ReturnType<typeof operation.capture>, create = false): Promise<DramaShotMedia> => {
         if (videoSaveBlocked) return Promise.reject(new Error(videoCatalogUnavailable ? "请先加载视频模型列表" : "请选择支持当前视频模式的模型"));
         if (savingRequest.current) return savingRequest.current.then(() => save(ticket, create));
+        let attemptedKey = "";
         const request = (async () => {
             while (operation.isCurrent(ticket)) {
                 const snapshot = editor.current;
                 if (!snapshot.draft || !snapshot.baseline || !snapshot.current || snapshot.current.revision !== snapshot.baseline.revision) throw new Error("镜头媒体配置已有更新，请先重新读取");
                 const key = JSON.stringify(snapshot.draft);
                 if (key === snapshot.baseline.config && (snapshot.current.id || (kind !== "video" && !create))) return snapshot.current;
+                attemptedKey = key;
                 const saved = await saveDramaShotMedia(projectId, shot.id, kind, { expectedRevision: snapshot.baseline.revision, config: snapshot.draft });
                 if (!operation.isCurrent(ticket)) return saved;
                 const latest = editor.current.draft;
@@ -575,9 +581,12 @@ function ShotMediaEditor({
         const pending = request
             .catch((reason) => {
                 if (operation.isCurrent(ticket)) {
-                    failedDraft.current = JSON.stringify(editor.current.draft);
-                    setSyncFailed(true);
-                    setError(`配置未同步：${reason instanceof Error ? reason.message : "请重试"}`);
+                    const latestKey = JSON.stringify(editor.current.draft);
+                    failedDraft.current = attemptedKey || latestKey;
+                    if (!attemptedKey || latestKey === attemptedKey) {
+                        setSyncFailed(true);
+                        setError(`配置未同步：${reason instanceof Error ? reason.message : "请重试"}`);
+                    }
                 }
                 throw reason;
             })
@@ -605,10 +614,10 @@ function ShotMediaEditor({
         return () => registerFlush(undefined);
     }, [registerFlush, operation.capture]);
     useEffect(() => {
-        if (!dirty || videoSaveBlocked || stale || active || busy || pendingReceipt || quote?.uncertain || failedDraft.current === JSON.stringify(draft)) return;
+        if (!dirty || videoSaveBlocked || stale || active || busy || saving || pendingReceipt || quote?.uncertain || failedDraft.current === JSON.stringify(draft)) return;
         const timer = window.setTimeout(() => void saveLatest.current(operation.capture()).catch(() => undefined), 300);
         return () => window.clearTimeout(timer);
-    }, [draft, baseline?.revision, dirty, videoSaveBlocked, stale, active, busy, pendingReceipt, quote?.uncertain, operation.capture]);
+    }, [draft, baseline?.revision, dirty, videoSaveBlocked, stale, active, busy, saving, pendingReceipt, quote?.uncertain, operation.capture]);
     const execute = () =>
         run("execute", async (ticket) => {
             let submission = quote?.uncertain ? quote : undefined;
@@ -634,7 +643,7 @@ function ShotMediaEditor({
                     return;
                 }
                 if (!videoAssetsReady()) return;
-                submission = { preview, request: { expectedRevision: preview.revision, baseRevision: preview.baseRevision, confirmationToken: preview.confirmationToken, clientOperationId: `shot-media:${crypto.randomUUID()}` } };
+                submission = { preview, request: { expectedRevision: preview.revision, baseRevision: preview.baseRevision, confirmationToken: preview.confirmationToken, clientOperationId: `shot-media:${createClientUUID()}` } };
                 setQuote(submission);
             }
             const submittedRevision = submission.preview.revision;

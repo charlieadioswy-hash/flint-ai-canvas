@@ -154,13 +154,15 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
     const episodeStyleId = managing || stage === "configuring" || (active === "preview" && allEpisodesPreview) ? undefined : routeEpisodeId || queryEpisodeId || (["assets", "story", "preview"].includes(active) ? selectedEpisodeId : undefined);
     const initialConfiguration = stage === "configuring" && !episodeStyleId;
     const episodeStyleKey = ["drama-episode-style", userId, projectId, episodeStyleId, revision];
-    const episodeStyleQuery = useQuery({ queryKey: episodeStyleKey, queryFn: ({ signal }) => getDramaEpisodeStyle(projectId, episodeStyleId!, signal), enabled: Boolean(summary && episodeStyleId), placeholderData: keepPreviousData });
+    const episodeStyleQuery = useQuery({ queryKey: episodeStyleKey, queryFn: ({ signal }) => getDramaEpisodeStyle(projectId, episodeStyleId!, signal), enabled: Boolean(summary && episodeStyleId), placeholderData: keepPreviousData, staleTime: 0 });
     const episodeStyle = episodeStyleQuery.data && episodeStyleQuery.data.episodeId === episodeStyleId && episodeStyleQuery.data.projectId === projectId ? episodeStyleQuery.data : undefined;
     const episodeConfigurationBusy = Boolean(episodeStyleId && (!episodeStyle || episodeStyleQuery.isPlaceholderData || episodeStyleQuery.isError));
     const episodeSummary = useMemo(() => (summary && episodeStyle ? { ...summary, production: { ...summary.production, settings: episodeStyle.settings } } : summary), [summary, episodeStyle]);
     const savedSettings = episodeStyleId ? episodeStyle?.settings : summary?.production.settings;
     const settings = settingsDraft?.value || savedSettings || summary?.production.settings;
-    const settingsStale = Boolean(settingsDraft && settingsDraft.revision !== revision);
+    const settingsStale = Boolean(
+        settingsDraft && (settingsDraft.revision !== revision || (episodeStyleId && settingsDraft.episodeRevision !== undefined && episodeStyle?.episodeRevision !== undefined && settingsDraft.episodeRevision !== episodeStyle.episodeRevision)),
+    );
     const settingsDirty = Boolean(settingsDraft && !sameSettings(settingsDraft.value, settingsDraft.baseline));
     const generationKey = settings ? JSON.stringify(dramaGenerationConfiguration(settings)) : "";
     const generationDirty = Boolean(settingsDraft && generationKey !== JSON.stringify(dramaGenerationConfiguration(settingsDraft.baseline)));
@@ -204,9 +206,6 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
             });
     }, [blocker.state, modeConfigurationPending]);
     useEffect(() => {
-        if (blocker.state === "blocked" && sourceEditorState.automatic && !settingsDirty && !sourceState.dirty && !sourceState.busy && !saveStyle.isPending && !modeConfigurationPending) blocker.proceed?.();
-    }, [blocker.state, sourceEditorState.automatic, settingsDirty, sourceState.dirty, sourceState.busy, modeConfigurationPending]);
-    useEffect(() => {
         if (!settingsDirty && !sourceState.dirty && !sourceState.busy && !modeConfigurationPending) return;
         const preventLeave = (event: BeforeUnloadEvent) => event.preventDefault();
         window.addEventListener("beforeunload", preventLeave);
@@ -216,6 +215,7 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
     const refresh = () => {
         void summaryQuery.refetch();
         void castQuery.refetch();
+        if (episodeStyleId) void episodeStyleQuery.refetch();
     };
     const openStep = (step: WorkflowStep) => {
         if (workflowBusy) return;
@@ -379,10 +379,17 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
                 failedConfiguration.current = JSON.stringify(dramaGenerationConfiguration(draft.value));
                 setConfigurationSyncError(text);
                 blocker.reset?.();
-            } else message.error(text);
+            } else {
+                blocker.reset?.();
+                message.error(text);
+            }
+            if (episodeStyleId) void queryClient.invalidateQueries({ queryKey: ["drama-episode-style", userId, projectId, episodeStyleId] });
             refresh();
         },
     });
+    useEffect(() => {
+        if (blocker.state === "blocked" && sourceEditorState.automatic && !settingsDirty && !sourceState.dirty && !sourceState.busy && !saveStyle.isPending && !modeConfigurationPending) blocker.proceed?.();
+    }, [blocker.state, sourceEditorState.automatic, settingsDirty, sourceState.dirty, sourceState.busy, saveStyle.isPending, modeConfigurationPending]);
 
     const rescript = useMutation({
         mutationFn: ({ episodeId, ticket }: { episodeId: string; ticket: ReturnType<typeof operation.capture> }) => {
@@ -411,6 +418,7 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
         },
     });
     const workflowBusy = confirm.isPending || saveStyle.isPending || rescript.isPending;
+    const manualStyleSaving = saveStyle.isPending && !saveStyle.variables?.automatic;
 
     const retryText = useMutation({
         mutationFn: (ticket: ReturnType<typeof operation.capture>) => {
@@ -811,9 +819,14 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
                 <AppModal
                     open={
                         blocker.state === "blocked" &&
-                        (otherSettingsDirty || sourceState.dirty || (sourceState.busy && !sourceEditorState.automatic) || settingsStale || (generationDirty && Boolean(configIssue || episodeConfigurationBusy || configurationSyncError)))
+                        (manualStyleSaving ||
+                            otherSettingsDirty ||
+                            sourceState.dirty ||
+                            (sourceState.busy && !sourceEditorState.automatic) ||
+                            settingsStale ||
+                            (generationDirty && Boolean(configIssue || episodeConfigurationBusy || configurationSyncError)))
                     }
-                    title={saveStyle.isPending ? "风格正在保存" : "当前修改尚未保存"}
+                    title={manualStyleSaving ? "风格正在保存" : "当前修改尚未保存"}
                     onCancel={() => blocker.reset?.()}
                     footer={[
                         <Button key="stay" onClick={() => blocker.reset?.()}>
@@ -822,9 +835,9 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
                         <Button
                             key="leave"
                             danger
-                            disabled={saveStyle.isPending}
+                            disabled={manualStyleSaving}
                             onClick={() => {
-                                if (saveStyle.isPending) return;
+                                if (manualStyleSaving) return;
                                 setSettingsDraft(null);
                                 blocker.proceed?.();
                             }}
@@ -833,7 +846,7 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
                         </Button>,
                     ]}
                 >
-                    <p>{saveStyle.isPending ? "请等待风格保存完成后再离开。保存成功后将进入当前范围的主体页。" : "离开后未保存的正文、范围或配置将丢失。正在提交的操作仍可能在服务端完成。"}</p>
+                    <p>{manualStyleSaving ? "请等待风格保存完成后再离开。保存成功后将进入当前范围的主体页。" : "离开后未保存的正文、范围或配置将丢失。正在提交的操作仍可能在服务端完成。"}</p>
                 </AppModal>
             </WorkspacePage>
         </DramaMediaActionProvider>

@@ -207,7 +207,7 @@ func (s *Service) DeleteDramaCast(userID, projectID, castID string, req DeleteDr
 		}
 		switch {
 		case len(refs.CanvasIDs) > 0:
-			return dramaGuideConflict("该资产仍被画布引用，请先移除画布中的关联节点")
+			return dramaGuideConflict(repository.ErrDramaCastCanvasReference.Error())
 		case refs.ActiveTasks > 0:
 			return dramaGuideConflict("该资产的生成任务尚未结束，请完成后再删除")
 		}

@@ -679,7 +679,7 @@ func (s *Service) prepareDramaShotUpdate(userID, projectID, shotID string, req U
 }
 
 func (s *Service) UpdateDramaCast(userID string, projectID string, castID string, req UpdateDramaCastRequest) (model.DramaCast, error) {
-	if req.ImageOptions != nil || req.ExpectedCastRevision != nil {
+	if req.ImageOptions != nil || (req.ExpectedCastRevision != nil && req.ExpectedRevision != nil) {
 		cast, _, err := s.saveDramaCastWorkspace(userID, projectID, castID, req, nil)
 		return cast, err
 	}
@@ -732,25 +732,40 @@ func (s *Service) UpdateDramaCast(userID string, projectID string, castID string
 	if req.Locked != nil {
 		fields["locked"] = *req.Locked
 	}
-	if len(fields) > 0 {
-		if dramaGuideActive(p) && (req.Appearance != nil || req.Description != nil) && cast.ImageStatus != "" {
-			fields["image_status"] = model.DramaMediaStale
-		}
+	if dramaGuideActive(p) && (req.Appearance != nil || req.Description != nil) && cast.ImageStatus != "" && len(fields) > 0 {
+		fields["image_status"] = model.DramaMediaStale
+	}
+	if len(fields) > 0 || req.ExpectedRevision != nil || req.ExpectedCastRevision != nil || dramaGuideActive(p) {
 		if err := s.withDramaTextEdit(projectID, req.ExpectedRevision, true, func(tx *repository.Repository) error {
-			return tx.UpdateDramaCastFields(cast.ID, fields)
+			if req.ExpectedCastRevision != nil {
+				current, err := tx.DramaCastForUpdate(project.ID, cast.ID)
+				if err != nil {
+					return dramaLookupError(err)
+				}
+				if current.Revision != *req.ExpectedCastRevision {
+					return dramaGuideConflict("资产配置已改变，请刷新后重新编辑")
+				}
+				if len(fields) > 0 && mediaBusyStatus(current.ImageStatus) {
+					return dramaGuideConflict("资产图片正在生成或排队，请完成后再修改")
+				}
+			}
+			if len(fields) > 0 {
+				if err := tx.UpdateDramaCastFields(cast.ID, fields); err != nil {
+					return err
+				}
+			}
+			// The generation UI uses this revision to undo its own unlock if no task was submitted.
+			updated, err := tx.DramaCast(project.ID, cast.ID)
+			if err != nil {
+				return dramaLookupError(err)
+			}
+			cast = updated
+			return nil
 		}); err != nil {
 			return model.DramaCast{}, err
 		}
-	} else if req.ExpectedRevision != nil || dramaGuideActive(p) {
-		if err := s.withDramaTextEdit(projectID, req.ExpectedRevision, true, func(*repository.Repository) error { return nil }); err != nil {
-			return model.DramaCast{}, err
-		}
 	}
-	updated, err := s.repo.DramaCast(project.ID, castID)
-	if err != nil {
-		return model.DramaCast{}, dramaLookupError(err)
-	}
-	return *updated, nil
+	return *cast, nil
 }
 
 // AddDramaCastLook 为角色新增一套造型：造型是角色的子行，只承载这套造型的名称、外观与默认适用章节；
@@ -923,17 +938,23 @@ func (s *Service) DeleteDramaCastLook(userID, projectID, lookID string, restyleS
 	if look.ParentID == "" {
 		return nil, BadAuthRequest("只能删除造型")
 	}
-	if err := s.repo.RequireNoDramaCastViews(project.ID, lookID); err != nil {
-		return nil, dramaGuideConflict("该造型仍有独立视图，请先删除视图后再删除造型")
-	}
 	affected := 0
+	var beforeDelete func(*repository.Repository) error
 	if restyleSegments {
-		if affected, err = s.restyleDramaCastSegments(project.ID, look.ID); err != nil {
-			return nil, err
+		beforeDelete = func(tx *repository.Repository) error {
+			var restyleErr error
+			affected, restyleErr = restyleDramaCastWorkspaceSegments(tx, project.ID, look.ID)
+			return restyleErr
 		}
 	}
-	if err := s.repo.DeleteDramaCastLook(project.ID, lookID); err != nil {
-		return nil, dramaCastViewError(err)
+	if err := s.repo.DeleteDramaCastLook(userID, project.ID, lookID, beforeDelete); err != nil {
+		if errors.Is(err, repository.ErrDramaCastViewChanged) {
+			return nil, dramaGuideConflict("该造型仍有独立视图，请先删除视图后再删除造型")
+		}
+		if errors.Is(err, repository.ErrDramaCastBusy) || errors.Is(err, repository.ErrDramaCastCanvasReference) {
+			return nil, dramaGuideConflict(err.Error())
+		}
+		return nil, dramaLookupError(err)
 	}
 	s.wakeDramaScheduler()
 	return map[string]any{"affectedSegments": affected}, nil

@@ -606,10 +606,17 @@ func TestDramaStorySegmentsRecoveredDraftUsesFiveToTenSecondShots(t *testing.T) 
 	if result, err := f.svc.RetryFailedDramaEpisode("usr-drama", projectID, episodeID); err != nil || result["jobs"] != 0 {
 		t.Fatalf("single-episode retry must preserve the repaired draft: %+v %v", result, err)
 	}
-	setDialogue(line, "第 1 镜台词约需 6.1 秒，请在原文停顿处拆到连续镜头")
+	legacyError := "第 1 镜台词约需 6.1 秒，请在原文停顿处拆到连续镜头"
+	setDialogue(strings.Repeat("另", 26), legacyError)
+	missingLine, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+	if err != nil || missingLine.StoryboardDraft == nil || !missingLine.StoryboardDraft.Recovered ||
+		missingLine.StoryboardDraft.Blocked || !strings.Contains(missingLine.StoryboardDraft.Error, "新稿遗漏") {
+		t.Fatalf("recovered draft must report the missing dialogue: %+v %v", missingLine.StoryboardDraft, err)
+	}
+	setDialogue(line, legacyError)
 	preview, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
-	if err != nil || preview.StoryboardDraft == nil || preview.StoryboardDraft.Blocked || preview.StoryboardDraft.Error != "" {
-		t.Fatalf("existing draft should be applicable with the new duration: %+v %v", preview.StoryboardDraft, err)
+	if err != nil || preview.StoryboardDraft == nil || preview.StoryboardDraft.Blocked || preview.StoryboardDraft.Error != "" || !preview.StoryboardDraft.Recovered || preview.StoryboardDraft.TailCompleted {
+		t.Fatalf("existing draft should be applicable and marked recovered without fake tailCompleted: %+v %v", preview.StoryboardDraft, err)
 	}
 	want := preview.StoryboardDraft.Durations[0]
 	if want <= 5000 || want >= 10000 {

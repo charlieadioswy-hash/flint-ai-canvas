@@ -38,11 +38,8 @@ func (r *Repository) dramaSettingsBusy(projectID, episodeID string) (bool, error
 		query := r.db.Model(row).Where("project_id = ? AND status IN ?", projectID, statuses)
 		switch row.(type) {
 		case *model.DramaShotMedia, *model.DramaCastView:
-			// 失败和取消不走产物登记，历史记录可能仍是 queued。以当前绑定任务的终态解除配置限制。
-			terminal := []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled}
-			if _, castView := row.(*model.DramaCastView); castView {
-				terminal = append(terminal, model.TaskStatusSucceeded)
-			}
+			// 失败、取消或已完成未激活的任务不再占用进行中状态，以当前绑定任务的终态解除配置限制。
+			terminal := []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled, model.TaskStatusSucceeded}
 			finished := r.db.Model(&model.Task{}).Select("id").Where("project_id = ? AND status IN ?", projectID, terminal)
 			query = query.Where("COALESCE(task_id, '') NOT IN (?)", finished)
 		case *model.DramaStoryboardBoard:
@@ -57,6 +54,24 @@ func (r *Repository) dramaSettingsBusy(projectID, episodeID string) (bool, error
 			return false, err
 		}
 		if count > 0 {
+			return true, nil
+		}
+	}
+	if episodeID != "" {
+		inputExpr := "NULLIF(tasks.input_json, '')"
+		if r.db.Dialector.Name() == "postgres" {
+			inputExpr += "::jsonb"
+		}
+		var viewCount int64
+		activeCastViewTasks := r.db.Model(&model.Task{}).Select("id").
+			Where("project_id = ? AND status IN ?", projectID, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning}).
+			Where(inputExpr+"->'metadata'->>'dramaEpisodeId' = ?", episodeID)
+		if err := r.db.Model(&model.DramaCastView{}).
+			Where("project_id = ? AND status IN ? AND task_id IN (?)", projectID, statuses, activeCastViewTasks).
+			Count(&viewCount).Error; err != nil {
+			return false, err
+		}
+		if viewCount > 0 {
 			return true, nil
 		}
 	}

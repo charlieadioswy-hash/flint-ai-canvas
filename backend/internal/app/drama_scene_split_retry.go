@@ -16,11 +16,10 @@ func dramaSceneRetryTaskID(parentID string) string {
 }
 
 type preparedDramaSceneDurationRetry struct {
-	parent *model.Task
-	meta   dramaSceneSplitMetadata
-	shots  []production.ScriptShot
-	task   *model.Task
-	order  *model.BillingOrder
+	meta  dramaSceneSplitMetadata
+	shots []production.ScriptShot
+	task  *model.Task
+	order *model.BillingOrder
 }
 
 func (s *Service) prepareDramaSceneDurationRetry(task *model.Task, resultJSON []byte) *preparedDramaSceneDurationRetry {
@@ -49,19 +48,20 @@ func (s *Service) prepareDramaSceneDurationRetry(task *model.Task, resultJSON []
 	if _, err := s.repo.DramaSceneSplitTakeForTask(task.ProjectID, meta.ShotIDs[0], task.ID); err != nil {
 		return nil
 	}
-	config := map[string]any{"thinking": retry.ThinkingLevel}
+	config := map[string]any{}
 	if retry.Model.ChannelID != "" {
 		config["channelId"], config["model"], config["channelModelKey"] = retry.Model.ChannelID, retry.Model.ModelKey, retry.Model.ModelKey
 	}
 	input := map[string]any{
 		"mode": "text", "prompt": prompt, "config": config,
-		"metadata": map[string]any{"source": "drama_scene_split_retry", "episodeId": meta.EpisodeID},
+		"textOptions": map[string]any{"stream": true, "thinkingLevel": retry.ThinkingLevel},
+		"metadata":    map[string]any{"source": "drama_scene_split_retry", "episodeId": meta.EpisodeID},
 	}
 	prepare := &creationTaskPreparation{}
 	child, err := s.CreateTask(task.UserID, CreateTaskRequest{
 		ProjectID: task.ProjectID, Type: "canvas_text", Operation: "text", Prompt: prompt, Input: input,
 		LogicalModelID: retry.Model.LogicalModelID, Model: retry.Model.ModelKey,
-		admission: &taskAdmission{ID: dramaSceneRetryTaskID(task.ID), MaxCharge: retry.MaxCharge}, creationPrepare: prepare,
+		admission: &taskAdmission{ID: dramaSceneRetryTaskID(task.ID), MaxCharge: retry.MaxCharge, DeferActiveLimit: true}, creationPrepare: prepare,
 	})
 	if err != nil {
 		return nil
@@ -81,15 +81,12 @@ func (s *Service) prepareDramaSceneDurationRetry(task *model.Task, resultJSON []
 	if prepare.Order != nil {
 		child.BillingOrderID = prepare.Order.ID
 	}
-	return &preparedDramaSceneDurationRetry{parent: task, meta: meta, shots: shots, task: child, order: prepare.Order}
+	return &preparedDramaSceneDurationRetry{meta: meta, shots: shots, task: child, order: prepare.Order}
 }
 
-func (s *Service) saveDramaSceneDurationRetry(repo *repository.Repository, retry *preparedDramaSceneDurationRetry, policy RuntimePolicySetting) error {
+func (s *Service) saveDramaSceneDurationRetry(repo *repository.Repository, p *model.DramaProduction, retry *preparedDramaSceneDurationRetry, policy RuntimePolicySetting) error {
+	// A failed optional retry rolls back to this savepoint so the initial result can still commit.
 	return repo.Transaction(func(tx *repository.Repository) error {
-		p, err := tx.DramaProductionForUpdate(retry.parent.ProjectID)
-		if err != nil {
-			return err
-		}
 		episode, err := tx.DramaEpisode(p.ProjectID, retry.meta.EpisodeID)
 		if err != nil {
 			return err

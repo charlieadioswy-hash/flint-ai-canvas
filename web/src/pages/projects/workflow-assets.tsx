@@ -140,6 +140,7 @@ function WorkflowAssetsSession({
         void queryClient.invalidateQueries({ queryKey: dramaKeys.summary(ticket.projectId) });
         void queryClient.invalidateQueries({ queryKey: dramaKeys.cast(ticket.projectId) });
         void queryClient.invalidateQueries({ queryKey: dramaKeys.chapters(ticket.projectId) });
+        void queryClient.invalidateQueries({ queryKey: ["drama-shot-reference-cast", userId, ticket.projectId] });
         latest.current.onChanged();
     };
     useEffect(() => {
@@ -418,7 +419,15 @@ function WorkflowAssetsSession({
                         {kind === "character" ? (
                             libraryControls.importTrigger
                         ) : (
-                            <WorkflowAssetLibrary key={kind} projectId={projectId} kind={kind} cast={projectCast} busy={libraryBlocked(kind)} onChanged={onChanged} onDirtyChange={(dirty, busy) => reportLibraryState(kind, dirty, busy)} />
+                            <WorkflowAssetLibrary
+                                key={kind}
+                                projectId={projectId}
+                                kind={kind}
+                                cast={projectCast}
+                                busy={libraryBlocked(kind)}
+                                onChanged={() => refreshProject(operation.capture())}
+                                onDirtyChange={(dirty, busy) => reportLibraryState(kind, dirty, busy)}
+                            />
                         )}
                     </div>
                 </div>

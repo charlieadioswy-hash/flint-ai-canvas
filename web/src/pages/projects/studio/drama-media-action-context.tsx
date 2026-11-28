@@ -28,8 +28,8 @@ export function useContextMediaQuote(request: DramaMediaActionTarget | null): Dr
     const key = request ? dramaMediaActionKey(request) : "";
     const quote = context && request ? context.controller.quoteAction(request) : { preview: null, loading: false, submitting: false, disabled: true };
     useLayoutEffect(() => {
-        if (context && request && quote.preview) context.controller.acknowledgeQuote(request, quote.preview);
-    }, [context?.controller.acknowledgeQuote, context?.controller.scopeKey, key, quote.preview]);
+        if (context && request && quote.preview && !quote.loading && !quote.submitting) context.controller.acknowledgeQuote(request, quote.preview);
+    }, [context?.controller.acknowledgeQuote, context?.controller.scopeKey, key, quote.loading, quote.preview, quote.submitting]);
     useEffect(() => {
         if (context && request) void context.controller.prepareAction(request);
     }, [context?.controller.prepareAction, context?.controller.scopeKey, context?.revision, key]);

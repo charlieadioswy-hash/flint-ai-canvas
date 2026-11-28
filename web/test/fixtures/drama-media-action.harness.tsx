@@ -276,6 +276,31 @@ test("段提示词复检费用变化仍留在确认窗口，不直接提交", as
     expect(execute.mock.calls[0][1].confirmationToken).toBe("latest");
 });
 
+test("段提示词复检期间后台状态变化，重新读取当前报价后再确认", async () => {
+    shownRequests = [];
+    const pending = deferred<DramaStudioActionPreflight>();
+    const first = preview({ action: "segment_prompt", targetId: "segment-1", confirmationToken: "first" });
+    const latest = preview({ ...first, confirmationToken: "latest", amountMicrocredits: 4_000_000 });
+    const preflight = spyOn(api, "preflightDramaStudioAction")
+        .mockResolvedValueOnce(first)
+        .mockImplementationOnce(() => pending.promise)
+        .mockResolvedValue(latest);
+    const execute = installExecute();
+    await render();
+    await request({ ...videoRequest(), action: "segment_prompt" });
+    await click("确认提交");
+    refreshKey = "job-updated";
+    await render();
+    await act(async () => pending.resolve(first));
+    expect(preflight).toHaveBeenCalledTimes(3);
+    expect(execute).not.toHaveBeenCalled();
+    expect(dialogText()).toContain("条件或费用已变化");
+    expect(dialogText()).toContain("预计 4 积分");
+    await click("确认提交");
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0][1].confirmationToken).toBe("latest");
+});
+
 test("段提示词无法估算费用时沿用原确认语义", async () => {
     shownRequests = [];
     spyOn(api, "preflightDramaStudioAction").mockImplementation(async (_id, input) => preview({ action: input.action, targetId: input.targetId, confirmationToken: "text-token", priced: false }));
@@ -420,6 +445,55 @@ test("金额或令牌变化更新按钮并停止本次，下一次明确点击�
     expect(preflight).toHaveBeenCalledTimes(3);
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0][1].confirmationToken).toBe("new");
+});
+
+test("行内报价变化后，后台预检失败只更新按钮，不打开弹窗", async () => {
+    autoQuoteButton = true;
+    const before = preview({ action: "segment_video", targetId: "segment-1", confirmationToken: "old" });
+    spyOn(api, "preflightDramaStudioAction")
+        .mockResolvedValueOnce(before)
+        .mockResolvedValueOnce({ ...before, confirmationToken: "new", amountMicrocredits: 9_000_000 })
+        .mockRejectedValueOnce(new Error("暂时无法计价"));
+    const execute = installExecute();
+    await render();
+    await flush();
+    await click("生成视频-2.5积分");
+    expect(dialogText()).toContain("生成视频 - 9积分");
+    refreshKey = "job-updated";
+    await render();
+    await flush();
+    expect(controller!.quoteAction(videoRequest()).error).toBe("暂时无法计价");
+    expect(controller!.state.open).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+});
+
+test.each([true, false])("行内复检迟到（成功 %s）保留后台更新的报价和关闭状态", async (succeeds) => {
+    autoQuoteButton = true;
+    const pending = deferred<DramaStudioActionPreflight>();
+    const first = preview({ action: "segment_video", targetId: "segment-1", confirmationToken: "first" });
+    const latest = preview({ ...first, confirmationToken: "latest", amountMicrocredits: 4_000_000 });
+    const preflight = spyOn(api, "preflightDramaStudioAction")
+        .mockResolvedValueOnce(first)
+        .mockImplementationOnce(() => pending.promise)
+        .mockResolvedValue(latest);
+    const execute = installExecute();
+    await render();
+    await click("生成视频-2.5积分");
+    refreshKey = "job-updated";
+    await render();
+    await flush();
+    expect(controller!.quoteAction(videoRequest()).preview).toBe(latest);
+    await act(async () => {
+        if (succeeds) pending.resolve(first);
+        else pending.reject(new Error("旧报价读取失败"));
+    });
+    expect(preflight).toHaveBeenCalledTimes(3);
+    expect(controller!.quoteAction(videoRequest()).preview).toBe(latest);
+    expect(controller!.state.open).toBe(false);
+    expect(execute).not.toHaveBeenCalled();
+    await click("生成视频-4积分");
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0][1].confirmationToken).toBe("latest");
 });
 
 test("报价不可用或阻断时按钮不可执行，恢复弹窗没有确认提交", async () => {
@@ -661,6 +735,28 @@ test("排队为零保留真实结果而不冒充生成成功", async () => {
     expect(dialogText()).toContain("本次没有新增任务");
 });
 
+test("零任务回执解除提交状态后，已展示的行内报价可再次提交", async () => {
+    autoQuoteButton = true;
+    const first = preview({ action: "segment_video", targetId: "segment-1", confirmationToken: "token-1" });
+    const receipt = deferred<{ queued: number; action: "segment_video"; targetId: string }>();
+    spyOn(api, "preflightDramaStudioAction")
+        .mockResolvedValueOnce(first)
+        .mockImplementation(async () => ({ ...first }));
+    const execute = installExecute().mockImplementationOnce(() => receipt.promise);
+    await render();
+    await flush();
+    await click("生成视频-2.5积分");
+    await flush();
+    const pendingQuote = controller!.quoteAction(videoRequest());
+    expect(pendingQuote.submitting).toBe(true);
+    expect(pendingQuote.preview).not.toBe(first);
+    await act(async () => receipt.resolve({ queued: 0, action: "segment_video", targetId: first.targetId }));
+    await click("关闭");
+    expect(controller!.quoteAction(videoRequest()).preview).toBe(pendingQuote.preview);
+    await click("生成视频-2.5积分");
+    expect(execute).toHaveBeenCalledTimes(2);
+});
+
 test("提交成功后刷新失败保留回执，不允许重发任务", async () => {
     installQuote();
     const execute = installExecute();
@@ -708,4 +804,105 @@ test("卸载后迟到预检不执行也不刷新其他页面", async () => {
     });
     expect(execute).not.toHaveBeenCalled();
     expect(changedCalls).toBe(0);
+});
+
+test("段提示词确认弹窗仍显示旧价2.5积分时，不会提交未展示的4积分新报价", async () => {
+    shownRequests = [];
+    const promptRequest: DramaStudioActionRequest = { ...videoRequest(), action: "segment_prompt" };
+    const oldQuote = preview({ action: "segment_prompt", targetId: "segment-1", amountMicrocredits: 2_500_000, confirmationToken: "token-2.5", baseRevision: 8 });
+    const newQuote = preview({ action: "segment_prompt", targetId: "segment-1", amountMicrocredits: 4_000_000, confirmationToken: "token-4", baseRevision: 9 });
+    const reprice = deferred<DramaStudioActionPreflight>();
+    spyOn(api, "preflightDramaStudioAction")
+        .mockResolvedValueOnce(oldQuote)
+        .mockImplementationOnce(() => reprice.promise)
+        .mockResolvedValue(newQuote);
+    const execute = installExecute();
+    await render();
+    await request(promptRequest);
+    expect(dialogText()).toContain("2.5 积分");
+    // 修订推进后，确认框仍显示 2.5 积分，此时点击确认只能刷新展示为 4 积分，绝不能直接按 4 积分提交。
+    refreshKey = "job-updated";
+    await render();
+    expect(dialogText()).toContain("2.5 积分");
+    await click("确认提交");
+    expect(controller!.state.loading).toBe(true);
+    expect(dialogText()).toContain("正在检查当前对象与生成条件");
+    await act(async () => reprice.resolve(newQuote));
+    await flush();
+    expect(execute).not.toHaveBeenCalled();
+    expect(dialogText()).toContain("条件或费用已变化");
+    expect(dialogText()).toContain("4 积分");
+    // 新报价 4 积分真正渲染给用户后，再次点击确认才提交。
+    await click("确认提交");
+    await flush();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0][1].confirmationToken).toBe("token-4");
+});
+
+test("提示词报价重试期间连续更新后台状态，最终显示当前报价", async () => {
+    shownRequests = [];
+    const promptRequest: DramaStudioActionRequest = { ...videoRequest(), action: "segment_prompt" };
+    const firstRetry = deferred<DramaStudioActionPreflight>();
+    const secondRetry = deferred<DramaStudioActionPreflight>();
+    const quote = preview({ action: "segment_prompt", targetId: "segment-1", confirmationToken: "current" });
+    const preflight = spyOn(api, "preflightDramaStudioAction")
+        .mockRejectedValueOnce(new Error("报价读取失败"))
+        .mockImplementationOnce(() => firstRetry.promise)
+        .mockImplementationOnce(() => secondRetry.promise)
+        .mockResolvedValue(quote);
+    const execute = installExecute();
+    await render();
+    await request(promptRequest);
+    expect(dialogText()).toContain("报价读取失败");
+    await click("重新读取生成条件");
+    expect(controller!.state.loading).toBe(true);
+    refreshKey = "job-updated-once";
+    await render();
+    await act(async () => firstRetry.resolve({ ...quote, amountMicrocredits: 4_000_000 }));
+    expect(preflight).toHaveBeenCalledTimes(3);
+    refreshKey = "job-updated-twice";
+    await render();
+    await act(async () => secondRetry.resolve({ ...quote, amountMicrocredits: 9_000_000 }));
+    expect(preflight).toHaveBeenCalledTimes(4);
+    expect(controller!.state.loading).toBe(false);
+    expect(dialogText()).toContain("预计 2.5 积分");
+    expect(execute).not.toHaveBeenCalled();
+});
+
+test("提示词提交结果未知时重开弹窗会提示核对队列", async () => {
+    shownRequests = [];
+    const promptRequest: DramaStudioActionRequest = { ...videoRequest(), action: "segment_prompt" };
+    const preflight = installQuote();
+    const execute = spyOn(api, "executeDramaStudioAction").mockRejectedValue(new Error("连接中断"));
+    await render();
+    await request(promptRequest);
+    await click("确认提交");
+    await click("关闭");
+    refreshKey = "job-updated";
+    await render();
+    await request(promptRequest);
+    expect(controller!.state.loading).toBe(false);
+    expect(dialogText()).toContain("提交结果待核对");
+    expect(dialogText()).not.toContain("确认提交");
+    expect(preflight).toHaveBeenCalledTimes(2);
+    expect(execute).toHaveBeenCalledTimes(1);
+});
+
+test("收到执行回执后，刷新尚未结束时点击关闭立即生效", async () => {
+    shownRequests = [];
+    const promptRequest: DramaStudioActionRequest = { ...videoRequest(), action: "segment_prompt" };
+    installQuote();
+    const execute = installExecute();
+    changed = deferred<void>();
+    await render();
+    await request(promptRequest);
+    await click("确认提交");
+    await flush();
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(controller!.state.open).toBe(true);
+    expect(controller!.state.submitting).toBe(false);
+    await click("关闭");
+    expect(controller!.state.open).toBe(false);
+    changed.resolve();
+    await flush();
 });

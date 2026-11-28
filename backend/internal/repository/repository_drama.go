@@ -1449,17 +1449,56 @@ func (r *Repository) MarkDramaSegmentVideoStale(episodeID string, index int) (bo
 
 // DeleteDramaCastLook 删除一套造型，并把引用它的镜头回退到角色本体（从 look_cast_ids_json 里移除）。
 // 段级手动参考中的造型同步回退到角色本体，重新编号后提示词与视频过期。
-func (r *Repository) DeleteDramaCastLook(projectID, lookID string) error {
+func (r *Repository) DeleteDramaCastLook(userID, projectID, lookID string, beforeDelete func(*Repository) error) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if _, err := New(tx).DramaProductionForUpdate(projectID); err != nil {
+		repo := New(tx)
+		if _, err := repo.DramaProductionForUpdate(projectID); err != nil {
 			return err
 		}
-		if err := New(tx).RequireNoDramaCastViews(projectID, lookID); err != nil {
+		if err := repo.RequireNoDramaCastViews(projectID, lookID); err != nil {
 			return err
 		}
 		var look model.DramaCast
 		if err := tx.First(&look, "id = ? AND project_id = ? AND parent_id <> ''", lookID, projectID).Error; err != nil {
 			return err
+		}
+		if look.ImageStatus == model.DramaMediaRunning {
+			return ErrDramaCastBusy
+		}
+		refs, err := repo.DramaCastDeleteReferences(userID, projectID, []string{lookID})
+		if err != nil {
+			return err
+		}
+		if len(refs.CanvasIDs) > 0 {
+			return ErrDramaCastCanvasReference
+		}
+		if refs.ActiveTasks > 0 {
+			return ErrDramaCastBusy
+		}
+		for _, job := range refs.Jobs {
+			if job.Status == model.DramaJobRunning || (job.Status == model.DramaJobQueued && job.TaskID != "") {
+				return ErrDramaCastBusy
+			}
+		}
+		if beforeDelete != nil {
+			if err := beforeDelete(repo); err != nil {
+				return err
+			}
+		}
+		if err := repo.PreserveDramaCastImage(look); err != nil {
+			return err
+		}
+		removed := map[string]bool{lookID: true}
+		var episodes []model.DramaEpisode
+		if err := tx.Select("id", "asset_ids_json").Where("project_id = ? AND asset_ids_json <> ''", projectID).Find(&episodes).Error; err != nil {
+			return err
+		}
+		for _, episode := range episodes {
+			if kept, changed := removeDramaCastIDs(episode.AssetIDsJSON, removed); changed {
+				if err := tx.Model(&model.DramaEpisode{}).Where("id = ? AND project_id = ?", episode.ID, projectID).UpdateColumn("asset_ids_json", kept).Error; err != nil {
+					return err
+				}
+			}
 		}
 		var shots []model.DramaShot
 		if err := tx.Where("project_id = ? AND look_cast_ids_json LIKE ?", projectID, "%\""+lookID+"\"%").Find(&shots).Error; err != nil {
@@ -1507,7 +1546,10 @@ func (r *Repository) DeleteDramaCastLook(projectID, lookID string) error {
 				return err
 			}
 		}
-		return tx.Where("id = ? AND project_id = ?", lookID, projectID).Delete(&model.DramaCast{}).Error
+		if err := repo.detachDramaShotMediaSubjects(projectID, removed); err != nil {
+			return err
+		}
+		return repo.DeleteDramaCastCatalog(projectID, []string{lookID})
 	})
 }
 

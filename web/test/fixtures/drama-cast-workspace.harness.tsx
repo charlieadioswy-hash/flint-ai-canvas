@@ -1242,7 +1242,7 @@ test("主体参考图上传期间等待保存，随后按新配置生成图片",
     expect(button("选择正面图独立视图", editor).disabled).toBe(true);
     expect(writes).toEqual([]);
 
-    await act(async () => resolveUpload({ id: "uploaded-subject" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>));
+    await act(async () => resolveUpload({ id: "uploaded-subject", kind: "image", status: "ready", mimeType: "image/png" } as resources.RemoteResource));
     await settleUntil(() => save.mock.calls.length === 1);
     expect(save.mock.calls[0][2].imageOptions?.subjectReferenceIds).toEqual(["uploaded-subject"]);
     await clickImageGeneration(editor);

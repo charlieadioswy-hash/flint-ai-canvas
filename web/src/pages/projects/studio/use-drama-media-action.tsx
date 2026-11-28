@@ -59,8 +59,11 @@ type Prepared = {
     notice?: string;
     pending?: Promise<void>;
 };
-type Operation = { entry: Prepared; pendingVideo: PendingVideo | null; submitting: boolean };
+type Operation = { entry: Prepared; pendingVideo: PendingVideo | null; open: boolean; preparing?: boolean; submitting: boolean; executing?: boolean };
 const CLOSED: DramaMediaActionState = { open: false, request: null, preview: null, loading: false, submitting: false, submitted: false, queued: 0, pendingVideo: null };
+const PENDING_RECEIPT_NOTICE = "提交结果待核对，请查看制作队列，避免重复生成。";
+const CONDITIONS_CHANGED_NOTICE = "条件或费用已变化，请查看最新结果后重新确认";
+const INLINE_QUOTE_CHANGED_NOTICE = "生成条件或费用已更新，请查看按钮上的最新积分后再点击。";
 const accountKey = () => JSON.stringify([getActiveUserScope(), useUserStore.getState().user?.id ?? null]);
 function payload(request: DramaMediaActionTarget, fresh = false): DramaStudioActionRequest {
     const { episodeNumber: _episodeNumber, segmentTitle: _segmentTitle, ...input } = request;
@@ -107,16 +110,20 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
     const touch = useCallback(() => {
         if (mounted.current) redraw((n) => n + 1);
     }, []);
-    const close = useCallback(() => {
+    const forceClose = useCallback(() => {
         active.current = null;
         if (mounted.current) setState(CLOSED);
     }, []);
+    const close = useCallback(() => {
+        if (active.current?.executing) return;
+        forceClose();
+    }, [forceClose]);
     useEffect(() => {
         mounted.current = true;
         const clear = () => {
             cache.current.clear();
             uncertain.current.clear();
-            close();
+            forceClose();
             touch();
         };
         const unsubscribe = useUserStore.subscribe((next, previous) => {
@@ -132,76 +139,24 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
             unsubscribe();
             window.removeEventListener("storage", storageChanged);
         };
-    }, [close, touch]);
+    }, [forceClose, touch]);
     const seen = useRef({ projectId, userId });
     useEffect(() => {
         if (seen.current.projectId !== projectId || seen.current.userId !== userId) {
             cache.current.clear();
             uncertain.current.clear();
-            close();
+            forceClose();
         }
         seen.current = { projectId, userId };
-    }, [close, projectId, userId]);
-    const find = useCallback((r: DramaMediaActionTarget) => cache.current.get(`${scope()}:${dramaMediaActionKey(r)}`), [scope]);
-    const prepareAction = useCallback(
-        async (input: DramaMediaActionTarget, options?: { force?: boolean }) => {
-            if (!mounted.current) return;
-            const key = `${scope()}:${dramaMediaActionKey(input)}`;
-            const previous = cache.current.get(key);
-            if (previous?.pending) return previous.pending;
-            if (previous && !options?.force) return;
-            if (previous?.submitted || previous?.submitting || uncertain.current.has(targetKey(input))) return;
-            const request = { ...input, ...(input.videoModel ? { videoModel: { ...input.videoModel } } : {}) };
-            const entry: Prepared = { account: accountKey(), projectId: context.current.projectId, scope: scope(), request, preview: null, displayed: null, loading: true, submitting: false, submitted: false, uncertain: false };
-            cache.current.set(key, entry);
-            touch();
-            entry.pending = (async () => {
-                try {
-                    const result = await inspect(entry.projectId, request, Boolean(options?.force));
-                    if (!mounted.current || entry.scope !== scope() || cache.current.get(key) !== entry) return;
-                    entry.preview = result.preview;
-                    entry.castImpact = result.castImpact;
-                } catch (cause) {
-                    if (!mounted.current || entry.scope !== scope() || cache.current.get(key) !== entry) return;
-                    entry.error = cause instanceof Error ? cause.message : "暂时无法读取生成费用，请重试";
-                } finally {
-                    entry.loading = false;
-                    entry.pending = undefined;
-                    touch();
-                }
-            })();
-            return entry.pending;
-        },
-        [scope, targetKey, touch],
-    );
-    const quoteAction = useCallback(
-        (r: DramaMediaActionTarget): DramaMediaQuote => {
-            const entry = find(r);
-            const pendingReceipt = uncertain.current.has(targetKey(r));
-            return {
-                preview: entry?.preview || null,
-                loading: entry?.loading ?? (!entry && !pendingReceipt),
-                submitting: Boolean(entry?.submitting),
-                disabled: Boolean(!entry || entry.loading || entry.submitting || entry.submitted || uncertain.current.has(targetKey(r)) || !canExecute(entry.preview)),
-                error: entry?.error,
-                notice: entry?.notice || (pendingReceipt ? "提交结果待核对，请查看制作队列，避免重复生成。" : undefined),
-            };
-        },
-        [find, targetKey],
-    );
-    const acknowledgeQuote = useCallback(
-        (request: DramaMediaActionTarget, preview: DramaStudioActionPreflight) => {
-            const entry = find(request);
-            if (entry?.preview === preview && !entry.loading) entry.displayed = preview;
-        },
-        [find],
-    );
+    }, [forceClose, projectId, userId]);
     const show = useCallback(
         (op: Operation, patch: Partial<DramaMediaActionState> = {}) => {
             if (!current(op)) return;
             const e = op.entry;
+            op.open = patch.open ?? op.open;
             setState({
                 ...CLOSED,
+                open: op.open,
                 projectId: e.projectId,
                 request: e.request,
                 preview: e.preview,
@@ -217,6 +172,104 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
         },
         [current],
     );
+    const find = useCallback((r: DramaMediaActionTarget) => cache.current.get(`${scope()}:${dramaMediaActionKey(r)}`), [scope]);
+    const prepareQuote = useCallback(
+        (input: DramaMediaActionTarget, options?: { force?: boolean }) => {
+            if (!mounted.current) return;
+            const actionKey = dramaMediaActionKey(input);
+            const quoteScope = scope();
+            const key = `${quoteScope}:${actionKey}`;
+            const previous = cache.current.get(key);
+            if (previous && (previous.pending || !options?.force || previous.submitted || previous.submitting)) return previous;
+            if (uncertain.current.has(targetKey(input))) return;
+            const request = { ...input, ...(input.videoModel ? { videoModel: { ...input.videoModel } } : {}) };
+            const entry: Prepared = { account: accountKey(), projectId: context.current.projectId, scope: quoteScope, request, preview: null, displayed: null, loading: true, submitting: false, submitted: false, uncertain: false };
+            cache.current.set(key, entry);
+            touch();
+            entry.pending = (async () => {
+                try {
+                    const result = await inspect(entry.projectId, request, Boolean(options?.force));
+                    if (!mounted.current || entry.scope !== scope() || cache.current.get(key) !== entry) return;
+                    entry.preview = result.preview;
+                    entry.castImpact = result.castImpact;
+                } catch (cause) {
+                    if (!mounted.current || entry.scope !== scope() || cache.current.get(key) !== entry) return;
+                    entry.error = cause instanceof Error ? cause.message : "暂时无法读取生成费用，请重试";
+                } finally {
+                    entry.loading = false;
+                    entry.pending = undefined;
+                    if (cache.current.get(key) === entry) {
+                        if (!mounted.current || entry.scope !== scope()) {
+                            cache.current.delete(key);
+                        } else {
+                            const openOp = active.current;
+                            if (openOp?.open && !openOp.preparing && !openOp.submitting && !openOp.entry.submitted && current(openOp) && dramaMediaActionKey(openOp.entry.request) === actionKey) {
+                                openOp.entry = entry;
+                                show(openOp, { open: entry.request.action === "segment_prompt" || !canExecute(entry.preview) });
+                            }
+                        }
+                    }
+                    touch();
+                }
+            })();
+            return entry;
+        },
+        [current, scope, show, targetKey, touch],
+    );
+    const prepareAction = useCallback(
+        async (...args: Parameters<typeof prepareQuote>) => {
+            await prepareQuote(...args)?.pending;
+        },
+        [prepareQuote],
+    );
+    const prepareDialog = useCallback(
+        async (op: Operation, notice?: string) => {
+            const { request } = op.entry;
+            op.preparing = true;
+            show(op, { open: true, loading: true, error: undefined, notice });
+            try {
+                while (current(op)) {
+                    if (uncertain.current.has(targetKey(request))) {
+                        show(op, { loading: false, submitted: true, preview: null, error: undefined, notice: PENDING_RECEIPT_NOTICE });
+                        return;
+                    }
+                    const entry = prepareQuote(request, { force: true });
+                    await entry?.pending;
+                    if (!current(op)) return;
+                    // 后台任务状态可能在读取期间更新，确认框只采用当前范围内的报价。
+                    if (!entry || find(request) !== entry) continue;
+                    op.entry = entry;
+                    show(op, { open: request.action === "segment_prompt" || !canExecute(entry.preview), notice: entry.notice ?? notice });
+                    return;
+                }
+            } finally {
+                op.preparing = false;
+            }
+        },
+        [current, find, prepareQuote, show, targetKey],
+    );
+    const quoteAction = useCallback(
+        (r: DramaMediaActionTarget): DramaMediaQuote => {
+            const entry = find(r);
+            const pendingReceipt = uncertain.current.has(targetKey(r));
+            return {
+                preview: entry?.preview || null,
+                loading: entry?.loading ?? (!entry && !pendingReceipt),
+                submitting: Boolean(entry?.submitting),
+                disabled: Boolean(!entry || entry.loading || entry.submitting || entry.submitted || pendingReceipt || !canExecute(entry.preview)),
+                error: entry?.error,
+                notice: entry?.notice || (pendingReceipt ? PENDING_RECEIPT_NOTICE : undefined),
+            };
+        },
+        [find, targetKey],
+    );
+    const acknowledgeQuote = useCallback(
+        (request: DramaMediaActionTarget, preview: DramaStudioActionPreflight) => {
+            const entry = find(request);
+            if (entry?.preview === preview && !entry.loading && !entry.submitting) entry.displayed = preview;
+        },
+        [find],
+    );
     const submit = useCallback(
         async (request: DramaMediaActionTarget, pendingVideo: PendingVideo | null) => {
             if (!mounted.current || active.current?.submitting) return;
@@ -228,7 +281,7 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
             }
             if (entry.submitting) return;
             const lockKey = JSON.stringify([entry.account, entry.projectId, request.action, request.targetId, request.episodeId || ""]);
-            const op: Operation = { entry, pendingVideo, submitting: false };
+            const op: Operation = { entry, pendingVideo, open: false, submitting: false };
             active.current = op;
             if (entry.loading) return;
             if (entry.submitted || uncertain.current.has(targetKey(request))) {
@@ -242,20 +295,42 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
             }
             op.submitting = entry.submitting = true;
             entry.error = entry.notice = undefined;
-            show(op, { open: request.action === "segment_prompt" });
+            const textAction = request.action === "segment_prompt";
+            show(op, { open: textAction });
             touch();
             let executing = false;
             try {
-                const result = await inspect(entry.projectId, entry.request, true);
+                const inspection = await inspect(entry.projectId, entry.request, true).then(
+                    (result) => ({ result }),
+                    (cause: unknown) => ({ cause }),
+                );
                 if (!current(op)) return;
-                entry.preview = result.preview;
-                entry.castImpact = result.castImpact;
-                if (entry.scope !== scope() || !sameQuote(accepted!, result.preview)) {
-                    entry.notice = request.action === "segment_prompt" ? "条件或费用已变化，请查看最新结果后重新确认" : "生成条件或费用已更新，请查看按钮上的最新积分后再点击。";
-                    show(op, { open: request.action === "segment_prompt" || !canExecute(result.preview), submitting: false });
+                if (entry.scope !== scope()) {
+                    op.submitting = entry.submitting = false;
+                    if (textAction) {
+                        await prepareDialog(op, CONDITIONS_CHANGED_NOTICE);
+                    } else {
+                        const latest = prepareQuote(entry.request);
+                        if (latest) latest.notice ??= INLINE_QUOTE_CHANGED_NOTICE;
+                        show(op, { open: false });
+                    }
                     return;
                 }
+                if ("cause" in inspection) throw inspection.cause;
+                const { result } = inspection;
+                if (!sameQuote(accepted!, result.preview)) {
+                    entry.preview = result.preview;
+                    entry.castImpact = result.castImpact;
+                    entry.displayed = null;
+                    entry.notice = textAction ? CONDITIONS_CHANGED_NOTICE : INLINE_QUOTE_CHANGED_NOTICE;
+                    op.submitting = entry.submitting = false;
+                    show(op, { open: textAction || !canExecute(result.preview) });
+                    return;
+                }
+                entry.preview = result.preview;
+                entry.castImpact = result.castImpact;
                 executing = true;
+                op.executing = true;
                 entry.submitted = true;
                 uncertain.current.add(lockKey);
                 const p = result.preview;
@@ -265,15 +340,28 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
                 entry.submitted = !valid || receipt.queued > 0;
                 if (valid) uncertain.current.delete(lockKey);
                 entry.notice = !valid ? "任务回执异常，请核对制作队列，避免重复提交。" : receipt.queued === 0 ? "本次没有新增任务，请核对队列后重新读取生成条件。" : undefined;
-                if (!current(op)) return;
-                show(op, { open: request.action === "segment_prompt" || !valid || receipt.queued === 0, submitted: entry.submitted, queued: valid ? receipt.queued : 0, submitting: false });
-                try {
-                    await context.current.onChanged();
-                } catch {
-                    show(op, { open: true, submitted: entry.submitted, queued: valid ? receipt.queued : 0, submitting: false, notice: entry.submitted ? "请求已发出，页面刷新失败，请核对制作队列，避免重复提交。" : "页面刷新失败，请刷新后核对制作队列。" });
+                op.executing = false;
+                op.submitting = entry.submitting = false;
+                const sameContext = mounted.current && op.entry.projectId === context.current.projectId && op.entry.account === accountKey();
+                if (current(op)) {
+                    show(op, { open: textAction || !valid || receipt.queued === 0, submitted: entry.submitted, queued: valid ? receipt.queued : 0, submitting: false });
+                }
+                touch();
+                if (sameContext) {
+                    try {
+                        await context.current.onChanged();
+                    } catch {
+                        show(op, {
+                            open: true,
+                            submitted: entry.submitted,
+                            queued: valid ? receipt.queued : 0,
+                            submitting: false,
+                            notice: entry.submitted ? "请求已发出，页面刷新失败，请核对制作队列，避免重复提交。" : "页面刷新失败，请刷新后核对制作队列。",
+                        });
+                    }
                 }
             } catch (cause) {
-                const rejected = cause instanceof ApiError && (cause.status ?? 0) >= 400 && (cause.status ?? 0) < 500;
+                const rejected = cause instanceof ApiError && [cause.status, cause.code].some((value) => value !== undefined && value >= 400 && value < 500 && value !== 408 && value !== 429);
                 entry.uncertain = executing && !rejected;
                 entry.submitted = entry.uncertain;
                 if (!entry.uncertain) uncertain.current.delete(lockKey);
@@ -282,11 +370,12 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
                 entry.notice = entry.uncertain ? "提交结果暂不明确，请先核对制作队列，避免重复生成。" : undefined;
                 show(op, { open: true, submitting: false });
             } finally {
+                op.executing = false;
                 op.submitting = entry.submitting = false;
                 touch();
             }
         },
-        [current, find, prepareAction, scope, show, targetKey, touch],
+        [current, find, prepareAction, prepareDialog, prepareQuote, scope, show, targetKey, touch],
     );
     const requestAction = useCallback(
         (r: DramaMediaActionTarget) => {
@@ -298,20 +387,13 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
             const waiting: Operation = {
                 entry: { account: accountKey(), projectId: context.current.projectId, scope: scope(), request: r, preview: null, displayed: null, loading: true, submitting: false, submitted: false, uncertain: false },
                 pendingVideo: null,
+                open: true,
                 submitting: false,
             };
             active.current = waiting;
-            show(waiting, { open: true });
-            void prepareAction(r, { force: true }).then(() => {
-                if (!current(waiting)) return;
-                const entry = find(r);
-                if (!entry) return;
-                const op = { ...waiting, entry };
-                active.current = op;
-                show(op, { open: true });
-            });
+            void prepareDialog(waiting);
         },
-        [current, find, prepareAction, scope, show, submit],
+        [prepareDialog, scope, submit],
     );
     const requestVideo = useCallback(
         (episode: Episode, segment: DramaSegment, model?: DramaModelChoice) => {
@@ -330,17 +412,10 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
     const quoteVideo = useCallback((episode: Episode, segment: DramaSegment, model?: DramaModelChoice) => quoteAction(dramaVideoAction(episode, segment, model)), [quoteAction]);
     const quoteCastImage = useCallback((cast: Cast, episodeId?: string) => quoteAction(dramaCastImageAction(cast, episodeId)), [quoteAction]);
     const retry = useCallback(() => {
-        const old = active.current;
-        if (!old || old.submitting || old.entry.submitted || !current(old)) return;
-        void prepareAction(old.entry.request, { force: true }).then(() => {
-            if (!current(old)) return;
-            const entry = find(old.entry.request);
-            if (!entry) return;
-            const op = { ...old, entry };
-            active.current = op;
-            show(op, { open: entry.request.action === "segment_prompt" || !canExecute(entry.preview) });
-        });
-    }, [current, find, prepareAction, show]);
+        const op = active.current;
+        if (!op?.open || op.preparing || op.submitting || op.entry.submitted || !current(op)) return;
+        void prepareDialog(op);
+    }, [current, prepareDialog]);
     const requestMissingAssets = useCallback(() => {
         const op = active.current;
         if (!op || !current(op) || op.submitting || op.entry.submitted || op.entry.request.action !== "segment_video") return;
@@ -355,8 +430,19 @@ export function useDramaMediaAction({ projectId, revision, refreshKey, onChanged
     }, [close, current, prepareAction]);
     const confirm = useCallback(async () => {
         const op = active.current;
-        if (op && current(op)) await submit(op.entry.request, op.pendingVideo);
-    }, [current, submit]);
+        if (!op?.open || op.preparing || op.submitting || op.entry.submitted || !current(op)) return;
+        if (op.entry.scope !== scope()) {
+            await prepareDialog(op, CONDITIONS_CHANGED_NOTICE);
+            return;
+        }
+        const latest = find(op.entry.request);
+        if (latest && latest !== op.entry) {
+            op.entry = latest;
+            show(op);
+            return;
+        }
+        await submit(op.entry.request, op.pendingVideo);
+    }, [current, find, prepareDialog, scope, show, submit]);
     return { scopeKey: scope(), state, prepareAction, prepareVideo, prepareCastImage, quoteAction, acknowledgeQuote, quoteVideo, quoteCastImage, requestAction, requestVideo, requestCastImage, requestMissingAssets, recheckVideo, close, retry, confirm };
 }
 
@@ -364,8 +450,8 @@ export function useDramaMediaQuote(controller: DramaMediaActionController, reque
     const key = request ? dramaMediaActionKey(request) : "";
     const quote = request ? controller.quoteAction(request) : { preview: null, loading: false, submitting: false, disabled: true };
     useLayoutEffect(() => {
-        if (request && quote.preview) controller.acknowledgeQuote(request, quote.preview);
-    }, [controller.acknowledgeQuote, controller.scopeKey, key, quote.preview]);
+        if (request && quote.preview && !quote.loading && !quote.submitting) controller.acknowledgeQuote(request, quote.preview);
+    }, [controller.acknowledgeQuote, controller.scopeKey, key, quote.loading, quote.preview, quote.submitting]);
     useEffect(() => {
         if (request) void controller.prepareAction(request);
     }, [controller.prepareAction, controller.scopeKey, key, revision]);

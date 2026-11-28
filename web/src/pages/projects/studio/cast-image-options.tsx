@@ -204,7 +204,8 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
         const controller = new AbortController();
         let signal = controller.signal;
         try {
-            if (file.type && !file.type.startsWith("image/")) throw new Error("请选择图片文件");
+            if (file.size === 0) throw new Error("图片文件为空，请重新选择");
+            if (file.type && (!file.type.startsWith("image/") || file.type === "image/svg+xml")) throw new Error("请选择图片文件");
             const session = captureUserSession();
             if (session.userId !== userId) throw new Error("账号已切换，请重新选择图片");
             signal = AbortSignal.any([session.signal, controller.signal]);
@@ -214,6 +215,10 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
             const resource = await uploadResourceFile(file, "image", { fileName: file.name, expectedUserId: session.scope, signal });
             if (signal.aborted) return;
             assertCurrentUserSession(session);
+            // 浏览器可能没有 MIME 提示，资源接口按文件内容识别类型。
+            if (resource.status !== "ready" || resource.kind !== "image") {
+                throw new Error("上传的文件不是有效图片，请重新选择");
+            }
             if (current()) addReference(resource.id, "subject");
         } catch (reason) {
             if (current() && !signal.aborted) setUploadError(reason instanceof Error ? reason.message : "上传参考图失败");

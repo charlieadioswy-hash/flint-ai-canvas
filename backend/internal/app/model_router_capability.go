@@ -225,6 +225,8 @@ type RoutedModel struct {
 	Defaults       map[string]any
 	// Intent 是已归一的公开生成意图（比例口径），与线路执行编码分离。
 	Intent ModelRequestIntent
+	// productSpec includes the concrete presets projected from enabled routes.
+	productSpec CapabilitySpec
 }
 
 func DecodeCapabilitySpec(raw string) (CapabilitySpec, error) {

@@ -172,6 +172,7 @@ function SegmentEditorSession({ summary, detail, episodeId, segmentIndex, shotId
             videoResolution={summary.production.settings.videoResolution}
             onOpenCast={onOpenCast}
             onOpenCanvas={(segment) => withSegment(segment, (target) => void canvas.open({ kind: "segment", episodeId: target.episodeId, segmentIndex: target.segment.index }))}
+            onChanged={() => void invalidate(episodeId)}
             canvasOpening={Boolean(canvas.opening?.startsWith("segment:"))}
         />
     );

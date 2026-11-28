@@ -85,7 +85,17 @@ func (s *Service) routeCatalogSnapshot() (*routeCatalogSnapshot, error) {
 	return loaded, nil
 }
 
+// Transactions share live route version and health state. They load their own
+// catalog snapshots through the transaction connection.
+func (s *Service) sharedRouteState() *Service {
+	if s.routeStateOwner != nil {
+		return s.routeStateOwner
+	}
+	return s
+}
+
 func (s *Service) currentRouteCatalogVersion() int64 {
+	s = s.sharedRouteState()
 	s.routeCatalogMu.RLock()
 	localVersion := s.routeCatalogVersion
 	s.routeCatalogMu.RUnlock()
@@ -217,7 +227,10 @@ func routedLogicalModel(cached cachedLogicalModel, selected cachedLogicalRoute, 
 			return nil, BadAuthRequest("当前模型尚未配置所选规格的价格")
 		}
 	}
-	return &RoutedModel{LogicalModel: cached.Model, Revision: cached.Revision, Route: selected.Route, ChannelModel: selected.ChannelModel, CapabilitySpec: selected.CapabilitySpec, PriceTier: priceTier, Defaults: cached.Defaults, Intent: intent}, nil
+	return &RoutedModel{
+		LogicalModel: cached.Model, Revision: cached.Revision, Route: selected.Route, ChannelModel: selected.ChannelModel,
+		CapabilitySpec: selected.CapabilitySpec, productSpec: cached.ProductSpec, PriceTier: priceTier, Defaults: cached.Defaults, Intent: intent,
+	}, nil
 }
 
 func (s *Service) logicalModelRoutesForIntent(access *userGroupAccess, cached cachedLogicalModel, intent ModelRequestIntent) (ModelRequestIntent, []cachedLogicalRoute, error) {
@@ -523,6 +536,7 @@ func matchSKUSelector(tier map[string]string, requested map[string]string) (bool
 }
 
 func (s *Service) logicalRouteBlocked(route cachedLogicalRoute) bool {
+	s = s.sharedRouteState()
 	now := time.Now()
 	keys := []string{"channel:" + route.ChannelModel.ChannelID, "channel-model:" + route.ChannelModel.ID, "route:" + route.Route.ID}
 	// 这里会删除过期项，必须使用写锁；不要改成 RLock。

@@ -370,7 +370,7 @@ test("已有依赖视频的造型生成直接提交，不重复弹窗确认", as
 });
 
 test("锁定造型先按解锁后配置报价，点击才解锁并核对费用生成", async () => {
-    const unlock = spyOn(api, "updateDramaCast").mockResolvedValue({ cast: look });
+    const unlock = spyOn(api, "updateDramaCast").mockResolvedValue({ cast: { ...look, locked: false, revision: 2 } });
     const generate = spyOn(api, "executeDramaStudioBatch").mockImplementation(async (_project, input) => lookQuote(input, 2_000_000, true));
     await renderLooks([{ ...look, locked: true, imageResourceId: "custom-look" }]);
     expect(unlock).not.toHaveBeenCalled();
@@ -378,8 +378,32 @@ test("锁定造型先按解锁后配置报价，点击才解锁并核对费用�
     expect(api.preflightDramaStudioBatch).toHaveBeenCalledWith("project", { action: "cast_image", targetIds: ["look"], regenerate: true, castDrafts: { look: { unlock: true } } });
     await click("生成图片-2积分");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
-    expect(unlock).toHaveBeenCalledWith("project", "look", { locked: false });
+    expect(unlock).toHaveBeenCalledWith("project", "look", { locked: false, expectedCastRevision: 1 });
     expect(generate).toHaveBeenCalledWith("project", expect.objectContaining({ targetIds: ["look"], regenerate: true, confirmationToken: "quote-token" }));
+});
+
+test("锁定造型解锁后复检失败，补偿恢复锁定必须携带解锁后的资产版本", async () => {
+    const unlock = spyOn(api, "updateDramaCast").mockResolvedValue({ cast: { ...look, locked: false, revision: 5 } });
+    let preflightCalls = 0;
+    spyOn(api, "preflightDramaStudioBatch").mockImplementation(async (_project, input) => lookQuote(input, ++preflightCalls === 1 ? 2_000_000 : 3_000_000));
+    const generate = spyOn(api, "executeDramaStudioBatch");
+    await renderLooks([{ ...look, locked: true, revision: 4, imageResourceId: "custom-look" }]);
+    await click("生成图片-2积分");
+    expect(generate).not.toHaveBeenCalled();
+    expect(unlock).toHaveBeenNthCalledWith(1, "project", "look", { locked: false, expectedCastRevision: 4 });
+    expect(unlock).toHaveBeenNthCalledWith(2, "project", "look", { locked: true, expectedCastRevision: 5 });
+});
+
+test("造型版本变化后解锁冲突，刷新状态且不提交生成或恢复锁定", async () => {
+    const unlock = spyOn(api, "updateDramaCast").mockRejectedValue(new ApiError("资产配置已改变", { status: 409, reason: "conflict" }));
+    const generate = spyOn(api, "executeDramaStudioBatch");
+    const refresh = mock();
+    await renderLooks([{ ...look, locked: true, revision: 4, imageResourceId: "custom-look" }], refresh);
+    await click("生成图片-2积分");
+    await settleUntil(() => refresh.mock.calls.length === 1);
+    expect(unlock).toHaveBeenCalledTimes(1);
+    expect(unlock).toHaveBeenCalledWith("project", "look", { locked: false, expectedCastRevision: 4 });
+    expect(generate).not.toHaveBeenCalled();
 });
 
 test("造型生成费用变动后停止提交，更新按钮后再次点击才执行", async () => {

@@ -5,6 +5,7 @@ import { AlertCircle, Check, Pencil, Plus, Shirt, Trash2, X, Play, Upload, Libra
 
 import { addDramaCastLook, deleteDramaCastLook, updateDramaCastLook, setDramaCastImage, updateDramaCast, listDramaCast, getDrama, type DramaCast, type DramaCastImageStyle, type DramaSettings } from "@/services/api/drama";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
+import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { ApiError } from "@/services/api/request";
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
 import { CastImageFields, type CastImageFieldsValue } from "./cast-image-fields";
@@ -286,13 +287,47 @@ export function CastLooks({
     const generate = useMutation({
         mutationFn: async ({ look, accepted, execute, isCurrent }: LookGeneration) => {
             if (generationLocked.current || !isCurrent()) return;
+            const session = captureUserSession();
             generationLocked.current = true;
+            let unlockedRevision: number | undefined;
+            const relock = async () => {
+                if (unlockedRevision === undefined || session.scope !== getActiveUserScope()) return;
+                try {
+                    assertCurrentUserSession(session);
+                    await updateDramaCast(projectId, look.id, { locked: true, expectedCastRevision: unlockedRevision });
+                } catch (error) {
+                    // 版本冲突表示已有其他编辑或生成接管当前状态。
+                    if (isCurrent() && !(error instanceof ApiError && [error.status, error.code].includes(409))) {
+                        message.warning(`未能恢复造型锁定：${error instanceof Error ? error.message : "请刷新查看当前锁定状态"}`);
+                    }
+                }
+            };
             try {
-                if (look.locked) await updateDramaCast(projectId, look.id, { locked: false });
-                if (!isCurrent()) return;
+                if (look.locked) {
+                    if (look.revision === undefined) throw new CastImageNotSubmittedError("缺少当前造型版本，请刷新后重试");
+                    try {
+                        const updated = await updateDramaCast(projectId, look.id, { locked: false, expectedCastRevision: look.revision });
+                        unlockedRevision = updated.cast.revision;
+                    } catch (error) {
+                        throw new CastImageNotSubmittedError(`未能确认造型解锁：${error instanceof Error ? error.message : "请刷新查看当前锁定状态"}`, { cause: error });
+                    }
+                }
+                if (!isCurrent()) {
+                    await relock();
+                    return;
+                }
                 const result = await execute(accepted, restyle, isCurrent);
-                if (!result || !isCurrent()) return;
+                if (!result || !isCurrent()) {
+                    if (!result) await relock();
+                    return;
+                }
                 return { result, isCurrent };
+            } catch (error) {
+                const rejected = error instanceof ApiError && [error.status, error.code].some((status) => status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429);
+                if (error instanceof CastImageNotSubmittedError || rejected) {
+                    await relock();
+                }
+                throw error;
             } finally {
                 generationLocked.current = false;
             }
@@ -304,6 +339,7 @@ export function CastLooks({
             if (!input.isCurrent()) return;
             const rejected = error instanceof ApiError && [error.status, error.code].some((status) => status !== undefined && status >= 400 && status < 500 && status !== 408 && status !== 429);
             if (!(error instanceof CastImageNotSubmittedError) && !rejected) setUncertain((current) => ({ ...current, [input.look.id]: { version: input.look.imageVersion, resourceId: input.look.imageResourceId } }));
+            if (input.look.locked) onChanged();
             message.error(error instanceof Error ? error.message : "生成失败");
         },
     });
@@ -502,8 +538,9 @@ function LookGenerationButton({
     onGenerate: (input: LookGeneration) => void;
 }) {
     const operation = useDramaOperationScope(projectId);
-    const quote = useCastImageQuote({ projectId, episodeId, cast: look, draft: look.locked ? { unlock: true } : undefined, enabled: parentReady && !busy && !uncertain && !mediaBusy(look.imageStatus) });
-    const reason = uncertain ? "生成提交结果待核对" : !parentReady ? "请先生成或上传角色本体图" : quote.isError ? "图片费用读取失败，请重新进入后再试" : quote.data?.reason;
+    const missingVersion = look.locked && look.revision === undefined;
+    const quote = useCastImageQuote({ projectId, episodeId, cast: look, draft: look.locked ? { unlock: true } : undefined, enabled: parentReady && !busy && !uncertain && !missingVersion && !mediaBusy(look.imageStatus) });
+    const reason = uncertain ? "生成提交结果待核对" : !parentReady ? "请先生成或上传角色本体图" : missingVersion ? "缺少当前造型版本，请刷新后重试" : quote.isError ? "图片费用读取失败，请重新进入后再试" : quote.data?.reason;
     return (
         <span className="drama-look-generation">
             <Button

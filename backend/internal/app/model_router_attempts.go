@@ -371,6 +371,7 @@ func (s *Service) blockLogicalRouteForFailure(attempt *model.RouteAttempt, taskE
 		return
 	}
 	until := time.Now().Add(duration)
+	s = s.sharedRouteState()
 	s.routeHealthMu.Lock()
 	// 本地状态是 Redis 不可用时的降级，也能覆盖 Redis 写入瞬间的网络抖动。
 	s.routeHealthBlocked[key] = until
@@ -522,6 +523,11 @@ func routeFailureCode(err error) string {
 	if errors.As(err, &arkAssetLimit) {
 		// 素材库的写入配额来自平台配置，独立于当前任务所用的模型渠道。
 		return "ark_asset_429"
+	}
+	var arkAssetErr arkPrivateAssetAPIError
+	if errors.As(err, &arkAssetErr) {
+		// 素材库控制面异常（CreateAssetGroup/GetAsset/非 JSON 网关响应）独立于视频模型渠道。
+		return fmt.Sprintf("ark_asset_%d", arkAssetErr.upstream.StatusCode)
 	}
 	var upstream providerHTTPError
 	if errors.As(err, &upstream) {

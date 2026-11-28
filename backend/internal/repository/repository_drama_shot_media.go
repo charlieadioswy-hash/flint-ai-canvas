@@ -42,7 +42,7 @@ func (r *Repository) dramaShotVideoSlots(projectID, userID string) *gorm.DB {
 			WHEN media.status IN ? AND task.status IN ? THEN
 				CASE WHEN `+replacement+`->'metadata'->>'dramaShotHashSource' = 'adopted' THEN media.script_hash
 				ELSE `+original+`->'metadata'->>'dramaShotScriptHash' END END AS adopted_script_hash`,
-			model.DramaMediaReady, []string{model.DramaMediaQueued, model.DramaMediaRunning}, []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled}).
+			model.DramaMediaReady, []string{model.DramaMediaQueued, model.DramaMediaRunning}, []model.TaskStatus{model.TaskStatusFailed, model.TaskStatusCancelled, model.TaskStatusSucceeded}).
 		Joins("LEFT JOIN tasks AS task ON task.id = media.task_id AND task.project_id = media.project_id AND task.user_id = ?", userID).
 		Joins(`LEFT JOIN drama_takes AS adopted ON adopted.id = media.current_take_id AND adopted.project_id = media.project_id
 			AND adopted.owner_id = media.shot_id AND adopted.kind = 'shot_video' AND adopted.resource_id = media.resource_id`).
@@ -129,7 +129,7 @@ func (r *Repository) DramaShotMediaTakeForTask(projectID, taskID string) (*model
 
 // Always preserve the paid result; only the matching current request may select
 // it. An adopted take or an edited script must never be replaced by a late task.
-func (r *Repository) CompleteDramaShotMediaTask(take *model.DramaTake, row *model.DramaShotMedia, revision int64, scriptUpdatedAt time.Time, activate bool) error {
+func (r *Repository) CompleteDramaShotMediaTask(take *model.DramaTake, row *model.DramaShotMedia, revision int64, scriptUpdatedAt time.Time, activate bool, preserveReady bool, adoptedHash string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		stored := tx.Model(&model.DramaTake{}).Where("id = ? AND task_id = ? AND (resource_id = '' OR resource_id = ?)", take.ID, take.TaskID, take.ResourceID).
 			Updates(map[string]any{"resource_id": take.ResourceID, "duration_ms": take.DurationMs})
@@ -146,8 +146,24 @@ func (r *Repository) CompleteDramaShotMediaTask(take *model.DramaTake, row *mode
 				Where("id = ? AND revision = ? AND task_id = ? AND pending_take_id = ?", row.ID, revision, take.TaskID, take.ID).
 				Updates(map[string]any{"pending_take_id": "", "status": "awaiting_adoption", "updated_at": time.Now()}).Error
 		}
+		leavePending := func(status string) error {
+			if row.ID == "" {
+				return nil
+			}
+			updates := map[string]any{"pending_take_id": "", "status": status, "updated_at": time.Now()}
+			if row.CurrentTakeID != "" {
+				updates["script_hash"] = adoptedHash
+			}
+			return tx.Model(&model.DramaShotMedia{}).
+				Where("id = ? AND revision = ? AND task_id = ? AND pending_take_id = ?", row.ID, revision, take.TaskID, take.ID).
+				Updates(updates).Error
+		}
 		if !activate {
-			return nil
+			fallback := model.DramaMediaStale
+			if preserveReady {
+				fallback = model.DramaMediaReady
+			}
+			return leavePending(fallback)
 		}
 		selected := tx.Model(&model.DramaShotMedia{}).
 			Where("id = ? AND revision = ? AND task_id = ? AND pending_take_id = ?", row.ID, revision, take.TaskID, take.ID).
@@ -155,6 +171,9 @@ func (r *Repository) CompleteDramaShotMediaTask(take *model.DramaTake, row *mode
 			Updates(map[string]any{"resource_id": take.ResourceID, "current_take_id": take.ID, "pending_take_id": "", "status": "ready", "script_hash": row.ScriptHash, "updated_at": time.Now()})
 		if selected.Error != nil {
 			return selected.Error
+		}
+		if selected.RowsAffected == 0 {
+			return leavePending(model.DramaMediaStale)
 		}
 		if selected.RowsAffected == 1 && row.Kind == "video" && (row.ResourceID != take.ResourceID || row.CurrentTakeID != take.ID) {
 			return markDramaShotVideoChanged(tx, row)

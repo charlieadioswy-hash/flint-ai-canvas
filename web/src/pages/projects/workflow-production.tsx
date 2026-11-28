@@ -493,7 +493,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                       <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集`}>
                                           {query?.isError ? <WorkspaceErrorState description="本集内容读取失败" onRetry={() => void query.refetch()} /> : null}
                                           {query?.isLoading ? <WorkspaceLoadingState label="正在读取本集分镜" /> : null}
-                                          {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft projectId={projectId} detail={detail} onChanged={() => void refresh()} /> : null}
+                                          {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft key={`${projectId}:${detail.episode.id}`} projectId={projectId} detail={detail} onChanged={() => void refresh()} /> : null}
                                           {scriptError ? (
                                               <div className="drama-workflow-production-error" role="alert">
                                                   <strong>第 {episode.number} 集剧本与分镜未就绪</strong>

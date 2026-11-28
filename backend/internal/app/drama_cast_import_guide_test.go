@@ -15,6 +15,7 @@ func TestDramaCastImportGuidedAssetsKeepsStageAndAdvancesRevision(t *testing.T) 
 			source := newDramaMaterialProject(t, svc, "资产来源")
 			scene := createDramaMaterial(t, svc, source, "scene", "办公室")
 			scene.ImageResourceID, scene.ImageStatus = fake.resource("usr-drama", "image", "image/png"), model.DramaMediaReady
+			scene.ImageEpisodeID = "source-episode-id"
 			if err := fake.db.Save(&scene).Error; err != nil {
 				t.Fatal(err)
 			}
@@ -34,8 +35,8 @@ func TestDramaCastImportGuidedAssetsKeepsStageAndAdvancesRevision(t *testing.T) 
 				t.Fatalf("import changed guide state or lost its revision: before=%+v after=%+v", before, after)
 			}
 			copied := result.Cast[0]
-			if copied.Kind != "scene" || copied.SourceCastID != scene.ID || copied.ImageResourceID != scene.ImageResourceID || copied.Appearance != scene.Appearance || !copied.Locked || copied.ImageStatus != model.DramaMediaReady {
-				t.Fatalf("scene definition or image was lost: %+v", copied)
+			if copied.Kind != "scene" || copied.SourceCastID != scene.ID || copied.ImageResourceID != scene.ImageResourceID || copied.Appearance != scene.Appearance || !copied.Locked || copied.ImageStatus != model.DramaMediaReady || copied.ImageEpisodeID != "" {
+				t.Fatalf("scene definition or image was lost or leaked source episode binding: %+v", copied)
 			}
 			if result.Cast[1].Kind != "prop" || result.Cast[1].SourceCastID != prop.ID || result.Cast[1].ImageStatus != model.DramaMediaDraft {
 				t.Fatalf("prop draft was not copied independently: %+v", result.Cast[1])

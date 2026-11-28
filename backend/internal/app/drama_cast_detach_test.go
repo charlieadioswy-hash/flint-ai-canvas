@@ -120,3 +120,38 @@ func TestDramaCastDeleteRejectsNewShotMediaBindingAfterReview(t *testing.T) {
 		t.Fatalf("delete after review: %v", err)
 	}
 }
+
+func TestDramaCastDeleteBlockedByActiveShotMediaTask(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, shot := f.summary.Project.ID, f.shot
+	task := model.Task{ID: "active-shot-video-task", UserID: "usr-drama", ProjectID: projectID, Type: "canvas_video", Status: model.TaskStatusRunning}
+	media := model.DramaShotMedia{
+		ID:         "active-media-slot",
+		ProjectID:  projectID,
+		EpisodeID:  shot.EpisodeID,
+		ShotID:     shot.ID,
+		Kind:       "video",
+		Status:     model.DramaMediaQueued,
+		TaskID:     task.ID,
+		ConfigJSON: `{"referenceResourceIds":["ref-1"],"referenceSubjects":{"ref-1":"` + f.cast.ID + `"}}`,
+	}
+	for _, row := range []any{&task, &media} {
+		if err := f.fake.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	request := reviewedDramaCastDeletion(t, f.svc, projectID, f.cast.ID)
+	err := f.svc.DeleteDramaCast("usr-drama", projectID, f.cast.ID, request)
+	if !isAppErrorStatus(err, 409) {
+		t.Fatalf("active shot media task must block cast deletion with 409, got: %v", err)
+	}
+	if _, err := f.svc.repo.DramaCast(projectID, f.cast.ID); err != nil {
+		t.Fatalf("cast should remain present while task is running: %v", err)
+	}
+	if err := f.fake.db.Model(&model.Task{}).Where("id = ?", task.ID).Update("status", model.TaskStatusSucceeded).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.DeleteDramaCast("usr-drama", projectID, f.cast.ID, request); err != nil {
+		t.Fatalf("delete after shot media task settled failed: %v", err)
+	}
+}

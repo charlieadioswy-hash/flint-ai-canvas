@@ -2,12 +2,18 @@ package repository
 
 import (
 	"encoding/json"
+	"errors"
 	"time"
 
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+)
+
+var (
+	ErrDramaCastBusy            = errors.New("该资产的生成任务尚未结束，请完成后再删除")
+	ErrDramaCastCanvasReference = errors.New("该资产仍被画布引用，请先移除画布中的关联节点")
 )
 
 type DramaCastDeleteReferences struct {
@@ -72,10 +78,39 @@ func (r *Repository) DramaCastDeleteReferences(userID, projectID string, castIDs
 			}
 		}
 	}
-	if len(taskIDs) > 0 {
-		if err := r.db.Model(&model.Task{}).Where("user_id = ? AND id IN ? AND status IN ?", userID, taskIDs, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning}).Count(&refs.ActiveTasks).Error; err != nil {
+	media, err := r.dramaShotMediaWithSubjects(projectID)
+	if err != nil {
+		return refs, err
+	}
+	for _, row := range media {
+		var config struct {
+			ReferenceSubjects map[string]string `json:"referenceSubjects"`
+		}
+		if err := json.Unmarshal([]byte(row.ConfigJSON), &config); err != nil {
 			return refs, err
 		}
+		referenced := false
+		for _, castID := range config.ReferenceSubjects {
+			if ids[castID] {
+				referenced = true
+				break
+			}
+		}
+		if !referenced {
+			continue
+		}
+		if row.TaskID != "" {
+			taskIDs = append(taskIDs, row.TaskID)
+		} else if row.Status == model.DramaMediaQueued || row.Status == model.DramaMediaRunning {
+			refs.ActiveTasks++
+		}
+	}
+	if len(taskIDs) > 0 {
+		var active int64
+		if err := r.db.Model(&model.Task{}).Where("user_id = ? AND id IN ? AND status IN ?", userID, taskIDs, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning}).Count(&active).Error; err != nil {
+			return refs, err
+		}
+		refs.ActiveTasks += active
 	}
 	return refs, nil
 }
@@ -156,7 +191,7 @@ func removeDramaCastIDs(raw string, removed map[string]bool) (string, bool) {
 
 func (r *Repository) dramaShotMediaWithSubjects(projectID string) ([]model.DramaShotMedia, error) {
 	var media []model.DramaShotMedia
-	err := r.db.Select("id", "shot_id", "config_json").Where("project_id = ? AND config_json LIKE ?", projectID, "%\"referenceSubjects\"%").Find(&media).Error
+	err := r.db.Select("id", "shot_id", "status", "task_id", "config_json").Where("project_id = ? AND config_json LIKE ?", projectID, "%\"referenceSubjects\"%").Find(&media).Error
 	return media, err
 }
 

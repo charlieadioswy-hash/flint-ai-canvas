@@ -121,6 +121,7 @@ func (s *Service) PreflightDramaStudioBatch(userID, projectID string, req DramaS
 }
 
 func (s *Service) prepareDramaStudioBatch(repo *repository.Repository, userID, projectID string, req DramaStudioBatchRequest) (dramaStudioBatchPlan, error) {
+	s = s.withRepo(repo)
 	plan := dramaStudioBatchPlan{view: DramaStudioBatchView{Action: req.Action, TargetIDs: req.TargetIDs, Items: []DramaStudioBatchItem{}}, plans: map[string]dramaStudioActionPlan{}}
 	p, err := repo.DramaProduction(projectID)
 	if err != nil {

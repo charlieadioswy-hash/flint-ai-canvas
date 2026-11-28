@@ -97,6 +97,7 @@ export function WorkflowStoryboardPage({
     const failedVideos = videos.filter((video) => video.isError);
     const storyIndex = storyOf(shots[0]);
     const selectSegment = (item: DramaSegment) => {
+        editorIntent.current += 1;
         setSelectedSegmentId(item.id);
         onSegmentChange?.(item.index);
         setCollapsed(false);
@@ -132,9 +133,8 @@ export function WorkflowStoryboardPage({
             if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "新增镜头失败");
         },
         onSettled: (result, _, target) => {
-            const segmentStillSelected = activeSegment.current === target.segmentId;
             return finishShotEdit(target.ticket, () => {
-                if (!result || !segmentStillSelected || activeNavigationVersion.current !== target.navigationVersion || editorIntent.current !== target.editorIntent) return;
+                if (!result || activeSegment.current !== target.segmentId || activeNavigationVersion.current !== target.navigationVersion || editorIntent.current !== target.editorIntent) return;
                 const { shot } = result;
                 const episode = queryClient.getQueryState<DramaEpisodeDetail>(dramaKeys.episode(shot.projectId, shot.episodeId));
                 if (episode?.status === "error") return;
@@ -288,8 +288,11 @@ export function WorkflowStoryboardPage({
                                     <span>调整</span>
                                     <Button
                                         size="small"
-                                        disabled={!shots.length}
-                                        onClick={() => setBoard({ projectId: summary.project.id, episodeId: detail.episode.id, shots: shots.map((shot) => ({ ...shot })), title: mode === "grid_image" ? "宫格图" : "故事板" })}
+                                        disabled={editingShots || !shots.length}
+                                        onClick={() => {
+                                            editorIntent.current += 1;
+                                            setBoard({ projectId: summary.project.id, episodeId: detail.episode.id, shots: shots.map((shot) => ({ ...shot })), title: mode === "grid_image" ? "宫格图" : "故事板" });
+                                        }}
                                     >
                                         {boardLabel}
                                     </Button>
@@ -336,11 +339,17 @@ export function WorkflowStoryboardPage({
                                 castById={castById}
                                 video={video}
                                 state={state}
-                                onPreview={(resourceId, title) => setShotPreview({ userId, projectId: summary.project.id, episodeId: detail.episode.id, resourceId, title })}
+                                onPreview={(resourceId, title) => {
+                                    editorIntent.current += 1;
+                                    setShotPreview({ userId, projectId: summary.project.id, episodeId: detail.episode.id, resourceId, title });
+                                }}
                                 defaultKind={defaultKind}
                                 onOpen={(kind) => onOpenShot(shot, kind)}
                                 onEditVideo={() => onEditShot(shot)}
-                                onRename={() => setNameEdit({ shot, draft: shot.name || "", revision: summary.production.revision, ticket: operation.capture() })}
+                                onRename={() => {
+                                    editorIntent.current += 1;
+                                    setNameEdit({ shot, draft: shot.name || "", revision: summary.production.revision, ticket: operation.capture() });
+                                }}
                                 onOpenCast={onOpenCast}
                                 onInsert={() => insertAfter(shot)}
                                 onDelete={() => confirmDelete(shot)}

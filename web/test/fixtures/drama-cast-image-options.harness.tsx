@@ -323,8 +323,8 @@ test("只保存新增参考图时不会把显示的默认值写成资产覆盖",
     expect(dirty).toBe(false);
 });
 
-test("主体参考本地上传通过单图选择器添加资源并自动保存", async () => {
-    const upload = spyOn(resources, "uploadResourceFile").mockResolvedValue({ id: "uploaded-subject" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
+test("主体参考上传把超过 20 MiB 且没有浏览器 MIME 的图片交给服务端识别", async () => {
+    const upload = spyOn(resources, "uploadResourceFile").mockResolvedValue({ id: "uploaded-subject", kind: "image", status: "ready", mimeType: "image/png" } as resources.RemoteResource);
     const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
     await mount({ ...fixture, imageOptionsJson: JSON.stringify({ subjectReferenceIds: ["existing-subject"], styleReferenceIds: ["existing-style"] }) });
     const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
@@ -339,7 +339,7 @@ test("主体参考本地上传通过单图选择器添加资源并自动保存",
     expect(openPicker).toHaveBeenCalledTimes(1);
     expect(upload).not.toHaveBeenCalled();
 
-    const file = new File(["image"], "主体参考.png", { type: "image/png" });
+    const file = new File([new Uint8Array(25 * 1024 * 1024)], "主体参考.png");
     await chooseLocalImage(input, file);
     expect(upload).toHaveBeenCalledTimes(1);
     expect(upload).toHaveBeenCalledWith(file, "image", expect.objectContaining({ fileName: file.name, expectedUserId: "user-a", signal: expect.any(AbortSignal) }));
@@ -349,10 +349,23 @@ test("主体参考本地上传通过单图选择器添加资源并自动保存",
     expect(save.mock.calls[0]?.[4]).toEqual({ model: {}, ratio: "", resolution: "", subjectReferenceIds: ["existing-subject", "uploaded-subject"], styleReferenceIds: ["existing-style"] });
 });
 
+test("服务端识别为普通文件的上传不会加入主体参考", async () => {
+    const upload = spyOn(resources, "uploadResourceFile").mockResolvedValue({ id: "ordinary-file", kind: "file", status: "ready", mimeType: "text/plain" } as resources.RemoteResource);
+    const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
+    await mount();
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    await chooseLocalImage(input, new File(["not an image"], "主体参考.png", { type: "image/png" }));
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[role="alert"]')?.textContent).toContain("上传的文件不是有效图片");
+    expect(host.querySelector('[data-resource="ordinary-file"]')).toBeNull();
+    await waitForAutoSave();
+    expect(save).not.toHaveBeenCalled();
+});
+
 test("主体参考上传失败保留受控草稿，重选文件后只更新主体参考", async () => {
     const upload = spyOn(resources, "uploadResourceFile")
         .mockRejectedValueOnce(new Error("参考图上传失败"))
-        .mockResolvedValue({ id: "uploaded-after-retry" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
+        .mockResolvedValue({ id: "uploaded-after-retry", kind: "image", status: "ready", mimeType: "image/png" } as resources.RemoteResource);
     const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
     await mount({ ...fixture, imageOptionsJson: JSON.stringify({ subjectReferenceIds: ["existing-subject"], styleReferenceIds: ["existing-style"] }) }, false, undefined, summary, true);
     const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;

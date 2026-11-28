@@ -80,7 +80,7 @@ func (s *Service) dramaShotVideoAssetInstructions(repo *repository.Repository, u
 	if len(ids) == 0 {
 		return "", nil, nil
 	}
-	profile, profileErr := s.dramaVideoProfile(config.Model)
+	profile, profileErr := s.dramaVideoProfileFor(repo, config.Model)
 	// 段模型的时长与开场模式限制不适用于单镜，只读取已解析出的能力。
 	if profileErr != nil && profile.video == nil {
 		return "", nil, profileErr

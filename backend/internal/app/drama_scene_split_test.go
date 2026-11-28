@@ -351,12 +351,17 @@ func TestDramaSceneSplitRetriesOverlongResultOnce(t *testing.T) {
 }
 
 func TestDramaSceneSplitKeepsInitialWhenRetryCannotBeQueued(t *testing.T) {
-	for _, scenario := range []string{"lost parent lease", "changed dialogue", "unknown scene", "budget consumed"} {
+	for _, scenario := range []string{"lost parent lease", "changed dialogue", "unknown scene", "budget consumed", "retry insert failed"} {
 		t.Run(scenario, func(t *testing.T) {
 			s, db, req := sceneSplitFixture(t)
 			parent := sceneSplitStart(t, s, db, req)
 			shots := sceneSplitShots(3)
 			shots[0].DurationSeconds = 12
+			walletBefore, err := s.repo.CreditAccount(parent.UserID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			insertFailed := false
 			switch scenario {
 			case "lost parent lease":
 				parent.LeaseOwner = "old-worker"
@@ -371,8 +376,18 @@ func TestDramaSceneSplitKeepsInitialWhenRetryCannotBeQueued(t *testing.T) {
 				if err := db.Model(&model.DramaProduction{}).Where("project_id = ?", parent.ProjectID).Update("budget_microcredits", 100).Error; err != nil {
 					t.Fatal(err)
 				}
+			case "retry insert failed":
+				retryID := dramaSceneRetryTaskID(parent.ID)
+				if err := db.Callback().Create().Before("gorm:create").Register("test:fail_scene_retry_insert", func(tx *gorm.DB) {
+					if child, ok := tx.Statement.Dest.(*model.Task); ok && child.ID == retryID {
+						insertFailed = true
+						tx.AddError(errors.New("retry insert failed after credit reservation"))
+					}
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			err := s.saveTaskCompletionWithinStorageQuota(parent, sceneSplitResultJSON(shots), nil, false)
+			err = s.saveTaskCompletionWithinStorageQuota(parent, sceneSplitResultJSON(shots), nil, false)
 			if scenario == "lost parent lease" {
 				if !errors.Is(err, repository.ErrTaskStateConflict) {
 					t.Fatalf("stale parent completion = %v", err)
@@ -388,7 +403,54 @@ func TestDramaSceneSplitKeepsInitialWhenRetryCannotBeQueued(t *testing.T) {
 			if err := db.Model(&model.BillingOrder{}).Where("task_id = ?", retryID).Count(&orders).Error; err != nil || orders != 0 {
 				t.Fatalf("unexpected retry orders: %d, %v", orders, err)
 			}
+			walletAfter, err := s.repo.CreditAccount(parent.UserID)
+			if err != nil || walletAfter.AvailableMicrocredits != walletBefore.AvailableMicrocredits || walletAfter.ReservedMicrocredits != walletBefore.ReservedMicrocredits {
+				t.Fatalf("failed retry changed the wallet: before=%+v after=%+v err=%v", walletBefore, walletAfter, err)
+			}
+			if scenario == "retry insert failed" && !insertFailed {
+				t.Fatal("retry did not reach the insert failure after credit reservation")
+			}
 		})
+	}
+}
+
+func TestDramaSceneSplitCompletionPublishesRetryAtomically(t *testing.T) {
+	s, db, req := sceneSplitFixture(t)
+	line := strings.Repeat("甲", 23) + " " + strings.Repeat("乙", 23)
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", "scene-shot-1").Update("dialogue", line).Error; err != nil {
+		t.Fatal(err)
+	}
+	parent := sceneSplitStart(t, s, db, req)
+	shots := sceneSplitShots(3)
+	shots[0].Dialogue = line
+	retryID := dramaSceneRetryTaskID(parent.ID)
+	var statusBeforeInsert model.TaskStatus
+	var textBeforeInsert string
+	var observed bool
+	if err := db.Callback().Create().Before("gorm:create").Register("test:observe_scene_retry", func(tx *gorm.DB) {
+		child, ok := tx.Statement.Dest.(*model.Task)
+		if !ok || child.ID != retryID {
+			return
+		}
+		rows, err := s.DramaSceneSplits("user", "scene-project", "scene-episode")
+		if err != nil || len(rows) != 1 {
+			t.Errorf("read while inserting the retry: %+v, %v", rows, err)
+			return
+		}
+		observed = true
+		statusBeforeInsert, textBeforeInsert = rows[0].Status, rows[0].Text
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.saveTaskCompletionWithinStorageQuota(parent, sceneSplitResultJSON(shots), nil, false); err != nil {
+		t.Fatal(err)
+	}
+	if !observed || statusBeforeInsert != model.TaskStatusRunning || textBeforeInsert != "" {
+		t.Fatalf("before retry commit: observed=%v status=%q text=%q", observed, statusBeforeInsert, textBeforeInsert)
+	}
+	rows, err := s.DramaSceneSplits("user", "scene-project", "scene-episode")
+	if err != nil || len(rows) != 1 || rows[0].Status != model.TaskStatusQueued || rows[0].Text != "" {
+		t.Fatalf("after retry commit: %+v, %v", rows, err)
 	}
 }
 

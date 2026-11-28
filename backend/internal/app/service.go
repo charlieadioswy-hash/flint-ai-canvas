@@ -32,6 +32,7 @@ import (
 
 type Service struct {
 	repo                     *repository.Repository
+	routeStateOwner          *Service
 	dataDir                  string
 	cancelMu                 sync.Mutex
 	registrationMu           sync.Mutex
@@ -168,6 +169,33 @@ type TaskListOptions struct {
 
 func New(repo *repository.Repository, dataDir string) *Service {
 	return newService(repo, dataDir)
+}
+
+// withRepo returns a transaction-bound Service view so read helpers invoked inside
+// a write transaction reuse the active transaction connection instead of opening a
+// second pool connection (which can deadlock when the pool is saturated or limited to 1).
+func (s *Service) withRepo(repo *repository.Repository) *Service {
+	if s == nil || repo == nil || repo == s.repo {
+		return s
+	}
+	scoped := &Service{
+		repo:                     repo,
+		routeStateOwner:          s.sharedRouteState(),
+		dataDir:                  s.dataDir,
+		coordinator:              s.coordinator,
+		pluginRuntime:            s.pluginRuntime,
+		pluginRuntimeErr:         s.pluginRuntimeErr,
+		paymentRegistry:          s.paymentRegistry,
+		workerID:                 s.workerID,
+		routeCatalogTTL:          s.routeCatalogTTL,
+		routeCatalogMaxStale:     s.routeCatalogMaxStale,
+		disablePiRuntime:         s.disablePiRuntime,
+		legacyCloudAgentRootTask: s.legacyCloudAgentRootTask,
+		dramaTailFrameHook:       s.dramaTailFrameHook,
+		dramaTaskHook:            s.dramaTaskHook,
+	}
+	scoped.platform = platform.New(repo, s.coordinator, platformHost{svc: scoped})
+	return scoped
 }
 
 func newService(repo *repository.Repository, dataDir string) *Service {

@@ -1,3 +1,4 @@
+import { useLayoutEffect } from "react";
 import { Button } from "antd";
 
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -40,7 +41,11 @@ export function DramaMediaActionDialog({ controller }: { controller: DramaMediaA
     const canRecheckVideo = Boolean(state.pendingVideo && state.submitted && action === "segment_assets");
     const assetRequest: DramaMediaActionTarget | null = canSwitchToAssets && state.request ? { ...state.request, action: "segment_assets", baseRevision: undefined, targetRevision: undefined, confirmationToken: undefined } : null;
     const assetQuote = useDramaMediaQuote(controller, assetRequest, preview?.baseRevision);
-    useDramaMediaQuote(controller, textAction && state.open ? state.request : null, preview?.baseRevision);
+    useLayoutEffect(() => {
+        if (textAction && state.open && state.request && preview && !busy) {
+            controller.acknowledgeQuote(state.request, preview);
+        }
+    }, [busy, controller.acknowledgeQuote, controller.scopeKey, preview, state.open, state.request, textAction]);
     const canConfirmText = Boolean(preview?.ready && preview.confirmationToken && !state.submitted && !state.error && !busy);
 
     return (
@@ -48,10 +53,15 @@ export function DramaMediaActionDialog({ controller }: { controller: DramaMediaA
             open={state.open}
             centered
             width={480}
+            closable={!state.submitting}
+            maskClosable={!state.submitting}
+            keyboard={!state.submitting}
             title={textAction ? (state.submitted ? "已提交提示词撰写" : "确认撰写提示词") : state.submitted ? "请核对制作队列" : state.error ? "暂时无法生成" : "生成条件尚未满足"}
             footer={
                 <>
-                    <Button onClick={controller.close}>{textAction && !state.submitted ? "取消" : "关闭"}</Button>
+                    <Button disabled={state.submitting} onClick={controller.close}>
+                        {textAction && !state.submitted ? "取消" : "关闭"}
+                    </Button>
                     {textAction && !state.submitted ? (
                         <Button type="primary" loading={state.submitting} disabled={!canConfirmText} onClick={() => void controller.confirm()}>
                             确认提交
@@ -59,7 +69,9 @@ export function DramaMediaActionDialog({ controller }: { controller: DramaMediaA
                     ) : null}
                 </>
             }
-            onCancel={() => controller.close()}
+            onCancel={() => {
+                if (!state.submitting) controller.close();
+            }}
         >
             <div className="flex flex-col gap-2 text-sm" aria-live="polite">
                 {state.request ? <p>{scopeLabel(controller)}</p> : null}

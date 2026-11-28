@@ -395,6 +395,7 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
                 open={Boolean(library)}
                 remoteLibrary
                 acceptRemoteItems
+                imagesOnly
                 remoteKind="image"
                 mediaKinds={["image"]}
                 multiple={false}

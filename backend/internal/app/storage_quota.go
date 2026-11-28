@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -190,27 +191,36 @@ func (s *Service) saveTaskCompletionWithinStorageQuota(task *model.Task, resultJ
 			return writer.registerRecoveredMediaAssets(completed)
 		}
 	}
-	retryCreated := false
-	if retry != nil {
-		previousRegister := register
-		register = func(repo *repository.Repository) error {
-			if previousRegister != nil {
-				if err := previousRegister(repo); err != nil {
-					return err
-				}
-			}
-			// The parent has passed its completion CAS and no longer occupies an active slot.
-			// Admission failure rolls back only the optional retry, keeping the first result.
-			retryCreated = s.saveDramaSceneDurationRetry(repo, retry, policy) == nil
-			return nil
-		}
+	complete := func(repo *repository.Repository) error {
+		return repo.SaveTaskCompletionWithRegistration(&completed, expectedStatus, results, register)
 	}
-	if err := s.repo.SaveTaskCompletionWithRegistration(&completed, expectedStatus, results, register); err != nil {
+	var retryErr error
+	if retry != nil {
+		if err := s.repo.Transaction(func(repo *repository.Repository) error {
+			// Lock the production before the parent task, matching adoption and billing.
+			// Release the parent's active slot inside the same commit that publishes the retry.
+			production, err := repo.DramaProductionForUpdate(task.ProjectID)
+			if err != nil {
+				return err
+			}
+			if err := complete(repo); err != nil {
+				return err
+			}
+			retryErr = s.saveDramaSceneDurationRetry(repo, production, retry, policy)
+			return nil
+		}); err != nil {
+			return err
+		}
+	} else if err := complete(s.repo); err != nil {
 		return err
 	}
 	*task = completed
-	if retryCreated {
-		s.wakeTaskDispatcher()
+	if retry != nil {
+		if retryErr != nil {
+			log.Printf("scene split duration retry skipped: task_id=%s error=%v", task.ID, retryErr)
+		} else {
+			s.wakeTaskDispatcher()
+		}
 	}
 	return nil
 }

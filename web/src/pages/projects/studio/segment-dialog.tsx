@@ -68,6 +68,7 @@ type Props = {
     onOpenAssets?: () => void;
     /** 把本段投送到精修画布（已投送则定位），在画布上换首尾帧、延长或重新生成后采用回来。 */
     onOpenCanvas: (segment: DramaSegment, target?: "canvas" | "previs" | "timeline") => void;
+    onChanged?: () => void;
     canvasEditorMenu?: boolean;
     canvasOpening: boolean;
 };
@@ -99,6 +100,7 @@ export function SegmentDialog({
     onOpenCast,
     onOpenAssets,
     onOpenCanvas,
+    onChanged,
     canvasEditorMenu,
     canvasOpening,
 }: Props) {
@@ -230,6 +232,7 @@ export function SegmentDialog({
                                             onInsert={onInsertShot ? (where) => onInsertShot(item, where) : undefined}
                                             onDelete={onDeleteShot ? () => onDeleteShot(item) : undefined}
                                             onDiscuss={onDiscussShot ? () => onDiscussShot(item) : undefined}
+                                            onChanged={onChanged}
                                         />
                                     ))}
                                 </ol>
@@ -415,6 +418,7 @@ function ShotCard({
     onInsert,
     onDelete,
     onDiscuss,
+    onChanged,
 }: {
     shot: DramaShot;
     number: number;
@@ -428,6 +432,7 @@ function ShotCard({
     onInsert?: (where: "before" | "after") => void;
     onDelete?: () => void;
     onDiscuss?: () => void;
+    onChanged?: () => void;
 }) {
     const { modal } = App.useApp();
     const [mediaOpen, setMediaOpen] = useState(false);
@@ -513,7 +518,7 @@ function ShotCard({
                         ))}
                 </dl>
             )}
-            <WorkflowShotMediaDialog open={mediaOpen} projectId={shot.projectId} shot={shot} onClose={() => setMediaOpen(false)} />
+            <WorkflowShotMediaDialog open={mediaOpen} projectId={shot.projectId} shot={shot} onClose={() => setMediaOpen(false)} onChanged={onChanged} />
         </li>
     );
 }

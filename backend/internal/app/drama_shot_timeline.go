@@ -22,6 +22,7 @@ type dramaSelectedVideo struct {
 	Resource          model.Resource
 	DurationMs        int64
 	DurationEstimated bool
+	Stale             bool
 	Problem           string
 }
 
@@ -76,6 +77,10 @@ func dramaEpisodeVideoTimeline(repo *repository.Repository, userID, projectID, e
 }
 
 func dramaShotVideoTimeline(repo *repository.Repository, userID, projectID, episodeID, aspect string, shots []model.DramaShot, segments []model.DramaSegment, buildTimeline bool) (dramaEpisodeVideos, error) {
+	return dramaShotVideoTimelineWithOptions(repo, userID, projectID, episodeID, aspect, shots, segments, buildTimeline, false)
+}
+
+func dramaShotVideoTimelineWithOptions(repo *repository.Repository, userID, projectID, episodeID, aspect string, shots []model.DramaShot, segments []model.DramaSegment, buildTimeline bool, includeStale bool) (dramaEpisodeVideos, error) {
 	view := dramaEpisodeVideos{Source: "segments"}
 	rows, err := repo.DramaEpisodeShotVideoSlots(projectID, userID, episodeID)
 	if err != nil {
@@ -94,7 +99,7 @@ func dramaShotVideoTimeline(repo *repository.Repository, userID, projectID, epis
 		if row := byShot[shot.ID]; row.ResourceID != "" || row.CurrentTakeID != "" {
 			view.Source = "shots"
 			shotSegments[shot.SegmentIndex] = true
-			if row.ResourceID != "" && row.CurrentTakeID != "" && row.AdoptedScriptHash == dramaShotScriptHash(shot) {
+			if row.ResourceID != "" && row.CurrentTakeID != "" && (row.AdoptedScriptHash == dramaShotScriptHash(shot) || (includeStale && row.HasTake)) {
 				resourceIDs = append(resourceIDs, row.ResourceID)
 			}
 		}
@@ -147,7 +152,12 @@ func dramaShotVideoTimeline(repo *repository.Repository, userID, projectID, epis
 		case row.ResourceID == "" || row.CurrentTakeID == "":
 			video.Problem = "尚未选用视频"
 		case row.AdoptedScriptHash != dramaShotScriptHash(shot):
-			video.Problem = "视频需要更新或仍在生成"
+			if includeStale && row.HasTake {
+				video.Stale = true
+				video.useResource(byResource[row.ResourceID], row.TakeDurationMs)
+			} else {
+				video.Problem = "视频需要更新或仍在生成"
+			}
 		case !row.HasTake:
 			video.Problem = "选用的视频资源不可用"
 		default:

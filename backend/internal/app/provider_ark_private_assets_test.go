@@ -382,3 +382,37 @@ func TestArkPrivateAssetUpstreamDetail(t *testing.T) {
 		t.Fatalf("empty upstream error detail = %q", got)
 	}
 }
+
+func TestArkPrivateAssetAPIFailuresDoNotTriggerVideoChannelCooldown(t *testing.T) {
+	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	for _, tc := range []struct {
+		name     string
+		status   int
+		body     string
+		wantCode string
+	}{
+		{"json 429 on group", http.StatusTooManyRequests, `{"ResponseMetadata":{"Error":{"Code":"TooManyRequests","Message":"rate limited"}}}`, "ark_asset_429"},
+		{"non-json 502 on asset", http.StatusBadGateway, `<html>Bad Gateway</html>`, "ark_asset_502"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			previous := arkPrivateAssetAPIBaseURLOverride
+			arkPrivateAssetAPIBaseURLOverride = server.URL
+			t.Cleanup(func() { arkPrivateAssetAPIBaseURLOverride = previous })
+
+			_, err := callArkPrivateAssetAPI(context.Background(), arkPrivateAssetSettingValue{
+				Region: "test-region", AccessKeyID: "ak", AccessKeySecret: "sk",
+			}, "CreateAssetGroup", map[string]interface{}{"ProjectName": "p"})
+			if err == nil {
+				t.Fatal("expected error from Ark asset API")
+			}
+			if got := routeFailureCode(err); got != tc.wantCode {
+				t.Fatalf("routeFailureCode(%v) = %q, want %q", err, got, tc.wantCode)
+			}
+		})
+	}
+}

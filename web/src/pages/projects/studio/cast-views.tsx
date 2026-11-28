@@ -179,7 +179,14 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
         }
     }, [workspace, selected, selectedRow, query.isSuccess]);
     useEffect(() => {
-        if (!workspace || !selectedRow || selected === "new" || editorState.dirty || editorState.busy || busy || workspace.mainDropPending || revision === undefined) return;
+        if (!workspace || !selected || editorState.dirty || editorState.busy || busy || workspace.mainDropPending || revision === undefined) return;
+        if (selected === "new") {
+            if (!workspaceEditor || workspaceEditor.row !== undefined || workspaceEditor.expectedRevision !== revision || workspaceEditor.castRevision !== cast.revision) {
+                setWorkspaceEditor({ expectedRevision: revision, castRevision: cast.revision });
+            }
+            return;
+        }
+        if (!selectedRow) return;
         if (workspaceEditor?.row?.revision !== selectedRow.revision || workspaceEditor.expectedRevision !== revision || workspaceEditor.castRevision !== cast.revision)
             setWorkspaceEditor({ row: selectedRow, expectedRevision: revision, castRevision: cast.revision });
     }, [workspace, selected, selectedRow, editorState.dirty, editorState.busy, busy, revision, cast.revision, workspaceEditor]);
@@ -474,10 +481,19 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
                             onClose={(discard) => select(undefined, discard)}
                             onSaved={async (saved, text) => {
                                 await run("save", async (ticket) => {
+                                    queryClient.setQueryData<{ views: CastView[] }>(queryKey, (previous) =>
+                                        previous
+                                            ? {
+                                                  ...previous,
+                                                  views: previous.views.some((item) => item.id === saved.id) ? previous.views.map((item) => (item.id === saved.id ? saved : item)) : [...previous.views, saved],
+                                              }
+                                            : { views: [saved] },
+                                    );
                                     const refreshed = await refresh(ticket, text);
-                                    if (!operation.isCurrent(ticket) || !refreshed || refreshed.some((item) => item.isError)) return;
+                                    if (!operation.isCurrent(ticket)) return;
+                                    const nextRevision = refreshed && !refreshed[1]?.isError ? refreshed[1].data?.production.revision : undefined;
                                     setSelected(saved.id);
-                                    setWorkspaceEditor({ row: saved, expectedRevision: refreshed[1].data?.production.revision, castRevision: cast.revision });
+                                    setWorkspaceEditor({ row: saved, expectedRevision: nextRevision ?? revision, castRevision: cast.revision });
                                 });
                             }}
                         />
@@ -780,6 +796,9 @@ function CastViewEditor({
     const stateChange = useRef(onDirtyChange);
     stateChange.current = onDirtyChange;
     const dirty = initial.current !== JSON.stringify(draft);
+    if (!dirty && !saving && !locked.current) {
+        baseVersions.current = { expectedRevision, expectedCastRevision: cast.revision, viewRevision: row?.revision || 0 };
+    }
     const canAutoSave = Boolean(draft.name.trim() && (draft.direction !== "custom" || draft.prompt.trim()) && typeof cast.revision === "number");
     useEffect(() => {
         stateChange.current?.(dirty && (!canAutoSave || Boolean(error)), saving || (dirty && canAutoSave && !error));
@@ -818,9 +837,17 @@ function CastViewEditor({
         return () => clearTimeout(timer);
     }, [draft]);
     const quotePending = validDraft && !disabled && !saving && !contextBlocked && (!quoteEnabled || quote.isPending || quote.isFetching);
-    const quoteReady =
-        !dirty && quoteEnabled && !quote.isFetching && !quote.isError && quote.data?.ready && quote.data.priced && quote.data.revision === baseVersions.current.expectedRevision && quote.data.viewRevision === baseVersions.current.viewRevision;
-    const quoteReason = !validDraft ? "请先填写视图名称及必需的说明" : quote.isError ? "报价读取失败，请重新进入后再试" : quote.data && (!quote.data.ready || !quote.data.priced) ? quote.data.reason || "当前参数暂无有效报价" : "";
+    const quoteVersionStale = Boolean(quote.data && (quote.data.revision !== baseVersions.current.expectedRevision || quote.data.viewRevision !== baseVersions.current.viewRevision));
+    const quoteReady = !dirty && quoteEnabled && !quote.isFetching && !quote.isError && quote.data?.ready && quote.data.priced && !quoteVersionStale;
+    const quoteReason = !validDraft
+        ? "请先填写视图名称及必需的说明"
+        : quote.isError
+          ? "报价读取失败，请重新进入后再试"
+          : quoteVersionStale
+            ? "版本已有更新，请刷新或重新打开后再生成"
+            : quote.data && (!quote.data.ready || !quote.data.priced)
+              ? quote.data.reason || "当前参数暂无有效报价"
+              : "";
     const settings = episodeId ? episodeSettings.data?.settings : summary.data?.production.settings;
     const { effectiveModel, inheritedRatio, inheritedResolution, defaultResolution, ratios, resolutions } = resolveCastImageSpecifications(
         cast.kind,

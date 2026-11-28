@@ -121,7 +121,10 @@ function WorkflowBatchSession({
     }, [signature, actionSignature]);
 
     useEffect(() => {
-        if (disabled || !validScope) return;
+        if (disabled || !validScope) {
+            setButtonQuotes({});
+            return;
+        }
         const ticket = operation.capture();
         let alive = true;
         const mediaActions = actions.filter((action) => action !== "segment_prompt");
@@ -330,7 +333,7 @@ function WorkflowBatchSession({
                     查看待核对批次
                 </Button>
             ) : null}
-            {actions.some((action) => buttonQuotes[action]?.error) && state.phase !== "uncertain" ? (
+            {validScope && actions.some((action) => buttonQuotes[action]?.signature === quoteSignature && buttonQuotes[action]?.error) && state.phase !== "uncertain" ? (
                 <Button size="small" type="text" disabled={busy || disabled} onClick={() => setQuoteEpoch((value) => value + 1)}>
                     重新计价
                 </Button>

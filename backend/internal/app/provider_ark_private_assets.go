@@ -319,6 +319,15 @@ func (s *Service) waitForArkPrivateAsset(ctx context.Context, binding *model.Ark
 			}
 			return binding.ArkAssetID, nil
 		case arkPrivateAssetStatusFail:
+			if strings.Contains(binding.Error, "方舟素材库上传限流") || (binding.ArkAssetID == "" && strings.Contains(binding.Error, "HTTP 429")) {
+				return "", arkPrivateAssetRateLimitError{
+					upstream: providerHTTPError{StatusCode: http.StatusTooManyRequests},
+					message:  defaultString(binding.Error, "方舟素材库上传限流，请稍后重试"),
+				}
+			}
+			if binding.ArkAssetID == "" && strings.TrimSpace(binding.Error) != "" {
+				return "", errors.New(binding.Error)
+			}
 			return "", fmt.Errorf("方舟可信素材审核失败：%s", defaultString(binding.Error, "请更换拥有使用权的虚拟人物素材后重试"))
 		}
 		if binding.ArkAssetID != "" {
@@ -412,6 +421,14 @@ type arkPrivateAssetRateLimitError struct {
 func (e arkPrivateAssetRateLimitError) Error() string { return e.message }
 func (e arkPrivateAssetRateLimitError) Unwrap() error { return e.upstream }
 
+type arkPrivateAssetAPIError struct {
+	upstream providerHTTPError
+	message  string
+}
+
+func (e arkPrivateAssetAPIError) Error() string { return e.message }
+func (e arkPrivateAssetAPIError) Unwrap() error { return e.upstream }
+
 func requestArkPrivateAssetAPI(ctx context.Context, setting arkPrivateAssetSettingValue, action string, payload map[string]interface{}) (map[string]interface{}, error) {
 	// 素材库控制面调用不是模型生成；不能继承视频任务的请求审计或账单上下文，
 	// 否则创建素材组、上传素材和审核查询会被误记为可计费的视频调用。
@@ -449,17 +466,23 @@ func requestArkPrivateAssetAPI(ctx context.Context, setting arkPrivateAssetSetti
 		// doJSON 对非 2xx 响应只按状态码生成通用提示（401/403 会被说成“模型服务鉴权失败”），
 		// 方舟把真实原因（如 SubscriptionRequired）放在响应体的 ResponseMetadata.Error 里，必须还原。
 		var httpErr providerHTTPError
-		if errors.As(err, &httpErr) && strings.TrimSpace(httpErr.Body) != "" {
-			var body map[string]interface{}
-			if json.Unmarshal([]byte(httpErr.Body), &body) == nil {
-				if detail := arkPrivateAssetUpstreamDetail(body); detail != "" {
-					message := fmt.Sprintf("方舟素材库请求失败（HTTP %d）：%s", httpErr.StatusCode, detail)
-					if action == "CreateAsset" && httpErr.StatusCode == http.StatusTooManyRequests {
-						return nil, arkPrivateAssetRateLimitError{upstream: httpErr, message: message}
+		if errors.As(err, &httpErr) {
+			if strings.TrimSpace(httpErr.Body) != "" {
+				var body map[string]interface{}
+				if json.Unmarshal([]byte(httpErr.Body), &body) == nil {
+					if detail := arkPrivateAssetUpstreamDetail(body); detail != "" {
+						message := fmt.Sprintf("方舟素材库请求失败（HTTP %d）：%s", httpErr.StatusCode, detail)
+						if action == "CreateAsset" && httpErr.StatusCode == http.StatusTooManyRequests {
+							return nil, arkPrivateAssetRateLimitError{upstream: httpErr, message: message}
+						}
+						return nil, arkPrivateAssetAPIError{upstream: httpErr, message: message}
 					}
-					return nil, errors.New(message)
 				}
 			}
+			if action == "CreateAsset" && httpErr.StatusCode == http.StatusTooManyRequests {
+				return nil, arkPrivateAssetRateLimitError{upstream: httpErr, message: "方舟素材库上传限流，请稍后重试"}
+			}
+			return nil, arkPrivateAssetAPIError{upstream: httpErr, message: err.Error()}
 		}
 		return nil, err
 	}

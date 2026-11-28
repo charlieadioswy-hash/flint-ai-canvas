@@ -113,11 +113,11 @@ func (s *Service) dramaModelOptions(userID string, capability string) ([]DramaMo
 			add(DramaModelChoice{LogicalModelID: item.ID, Label: item.Name, PriceLabel: item.PriceLabel}, "l:"+item.ID, item.Name, item.PriceLabel, item.Available, &item)
 		}
 	}
-	catalog, err := s.ModelCatalog(access, nil)
+	channels, err := s.publicSystemChannelCatalog(access, nil)
 	if err != nil {
 		return nil, nil, err
 	}
-	for _, channel := range catalog.Channels {
+	for _, channel := range channels {
 		for _, item := range channel.Models {
 			if normalizeCapability(item.Capability) != capability {
 				continue
@@ -456,9 +456,12 @@ func (s *Service) dramaVideoProfile(choice DramaModelChoice) (dramaVideoProfile,
 func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice DramaModelChoice) (dramaVideoProfile, error) {
 	var capability *ModelCapabilityConfig
 	var logicalDuration production.DurationOptions
+	var logicalResolutions []string
+	var logicalDefaultResolution string
+	var logicalRatios []string
 	if choice.LogicalModelID != "" {
 		// 只读取能力画像；用户授权在任务准入时按分组校验。
-		routed, err := s.resolveDramaLogicalModel(nil, choice.LogicalModelID, "video")
+		routed, err := s.withRepo(repo).resolveDramaLogicalModel(nil, choice.LogicalModelID, "video")
 		if err != nil {
 			return dramaVideoProfile{}, err
 		}
@@ -470,11 +473,11 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 		if parseErr != nil {
 			return dramaVideoProfile{}, parseErr
 		}
-		product, parseErr := DecodeCapabilitySpec(routed.Revision.CapabilitySpecJSON)
-		if parseErr != nil {
-			return dramaVideoProfile{}, parseErr
-		}
+		product := routed.productSpec
 		logicalDuration = dramaLogicalVideoDurationOptions(product.Options["videoSeconds"])
+		logicalResolutions = dramaLogicalStringOptions(product.Options["vquality"])
+		logicalRatios = dramaLogicalStringOptions(product.Options["size"])
+		logicalDefaultResolution = stringValue(routed.Defaults["vquality"])
 	} else if choice.ChannelID != "" && choice.ModelKey != "" {
 		row, err := repo.ChannelModelByKey(choice.ChannelID, choice.ModelKey)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -493,13 +496,26 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 	if capability == nil || capability.Video == nil {
 		return dramaVideoProfile{}, errors.New("模型未声明视频能力")
 	}
-	video := capability.Video
+	videoCopy := *capability.Video
+	video := &videoCopy
 	options := dramaDurationOptions(video.Duration)
 	durationSupported := videoDurationSupported(video)
 	if choice.LogicalModelID != "" {
-		// The logical model promises its own duration options. Its default route
-		// can support a different set from routes selected for an explicit duration.
+		// The logical model promises its own product-level options across routes.
+		// Its default route can support a different subset from routes selected for
+		// an explicit duration, resolution, or aspect ratio.
 		options, durationSupported = logicalDuration, true
+		if video.FixedScreenSpec == nil {
+			if logicalResolutions != nil {
+				video.Resolutions = logicalResolutions
+			}
+			if logicalDefaultResolution != "" && logicalDefaultResolution != "*" {
+				video.DefaultResolution = logicalDefaultResolution
+			}
+			if logicalRatios != nil {
+				video.Ratios = logicalRatios
+			}
+		}
 	}
 	// 不声明同步生成声音的模型也可以用：段视频没有对白与音效，由用户在选模型时自行取舍。
 	profile := dramaVideoProfile{Durations: options, durationSupported: durationSupported, Operations: video.Operations, MaxImages: video.References.MaxImages, MinImages: max(video.References.MinImages, 0), MaxAudios: max(video.References.MaxAudios, 0), MaxAudioSeconds: max(video.References.MaxAudioDuration, 0), GenerateAudio: video.GenerateAudio.Supported, PromptMaxChars: max(video.References.PromptMaxChars, 0), video: video}
@@ -1217,6 +1233,21 @@ func dramaDurationOptions(duration VideoDurationConfig) production.DurationOptio
 		return production.DurationOptions{Min: duration.Min, Max: duration.Max, Step: duration.Step}
 	}
 	return production.DurationOptions{Values: duration.Values, Min: duration.Min, Max: duration.Max, Step: duration.Step}
+}
+
+func dramaLogicalStringOptions(constraint OptionConstraint) []string {
+	if len(constraint.Values) == 0 {
+		return nil
+	}
+	// The route catalog has already added concrete presets for wildcard options.
+	values := make([]string, 0, len(constraint.Values))
+	for _, value := range constraint.Values {
+		item := normalizedScalar(value)
+		if item != "" && item != "*" && !slices.Contains(values, item) {
+			values = append(values, item)
+		}
+	}
+	return values
 }
 
 // Logical options use the generic numeric capability format, while video tasks

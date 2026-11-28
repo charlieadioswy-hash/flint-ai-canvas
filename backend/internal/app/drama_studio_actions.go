@@ -92,6 +92,7 @@ func (s *Service) prepareDramaStudioAction(repo *repository.Repository, userID, 
 }
 
 func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repository, userID, projectID string, req DramaStudioActionRequest, options dramaStudioActionOptions) (dramaStudioActionPlan, error) {
+	s = s.withRepo(repo)
 	plan := dramaStudioActionPlan{view: DramaStudioActionPreflight{Action: req.Action, TargetID: req.TargetID, MissingCasts: []DramaStudioMissingCast{}, Warnings: []string{}}, allowPendingPrompt: options.allowPendingPrompt}
 	v := &plan.view
 	if strings.TrimSpace(req.TargetID) == "" {
@@ -324,7 +325,7 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 				blocked("积分不足，请充值后重试")
 			}
 			if p.BudgetMicrocredits > 0 {
-				totals, err := s.dramaBillingTotals(p)
+				totals, err := dramaBillingTotals(repo, p)
 				if err != nil {
 					return plan, err
 				}

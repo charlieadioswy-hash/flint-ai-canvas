@@ -327,9 +327,13 @@ func applyCloudAgentDramaShotUpdate(repo *repository.Repository, userID string, 
 		if err != nil {
 			return err
 		}
+		productionRow, err := tx.DramaProduction(current.Project.ID)
+		if err != nil {
+			return err
+		}
 		preview := cloudAgentDramaShotPreview(current, plan)
 		preview.Status, preview.Title = "applied", "短剧分镜已更新"
-		receipt = map[string]any{"projectId": current.Project.ID, "episodeId": current.Episode.ID, "shotId": shot.ID, "revision": episode.Revision, "shot": shot, "preview": preview, "unchanged": len(plan.Fields) == 0}
+		receipt = map[string]any{"projectId": current.Project.ID, "episodeId": current.Episode.ID, "shotId": shot.ID, "productionRevision": productionRow.Revision, "revision": episode.Revision, "shot": shot, "preview": preview, "unchanged": len(plan.Fields) == 0}
 		return nil
 	})
 	if errors.Is(err, repository.ErrDramaEpisodeRevisionConflict) {

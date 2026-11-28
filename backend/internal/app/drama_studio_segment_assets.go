@@ -166,7 +166,7 @@ func (s *Service) prepareDramaStudioSegmentAssets(repo *repository.Repository, u
 			blocked("积分不足，请充值后重试")
 		}
 		if p.BudgetMicrocredits > 0 {
-			totals, err := s.dramaBillingTotals(p)
+			totals, err := dramaBillingTotals(repo, p)
 			if err != nil {
 				return plan, err
 			}

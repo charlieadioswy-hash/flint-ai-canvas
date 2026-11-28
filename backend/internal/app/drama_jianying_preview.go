@@ -168,7 +168,11 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 		preview.Warnings = append(preview.Warnings, fmt.Sprintf("%d 个视频将被跳过，剩余视频按原顺序相接，导出不完整", preview.MissingSegments))
 	}
 	if preview.StaleSegments > 0 {
-		preview.Warnings = append(preview.Warnings, fmt.Sprintf("%d 个剧情段使用修改前的视频，不代表当前分镜已重新生成", preview.StaleSegments))
+		unit := "剧情段"
+		if usesShots {
+			unit = "分镜"
+		}
+		preview.Warnings = append(preview.Warnings, fmt.Sprintf("%d 个%s使用修改前的视频，不代表当前分镜已重新生成", preview.StaleSegments, unit))
 	}
 	for _, item := range preview.Segments {
 		if item.Included && item.DurationEstimated {
@@ -194,7 +198,7 @@ func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect strin
 		bySegment[segment.SegmentIndex] = segment
 	}
 	if len(shots) > 0 {
-		view, err := dramaShotVideoTimeline(s.repo, userID, projectID, episodeID, aspect, shots, segments, true)
+		view, err := dramaShotVideoTimelineWithOptions(s.repo, userID, projectID, episodeID, aspect, shots, segments, true, true)
 		if err != nil && len(view.Selected) == 0 {
 			return nil, err
 		}
@@ -216,7 +220,7 @@ func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect strin
 					title = firstNonEmpty(shot.Name, shot.Scene, fmt.Sprintf("分镜 %d", number))
 					coverID = ""
 				}
-				item := DramaJianyingSegmentPreview{Index: index, ShotNumber: number, Title: title, Reason: selected.Problem, DurationMs: selected.DurationMs, DurationEstimated: selected.DurationEstimated}
+				item := DramaJianyingSegmentPreview{Index: index, ShotNumber: number, Title: title, Stale: selected.Stale, Reason: selected.Problem, DurationMs: selected.DurationMs, DurationEstimated: selected.DurationEstimated}
 				videos = append(videos, dramaJianyingVideo{Item: item, Resource: &selected.Resource, Shots: sourceShots, CoverID: coverID})
 			}
 			return videos, nil

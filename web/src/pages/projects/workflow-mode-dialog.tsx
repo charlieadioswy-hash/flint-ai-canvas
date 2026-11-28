@@ -84,21 +84,29 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
     const hasVideo = mode !== "grid_image";
     const hasImage = mode === "storyboard";
     const savedResolution = dramaVideoResolutionValue(videoModel, draft.videoResolution);
-    const fallbackResolution = hasVideo && !savedResolution ? resolutionOptions[0]?.value : undefined;
+    const defaultResolution = dramaVideoResolutionValue(videoModel, videoModel?.defaultVideoResolution) || resolutionOptions[0]?.value;
+    const fallbackResolution = hasVideo && !savedResolution && resolutionOptions.length > 0 ? defaultResolution : undefined;
     const videoResolution = savedResolution || fallbackResolution;
     const stale = revision < summary.production.revision || Boolean(episodeStyle && episodeRevision !== undefined && episodeRevision < episodeStyle.episodeRevision);
     const generation = generationConfiguration(draft);
     const generationDirty = JSON.stringify(generation) !== JSON.stringify(generationConfiguration(baseline.current));
     const generationKey = JSON.stringify({ ...generation, videoResolution: fallbackResolution ?? generation.videoResolution });
     const ratioIssue = hasVideo ? dramaVideoRatioIssue(videoModel, draft.aspectRatio) : "";
-    const resolutionIssue = !hasVideo || videoResolution ? "" : !videoModel ? "请选择可用的视频模型" : "当前视频模型没有可选分辨率，请更换模型";
+    const resolutionIssue = !hasVideo || videoResolution || (videoModel && resolutionOptions.length === 0) ? "" : !videoModel ? "请选择可用的视频模型" : "当前视频模型没有可选分辨率，请更换模型";
     const configIssue = ratioIssue || resolutionIssue;
     const disabled = busy || mediaSaving || stale;
+    const effectiveGenerationKey = (nextDraft: DramaSettings) => {
+        const model = videoOptions.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(nextDraft.models.video));
+        const options = dramaVideoResolutionTiers(model ? [model] : []).map((value) => ({ value, label: formatVideoResolutionLabel(value) }));
+        const saved = dramaVideoResolutionValue(model, nextDraft.videoResolution);
+        const fallback = hasVideo && !saved && options.length > 0 ? dramaVideoResolutionValue(model, model?.defaultVideoResolution) || options[0]?.value : undefined;
+        return JSON.stringify(generationConfiguration(fallback ? { ...nextDraft, videoResolution: fallback } : nextDraft));
+    };
     const update = (patch: Partial<DramaSettings>) => {
         latestDraft.current = { ...latestDraft.current, ...patch };
         setDraft(latestDraft.current);
         setError("");
-        if (failedGeneration.current !== JSON.stringify(generationConfiguration(latestDraft.current))) {
+        if (failedGeneration.current !== effectiveGenerationKey(latestDraft.current)) {
             failedGeneration.current = "";
             setMediaError("");
         }
@@ -199,7 +207,7 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
     const cancel = async () => {
         if (busy || locked.current) return;
         const ticket = operation.capture();
-        if (stale || configIssue || (await persistGeneration())) {
+        if (stale || configIssue || Boolean(mediaError) || failedGeneration.current === generationKey || (await persistGeneration())) {
             if (operation.isCurrent(ticket)) onCancel();
         }
     };

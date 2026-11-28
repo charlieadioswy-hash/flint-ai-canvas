@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -853,5 +854,357 @@ func TestDramaShotMediaImageAndVideoHaveIndependentRealOutputs(t *testing.T) {
 	}
 	if after := mustShotMedia(t, s); after.Revision != video.Revision || after.ResourceID != "" || len(after.Takes) != 0 {
 		t.Fatalf("image generation mutated video slot: %+v", after)
+	}
+}
+
+func TestDramaShotMediaNonActivatedCompletionClearsQueuedAndUnlocksSettings(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	req := shotMediaConfirmed(t, s, "stale-activate-check")
+	task, err := s.ExecuteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Change shot dialogue after submission so scriptHash diverges and activate becomes false.
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("dialogue", "提交后改了台词").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.Resource{ID: "finished-video-res", UserID: "user", Kind: "video", Status: model.ResourceStatusReady, MimeType: "video/mp4"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "result_json": `{"videos":[{"resourceId":"finished-video-res"}]}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	view, err := s.DramaShotMedia("user", saved.ProjectID, saved.ShotID, "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if view.Status == model.DramaMediaQueued || view.PendingTakeID != "" {
+		t.Fatalf("non-activated completion must exit queued and clear pendingTakeId: %+v", view)
+	}
+	row, err := s.repo.DramaShotMedia(saved.ProjectID, saved.ShotID, "video")
+	if err != nil || row.Status == model.DramaMediaQueued || row.PendingTakeID != "" {
+		t.Fatalf("stored shot media row remained stuck in queued: %+v %v", row, err)
+	}
+	if busy, err := s.repo.DramaEpisodeSettingsBusy(saved.ProjectID, saved.EpisodeID); err != nil || busy {
+		t.Fatalf("episode settings remained busy after shot media task succeeded: busy=%v err=%v", busy, err)
+	}
+}
+
+func TestDramaShotVideoAllowsModelWithoutDeclaredResolutions(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	// Episode explicitly configures 720p; switching a shot to a model without resolutions must NOT re-inherit 720p on readback.
+	p, err := s.repo.DramaProduction(saved.ProjectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epSettings := parseDramaSettings(p.SettingsJSON)
+	epSettings.VideoResolution = "720p"
+	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", saved.EpisodeID).Update("settings_json", encodeDramaSettings(epSettings)).Error; err != nil {
+		t.Fatal(err)
+	}
+	capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+	capability.Video.Resolutions = nil
+	capability.Video.DefaultResolution = ""
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", mustEncodeModelCapabilityConfig(t, capability)).Error; err != nil {
+		t.Fatal(err)
+	}
+	config := saved.Config
+	config.Resolution = ""
+	updated, err := s.SaveDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{
+		ExpectedRevision: &saved.Revision,
+		Config:           config,
+	})
+	if err != nil || updated.Config.Resolution != "" {
+		t.Fatalf("video model without declared resolutions must save and read back empty resolution (got %q): %+v %v", updated.Config.Resolution, updated, err)
+	}
+	preflight, err := s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{ExpectedRevision: &updated.Revision})
+	if err != nil || !preflight.Ready || preflight.Config.Resolution != "" {
+		t.Fatalf("preflight after saving empty resolution on no-resolution model failed: %+v %v", preflight, err)
+	}
+	config.Resolution = "1080p"
+	if _, err := s.SaveDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{
+		ExpectedRevision: &updated.Revision,
+		Config:           config,
+	}); !isAppErrorStatus(err, 400) {
+		t.Fatalf("video model without declared resolutions must reject explicit resolution, got: %v", err)
+	}
+}
+
+func TestDramaShotMediaLegacyReplacementNonActivatedDoesNotPromoteStaleOldVideo(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	shot, err := s.repo.DramaShot(saved.ProjectID, saved.ShotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldHash := dramaShotScriptHash(*shot)
+	// Seed an adopted video generated for oldHash.
+	origInput, _ := json.Marshal(map[string]any{"metadata": map[string]any{"source": "drama_shot_media", "dramaShotScriptHash": oldHash}})
+	origTask := model.Task{ID: "orig-video-task", UserID: "user", ProjectID: saved.ProjectID, Type: "canvas_video", Status: model.TaskStatusSucceeded, InputJSON: string(origInput)}
+	origTake := model.DramaTake{ID: "orig-take", ProjectID: saved.ProjectID, OwnerID: saved.ShotID, Kind: "shot_video", TaskID: origTask.ID, ResourceID: "orig-video-res"}
+	origRes := model.Resource{ID: "orig-video-res", UserID: "user", Kind: "video", Status: model.ResourceStatusReady, MimeType: "video/mp4"}
+	for _, row := range []any{&origRes, &origTask, &origTake} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Now script changes to newHash; a legacy replacement task overwrote slot script_hash to newHash
+	// without setting dramaShotHashSource="adopted", and its promptHash diverges so activate=false.
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("dialogue", "修改后的新剧本台词").Error; err != nil {
+		t.Fatal(err)
+	}
+	updatedShot, err := s.repo.DramaShot(saved.ProjectID, saved.ShotID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newHash := dramaShotScriptHash(*updatedShot)
+	if newHash == oldHash {
+		t.Fatal("expected script hash to change after dialogue edit")
+	}
+	newRes := model.Resource{ID: "replacement-video-res", UserID: "user", Kind: "video", Status: model.ResourceStatusReady, MimeType: "video/mp4"}
+	legacyInput, _ := json.Marshal(map[string]any{
+		"metadata": map[string]any{
+			"source":                 "drama_shot_media",
+			"dramaShotMediaId":       saved.ID,
+			"dramaShotMediaRevision": saved.Revision + 1,
+			"dramaShotScriptHash":    newHash,
+			"dramaShotPromptHash":    "outdated-prompt-hash",
+		},
+	})
+	legacyTask := model.Task{
+		ID: "legacy-replacement-task", UserID: "user", ProjectID: saved.ProjectID, Type: "canvas_video",
+		Status: model.TaskStatusSucceeded, InputJSON: string(legacyInput), ResultJSON: `{"videos":[{"resourceId":"replacement-video-res"}]}`,
+	}
+	legacyTake := model.DramaTake{ID: "legacy-replacement-take", ProjectID: saved.ProjectID, OwnerID: saved.ShotID, Kind: "shot_video", TaskID: legacyTask.ID}
+	for _, row := range []any{&newRes, &legacyTask, &legacyTake} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&model.DramaShotMedia{}).Where("id = ?", saved.ID).Updates(map[string]any{
+		"revision":        saved.Revision + 1,
+		"current_take_id": origTake.ID,
+		"resource_id":     origRes.ID,
+		"pending_take_id": legacyTake.ID,
+		"task_id":         legacyTask.ID,
+		"status":          model.DramaMediaQueued,
+		"script_hash":     newHash,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RegisterDramaShotMediaTaskOutput(legacyTask); err != nil {
+		t.Fatalf("RegisterDramaShotMediaTaskOutput failed: %v", err)
+	}
+	row, err := s.repo.DramaShotMedia(saved.ProjectID, saved.ShotID, "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.Status != model.DramaMediaStale || row.PendingTakeID != "" || row.ScriptHash != oldHash {
+		t.Fatalf("unadopted legacy replacement must not mark old video ready for new script: status=%q pending=%q scriptHash=%q (old=%q new=%q)", row.Status, row.PendingTakeID, row.ScriptHash, oldHash, newHash)
+	}
+	slots, err := s.repo.DramaEpisodeShotVideoSlots(saved.ProjectID, "user", saved.EpisodeID)
+	if err != nil || len(slots) != 1 || slots[0].AdoptedScriptHash == newHash {
+		t.Fatalf("old adopted video must not match new script hash in episode slots: %+v %v", slots, err)
+	}
+}
+
+func TestExecuteDramaShotMediaSucceedsWithSingleDBConnection(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	// Force fresh FeatureEnabled DB read inside the ExecuteDramaShotMedia write transaction.
+	s.platform = nil
+	req := shotMediaConfirmed(t, s, "single-conn-submit")
+	s.platform = nil
+	done := make(chan error, 1)
+	go func() {
+		_, execErr := s.ExecuteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", req)
+		done <- execErr
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ExecuteDramaShotMedia with MaxOpenConns(1) failed: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("ExecuteDramaShotMedia deadlocked on single-connection DB pool")
+	}
+}
+
+func TestDramaShotMediaLogicalModelWithColdCatalogAndCooledRoute(t *testing.T) {
+	const fallbackRoute = "fallback-route"
+	s, db, saved := shotMediaFixture(t)
+	// A 404 cools down the preferred model without affecting the fallback on
+	// the same channel. This test exercises the local cache without Redis.
+	s.coordinator = nil
+	s.routeCatalogTTL = time.Minute
+	s.routeHealthBlocked = make(map[string]time.Time)
+	capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+	capability.Video.Resolutions = nil
+	capability.Video.DefaultResolution = ""
+	capabilityJSON := mustEncodeModelCapabilityConfig(t, capability)
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", capabilityJSON).Error; err != nil {
+		t.Fatal(err)
+	}
+	spec, err := CapabilitySpecFromModelCapabilityConfig(capability, "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	specJSON, err := json.Marshal(spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&model.ChannelModel{ID: "fallback-cm", ChannelID: "channel", ModelKey: "seedance-fallback", Capability: "video", Protocol: model.ChannelInterfaceVolcengineArkVideo, CapabilityConfigJSON: capabilityJSON, Enabled: true},
+		&model.ChannelModelPriceTier{ID: "fallback-tier", ChannelModelID: "fallback-cm", SelectorKey: "{}", SelectorJSON: "{}", BillingMode: "per_second", UnitPriceMicrocredits: 2, PriceConfigured: true, Enabled: true},
+		&model.LogicalModel{ID: "logical-video", Code: "logical-video", Capability: "video", Enabled: true, ActiveRevisionID: "video-revision", PricePolicy: "channel"},
+		&model.LogicalModelRevision{ID: "video-revision", LogicalModelID: "logical-video", Version: 1, CapabilitySpecJSON: string(specJSON), DefaultOptionsJSON: `{"videoSeconds":5}`},
+		&model.LogicalModelRoute{ID: "preferred-route", LogicalModelRevisionID: "video-revision", ChannelModelID: "video-cm", Enabled: true, Priority: 2, Weight: 1},
+		&model.LogicalModelRoute{ID: fallbackRoute, LogicalModelRevisionID: "video-revision", ChannelModelID: "fallback-cm", Enabled: true, Priority: 1, Weight: 1},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	features := FeatureAvailability{ShortDramaEnabled: true, TaskCenterEnabled: true, CreditsEnabled: true, FrontendModelsEnabled: true}
+	if _, err := s.UpdateFeatureAvailability(&model.User{ID: "admin", Role: model.UserRoleAdmin}, features); err != nil {
+		t.Fatal(err)
+	}
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+
+	draft := saved.Config
+	draft.Model = DramaModelChoice{LogicalModelID: "logical-video"}
+	for _, resolution := range []string{"auto", "default", "medium", "high"} {
+		draft.Resolution = resolution
+		quote, err := s.QuoteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{
+			ExpectedRevision: &saved.Revision, Config: draft,
+		})
+		if err != nil || !quote.Ready || quote.Config.Resolution != "" || quote.AmountMicrocredits != 5 {
+			t.Fatalf("quote for default resolution alias %q = %+v, %v", resolution, quote, err)
+		}
+	}
+
+	s.invalidateRouteCatalog()
+	saved, err = s.SaveDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{
+		ExpectedRevision: &saved.Revision, Config: draft,
+	})
+	if err != nil || saved.Config.Resolution != "" {
+		t.Fatalf("save with one connection and a cold catalog = %+v, %v", saved, err)
+	}
+	s.blockLogicalRouteForFailure(&model.RouteAttempt{ChannelID: "channel", ChannelModelID: "video-cm", FailureCode: "upstream_404"}, nil)
+	preflight, err := s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{})
+	if err != nil || !preflight.Ready || preflight.AmountMicrocredits != 10 {
+		t.Fatalf("preflight with preferred route cooling down = %+v, %v", preflight, err)
+	}
+	catalogLoads := 0
+	if err := db.Callback().Query().Before("gorm:query").Register("test:transaction-catalog-loads", func(tx *gorm.DB) {
+		_, inTransaction := tx.Statement.ConnPool.(gorm.TxCommitter)
+		if _, listsModels := tx.Statement.Dest.(*[]model.LogicalModel); inTransaction && listsModels {
+			catalogLoads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	submitted, err := s.ExecuteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{
+		ExpectedRevision: &saved.Revision, BaseRevision: &preflight.BaseRevision,
+		ConfirmationToken: preflight.ConfirmationToken, ClientOperationID: "cooled-route",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if catalogLoads != 1 {
+		t.Fatalf("admission loaded the route catalog %d times inside the transaction, want 1", catalogLoads)
+	}
+	task, err := s.repo.Task(submitted.ID)
+	if err != nil || task.RouteID != fallbackRoute {
+		t.Fatalf("submitted task = %+v, %v", task, err)
+	}
+	var input struct {
+		Config struct {
+			Resolution string `json:"vquality"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal([]byte(task.InputJSON), &input); err != nil || input.Config.Resolution != "" {
+		t.Fatalf("submitted resolution = %q, %v", input.Config.Resolution, err)
+	}
+
+	s.invalidateRouteCatalog()
+	waitCount := sqlDB.Stats().WaitCount
+	completeShotMedia(t, s, db, task.ID, "cooled-route-result")
+	if got := sqlDB.Stats().WaitCount; got != waitCount {
+		t.Fatalf("completion waited for a second connection: WaitCount %d -> %d", waitCount, got)
+	}
+	if current := mustShotMedia(t, s); current.ResourceID != "cooled-route-result" {
+		t.Fatalf("completed video was not adopted: %+v", current)
+	}
+}
+
+func TestDramaShotMediaLogicalVideoWildcardUsesConcreteRouteOptions(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	protocol := model.ChannelInterfaceNewAPIChannel2
+	capability := DefaultModelCapabilityConfigForModel(string(protocol), "seedance-test")
+	capability.Video.Ratios, capability.Video.DefaultRatio = []string{"9:16", "16:9", "*"}, "9:16"
+	capability.Video.Resolutions, capability.Video.DefaultResolution = []string{"720p", "1080p", "*"}, "720p"
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Updates(map[string]any{
+		"protocol": protocol, "capability_config_json": mustEncodeModelCapabilityConfig(t, capability),
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	contract, err := CapabilitySpecFromModelCapabilityConfig(capability, "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	request := LogicalModelRequest{
+		Code: "logical-video-screen", Name: "逻辑视频模型", Capability: "video", Enabled: true,
+		CapabilitySpec: contract, DefaultOptions: map[string]any{"size": "9:16", "vquality": "720p", "videoSeconds": 5},
+		PricePolicy: "unified", BillingMode: "fixed_request", UnitPriceMicrocredits: 1,
+		Routes: []LogicalRouteRequest{{ChannelModelID: "video-cm", Enabled: true, Weight: 1}},
+	}
+	features := FeatureAvailability{ShortDramaEnabled: true, TaskCenterEnabled: true, CreditsEnabled: true, FrontendModelsEnabled: true}
+	if _, err := s.UpdateFeatureAvailability(actor, features); err != nil {
+		t.Fatal(err)
+	}
+
+	contract.Options["size"] = OptionConstraint{Values: []any{"*"}}
+	contract.Options["vquality"] = OptionConstraint{Values: []any{"*"}}
+	logical, err := s.SaveAdminLogicalModel(actor, "", request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	choice := DramaModelChoice{LogicalModelID: logical.ID}
+	option := s.dramaModelOption(nil, choice, "video", "", "")
+	if !slices.Equal(option.VideoRatios, []string{"9:16", "16:9"}) || !slices.Equal(option.VideoResolutions, []string{"720p", "1080p"}) || option.DefaultVideoResolution != "720p" {
+		t.Fatalf("wildcard catalog should expose concrete route options and the model default: %+v", option)
+	}
+	draft := saved.Config
+	draft.Model = choice
+	draft.Operation = "text_to_video"
+	draft.FirstFrameResourceID, draft.LastFrameResourceID = "", ""
+	draft.AspectRatio = "16:9"
+	draft.Resolution = "1080p"
+	updated, err := s.SaveDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	preflight, err := s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{ExpectedRevision: &updated.Revision})
+	if err != nil || !preflight.Ready || preflight.Config.AspectRatio != "16:9" || preflight.Config.Resolution != "1080p" {
+		t.Fatalf("published wildcard model should allow a concrete shot configuration: %+v, %v", preflight, err)
+	}
+
+	contract.Options["size"] = OptionConstraint{Values: []any{"9:16"}}
+	contract.Options["vquality"] = OptionConstraint{Values: []any{"720p"}}
+	if _, err := s.SaveAdminLogicalModel(actor, logical.ID, request); err != nil {
+		t.Fatal(err)
+	}
+	option = s.dramaModelOption(nil, choice, "video", "", "")
+	if !slices.Equal(option.VideoRatios, []string{"9:16"}) || !slices.Equal(option.VideoResolutions, []string{"720p"}) {
+		t.Fatalf("finite product options should remain narrower than the route: %+v", option)
 	}
 }

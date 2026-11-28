@@ -1577,9 +1577,11 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 			applyErr = &dramaResultIssue{message: err.Error()}
 		} else if payload.ShotRetrySourceTaskID != "" {
 			draft.Shots, draft.Groups = rules.ApplyGeneratedShotRetry(scripted, groups, retryText, production.MaxScriptShots)
-		} else if prompt := rules.GeneratedShotRetryPrompt(scripted); prompt != "" {
-			if err := r.retryScriptShots(job, task.ID, payload, settings, prompt); err != nil {
-				return err
+		} else if len(scripted) < production.MaxScriptShots {
+			if prompt := rules.GeneratedShotRetryPrompt(scripted); prompt != "" {
+				if err := r.retryScriptShots(job, task.ID, payload, settings, prompt); err != nil {
+					return err
+				}
 			}
 		}
 	}

@@ -1323,7 +1323,7 @@ test("分镜模式允许更换为无尾帧模型，仍阻止不兼容画幅", as
     }
 });
 
-test("编排弹窗预选第一档，确认时应用，直接取消不写入", async () => {
+test("编排弹窗优先预选模型默认分辨率，确认时应用，直接取消不写入", async () => {
     const video = { logicalModelId: "available-video" };
     catalogVideoOptions = [{ choice: video, capability: "video", label: "视频模型", priceLabel: "", tailFrameChain: true, videoRatios: ["16:9"], videoResolutions: ["1080p", "480p", "720p"], defaultVideoResolution: "720p" }];
     try {
@@ -1347,7 +1347,7 @@ test("编排弹窗预选第一档，确认时应用，直接取消不写入", as
             try {
                 const select = view.host.querySelector<HTMLSelectElement>("[aria-label='分镜视频分辨率']")!;
                 expect(Array.from(select.options, (option) => option.value)).toEqual(["480p", "720p", "1080p"]);
-                expect(select.value).toBe("480p");
+                expect(select.value).toBe("720p");
                 await waitGeneration();
                 await click(view.host, "取消");
                 expect(cancelled).toBe(true);
@@ -1357,9 +1357,9 @@ test("编排弹窗预选第一档，确认时应用，直接取消不写入", as
                 await view.render(dialog(true));
                 await click(view.host, "确认并进入分镜");
                 expect(episodeWrites).toHaveLength(1);
-                expect(episodeWrites[0]).toMatchObject({ episodeId: "e", input: { settings: { videoResolution: "480p" } } });
+                expect(episodeWrites[0]).toMatchObject({ episodeId: "e", input: { settings: { videoResolution: "720p" } } });
                 expect(confirmed).toHaveLength(1);
-                expect(confirmed[0].videoResolution).toBe("480p");
+                expect(confirmed[0].videoResolution).toBe("720p");
             } finally {
                 await view.close();
             }

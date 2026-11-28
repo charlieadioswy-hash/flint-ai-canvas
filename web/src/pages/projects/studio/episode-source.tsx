@@ -87,6 +87,7 @@ function SourceComposer({
     onText,
     loading,
     busy = false,
+    submitting,
     notice,
     footer,
     onClose,
@@ -101,10 +102,12 @@ function SourceComposer({
     onText: (text: string, fileName?: string) => void;
     loading?: boolean;
     busy?: boolean;
+    submitting?: boolean;
     notice?: ReactNode;
     footer: ReactNode;
     onClose: () => void;
 }) {
+    const closeDisabled = submitting ?? busy;
     const [dragOver, setDragOver] = useState(false);
     const file = useTextFile(onText, busy);
     const onDrop = (event: DragEvent<HTMLElement>) => {
@@ -114,14 +117,14 @@ function SourceComposer({
         if (dropped && !busy) void file.read(dropped);
     };
     return (
-        <AppModal open={open} onCancel={onClose} footer={null} title={null} closable={false} maskClosable={!busy} keyboard={!busy} flush centered width="min(1120px, calc(100vw - 48px))" rootClassName="drama-root" aria-label={title}>
+        <AppModal open={open} onCancel={onClose} footer={null} title={null} closable={false} maskClosable={!closeDisabled} keyboard={!closeDisabled} flush centered width="min(1120px, calc(100vw - 48px))" rootClassName="drama-root" aria-label={title}>
             <div className="drama-composer">
                 <header className="drama-composer-head">
                     <div className="min-w-0">
                         <strong>{title}</strong>
                         <span>{subtitle}</span>
                     </div>
-                    <Button type="text" icon={<X className="size-4" />} aria-label="关闭" disabled={busy} onClick={onClose} />
+                    <Button type="text" icon={<X className="size-4" />} aria-label="关闭" disabled={closeDisabled} onClick={onClose} />
                 </header>
                 <div className="drama-composer-body">
                     <aside className="drama-composer-side thin-scrollbar">
@@ -279,6 +282,7 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
         <SourceComposer
             open
             busy={formLocked}
+            submitting={submitting}
             title={placement ? `在第 ${placement.anchorNumber} 集${placement.position === "before" ? "前" : "后"}插入一集` : `新建分集 · 第 ${nextNumber} 集`}
             subtitle={placement ? `新的一集成为第 ${nextNumber} 集，后面各集集号顺延；已做好的集内容不受影响` : "一次只放这一集的内容，前面已做好的集不会受影响"}
             format={format}

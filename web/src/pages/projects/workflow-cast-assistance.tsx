@@ -305,6 +305,7 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
                     items={[]}
                     categoryLabels={{}}
                     mediaKinds={["image"]}
+                    imagesOnly
                     remoteLibrary
                     remoteKind="image"
                     acceptRemoteItems

@@ -1,11 +1,14 @@
 package app
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
+
+	"gorm.io/gorm"
 )
 
 func TestDramaResolveShotLookHonorsExplicitChoice(t *testing.T) {
@@ -443,5 +446,176 @@ func TestDramaReferencesInProgressWaitsForDraftLooks(t *testing.T) {
 	}
 	if names := dramaReferencesInProgress(0, shots, lookup, false); len(names) != 0 {
 		t.Fatalf("unrequested draft should not block when not queued: %v", names)
+	}
+}
+
+func TestDramaCastLookDeleteDetachesShotMediaEpisodeAssetsAndChecksActiveTasks(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	db, svc := f.fake.db, f.svc
+	projectID, episodeID, shotID := f.summary.Project.ID, f.shot.EpisodeID, f.shot.ID
+	look := model.DramaCast{
+		ID:              "look-detach",
+		ProjectID:       projectID,
+		Kind:            "character",
+		ParentID:        f.cast.ID,
+		Name:            f.cast.Name,
+		LookName:        "夜行衣",
+		ImageStatus:     model.DramaMediaReady,
+		ImageResourceID: "look-pinned-img",
+	}
+	task := model.Task{ID: "look-media-task", UserID: "usr-drama", ProjectID: projectID, Type: "canvas_video", Status: model.TaskStatusRunning}
+	media := model.DramaShotMedia{
+		ID:         "look-media-slot",
+		ProjectID:  projectID,
+		EpisodeID:  episodeID,
+		ShotID:     shotID,
+		Kind:       "video",
+		Status:     model.DramaMediaQueued,
+		TaskID:     task.ID,
+		ConfigJSON: `{"referenceResourceIds":["look-pinned-img"],"referenceSubjects":{"look-pinned-img":"look-detach"}}`,
+	}
+	for _, row := range []any{&look, &task, &media} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("asset_ids_json", encodeStringList([]string{f.cast.ID, look.ID})).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&f.shot).Update("look_cast_ids_json", encodeStringList([]string{look.ID})).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&f.segment).Updates(map[string]any{"video_status": model.DramaMediaReady, "video_resource_id": "seg-video-ready"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DeleteDramaCastLook("usr-drama", projectID, look.ID, true); !isAppErrorStatus(err, 409) {
+		t.Fatalf("active shot media task must block look deletion with 409, got: %v", err)
+	}
+	segmentAfterConflict, err := svc.repo.DramaSegment(projectID, f.segment.ID)
+	if err != nil || segmentAfterConflict.VideoStatus != model.DramaMediaReady {
+		t.Fatalf("failed 409 look deletion must not mark linked segment video stale: %+v %v", segmentAfterConflict, err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Update("status", model.TaskStatusSucceeded).Error; err != nil {
+		t.Fatal(err)
+	}
+	payload, err := json.Marshal(map[string]any{
+		"nodes": []map[string]any{{"id": "look-node", "metadata": map[string]any{
+			"dramaRef": map[string]string{"projectId": projectID, "kind": "cast", "id": look.ID},
+		}}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	canvas := model.CanvasProject{ID: "look-canvas", UserID: "usr-drama", PayloadJSON: string(payload)}
+	if err := db.Create(&canvas).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.DeleteDramaCastLook("usr-drama", projectID, look.ID, true); !isAppErrorStatus(err, 409) || !strings.Contains(err.Error(), "仍被画布引用") {
+		t.Fatalf("linked canvas must block look deletion with 409, got: %v", err)
+	}
+	if err := svc.DeleteUserCanvasProject("usr-drama", canvas.ID); err != nil {
+		t.Fatal(err)
+	}
+	deletedRes, err := svc.DeleteDramaCastLook("usr-drama", projectID, look.ID, true)
+	if err != nil || deletedRes["affectedSegments"] != 1 {
+		t.Fatalf("delete look after task settled failed: %+v %v", deletedRes, err)
+	}
+	segmentAfterDelete, err := svc.repo.DramaSegment(projectID, f.segment.ID)
+	if err != nil || segmentAfterDelete.VideoStatus != model.DramaMediaStale {
+		t.Fatalf("successful look deletion with restyle must mark linked segment stale: %+v %v", segmentAfterDelete, err)
+	}
+	stored, err := svc.repo.DramaShotMedia(projectID, shotID, "video")
+	var cfg DramaShotMediaConfig
+	if err != nil || json.Unmarshal([]byte(stored.ConfigJSON), &cfg) != nil || len(cfg.ReferenceSubjects) != 0 || len(cfg.ReferenceResourceIDs) != 1 || cfg.ReferenceResourceIDs[0] != "look-pinned-img" {
+		t.Fatalf("look deletion must detach referenceSubjects while keeping pinned resource: %+v %v", stored, err)
+	}
+	ep, err := svc.repo.DramaEpisode(projectID, episodeID)
+	if err != nil || ep.AssetIDsJSON != encodeStringList([]string{f.cast.ID}) {
+		t.Fatalf("look deletion must strip look ID from episode assets: %+v %v", ep, err)
+	}
+	takes, err := svc.repo.DramaTakes(projectID, look.ID, "cast", 10)
+	if err != nil || len(takes) != 1 || takes[0].ResourceID != "look-pinned-img" {
+		t.Fatalf("look deletion must preserve look image take: %+v %v", takes, err)
+	}
+}
+
+func TestUpdateDramaCastLockedChecksExpectedCastRevision(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	projectID := f.summary.Project.ID
+	if err := f.fake.db.Model(&f.cast).Update("locked", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	unlock := false
+	stale := f.cast.Revision - 1
+	if _, err := f.svc.UpdateDramaCast("usr-drama", projectID, f.cast.ID, UpdateDramaCastRequest{Locked: &unlock, ExpectedCastRevision: &stale}); !isAppErrorStatus(err, 409) {
+		t.Fatalf("stale unlock must fail with 409, got: %v", err)
+	}
+
+	outsideTransactionReads := 0
+	if err := f.fake.db.Callback().Query().After("gorm:query").Register("test:cast-unlock-read", func(tx *gorm.DB) {
+		_, inTransaction := tx.Statement.ConnPool.(gorm.TxCommitter)
+		if tx.Statement.Table == "drama_casts" && !inTransaction {
+			outsideTransactionReads++
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unlocked, err := f.svc.UpdateDramaCast("usr-drama", projectID, f.cast.ID, UpdateDramaCastRequest{Locked: &unlock, ExpectedCastRevision: &f.cast.Revision})
+	if err != nil || unlocked.Locked || unlocked.Revision != f.cast.Revision+1 {
+		t.Fatalf("unlock cast failed: %+v %v", unlocked, err)
+	}
+	if outsideTransactionReads != 1 {
+		t.Fatalf("unlock response must read the updated cast inside its transaction, found %d reads outside it", outsideTransactionReads)
+	}
+	staleRev := unlocked.Revision
+	// Concurrent edit updates cast and bumps its revision.
+	otherAppearance := "并发修改后的外观"
+	if _, err := f.svc.UpdateDramaCast("usr-drama", projectID, f.cast.ID, UpdateDramaCastRequest{Appearance: &otherAppearance}); err != nil {
+		t.Fatal(err)
+	}
+	relock := true
+	if _, err := f.svc.UpdateDramaCast("usr-drama", projectID, f.cast.ID, UpdateDramaCastRequest{Locked: &relock, ExpectedCastRevision: &staleRev}); !isAppErrorStatus(err, 409) {
+		t.Fatalf("stale compensation relock must fail with 409, got: %v", err)
+	}
+	current, err := f.svc.repo.DramaCast(projectID, f.cast.ID)
+	if err != nil || current.Locked {
+		t.Fatalf("stale compensation relock overwrote newer locked state: %+v %v", current, err)
+	}
+	currentRev := current.Revision
+	relocked, err := f.svc.UpdateDramaCast("usr-drama", projectID, f.cast.ID, UpdateDramaCastRequest{Locked: &relock, ExpectedCastRevision: &currentRev})
+	if err != nil || !relocked.Locked {
+		t.Fatalf("current-revision relock failed: %+v %v", relocked, err)
+	}
+}
+
+func TestUpdateDramaCastRejectsVersionedLockWhileImageIsBusy(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	projectID := f.summary.Project.ID
+	cast, err := f.svc.repo.DramaCast(projectID, f.cast.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := !cast.Locked
+	job := model.DramaJob{ID: "cast-busy-job", ProjectID: projectID, CastID: cast.ID, Kind: model.DramaJobCastImage, Status: model.DramaJobQueued}
+	if err := f.svc.repo.Create(&job); err != nil {
+		t.Fatal(err)
+	}
+	imageStatus := cast.ImageStatus
+	for _, status := range []string{model.DramaMediaQueued, model.DramaMediaRunning} {
+		updated, err := f.svc.repo.UpdateDramaCastImageRevision(cast.ID, cast.Revision, []string{imageStatus}, map[string]any{"image_status": status})
+		if err != nil || !updated {
+			t.Fatalf("mark cast image %s: updated=%v err=%v", status, updated, err)
+		}
+		imageStatus = status
+		if _, err := f.svc.UpdateDramaCast("usr-drama", projectID, cast.ID, UpdateDramaCastRequest{Locked: &locked, ExpectedCastRevision: &cast.Revision}); !isAppErrorStatus(err, 409) {
+			t.Fatalf("versioned lock during %s must return 409, got %v", status, err)
+		}
+		current, err := f.svc.repo.DramaCast(projectID, cast.ID)
+		if err != nil || current.Locked != cast.Locked || current.Revision != cast.Revision || current.ImageStatus != status {
+			t.Fatalf("versioned lock changed the generating cast: %+v %v", current, err)
+		}
+		if err := f.fake.db.First(&job, "id = ?", job.ID).Error; err != nil || job.Status != model.DramaJobQueued {
+			t.Fatalf("versioned lock changed the image job: %+v %v", job, err)
+		}
 	}
 }

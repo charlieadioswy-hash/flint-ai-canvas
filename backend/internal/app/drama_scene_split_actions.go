@@ -184,6 +184,10 @@ func (s *Service) DramaSceneSplits(userID, projectID, episodeID string) ([]Drama
 				row.Error = err.Error()
 			} else if row.Applied || !row.Stale {
 				s.populateDramaSceneSplitResult(task, meta, rules, snapshot, shots, &row)
+			} else if meta.DurationRetry != nil {
+				if _, status, retryErr := effectiveDramaSceneSplitShots(s.repo, task, meta, nil); retryErr == nil && status != task.Status {
+					row.Status, row.Progress, row.Text = status, 0, ""
+				}
 			}
 		}
 		result = append(result, row)

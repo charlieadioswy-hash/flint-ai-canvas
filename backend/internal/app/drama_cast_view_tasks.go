@@ -37,6 +37,7 @@ func (s *Service) prepareDramaCastView(repo *repository.Repository, userID, proj
 }
 
 func (s *Service) prepareDramaCastViewWithDraft(repo *repository.Repository, userID, projectID, castID, viewID string, req DramaCastViewActionRequest, draft *DramaCastViewConfig, expectedCastRevision *int64) (dramaCastViewPlan, error) {
+	s = s.withRepo(repo)
 	req.EpisodeID = strings.TrimSpace(req.EpisodeID)
 	plan := dramaCastViewPlan{}
 	row := &model.DramaCastView{ProjectID: projectID, CastID: castID}
@@ -193,7 +194,7 @@ func (s *Service) prepareDramaCastViewWithDraft(repo *repository.Repository, use
 		return block("积分不足")
 	}
 	if p.BudgetMicrocredits > 0 {
-		totals, err := s.dramaBillingTotals(p)
+		totals, err := dramaBillingTotals(repo, p)
 		if err != nil {
 			return plan, err
 		}

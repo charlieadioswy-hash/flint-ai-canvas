@@ -95,6 +95,7 @@ export function CastLibraryPicker({
             remoteLibrary
             acceptRemoteItems
             allowCharacters={character}
+            imagesOnly={!character}
             remoteKind={character ? undefined : "image"}
             remoteItemDisabledReason={(asset) => pickableReason(asset, character)}
             mediaKinds={["image"]}

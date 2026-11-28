@@ -158,6 +158,7 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 			MediaID         string `json:"dramaShotMediaId"`
 			MediaRevision   int64  `json:"dramaShotMediaRevision"`
 			ScriptHash      string `json:"dramaShotScriptHash"`
+			HashSource      string `json:"dramaShotHashSource"`
 			PromptHash      string `json:"dramaShotPromptHash"`
 			CameraVersion   int    `json:"dramaShotCameraPromptVersion"`
 			VisualDirection bool   `json:"dramaShotVisualDirection"`
@@ -211,16 +212,17 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 		}
 		activate := shot != nil && row.ID == input.Metadata.MediaID && row.Revision == input.Metadata.MediaRevision && dramaShotScriptHash(*shot) == input.Metadata.ScriptHash
 		if activate && kind == "video" && input.Metadata.PromptHash != "" {
+			scoped := s.withRepo(repo)
 			switch version := input.Metadata.CameraVersion; version {
 			case 0, dramaShotCameraPromptVersion:
-				_, config, err := s.loadDramaShotMedia(repo, *shot, *p, kind)
+				_, config, err := scoped.loadDramaShotMedia(repo, *shot, *p, kind)
 				if err != nil {
 					return err
 				}
 				// 回写时用提交任务的秒数核对提示词，模型档位变更不影响已生成结果。
 				if seconds, err := strconv.Atoi(input.Config.VideoSeconds); err == nil && seconds > 0 && config.Seconds != seconds {
 					config.Seconds = seconds
-					config, err = s.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config)
+					config, err = scoped.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config)
 					if err != nil {
 						return err
 					}
@@ -228,7 +230,7 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 				if !input.Metadata.VisualDirection {
 					config.visualDirection = ""
 				}
-				currentInput, err := s.dramaShotMediaInputForCameraVersion(repo, task.UserID, *shot, kind, config, version)
+				currentInput, err := scoped.dramaShotMediaInputForCameraVersion(repo, task.UserID, *shot, kind, config, version)
 				if err != nil {
 					var invalid *AppError
 					if !errors.As(err, &invalid) || invalid.Status != http.StatusBadRequest {
@@ -250,11 +252,29 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 				activate = false
 			}
 		}
+		adoptedHash := ""
+		if shot != nil && row.CurrentTakeID != "" && row.ResourceID != "" {
+			if input.Metadata.HashSource == "adopted" {
+				adoptedHash = row.ScriptHash
+			} else if adoptedTake, takeErr := repo.DramaShotMediaTake(task.ProjectID, take.OwnerID, kind, row.CurrentTakeID); takeErr == nil && adoptedTake.ResourceID == row.ResourceID && adoptedTake.TaskID != "" {
+				if originalTask, origErr := repo.TaskForUser(task.UserID, adoptedTake.TaskID); origErr == nil {
+					var originalInput struct {
+						Metadata struct {
+							ScriptHash string `json:"dramaShotScriptHash"`
+						} `json:"metadata"`
+					}
+					if json.Unmarshal([]byte(originalTask.InputJSON), &originalInput) == nil {
+						adoptedHash = originalInput.Metadata.ScriptHash
+					}
+				}
+			}
+		}
+		preserveReady := shot != nil && adoptedHash != "" && adoptedHash == dramaShotScriptHash(*shot)
 		if shot == nil {
 			shot = &model.DramaShot{}
 		}
 		row.ScriptHash = input.Metadata.ScriptHash
-		return repo.CompleteDramaShotMediaTask(take, row, input.Metadata.MediaRevision, shot.UpdatedAt, activate)
+		return repo.CompleteDramaShotMediaTask(take, row, input.Metadata.MediaRevision, shot.UpdatedAt, activate, preserveReady, adoptedHash)
 	})
 	return true, err
 }

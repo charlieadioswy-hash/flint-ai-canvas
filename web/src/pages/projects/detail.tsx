@@ -364,7 +364,8 @@ function AdvancedDramaStudioPage() {
     // 补齐末尾剧情段后，首次编排的旧错误已经可以通过应用新稿解决。
     const recoveredDraft =
         detail &&
-        draft?.tailCompleted &&
+        draft &&
+        (draft.tailCompleted || draft.recovered) &&
         !draft.stale &&
         !draft.blocked &&
         draft.shots.length > 0 &&
@@ -716,7 +717,9 @@ function AdvancedDramaStudioPage() {
                                     ) : null}
                                 </div>
                                 <div className="drama-scroll thin-scrollbar">
-                                    {detail && (detail.storyboardDraft || detail.storyboardPreview) ? <WorkflowStoryboardDraft projectId={projectId} detail={detail} onChanged={() => void invalidate(episodeId)} /> : null}
+                                    {detail && (detail.storyboardDraft || detail.storyboardPreview) ? (
+                                        <WorkflowStoryboardDraft key={`${projectId}:${detail.episode.id}`} projectId={projectId} detail={detail} onChanged={() => void invalidate(episodeId)} />
+                                    ) : null}
                                     {!detail ? (
                                         <WorkspaceLoadingState label="正在读取本集" rows={2} />
                                     ) : tab === "board" ? (
@@ -800,6 +803,7 @@ function AdvancedDramaStudioPage() {
                                 videoResolution={production.settings.videoResolution}
                                 onOpenCast={(id) => setCastSelection({ projectId, id })}
                                 onOpenCanvas={(segment, target) => void canvas.open({ kind: "segment", episodeId, segmentIndex: segment.index }, target)}
+                                onChanged={() => void invalidate(episodeId)}
                                 canvasEditorMenu
                                 canvasOpening={Boolean(canvas.opening?.startsWith("segment:"))}
                             />

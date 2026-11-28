@@ -108,6 +108,7 @@ func (s *Service) PreflightDramaSceneSplit(userID, projectID, episodeID string, 
 }
 
 func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, projectID, episodeID string, req DramaSceneSplitRequest) (dramaSceneSplitPlan, error) {
+	s = s.withRepo(repo)
 	var plan dramaSceneSplitPlan
 	if req.ExpectedRevision == nil || req.EpisodeRevision == nil {
 		return plan, BadAuthRequest("请刷新作品与分集当前版本")
@@ -200,12 +201,16 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 	}
 	sceneJSON, _ := json.Marshal(scenes)
 	prompt += fmt.Sprintf("\n【本段重拆的优先约束】\n仅重拆上述原第%d段的全部镜头，恰好%d镜，所有输出仍属于该原段。每镜以%d秒为目标，画面和台词所需时长均不得超过%d秒。优先分配镜头给长台词，在原文停顿处拆到同一说话人的连续镜头。scene只能使用源段已有场景%s，保留本段场景转换，不能引入其他段场景。角色、造型、道具仅能引用已存在名称，不得新增或猜测资产。不得改写、遗漏或新增台词及说话人，不得将其他段剧情或台词移入。段边界与其他段镜头保持不变。用户要求：%s\n", sourceSegment.SegmentIndex+1, req.TargetShotCount, production.GeneratedShotTargetMs/1000, production.GeneratedShotMaxMs/1000, sceneJSON, strings.TrimSpace(req.Instruction))
-	config := map[string]any{"thinking": settings.TextThinking.levelFor(DramaStepScript)}
+	config := map[string]any{}
 	if req.Model.ChannelID != "" {
 		config["channelId"], config["model"], config["channelModelKey"] = req.Model.ChannelID, req.Model.ModelKey, req.Model.ModelKey
 	}
 	metadata := dramaSceneSplitMetadata{Source: "drama_scene_split", EpisodeID: episodeID, ShotIDs: req.ShotIDs, SourceHash: dramaSceneSourceHash(*p, *episode, shots, segments), TargetShotCount: req.TargetShotCount}
-	input := map[string]any{"mode": "text", "prompt": prompt, "config": config, "metadata": metadata}
+	input := map[string]any{
+		"mode": "text", "prompt": prompt, "config": config,
+		"textOptions": map[string]any{"stream": true, "thinkingLevel": settings.TextThinking.levelFor(DramaStepScript)},
+		"metadata":    metadata,
+	}
 	encoded, _ := json.Marshal(input)
 	var unresolved map[string]any
 	_ = json.Unmarshal(encoded, &unresolved)
@@ -233,7 +238,7 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 	maxShots := production.MaxScriptShots - len(shots) + len(group)
 	canRetry := maxShots > req.TargetShotCount && quote.AmountMicrocredits <= math.MaxInt64/2
 	if p.BudgetMicrocredits > 0 {
-		totals, err := s.dramaBillingTotals(p)
+		totals, err := dramaBillingTotals(repo, p)
 		if err != nil {
 			return plan, err
 		}

@@ -5,6 +5,7 @@ import { Button, Input, InputNumber } from "antd";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { applyDramaStoryboardDraft, rescriptDramaEpisode, type DramaEpisodeDetail, type DramaStoryGroup } from "@/services/api/drama";
 
+import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import "./workflow-storyboard-draft.css";
 
 const MIN_STORY_MS = 10_000;
@@ -20,16 +21,26 @@ function splitBoundary(durations: number[], group: DramaStoryGroup, total: numbe
 type Props = { projectId: string; detail: DramaEpisodeDetail; onChanged: () => void };
 
 export function WorkflowStoryboardDraft(props: Props) {
+    const operation = useDramaOperationScope(props.projectId);
     const [open, setOpen] = useState(false);
+    const [applying, setApplying] = useState(false);
     const draft = props.detail.storyboardDraft;
     const preview = props.detail.storyboardPreview;
     const retry = useMutation({
-        mutationFn: () => rescriptDramaEpisode(props.projectId, props.detail.episode.id),
-        onSuccess: () => {
+        mutationFn: ({ episodeId, ticket }: { episodeId: string; ticket: ReturnType<typeof operation.capture> }) => {
+            if (!operation.isCurrent(ticket)) throw new Error("作品或账号已切换，请重新操作");
+            return rescriptDramaEpisode(ticket.projectId, episodeId);
+        },
+        onSuccess: (_, { ticket }) => {
+            if (!operation.isCurrent(ticket)) return;
             setOpen(false);
             props.onChanged();
         },
     });
+    const triggerRetry = () => {
+        if (applying || retry.isPending) return;
+        retry.mutate({ episodeId: props.detail.episode.id, ticket: operation.capture() });
+    };
     if (preview?.status === "queued" || preview?.status === "running") {
         return (
             <div className="drama-storyboard-draft-banner" role="status">
@@ -46,7 +57,7 @@ export function WorkflowStoryboardDraft(props: Props) {
                     {retry.error ? <p>{retry.error instanceof Error ? retry.error.message : "重试未能提交"}</p> : null}
                 </div>
                 <div className="drama-storyboard-draft-actions">
-                    <Button loading={retry.isPending} onClick={() => retry.mutate()}>
+                    <Button loading={retry.isPending} disabled={applying} onClick={triggerRetry}>
                         重新生成新稿
                     </Button>
                 </div>
@@ -68,11 +79,11 @@ export function WorkflowStoryboardDraft(props: Props) {
                 <Button type={draft.tailCompleted ? "primary" : "default"} onClick={() => setOpen(true)}>
                     预览新稿
                 </Button>
-                <Button loading={retry.isPending} onClick={() => retry.mutate()}>
+                <Button loading={retry.isPending} disabled={applying} onClick={triggerRetry}>
                     重新生成新稿
                 </Button>
             </div>
-            {open ? <DraftDialog key={draft.id} {...props} draft={draft} regenerating={retry.isPending} regenerateError={retry.error} onRegenerate={() => retry.mutate()} onClose={() => setOpen(false)} /> : null}
+            {open ? <DraftDialog key={draft.id} {...props} draft={draft} regenerating={retry.isPending} regenerateError={retry.error} onRegenerate={triggerRetry} onApplyingChange={setApplying} onClose={() => setOpen(false)} /> : null}
         </div>
     );
 }
@@ -84,6 +95,7 @@ function DraftDialog({
     regenerating,
     regenerateError,
     onRegenerate,
+    onApplyingChange,
     onChanged,
     onClose,
 }: Props & {
@@ -91,8 +103,10 @@ function DraftDialog({
     regenerating: boolean;
     regenerateError: unknown;
     onRegenerate: () => void;
+    onApplyingChange: (pending: boolean) => void;
     onClose: () => void;
 }) {
+    const operation = useDramaOperationScope(projectId);
     const isStory = draft.story !== false;
     const [allowMissing, setAllowMissing] = useState(false);
     const [groups, setGroups] = useState<DramaStoryGroup[]>(() => {
@@ -102,11 +116,17 @@ function DraftDialog({
         return [{ firstShot: 1, lastShot: draft.shots.length, title: "" }];
     });
     const apply = useMutation({
-        mutationFn: () => applyDramaStoryboardDraft(projectId, detail.episode.id, draft.id, isStory ? groups : undefined, allowMissing ? { allowMissingDialogue: true } : undefined),
-        onSuccess: () => {
+        mutationFn: ({ episodeId, ticket }: { episodeId: string; ticket: ReturnType<typeof operation.capture> }) => {
+            if (!operation.isCurrent(ticket)) throw new Error("作品或账号已切换，请重新操作");
+            onApplyingChange(true);
+            return applyDramaStoryboardDraft(ticket.projectId, episodeId, draft.id, isStory ? groups : undefined, allowMissing ? { allowMissingDialogue: true } : undefined);
+        },
+        onSuccess: (_, { ticket }) => {
+            if (!operation.isCurrent(ticket)) return;
             onChanged();
             onClose();
         },
+        onSettled: () => onApplyingChange(false),
     });
     const lengths = groups.map(({ firstShot, lastShot }) => draft.durations.slice(firstShot - 1, lastShot).reduce((total, value) => total + value, 0));
     const groupsValid =
@@ -125,7 +145,23 @@ function DraftDialog({
     const adoptedVideos = detail.shotComposition ? detail.shotComposition.ready : detail.segments.filter((item) => item.videoResourceId).length;
     const totalMs = draft.durations.reduce((total, value) => total + value, 0);
     return (
-        <AppModal open title="预览分镜新稿" okText="应用新稿" cancelText="返回" width={680} onOk={() => apply.mutate()} onCancel={onClose} confirmLoading={apply.isPending} okButtonProps={{ disabled: !valid || regenerating }}>
+        <AppModal
+            open
+            title="预览分镜新稿"
+            okText="应用新稿"
+            cancelText="返回"
+            width={680}
+            onOk={() => apply.mutate({ episodeId: detail.episode.id, ticket: operation.capture() })}
+            onCancel={() => {
+                if (!apply.isPending) onClose();
+            }}
+            closable={!apply.isPending}
+            maskClosable={!apply.isPending}
+            keyboard={!apply.isPending}
+            confirmLoading={apply.isPending}
+            cancelButtonProps={{ disabled: apply.isPending }}
+            okButtonProps={{ disabled: !valid || regenerating }}
+        >
             {detail.shots.length ? (
                 <p>
                     当前 {detail.shots.length} 镜，{adoptedVideos} 个已采用视频。应用后可在历史中查看旧视频。
@@ -150,7 +186,7 @@ function DraftDialog({
             ) : null}
             {blocked || missingCount > 0 ? (
                 <div className="drama-storyboard-draft-actions">
-                    <Button loading={regenerating} onClick={onRegenerate}>
+                    <Button loading={regenerating} disabled={apply.isPending} onClick={onRegenerate}>
                         重新生成新稿
                     </Button>
                 </div>

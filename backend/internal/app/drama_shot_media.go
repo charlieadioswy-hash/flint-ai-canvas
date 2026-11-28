@@ -179,22 +179,28 @@ func (s *Service) loadDramaShotMedia(repo *repository.Repository, shot model.Dra
 	}
 	// Recover legacy slots that stored a model default instead of a concrete
 	// screen setting without refreshing any of their media.
-	if kind == "video" && (missingDramaShotAspectRatio(config.AspectRatio) || isAutomaticVideoResolution(config.Resolution)) {
-		episode, err := repo.DramaEpisode(shot.ProjectID, shot.EpisodeID)
-		if err != nil {
-			return *row, config, err
+	if kind == "video" {
+		var settings DramaSettings
+		var settingsLoaded bool
+		if missingDramaShotAspectRatio(config.AspectRatio) || isAutomaticVideoResolution(config.Resolution) {
+			episode, err := repo.DramaEpisode(shot.ProjectID, shot.EpisodeID)
+			if err != nil {
+				return *row, config, err
+			}
+			settings = dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
+			settingsLoaded = true
+			if missingDramaShotAspectRatio(config.AspectRatio) {
+				config.AspectRatio = settings.AspectRatio
+			}
 		}
-		settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
-		if missingDramaShotAspectRatio(config.AspectRatio) {
-			config.AspectRatio = settings.AspectRatio
+		modelChoice := config.Model
+		if modelChoice.Empty() && settingsLoaded {
+			modelChoice = settings.Models.Video
 		}
-		if isAutomaticVideoResolution(config.Resolution) {
-			profile, _ := s.dramaVideoProfileFor(repo, settings.Models.Video)
+		profile, _ := s.dramaVideoProfileFor(repo, modelChoice)
+		if settingsLoaded && isAutomaticVideoResolution(config.Resolution) {
 			config.Resolution = dramaShotEpisodeResolution(settings, profile.video)
 		}
-	}
-	if kind == "video" {
-		profile, _ := s.dramaVideoProfileFor(repo, config.Model)
 		config.Seconds, _ = dramaShotVideoSeconds(config.Seconds, profile)
 	}
 	config, err = s.readDramaShotMediaConfig(repo, shot, p, kind, config)
@@ -222,6 +228,9 @@ func dramaShotVideoSeconds(seconds int, profile dramaVideoProfile) (int, bool) {
 }
 
 func dramaShotEpisodeResolution(settings DramaSettings, video *VideoCapabilityConfig) string {
+	if video != nil && video.FixedScreenSpec == nil && len(video.Resolutions) == 0 {
+		return ""
+	}
 	if !isAutomaticVideoResolution(settings.VideoResolution) {
 		// Keep an explicit episode choice visible even after a model change;
 		// the shot editor requires a compatible selection before saving.
@@ -265,18 +274,18 @@ func dramaShotVideoResolutionOption(video *VideoCapabilityConfig, ratio, resolut
 	return ""
 }
 
-func (s *Service) validateDramaShotVideoScreen(config DramaShotMediaConfig) error {
+func (s *Service) validateDramaShotVideoScreen(repo *repository.Repository, config DramaShotMediaConfig) error {
 	if missingDramaShotAspectRatio(config.AspectRatio) {
 		return BadAuthRequest("请选择镜头视频画幅")
 	}
-	if isAutomaticVideoResolution(config.Resolution) {
-		return BadAuthRequest("请选择镜头视频分辨率")
-	}
-	profile, err := s.dramaVideoProfile(config.Model)
+	profile, err := s.dramaVideoProfileFor(repo, config.Model)
 	if profile.video == nil {
 		return BadAuthRequest(fmt.Sprintf("请选择可用的镜头视频模型：%v", err))
 	}
 	if profile.video.FixedScreenSpec != nil {
+		if isAutomaticVideoResolution(config.Resolution) {
+			return BadAuthRequest("请选择镜头视频分辨率")
+		}
 		if screen := profile.screen(config.AspectRatio, config.Resolution); screen.Issue != "" {
 			return BadAuthRequest(screen.Issue)
 		}
@@ -285,10 +294,26 @@ func (s *Service) validateDramaShotVideoScreen(config DramaShotMediaConfig) erro
 	if len(profile.video.Ratios) > 0 && !videoRatioAllowed(profile.video.Ratios, config.AspectRatio) {
 		return BadAuthRequest(fmt.Sprintf("当前视频模型不支持 %s 画幅，请选择可用画幅", config.AspectRatio))
 	}
+	if len(profile.video.Resolutions) == 0 {
+		if isAutomaticVideoResolution(config.Resolution) {
+			return nil
+		}
+		return BadAuthRequest("当前视频模型使用默认分辨率，请改用默认分辨率")
+	}
+	if isAutomaticVideoResolution(config.Resolution) {
+		return BadAuthRequest("请选择镜头视频分辨率")
+	}
 	if dramaShotVideoResolutionOption(profile.video, config.AspectRatio, config.Resolution) == "" {
 		return BadAuthRequest(fmt.Sprintf("当前视频模型不支持 %s 分辨率，请选择可用分辨率", config.Resolution))
 	}
 	return nil
+}
+
+func inheritDramaShotCustomReferenceSelection(config, existing DramaShotMediaConfig) DramaShotMediaConfig {
+	if config.CustomReferenceSelection == nil && config.Operation == existing.Operation && len(config.ReferenceResourceIDs) == 0 && existing.CustomReferenceSelection != nil && *existing.CustomReferenceSelection {
+		config.CustomReferenceSelection = existing.CustomReferenceSelection
+	}
+	return config
 }
 
 func (s *Service) defaultDramaShotVideoReferences(repo *repository.Repository, shot model.DramaShot, p model.DramaProduction, settings DramaSettings, video *VideoCapabilityConfig, config DramaShotMediaConfig) (DramaShotMediaConfig, error) {
@@ -377,6 +402,7 @@ func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req
 		return DramaShotMediaView{}, BadAuthRequest("请提供镜头媒体版本")
 	}
 	err = s.repo.Transaction(func(repo *repository.Repository) error {
+		scoped := s.withRepo(repo)
 		p, err := repo.DramaProductionForUpdate(projectID)
 		if err != nil {
 			return err
@@ -385,36 +411,33 @@ func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req
 		if err != nil {
 			return err
 		}
-		row, existing, err := s.loadDramaShotMedia(repo, *shot, *p, kind)
+		row, existing, err := scoped.loadDramaShotMedia(repo, *shot, *p, kind)
 		if err != nil {
 			return err
 		}
 		if row.Revision != *req.ExpectedRevision {
 			return repository.ErrDramaShotMediaChanged
 		}
-		config := req.Config
-		if config.CustomReferenceSelection == nil && config.Operation == existing.Operation && len(config.ReferenceResourceIDs) == 0 && existing.CustomReferenceSelection != nil && *existing.CustomReferenceSelection {
-			config.CustomReferenceSelection = existing.CustomReferenceSelection
-		}
+		config := inheritDramaShotCustomReferenceSelection(req.Config, existing)
 		retainDisplayReferences := retainsDramaShotTextReferences(kind, config, existing)
 		if !retainDisplayReferences {
 			if err := lockDramaShotReferenceSubjects(repo, projectID, kind, config); err != nil {
 				return err
 			}
 		}
-		config, issue, err := s.resolveDramaShotMediaReferences(repo, userID, *shot, *p, kind, config)
+		config, issue, err := scoped.resolveDramaShotMediaReferences(repo, userID, *shot, *p, kind, config)
 		if err != nil {
 			return err
 		}
 		if issue != "" && !retainDisplayReferences {
 			return BadAuthRequest(issue)
 		}
-		config, err = s.normalizeDramaShotMediaConfigWithReferences(repo, userID, projectID, kind, config, retainDisplayReferences)
+		config, err = scoped.normalizeDramaShotMediaConfigWithReferences(repo, userID, projectID, kind, config, retainDisplayReferences)
 		if err != nil {
 			return err
 		}
 		if kind == "video" {
-			if err := s.validateDramaShotVideoScreen(config); err != nil {
+			if err := scoped.validateDramaShotVideoScreen(repo, config); err != nil {
 				return err
 			}
 		}
@@ -423,7 +446,7 @@ func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req
 				return BadAuthRequest("参考图或首尾帧已变化，请重新选择")
 			}
 		}
-		config, err = s.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config)
+		config, err = scoped.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config)
 		if err != nil {
 			return err
 		}
@@ -545,6 +568,9 @@ func (s *Service) normalizeDramaShotMediaConfigWithReferences(repo *repository.R
 	if kind == "video" {
 		profile, _ := s.dramaVideoProfileFor(repo, config.Model)
 		config.Seconds, declaredDuration = dramaShotVideoSeconds(config.Seconds, profile)
+		if profile.video != nil && profile.video.FixedScreenSpec == nil && len(profile.video.Resolutions) == 0 && isAutomaticVideoResolution(config.Resolution) {
+			config.Resolution = ""
+		}
 	}
 	if !declaredDuration && (config.Seconds < 0 || config.Seconds > 600) {
 		return config, BadAuthRequest("镜头视频时长无效")
@@ -656,6 +682,7 @@ func (s *Service) QuoteDramaShotMedia(userID, projectID, shotID, kind string, re
 }
 
 func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID, projectID, shotID, kind string, req DramaShotMediaActionRequest, draft *DramaShotMediaConfig) (dramaShotMediaPlan, error) {
+	s = s.withRepo(repo)
 	plan := dramaShotMediaPlan{view: DramaShotMediaPreflight{ShotID: shotID, Kind: kind}}
 	shot, err := repo.DramaShot(projectID, shotID)
 	if err != nil {
@@ -677,7 +704,7 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	}
 	blocked := func(reason string) (dramaShotMediaPlan, error) { plan.view.Reason = reason; return plan, nil }
 	if draft != nil {
-		config = *draft
+		config = inheritDramaShotCustomReferenceSelection(*draft, existing)
 		plan.view.Config = config
 	}
 	if row.ID == "" && draft == nil {
@@ -733,7 +760,7 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 		return blocked("请填写镜头提示词并选择模型")
 	}
 	if kind == "video" {
-		if err := s.validateDramaShotVideoScreen(config); err != nil {
+		if err := s.validateDramaShotVideoScreen(repo, config); err != nil {
 			return blocked(err.Error())
 		}
 		if shot.DurationMs > production.GeneratedShotTargetMs && config.Seconds > 0 && int64(config.Seconds)*1000 < shot.DurationMs {
@@ -922,7 +949,7 @@ func (s *Service) dramaShotMediaInputForCameraVersion(repo *repository.Repositor
 	if config.visualDirection != "" {
 		direction := config.visualDirection
 		if kind == "video" {
-			profile, _ := s.dramaVideoProfile(config.Model)
+			profile, _ := s.dramaVideoProfileFor(repo, config.Model)
 			reserved := 0
 			if prompt != "" {
 				reserved = utf8.RuneCountInString(prompt) + 2

@@ -73,7 +73,7 @@ mock.module("@/services/api/official-assets", () => ({
             items: [
                 { id: "o-image", title: "官方图片样本", mediaType: "image", category: "material" },
                 { id: "o-video", title: "官方视频样本", mediaType: "video", category: "material" },
-            ],
+            ].filter((item) => !mediaType || item.mediaType === mediaType),
             total: category === "material" ? 5 : 61,
             categoryCounts: { material: 95, prop: 15 },
         };
@@ -166,6 +166,167 @@ test("the layer image picker filters each asset source and submits an image", as
         await click(".asset-picker-footer button.ant-btn-primary");
         expect(promises).toEqual([[expect.objectContaining({ kind: "image", title: "插件图片" })]]);
         expect(close).toHaveBeenCalledTimes(1);
+    } finally {
+        await act(async () => root.unmount());
+        client.clear();
+        host.remove();
+    }
+});
+
+test("single-kind picker keeps uncached remote character cards and hides official tab for audio-only slots", async () => {
+    const { AssetLibraryPickerModal } = await import("../../src/components/assets/asset-library-picker-modal");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false, gcTime: 0 } } });
+    const settle = () =>
+        act(async () => {
+            await Bun.sleep(20);
+        });
+    const remoteCharacter = {
+        id: "remote-char-1",
+        kind: "entity" as const,
+        category: "character" as const,
+        title: "未缓存远端角色卡",
+        createdAt: timestamp,
+        updatedAt: timestamp,
+        coverUrl: "",
+        tags: [],
+        data: { entityKind: "character", coverStorageKey: "resource:char-1" },
+    };
+    mock.module("@/services/user-data-sync", () => ({
+        ...personal,
+        loadAssetLibraryPage: async ({ page }: { page: number }) => ({
+            assets: [remoteCharacter],
+            total: 1,
+            categoryCounts: { character: 1 },
+            page,
+            pageSize: 40,
+            hasMore: false,
+        }),
+    }));
+    officialQueries.length = 0;
+    useAssetStore.setState({ assets: [], hydrated: true });
+    useUserStore.setState({ hydrated: true, user: { id: "fixture", username: "fixture", displayName: "测试", role: "user", status: "active" } });
+    try {
+        await act(async () =>
+            root.render(
+                <ConfigProvider theme={{ token: { motion: false } }}>
+                    <App>
+                        <QueryClientProvider client={client}>
+                            <AssetLibraryPickerModal
+                                open
+                                remoteLibrary
+                                acceptRemoteItems
+                                allowCharacters
+                                imagesOnly={false}
+                                mediaKinds={["image"]}
+                                items={[]}
+                                categoryLabels={{ all: "全部素材", character: "角色" }}
+                                onClose={() => undefined}
+                                onConfirm={() => undefined}
+                            />
+                        </QueryClientProvider>
+                    </App>
+                </ConfigProvider>,
+            ),
+        );
+        await settle();
+        expect(document.querySelector('[title="未缓存远端角色卡"]')).not.toBeNull();
+
+        await act(async () =>
+            root.render(
+                <ConfigProvider theme={{ token: { motion: false } }}>
+                    <App>
+                        <QueryClientProvider client={client}>
+                            <AssetLibraryPickerModal open remoteLibrary acceptRemoteItems remoteKind="audio" mediaKinds={["audio"]} items={[]} categoryLabels={{ all: "全部素材" }} onClose={() => undefined} onConfirm={() => undefined} />
+                        </QueryClientProvider>
+                    </App>
+                </ConfigProvider>,
+            ),
+        );
+        await settle();
+        expect(document.body.textContent).not.toContain("官方素材");
+        expect(officialQueries).toHaveLength(0);
+    } finally {
+        await act(async () => root.unmount());
+        client.clear();
+        host.remove();
+    }
+});
+
+test.each([
+    { mediaKinds: ["image", "audio"], initialMediaType: "image" },
+    { mediaKinds: ["video", "audio"], initialMediaType: "video" },
+    { mediaKinds: ["image", "video", "audio"], initialMediaType: undefined },
+] as const)("official picker uses consistent data for $mediaKinds", async ({ mediaKinds, initialMediaType }) => {
+    const { AssetLibraryPickerModal, ASSET_PICKER_MEDIA_KIND_LABELS } = await import("../../src/components/assets/asset-library-picker-modal");
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const settle = () => act(async () => void (await Bun.sleep(20)));
+    const click = async (button: HTMLElement | null | undefined) => {
+        expect(button).toBeTruthy();
+        await act(async () => button!.click());
+        await settle();
+    };
+    const categoryButtons = () => [...document.querySelectorAll<HTMLButtonElement>(".asset-picker-categories .assets-filter-item")];
+    const categoryButton = (label: string) => categoryButtons().find((button) => button.querySelector(".assets-filter-item-label")?.textContent === label);
+    const count = (button: HTMLElement | undefined) => button?.querySelector(".assets-filter-count")?.textContent;
+    const officialTab = () => document.querySelector<HTMLElement>('.asset-picker-source-tabs [role="tab"]:nth-child(2)');
+    const pageNext = () => document.querySelector<HTMLButtonElement>(".asset-picker-pagination .app-pagination-next");
+    const mediaButtons = () => categoryButtons().slice(0, mediaKinds.length + 1);
+    const chooseKind = (label: string) => click(mediaButtons().find((button) => button.textContent === label));
+    officialQueries.length = 0;
+    useUserStore.setState({ hydrated: true, user: { id: "fixture", username: "fixture", displayName: "测试", role: "user", status: "active" } });
+    try {
+        await act(async () =>
+            root.render(
+                <ConfigProvider theme={{ token: { motion: false } }}>
+                    <App>
+                        <QueryClientProvider client={client}>
+                            <AssetLibraryPickerModal open mediaKinds={[...mediaKinds]} items={[]} categoryLabels={{ all: "全部素材", material: "素材", prop: "道具" }} onClose={() => undefined} onConfirm={() => undefined} />
+                        </QueryClientProvider>
+                    </App>
+                </ConfigProvider>,
+            ),
+        );
+        await settle();
+        await click(officialTab());
+        expect(officialQueries.at(-1)).toEqual({ mediaType: initialMediaType, category: undefined, page: 1 });
+        const filteredMediaType = initialMediaType ?? "video";
+        if (!initialMediaType) {
+            expect(count(categoryButton("素材"))).toBe("95");
+            await chooseKind(ASSET_PICKER_MEDIA_KIND_LABELS.video);
+        }
+        expect(count(categoryButton("全部素材"))).toBe("61");
+        expect(count(categoryButton("素材"))).toBeUndefined();
+        await click(categoryButton("素材"));
+        expect(officialQueries.at(-1)).toEqual({ mediaType: filteredMediaType, category: "material", page: 1 });
+        expect(count(categoryButton("素材"))).toBe("5");
+        expect(count(categoryButton("全部素材"))).toBeUndefined();
+
+        await click(categoryButton("全部素材"));
+        if (!initialMediaType) await click(mediaButtons()[0]);
+        await click(pageNext());
+        expect(officialQueries.at(-1)).toEqual({ mediaType: initialMediaType, category: undefined, page: 2 });
+        const requests = officialQueries.length;
+        await chooseKind(ASSET_PICKER_MEDIA_KIND_LABELS.audio);
+        expect(officialQueries).toHaveLength(requests);
+        expect(officialTab()?.querySelector("em")?.textContent).toBe("0");
+        expect(count(categoryButton("全部素材"))).toBe("0");
+        expect(categoryButton("素材")).toBeUndefined();
+        expect(document.body.textContent).not.toContain("官方图片样本");
+        expect(document.body.textContent).not.toContain("官方视频样本");
+        expect(document.querySelector(".asset-picker-pagination .app-pagination-total b")?.textContent).toBe("0");
+        expect(pageNext()?.disabled).toBe(true);
+        expect(document.querySelector(".asset-picker-pagination [aria-current=page]")?.textContent).toBe("1");
+
+        await click(mediaButtons()[0]);
+        expect(officialQueries.at(-1)).toEqual({ mediaType: initialMediaType, category: undefined, page: 1 });
+        expect(officialTab()?.querySelector("em")?.textContent).toBe("61");
+        expect(pageNext()?.disabled).toBe(false);
     } finally {
         await act(async () => root.unmount());
         client.clear();
