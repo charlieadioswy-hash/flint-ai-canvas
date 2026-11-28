@@ -312,6 +312,7 @@ function ShotMediaEditor({
     userId,
     kind,
     onChanged,
+    canOpenVideo,
     onDirtyChange,
     onBusyChange,
     onSyncBlockedChange,
@@ -359,6 +360,8 @@ function ShotMediaEditor({
     const refreshReferences = useCallback(() => void query.refetch(), [query.refetch]);
     const [previewTakeId, setPreviewTakeId] = useState("");
     const locked = useRef(false);
+    const videoGate = useRef({ shot, canOpenVideo });
+    videoGate.current = { shot, canOpenVideo };
     const current = query.data;
     const isVideo = kind === "video";
     const videoCatalogUnavailable = isVideo && !catalog.data;
@@ -610,9 +613,10 @@ function ShotMediaEditor({
         run("execute", async (ticket) => {
             let submission = quote?.uncertain ? quote : undefined;
             if (!submission) {
+                const videoAssetsReady = () => !isVideo || videoGate.current.canOpenVideo?.(videoGate.current.shot) !== false;
                 if (!current || !draft || !baseline || videoSaveBlocked || durationText !== undefined || stale || active || pendingReceipt || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash) return;
                 const value = await save(ticket, true);
-                if (!operation.isCurrent(ticket)) return;
+                if (!operation.isCurrent(ticket) || !videoAssetsReady()) return;
                 const preview = await preflightDramaShotMedia(projectId, shot.id, kind, { expectedRevision: value.revision });
                 if (!operation.isCurrent(ticket)) return;
                 const config = acceptPreviewConfig(preview, value.config, value.revision);
@@ -629,6 +633,7 @@ function ShotMediaEditor({
                     setNotice("费用或生成范围已更新，请查看生成按钮后再操作。当前配置已保存。");
                     return;
                 }
+                if (!videoAssetsReady()) return;
                 submission = { preview, request: { expectedRevision: preview.revision, baseRevision: preview.baseRevision, confirmationToken: preview.confirmationToken, clientOperationId: `shot-media:${crypto.randomUUID()}` } };
                 setQuote(submission);
             }

@@ -350,6 +350,10 @@
 .drama-storyboard-shot[data-tone="failed"] .drama-storyboard-shot-state {
     color: var(--drama-err);
 }
+.drama-storyboard-shot[data-tone="draft"] .drama-storyboard-shot-state,
+.drama-storyboard-shot[data-tone="stale"] .drama-storyboard-shot-state {
+    color: var(--drama-warn);
+}
 .drama-storyboard-shot footer {
     display: flex;
     flex-wrap: wrap;

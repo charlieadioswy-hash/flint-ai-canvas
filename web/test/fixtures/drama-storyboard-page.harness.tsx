@@ -26,7 +26,7 @@ mock.module("@/stores/use-user-store", () => ({ useUserStore: userStore }));
 mock.module("antd", () => ({
     App: {
         useApp: () => ({
-            message: { error: () => undefined },
+            message: { error: () => undefined, success: () => undefined },
             modal: {
                 confirm: (options: (typeof shotConfirmations)[number]) => {
                     shotConfirmations.push(options);
@@ -218,8 +218,14 @@ mock.module("@/services/api/drama", () => ({
         return saved;
     },
 }));
-const mediaStates = new Map<string, { status: string; resourceId?: string }>();
-mock.module("@/services/api/drama-shot-media", () => ({ getDramaShotMedia: async (_projectId: string, shotId: string, kind: string) => ({ id: "", status: "idle", shotId, kind, takes: [], ...mediaStates.get(`${shotId}:${kind}`) }) }));
+const mediaStates = new Map<string, Error | { status: string; resourceId?: string; config?: { prompt: string; promptSourceHash: string } }>();
+mock.module("@/services/api/drama-shot-media", () => ({
+    getDramaShotMedia: async (_projectId: string, shotId: string, kind: string) => {
+        const media = mediaStates.get(`${shotId}:${kind}`);
+        if (media instanceof Error) throw media;
+        return { id: "", status: "idle", shotId, kind, takes: [], ...media };
+    },
+}));
 const { WorkflowStoryboardPage } = await import("@/pages/projects/workflow-storyboard-page");
 const { WorkflowStoryboardDraft } = await import("@/pages/projects/workflow-storyboard-draft");
 const { WorkflowModeDialog } = await import("@/pages/projects/workflow-mode-dialog");
@@ -900,8 +906,8 @@ test("宫格与故事板保留独立模式入口，只使用当前段的完整�
     }
 });
 
-async function mountVideoFilter(status: string, videoAllowed = true, data = detail) {
-    return mount(
+function videoFilterPage(status: string, videoAllowed = true, data = detail) {
+    return (
         <WorkflowStoryboardPage
             {...segmentActions}
             summary={summary}
@@ -913,22 +919,28 @@ async function mountVideoFilter(status: string, videoAllowed = true, data = deta
             onOpenShot={() => undefined}
             onEditShot={() => undefined}
             onOpenCast={() => undefined}
-        />,
+        />
     );
 }
 
-test("段视频就绪筛选保留段内全部镜头，不受单镜图片或视频状态影响", async () => {
+async function mountVideoFilter(status: string, videoAllowed = true, data = detail) {
+    return mount(videoFilterPage(status, videoAllowed, data));
+}
+
+test("就绪筛选只显示已有单镜视频的镜头，图片和旧段视频状态不参与筛选", async () => {
     for (const imageStatus of ["failed", "queued", "stale"]) {
         mediaStates.set("s1:image", { status: imageStatus, resourceId: "image-1" });
         mediaStates.set("s1:video", { status: "ready", resourceId: "video-1" });
         const view = await mountVideoFilter("ready", true, { ...detail, segments: [{ ...detail.segments[0], videoStatus: "ready", videoResourceId: "segment-video" }, detail.segments[1]] });
         try {
+            await act(settle);
             const cards = view.host.querySelectorAll(".drama-storyboard-shot");
-            expect(cards).toHaveLength(2);
+            expect(cards).toHaveLength(1);
             expect(cards[0].getAttribute("data-tone")).toBe("ready");
             expect(cards[0].textContent).toContain("分镜 1");
             expect(cards[0].querySelector("[data-resource='image-1']")).toBeTruthy();
-            expect(cards[0].querySelector(".drama-storyboard-shot-state")?.textContent).toBe("已就绪");
+            expect(cards[0].querySelector(".drama-storyboard-shot-state")?.textContent).toBe("视频已就绪");
+            expect(view.host.querySelectorAll(".drama-storyboard-segment-row")).toHaveLength(2);
         } finally {
             await view.close();
             mediaStates.clear();
@@ -936,14 +948,14 @@ test("段视频就绪筛选保留段内全部镜头，不受单镜图片或视�
     }
 });
 
-test("失败、处理中、过期与待生成筛选依据段提示词状态，独立镜头状态保持各自标注", async () => {
+test("筛选依据镜头视频状态，段稿待核对时仍可继续处理镜头", async () => {
     for (const [promptStatus, shotStatus, tone, videoAllowed] of [
         ["failed", "failed", "failed", true],
         ["queued", "queued", "busy", true],
         ["running", "running", "busy", true],
         ["stale", "stale", "stale", true],
         ["none", "idle", "idle", true],
-        ["ready", "idle", "ready", false],
+        ["ready", "idle", "blocked", false],
     ] as const) {
         mediaStates.set("s1:image", { status: "ready", resourceId: "image-1" });
         mediaStates.set("s1:video", { status: shotStatus });
@@ -957,9 +969,129 @@ test("失败、处理中、过期与待生成筛选依据段提示词状态，�
         });
         try {
             const cards = view.host.querySelectorAll(".drama-storyboard-shot");
-            expect(cards).toHaveLength(2);
-            expect(cards[0].getAttribute("data-tone")).toBe(!videoAllowed ? "blocked" : tone);
+            expect(cards).toHaveLength(1);
+            expect(cards[0].getAttribute("data-tone")).toBe(tone);
             expect(cards[0].textContent).toContain("分镜 1");
+        } finally {
+            await view.close();
+            mediaStates.clear();
+        }
+    }
+});
+
+test("状态读取失败不混入就绪或生成失败筛选，可原地重试并回到匹配结果", async () => {
+    mediaStates.set("s1:video", new Error("暂时无法读取视频状态"));
+    mediaStates.set("s2:video", { status: "ready", resourceId: "video-2" });
+    const view = await mountVideoFilter("ready");
+    try {
+        const cards = () => [...view.host.querySelectorAll(".drama-storyboard-shot")];
+        expect(cards().map((card) => card.getAttribute("data-tone"))).toEqual(["ready"]);
+        expect(view.host.textContent).toContain("本段有 1 个镜头的视频状态读取失败");
+        await view.render(videoFilterPage("failed"));
+        expect(cards()).toHaveLength(0);
+        expect(view.host.textContent).toContain("重试读取视频状态");
+        await view.render(videoFilterPage("all"));
+        expect(cards().map((card) => card.getAttribute("data-tone"))).toEqual(["error", "ready"]);
+
+        await view.render(videoFilterPage("ready"));
+        mediaStates.set("s1:video", { status: "ready", resourceId: "video-1" });
+        await click(view.host, "重试读取视频状态");
+        await act(settle);
+        expect(cards().map((card) => card.getAttribute("data-tone"))).toEqual(["ready", "ready"]);
+        expect(view.host.textContent).not.toContain("重试读取视频状态");
+    } finally {
+        await view.close();
+        mediaStates.clear();
+    }
+});
+
+test("取消重做的镜头从就绪筛选移出，仍可预览旧版视频", async () => {
+    mediaStates.set("s1:video", { status: "cancelled", resourceId: "old-video" });
+    const view = await mountVideoFilter("ready");
+    try {
+        await act(settle);
+        expect(view.host.querySelectorAll(".drama-storyboard-shot")).toHaveLength(0);
+        await view.render(videoFilterPage("cancelled"));
+        const card = view.host.querySelector(".drama-storyboard-shot[data-tone='cancelled']");
+        expect(card?.querySelector(".drama-storyboard-shot-state")?.textContent).toBe("已取消");
+        await click(view.host, "预览分镜视频：分镜 1");
+        expect(view.host.querySelector("[role='dialog'] video")?.getAttribute("src")).toBe("/resources/old-video");
+    } finally {
+        await view.close();
+        mediaStates.clear();
+    }
+});
+
+test("预览保留打开时的视频，即使镜头换版或被筛选隐藏", async () => {
+    mediaStates.set("s1:video", { status: "ready", resourceId: "old-video" });
+    const view = await mountVideoFilter("ready");
+    try {
+        await act(settle);
+        await click(view.host, "预览分镜视频：分镜 1");
+        const player = () => view.host.querySelector("[role='dialog'] video");
+        const opened = player();
+        expect(opened?.getAttribute("src")).toBe("/resources/old-video");
+        await act(async () => {
+            view.client.setQueryData(["drama-shot-media", "user", shots[0].projectId, shots[0].id, "video"], { status: "ready", resourceId: "new-video" });
+            await settle();
+        });
+        expect(view.host.querySelector(".drama-storyboard-shot-cover video")?.getAttribute("src")).toBe("/resources/new-video");
+        expect(player() === opened).toBe(true);
+        expect(player()?.getAttribute("src")).toBe("/resources/old-video");
+        await view.render(videoFilterPage("busy"));
+        expect(view.host.querySelectorAll(".drama-storyboard-shot")).toHaveLength(0);
+        expect(player() === opened).toBe(true);
+        await view.render(videoFilterPage("ready", true, { ...detail, episode: { ...detail.episode, id: "different-episode" } }));
+        expect(Boolean(player())).toBe(false);
+    } finally {
+        await view.close();
+        mediaStates.clear();
+    }
+});
+
+test("收起段分镜时停止读取镜头视频，展开时立即更新生成状态", async () => {
+    const { projectId, id } = shots[0];
+    const queryKey = ["drama-shot-media", "user", projectId, id, "video"];
+    mediaStates.set("s1:video", { status: "running", resourceId: "old-video" });
+    const view = await mountVideoFilter("all");
+    try {
+        const observed = () => view.client.getQueryCache().find({ queryKey })?.getObserversCount();
+        const tone = () => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone");
+        await act(settle);
+        expect(tone()).toBe("busy");
+        expect(observed()).toBe(1);
+        await click(view.host, "收起");
+        expect(observed()).toBe(0);
+        mediaStates.set("s1:video", { status: "ready", resourceId: "new-video" });
+        await click(view.host, "展开");
+        await act(settle);
+        expect(observed()).toBe(1);
+        expect(tone()).toBe("ready");
+        expect(view.host.querySelector(".drama-storyboard-shot-cover video")?.getAttribute("src")).toBe("/resources/new-video");
+    } finally {
+        await view.close();
+        mediaStates.clear();
+    }
+});
+
+test("空镜头显示待完善，保存单镜提示词后可筛选为待生成，历史段稿冲突无需处理", async () => {
+    const data = {
+        ...detail,
+        shots: [{ ...shots[0], action: "", imagePrompt: "", videoPrompt: "", dialogue: "" }, ...shots.slice(1)],
+        segments: [{ ...detail.segments[0], promptStatus: "conflict" as const, promptError: "镜头数量已变化，请核对并保存完整提示词" }, detail.segments[1]],
+    };
+    for (const [prompt, promptSourceHash, tone, label] of [
+        ["自动生成的默认提示词", "generated", "draft", "待完善"],
+        ["本镜手动撰写的提示词", "", "idle", "待生成"],
+    ]) {
+        mediaStates.set("s1:video", { status: "idle", config: { prompt, promptSourceHash } });
+        const view = await mountVideoFilter(tone, true, data);
+        try {
+            expect(view.host.querySelector(".drama-storyboard-shot-state")?.textContent).toBe(label);
+            expect(view.host.textContent).not.toContain("提示词待核对");
+            expect(view.host.textContent).not.toContain("镜头数量已变化");
+            expect(view.host.textContent).not.toContain("重试本段提示词");
+            expect(view.host.textContent?.includes("编辑本镜提示词")).toBe(tone === "draft");
         } finally {
             await view.close();
             mediaStates.clear();
@@ -1005,7 +1137,7 @@ test("提示词重试与旧版段视频预览只操作定位的真实段，勾�
         expect(view.host.querySelector("[aria-label='第 2 段视频预览'] video")?.getAttribute("src")).toBe("/resources/previous-segment-video");
         await act(async () => {
             view.host.querySelector<HTMLInputElement>("[aria-label='选择第 1 集第 2 段']")!.click();
-            view.host.querySelector<HTMLInputElement>("[aria-label='选择第 1 集筛选出的 2 段']")!.click();
+            view.host.querySelector<HTMLInputElement>("[aria-label='选择第 1 集全部 2 段']")!.click();
             await settle();
         });
         expect(selected).toEqual([
@@ -1023,7 +1155,7 @@ test("提示词重试与旧版段视频预览只操作定位的真实段，勾�
 test("没有真实段或筛选无匹配时不退回场景分组，也不显示其他范围生成入口", async () => {
     for (const [data, status, text] of [
         [{ ...detail, segments: [] }, "all", "本集暂无剧情段"],
-        [detail, "failed", "没有符合筛选条件的段"],
+        [detail, "failed", "本段没有符合筛选条件的镜头"],
     ] as const) {
         const view = await mountVideoFilter(status, true, data as DramaEpisodeDetail);
         try {
@@ -1037,7 +1169,7 @@ test("没有真实段或筛选无匹配时不退回场景分组，也不显示�
     }
 });
 
-test("筛选下轮询使当前段状态变化时，已打开的宫格保留原段镜头快照", async () => {
+test("段提示词状态变化时保持分组定位和已打开的宫格镜头快照", async () => {
     const value = { ...summary, production: { ...summary.production, settings: { ...settings, storyboard: { ...settings.storyboard, generationMode: "grid_image" as const } } } };
     const data = { ...detail, segments: detail.segments.map((segment) => ({ ...segment, promptStatus: "running" })) } as DramaEpisodeDetail;
     const page = (current: DramaEpisodeDetail) => (
@@ -1048,7 +1180,7 @@ test("筛选下轮询使当前段状态变化时，已打开的宫格保留原�
         await click(view.host, "生成宫格图");
         expect(view.host.querySelector("[data-board-shots='s1,s2']")).toBeTruthy();
         await view.render(page({ ...data, segments: [{ ...data.segments[0], promptStatus: "ready" }, data.segments[1]] }));
-        expect(view.host.querySelector("[aria-label='第 2 段分镜']")).toBeTruthy();
+        expect(view.host.querySelector("[aria-label='第 1 段分镜']")).toBeTruthy();
         expect(view.host.querySelector("[data-board-shots='s1,s2']")).toBeTruthy();
         expect(view.host.querySelector("[data-board-shots='s3']")).toBeNull();
     } finally {

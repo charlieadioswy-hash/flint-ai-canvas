@@ -391,16 +391,18 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                 {step === "story" ? (
                                     <Select
                                         className="drama-workflow-production-status-filter"
-                                        aria-label="筛选段状态"
+                                        aria-label="筛选当前段的镜头视频状态"
                                         value={status}
                                         options={[
                                             { value: "all", label: "全部状态" },
-                                            { value: "idle", label: "待处理" },
+                                            { value: "draft", label: "待完善" },
+                                            { value: "idle", label: "待生成" },
                                             { value: "busy", label: "处理中" },
                                             { value: "ready", label: "已就绪" },
                                             { value: "failed", label: "失败" },
+                                            { value: "cancelled", label: "已取消" },
                                             { value: "blocked", label: "等待条件" },
-                                            { value: "stale", label: "待更新" },
+                                            { value: "stale", label: "核对视频版本" },
                                         ]}
                                         onChange={(value: string) =>
                                             replaceQuery(activeEpisodeId || undefined, (next) => {
@@ -486,6 +488,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                   const episodeCanGenerate = videoAllowed(episode.id);
                                   const scriptError = textFailure(episode, detail);
                                   const current = detail?.episode || episode;
+                                  const canRetrySegmentPrompt = !textConfirmed || (current.stage === "prompts" && !current.finalResourceId);
                                   return (
                                       <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集`}>
                                           {query?.isError ? <WorkspaceErrorState description="本集内容读取失败" onRetry={() => void query.refetch()} /> : null}
@@ -544,7 +547,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                                   onOpenShot={(shot, kind) => {
                                                       if (kind !== "video" || canOpenVideo(shot)) openShot(episode.id, shot.id, kind);
                                                   }}
-                                                  onEditShot={(shot) => openSegment(episode.id, shot.segmentIndex, shot.id)}
+                                                  onEditShot={(shot) => openShot(episode.id, shot.id, "video")}
                                                   onOpenCast={(id) => setCastSelection({ owner: castSelectionOwner, episodeId: episode.id, id })}
                                                   segmentIndex={episode.id === activeEpisodeId ? segmentIndex : undefined}
                                                   onSegmentChange={(index) =>
@@ -560,7 +563,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                                       })
                                                   }
                                                   onOpenSegment={(index) => openSegment(episode.id, index)}
-                                                  onWriteSegmentPrompt={(segment) => requestPrompt(episode, segment)}
+                                                  onWriteSegmentPrompt={canRetrySegmentPrompt ? (segment) => requestPrompt(episode, segment) : undefined}
                                                   selectedSegmentIds={selected}
                                                   onSelectSegments={selectSegments}
                                               />

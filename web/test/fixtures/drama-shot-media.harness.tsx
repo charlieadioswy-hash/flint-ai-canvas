@@ -45,6 +45,7 @@ let quoteFailure = "";
 let quoteBlocked = "";
 let nextSave: Deferred<void> | undefined;
 let nextDraftCheck: Deferred<void> | undefined;
+let nextPreflight: Deferred<void> | undefined;
 let quoteConfig: ((config: DramaShotMediaConfig) => DramaShotMediaConfig) | undefined;
 let preflightConfig: ((config: DramaShotMediaConfig) => DramaShotMediaConfig) | undefined;
 const executions: ExecuteCall[] = [];
@@ -324,6 +325,9 @@ mock.module("@/services/api/drama-shot-media", () => ({
     },
     preflightDramaShotMedia: async (projectId: string, shotId: string, kind: DramaShotMediaKind, input: DramaShotMediaAction): Promise<DramaShotMediaPreflight> => {
         checks.push({ projectId, shotId, kind, input: structuredClone(input) });
+        const pending = nextPreflight;
+        nextPreflight = undefined;
+        if (pending) await pending.promise;
         const amountMicrocredits = nextPreflightAmount ?? quoteAmount;
         quoteAmount = amountMicrocredits;
         const config = structuredClone(preflightConfig?.(server[kind].config) ?? server[kind].config);
@@ -425,6 +429,7 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
     quoteFailure = quoteBlocked = "";
     nextSave = undefined;
     nextDraftCheck = undefined;
+    nextPreflight = undefined;
     quoteConfig = preflightConfig = undefined;
     confirmations = [];
     readsFail = false;
@@ -441,13 +446,14 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
     const root = createRoot(host);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     let projectId = "project-a";
+    let videoGate = canOpenVideo;
     const render = () =>
         root.render(
             <QueryClientProvider client={client}>
                 <WorkflowShotMediaDialog
                     open
                     initialKind={initialKind}
-                    canOpenVideo={canOpenVideo}
+                    canOpenVideo={videoGate}
                     projectId={projectId}
                     shot={{ id: "real-shot", projectId, episodeId: "episode", position: 1, segmentIndex: 2, scene: "同一房间", durationMs: 5000, ...shotOverrides } as DramaShot}
                     presentation={page ? "page" : "dialog"}
@@ -483,8 +489,9 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
     return {
         host,
         client,
-        rerender: async (id: string) => {
+        rerender: async (id: string, nextVideoGate = videoGate) => {
             projectId = id;
+            videoGate = nextVideoGate;
             await act(async () => {
                 render();
                 await settle();
@@ -1115,6 +1122,48 @@ test("本镜视频入口未通过时保留图片标签，通过后可切换视�
         await waitPrice(view.host);
         expect(button(view.host, "视频").getAttribute("aria-pressed")).toBe("true");
     } finally {
+        await view.close();
+    }
+});
+
+test("直接进入视频页可保存提示词，生成前和预检返回后检查最新关联资产", async () => {
+    const blocked = mock((_shot: DramaShot) => false);
+    const allowed = mock((_shot: DramaShot) => true);
+    const pending = deferred<void>();
+    const view = await mount(true, undefined, "video", blocked, { sceneCastId: "scene-without-image" });
+    try {
+        await prompt(view.host, "为新镜头保存提示词");
+        await waitPrice(view.host);
+        expect(saves[0]).toMatchObject({ kind: "video", input: { config: { prompt: "为新镜头保存提示词" } } });
+        await click(view.host, "生成视频 - 1积分");
+        expect(checks).toHaveLength(0);
+        expect(executions).toHaveLength(0);
+        expect(blocked).toHaveBeenCalledWith(expect.objectContaining({ id: "real-shot", sceneCastId: "scene-without-image" }));
+
+        await view.rerender("project-a", allowed);
+        nextPreflight = pending;
+        await click(view.host, "生成视频 - 1积分");
+        expect(checks).toHaveLength(1);
+        blocked.mockClear();
+        await view.rerender("project-a", blocked);
+        await act(async () => {
+            pending.resolve();
+            await settle();
+        });
+        expect(blocked).toHaveBeenCalledTimes(1);
+        expect(executions).toHaveLength(0);
+
+        await view.rerender("project-a", allowed);
+        await click(view.host, "生成视频 - 1积分");
+        expect(executions).toHaveLength(1);
+        await rejectExecution(new Error("连接中断"));
+        await view.rerender("project-a", blocked);
+        await click(view.host, "核对提交结果");
+        expect(executions).toHaveLength(2);
+        expect(executions[1].input).toEqual(executions[0].input);
+        await resolveExecution();
+    } finally {
+        pending.resolve();
         await view.close();
     }
 });

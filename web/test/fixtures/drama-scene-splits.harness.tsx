@@ -248,13 +248,13 @@ async function resolveWrite(value: unknown) {
 const quote = { ready: true, priced: true, estimated: true, amountMicrocredits: 100, confirmationToken: "quote-current" };
 const completed = () => ({ takeId: "take-scene", taskId: "task-scene", shotIds: ["a1", "a2"], status: "succeeded", progress: 100, text: '{"shots":[{"scene":"卧室"}]}', stale: false, applied: false });
 
-test("真实主工作区轮询使处理中段筛选清空时，重拆弹窗保留要求与报价", async () => {
+test("主工作区轮询更新段提示词时，保留段定位和重拆弹窗里的要求与报价", async () => {
     reset();
     const fixture = await mountBoard();
     try {
         const navigation = fixture.container.querySelector('nav[aria-label="第 1 集段列表"]')!;
-        expect(navigation.querySelectorAll("button")).toHaveLength(1);
-        expect(navigation.querySelector("button")?.getAttribute("aria-label")).toContain("第 1 段");
+        expect(navigation.querySelectorAll("button")).toHaveLength(2);
+        expect(navigation.querySelector('button[aria-pressed="true"]')?.getAttribute("aria-label")).toContain("第 1 段");
         await click(button(fixture.container, "重拆本段"));
         const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
         expect(dialog).toBeTruthy();
@@ -276,9 +276,9 @@ test("真实主工作区轮询使处理中段筛选清空时，重拆弹窗保�
         polled.segments = polled.segments.map((segment) => ({ ...segment, promptStatus: "ready" }));
         await fixture.update(polled);
 
-        expect(navigation.querySelectorAll("button")).toHaveLength(0);
-        expect(fixture.container.textContent).toContain("没有符合筛选条件的段");
-        expect(fixture.container.querySelector<HTMLHeadingElement>(".drama-storyboard-segment-toolbar")?.hidden).toBe(true);
+        expect(navigation.querySelectorAll("button")).toHaveLength(2);
+        expect(navigation.querySelector('button[aria-pressed="true"]')?.getAttribute("aria-label")).toContain("第 1 段");
+        expect(fixture.container.textContent).toContain("本段没有符合筛选条件的镜头");
         expect(document.querySelector('[role="dialog"]')).toBe(dialog);
         expect(dialog.closest("[hidden]")).toBeNull();
         expect(dialog.querySelector('textarea[aria-label="本段重拆要求"]')).toBe(instruction);

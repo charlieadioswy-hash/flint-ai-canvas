@@ -44,7 +44,9 @@ const calls = {
 let episodeOverride: ((episodeId: string) => Promise<DramaEpisodeDetail>) | undefined;
 let readinessOverride: (() => Promise<DramaWorkflowReadiness>) | undefined;
 let ensureOverride: ((episodeId: string) => Promise<DramaEpisodeDetail>) | undefined;
+let insertShotOverride: ((shotId: string) => Promise<{ shot: DramaShot }>) | undefined;
 let deleteShotOverride: (() => Promise<void>) | undefined;
+let shotVideoResponse: { status: "idle" | "failed" | "stale"; config?: { prompt: string; promptSourceHash: string } } | Error | undefined;
 const shotConfirmations: Array<{ onOk?: () => unknown }> = [];
 const userStore = create(() => ({ user: { id: "user" } }));
 const subject = { id: "cast-1", projectId: "project", kind: "character", name: "林夏" } as DramaCast;
@@ -115,7 +117,9 @@ beforeEach(() => {
     episodeOverride = undefined;
     readinessOverride = undefined;
     ensureOverride = undefined;
+    insertShotOverride = undefined;
     deleteShotOverride = undefined;
+    shotVideoResponse = undefined;
     shotConfirmations.length = 0;
     details.clear();
     for (const [id, value] of initialDetails) details.set(id, value);
@@ -182,8 +186,9 @@ mock.module("@/services/api/drama", () => ({
         calls.renders.push([episodeId, input.expectedRevision]);
         return { jobs: 1 };
     },
-    insertDramaShot: async () => {
-        throw new Error("本专项不执行插镜");
+    insertDramaShot: async (_projectId: string, shotId: string) => {
+        if (!insertShotOverride) throw new Error("此用例未配置插镜请求");
+        return insertShotOverride(shotId);
     },
     deleteDramaShot: async (projectId: string, shotId: string) => {
         if (!deleteShotOverride) throw new Error("此用例未配置删镜请求");
@@ -191,7 +196,13 @@ mock.module("@/services/api/drama", () => ({
         return deleteShotOverride();
     },
 }));
-mock.module("@/services/api/drama-shot-media", () => ({ getDramaShotMedia: async () => ({ status: "idle", takes: [], config: {} }) }));
+mock.module("@/services/api/drama-shot-media", () => ({
+    getDramaShotMedia: async (_projectId: string, _shotId: string, kind: string) => {
+        const response = kind === "video" ? shotVideoResponse : undefined;
+        if (response instanceof Error) throw response;
+        return { status: "idle", takes: [], config: {}, ...response };
+    },
+}));
 mock.module("@/pages/projects/studio/use-studio", () => ({
     dramaKeys: {
         summary: (projectId: string) => ["drama", projectId],
@@ -916,7 +927,7 @@ test("文字尚未确认时分镜视频与编辑器生成均不绕过后台", as
     const view = await renderProduction("story", summary("story", [ready]), firstSegmentEditorPath);
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
-        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
+        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "blocked");
         expect(view.host.textContent).toContain("本集文字与提示词尚未就绪");
         await click(view.host, "编辑器生成");
         expect(calls.videos).toEqual([]);
@@ -930,7 +941,7 @@ test("story 中就绪集可解锁逐镜视频与批量提示词/资产，不提�
     const view = await renderProduction("story", summary("story", [ready, failed]), firstSegmentEditorPath);
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
-        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("idle");
+        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
         const notice = view.host.querySelector(".drama-workflow-production-episode-notice");
         expect(notice?.textContent).toBe("本集文字已就绪，可独立生成视频；其他集可继续处理。");
         expect(notice?.parentElement?.previousElementSibling?.textContent).toBe("下载全部素材");
@@ -963,7 +974,7 @@ test("本集 readiness 读取失败或 production/episode 版本过期均不放�
         };
         const view = await renderProduction("story", summary("story", [ready]), firstSegmentEditorPath);
         try {
-            expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
+            await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "blocked");
             await click(view.host, "编辑器生成");
             expect(calls.videos).toEqual([]);
             expect(view.host.querySelector("[data-editor]")).not.toBeNull();
@@ -978,7 +989,7 @@ test("readiness 加载时保持禁用，返回当前本集版本后才启用", a
     readinessOverride = () => pending.promise;
     const view = await renderProduction("story", summary("story", [ready]), undefined, false);
     try {
-        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("blocked");
+        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "blocked");
         await act(async () => {
             pending.resolve(workflowReadiness([ready.id]));
             await new Promise((resolve) => setTimeout(resolve, 10));
@@ -1032,7 +1043,7 @@ test("跨集批量选择使用真实段 ID，切筛选与集数保留选择，�
         await waitFor(() => Boolean(view.host.querySelector('input[aria-label="选择第 3 集第 2 段"]')));
         await check("选择第 3 集第 2 段");
         expect(batchTargets()).toBe("preview-2,segment-2");
-        await select(view.host, "筛选段状态", "ready");
+        await select(view.host, "筛选当前段的镜头视频状态", "ready");
         expect(batchTargets()).toBe("preview-2,segment-2");
         await select(view.host, "选择集数", "ep-ready");
         expect(batchTargets()).toBe("preview-2,segment-2");
@@ -1100,18 +1111,36 @@ test("定位同一镜头切换到任务媒体，手动切换同步当前路由",
     }
 });
 
-test("提示词生成失败后可筛选和重试对应段", async () => {
+test("首次编排提示词失败仍可重试，镜头状态筛选不隐藏段", async () => {
     details.set(ready.id, detail(ready, [segment("segment-1", 0), segment("segment-2", 1, { promptStatus: "failed", promptError: "提示词模型超时" })]));
     const view = await renderProduction("story", summary("story", [ready]));
     try {
-        await select(view.host, "筛选段状态", "ready");
+        await select(view.host, "筛选当前段的镜头视频状态", "ready");
         expect(view.host.querySelector("[aria-label='查看第 1 段：场景1']")).toBeTruthy();
-        expect(view.host.querySelector("[aria-label='查看第 2 段：场景2']")).toBeNull();
-        await select(view.host, "筛选段状态", "failed");
-        expect(view.host.querySelector("[aria-label='查看第 1 段：场景1']")).toBeNull();
+        expect(view.host.querySelector("[aria-label='查看第 2 段：场景2']")).toBeTruthy();
+        await click(view.host, "查看第 2 段：场景2");
         await click(view.host, "重试本段提示词");
         expect(calls.actions).toEqual([{ action: "segment_prompt", targetId: "segment-2", episodeId: "ep-ready", episodeNumber: 1, segmentTitle: "场景2", targetRevision: 3 }]);
         expect(calls.videos).toEqual([]);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("引导完成后新增分集首次编排提示词失败，按分集详情恢复单段重试", async () => {
+    const added = episode("ep-added", 4);
+    const conflict = segment("needs-review", 0, { promptStatus: "conflict", promptError: "已有稿件需核对" });
+    const failedPrompt = segment("failed-first-prompt", 1, { promptStatus: "failed", promptError: "提示词模型超时", videoPrompt: "", generated: "" });
+    const segments = [conflict, failedPrompt];
+    details.set(added.id, detail(added, segments));
+    const view = await renderProduction("story", summary("completed", [{ ...added, stage: "video" }]));
+    try {
+        expect(actionButton(view.host, "重试本段提示词")).toBeUndefined();
+        await click(view.host, "查看第 2 段：场景2");
+        await click(view.host, "重试本段提示词");
+        expect(calls.actions).toEqual([{ action: "segment_prompt", targetId: "failed-first-prompt", episodeId: added.id, episodeNumber: 4, segmentTitle: "场景2", targetRevision: 3 }]);
+        expect(calls.videos).toHaveLength(0);
+        expect(calls.retried).toHaveLength(0);
     } finally {
         await view.dispose();
     }
@@ -1121,7 +1150,7 @@ test("传统作品未设置guideStep也能进入逐镜制作，预览复用全�
     const view = await renderProduction("story", summary(undefined, [ready, failed]));
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
-        expect(view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone")).toBe("idle");
+        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
         await click(view.host, "视频预览");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("step=preview");
         await click(view.host, "下载全部素材");
@@ -1216,6 +1245,69 @@ test("分镜卡片进入视频前检查当前镜头的造型、场景和道具�
     }
 });
 
+test("视频异常时保留图片入口，参考视频模式可从封面进入视频工作区重试", async () => {
+    const current = details.get(ready.id)!;
+    const first = { ...current.shots[0], castIdsJson: '["cast-1"]' };
+    details.set(ready.id, { ...current, shots: [first, ...current.shots.slice(1)] });
+    for (const mode of ["grid_image", "storyboard"] as const) {
+        for (const status of ["failed", "stale", "error"] as const) {
+            shotVideoResponse = status === "error" ? new Error("视频状态暂时不可用") : { status };
+            const data = summary("completed", [ready]);
+            data.production.settings.storyboard.generationMode = mode;
+            const view = await renderProduction("story", data);
+            try {
+                await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === status);
+                expect(view.host.querySelector(".drama-storyboard-shot-cover")?.textContent).toContain("生成图片");
+                await click(view.host, "编辑分镜 1 的媒体");
+                expect(view.host.querySelector("[data-media-shot]")?.getAttribute("data-media-kind")).toBe("image");
+                await click(view.host, "媒体确认返回");
+                await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === status);
+                await click(view.host, "打开分镜视频：分镜 1");
+                expect(view.host.querySelector("[data-media-shot]")?.getAttribute("data-media-kind")).toBe("video");
+                expect(calls.warnings).toHaveLength(0);
+            } finally {
+                await view.dispose();
+            }
+        }
+    }
+
+    shotVideoResponse = new Error("视频状态暂时不可用");
+    const data = summary("completed", [ready]);
+    data.production.settings.storyboard.generationMode = "reference_video";
+    const view = await renderProduction("story", data);
+    try {
+        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "error");
+        await click(view.host, "编辑分镜 1 的媒体");
+        expect(view.host.querySelector("[data-media-shot]")?.getAttribute("data-media-kind")).toBe("video");
+        expect(calls.warnings).toHaveLength(0);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("缺少主体图时仍可重新打开已保存的本镜视频提示词", async () => {
+    const current = details.get(ready.id)!;
+    const first = { ...current.shots[0], castIdsJson: '["cast-1"]' };
+    details.set(ready.id, { ...current, shots: [first, ...current.shots.slice(1)] });
+    shotVideoResponse = { status: "idle", config: { prompt: "林夏推开门。", promptSourceHash: "" } };
+    for (const [mode, label] of [
+        ["reference_video", "编辑分镜 1 的媒体"],
+        ["grid_image", "打开分镜视频：分镜 1"],
+    ] as const) {
+        const data = summary("completed", [ready]);
+        data.production.settings.storyboard.generationMode = mode;
+        const view = await renderProduction("story", data);
+        try {
+            await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
+            await click(view.host, label);
+            expect(view.host.querySelector("[data-media-shot]")?.getAttribute("data-media-kind")).toBe("video");
+            expect(calls.warnings).toHaveLength(0);
+        } finally {
+            await view.dispose();
+        }
+    }
+});
+
 test("镜头媒体草稿或提交中阻止队列定位，明确内部返回给出准确单次目标", async () => {
     const path = "/projects/project/guide?step=story&episode=ep-ready&editor=media&shot=shot-segment-1&media=video";
     const view = await renderProduction("story", summary("completed", [ready]), path, true, { headerActions: <span>分镜流程提示</span> });
@@ -1237,6 +1329,27 @@ test("镜头媒体草稿或提交中阻止队列定位，明确内部返回给�
         expect(allowed.search).not.toContain("editor=");
         expect(`${allowed.pathname}${allowed.search}`).toBe(view.host.querySelector("[data-location]")?.getAttribute("data-location"));
         expect(view.host.querySelector('[aria-label="制作流程引导"]')?.textContent).toContain("分镜流程提示");
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("新增空镜头继承缺图角色后仍直接打开视频工作区编辑提示词", async () => {
+    const current = details.get(ready.id)!;
+    const anchor = { ...current.shots[0], castIdsJson: '["cast-1"]' };
+    details.set(ready.id, { ...current, shots: [anchor, ...current.shots.slice(1)] });
+    const added = { ...anchor, id: "new-shot", position: 1, speaker: "", dialogue: "" };
+    insertShotOverride = async (anchorId) => {
+        expect(anchorId).toBe(anchor.id);
+        details.set(ready.id, { ...current, shots: [anchor, added, ...current.shots.slice(1)] });
+        return { shot: added };
+    };
+    const view = await renderProduction("story", summary("completed", [ready]), `/projects/project/e/${ready.id}?step=story&segment=0`);
+    try {
+        await click(view.host, "在此后增加镜头：分镜 1");
+        await waitFor(() => view.host.querySelector("[data-media-shot='new-shot']")?.getAttribute("data-media-kind") === "video");
+        expect(view.host.querySelector("[data-editor]")).toBeNull();
+        expect(calls.warnings).toHaveLength(0);
     } finally {
         await view.dispose();
     }
@@ -1368,17 +1481,21 @@ test("媒体条按真实segmentIndex隔离同场景异段镜头，切镜和返�
     }
 });
 
-test("段提示词失败重试仅传当前真实段，且不再展示段视频重试按钮", async () => {
-    details.set(ready.id, detail(ready, [segment("prompt-failed", 4, { promptStatus: "failed", videoStatus: "failed", videoReprocessable: true }), segment("failed-video", 9, { videoStatus: "failed" })]));
-    const view = await renderProduction("story", summary("completed", [ready]));
-    try {
-        expect(actionButton(view.host, "重试本段后处理")).toBeUndefined();
-        expect(actionButton(view.host, "重试本段视频")).toBeUndefined();
-        await click(view.host, "重试本段提示词");
-        expect(calls.actions).toEqual([{ action: "segment_prompt", targetId: "prompt-failed", episodeId: ready.id, episodeNumber: ready.number, segmentTitle: "场景5", targetRevision: 3 }]);
-        expect(calls.videos).toHaveLength(0);
-        expect(calls.retried).toHaveLength(0);
-    } finally {
-        await view.dispose();
+test("完成引导后的逐镜制作不展示段提示词失败和重试", async () => {
+    const segments = [segment("prompt-failed", 4, { promptStatus: "failed", videoStatus: "failed", videoReprocessable: true }), segment("failed-video", 9, { videoStatus: "failed" })];
+    for (const row of [ready, { ...ready, stage: "prompts" as const, finalResourceId: "existing-final", finalStale: true }]) {
+        details.set(row.id, detail(row, segments));
+        const view = await renderProduction("story", summary("completed", [row]));
+        try {
+            expect(actionButton(view.host, "重试本段后处理")).toBeUndefined();
+            expect(actionButton(view.host, "重试本段视频")).toBeUndefined();
+            expect(actionButton(view.host, "重试本段提示词")).toBeUndefined();
+            expect(view.host.textContent).not.toContain("提示词撰写失败");
+            expect(calls.actions).toHaveLength(0);
+            expect(calls.videos).toHaveLength(0);
+            expect(calls.retried).toHaveLength(0);
+        } finally {
+            await view.dispose();
+        }
     }
 });

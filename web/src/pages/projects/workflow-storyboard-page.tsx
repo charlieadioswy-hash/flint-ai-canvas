@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
-import { Clapperboard, Minus, Pencil, Play, Plus, RefreshCw } from "lucide-react";
+import { Clapperboard, Minus, Pencil, Play, Plus, RefreshCw, Video } from "lucide-react";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
@@ -10,7 +10,7 @@ import { getDramaShotMedia, type DramaShotMedia } from "@/services/api/drama-sho
 import { useUserStore } from "@/stores/use-user-store";
 
 import { MediaThumb, useResourceMediaUrl } from "./drama-shared";
-import { SegmentStatus, SegmentVideo, secondsLabel, segmentState } from "./studio/segment-parts";
+import { SegmentVideo, secondsLabel } from "./studio/segment-parts";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { WorkflowSceneSplits } from "./workflow-scene-splits";
 import { WorkflowStoryboardDialog } from "./workflow-storyboard-dialog";
@@ -25,7 +25,7 @@ type Props = {
     segmentIndex?: number;
     onSegmentChange?: (index: number) => void;
     onOpenSegment: (index: number) => void;
-    onWriteSegmentPrompt: (segment: DramaSegment) => void;
+    onWriteSegmentPrompt?: (segment: DramaSegment) => void;
     selectedSegmentIds: ReadonlySet<string>;
     onSelectSegments: (ids: string[], checked: boolean) => void;
     onChanged: () => void | Promise<void>;
@@ -35,8 +35,6 @@ type Props = {
     navigationVersion?: number;
     shotEditingUnavailable?: boolean;
 };
-
-const MEDIA_STATE: Record<string, string> = { idle: "待生成", ready: "已就绪", succeeded: "已就绪", queued: "排队中", running: "生成中", failed: "生成失败", cancelled: "已取消", stale: "待更新" };
 
 export function WorkflowStoryboardPage({
     summary,
@@ -60,22 +58,43 @@ export function WorkflowStoryboardPage({
     const { message, modal } = App.useApp();
     const operation = useDramaOperationScope(summary.project.id);
     const queryClient = useQueryClient();
+    const userId = useUserStore((state) => state.user?.id || "");
     const segments = detail.segments.toSorted((left, right) => left.index - right.index);
-    const phase = "prompt" as const;
-    const visibleSegments = segments.filter((item) => status === "all" || segmentState(item, phase).tone === status);
     const [selectedSegmentId, setSelectedSegmentId] = useState("");
     const [collapsed, setCollapsed] = useState(false);
     const [board, setBoard] = useState<{ projectId: string; episodeId: string; shots: DramaShot[]; title: string }>();
     const boardOpen = Boolean(board && board.projectId === summary.project.id && board.episodeId === detail.episode.id);
     const [previewSegmentId, setPreviewSegmentId] = useState<string>();
+    const [shotPreview, setShotPreview] = useState<{ userId: string; projectId: string; episodeId: string; resourceId: string; title: string }>();
+    const currentShotPreview = shotPreview?.userId === userId && shotPreview.projectId === summary.project.id && shotPreview.episodeId === detail.episode.id ? shotPreview : undefined;
+    const shotPreviewUrl = useResourceMediaUrl(currentShotPreview?.resourceId, "playback");
     const [nameEdit, setNameEdit] = useState<{ shot: DramaShot; draft: string; revision: number; ticket: ReturnType<typeof operation.capture> }>();
     const mode = summary.production.settings.storyboard.generationMode || "reference_video";
     const boardLabel = mode === "grid_image" ? "生成宫格图" : "生成故事板";
     const defaultKind = mode === "grid_image" || mode === "storyboard" ? "image" : "video";
-    const segment = visibleSegments.find((item) => (segmentIndex === undefined ? item.id === selectedSegmentId : item.index === segmentIndex)) || visibleSegments[0];
+    const segment = segments.find((item) => (segmentIndex === undefined ? item.id === selectedSegmentId : item.index === segmentIndex)) || segments[0];
     const storyOf = (shot?: DramaShot) => (shot?.storyIndex && shot.storyIndex > 0 ? shot.storyIndex : undefined);
     const shotsBySegment = Map.groupBy(detail.shots, (shot) => shot.segmentIndex);
     const shots = segment ? shotsBySegment.get(segment.index) || [] : [];
+    const expandedShots = collapsed ? [] : shots;
+    const videos = useQueries({
+        queries: expandedShots.map((shot) =>
+            queryOptions({
+                queryKey: ["drama-shot-media", userId, shot.projectId, shot.id, "video"],
+                queryFn: ({ signal }) => getDramaShotMedia(shot.projectId, shot.id, "video", signal),
+                staleTime: 20_000,
+                refetchOnMount: "always",
+                refetchInterval: (query) => (["queued", "running"].includes(query.state.data?.status || "") ? 3000 : false),
+            }),
+        ),
+    });
+    const visibleShots = expandedShots
+        .map((shot, index) => {
+            const video = videos[index];
+            return { shot, video: video.data, state: shotVideoState(shot, videoAllowed, video.data, video.isPending, video.isError) };
+        })
+        .filter(({ state }) => status === "all" || (state.tone !== "error" && state.tone === status));
+    const failedVideos = videos.filter((video) => video.isError);
     const storyIndex = storyOf(shots[0]);
     const selectSegment = (item: DramaSegment) => {
         setSelectedSegmentId(item.id);
@@ -132,6 +151,9 @@ export function WorkflowStoryboardPage({
         onError: (error, { ticket }) => {
             if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "删除镜头失败");
         },
+        onSuccess: (_, { shot, ticket }) => {
+            if (operation.isCurrent(ticket)) message.success(`已删除第 ${shot.position + 1} 镜`);
+        },
         onSettled: (_, __, { ticket }) => finishShotEdit(ticket),
     });
     const rename = useMutation({
@@ -160,7 +182,7 @@ export function WorkflowStoryboardPage({
     };
 
     if (!segments.length) return <p role="status">本集暂无剧情段，请先完成剧本与分镜。</p>;
-    const promptFailed = segment?.promptStatus === "failed";
+    const promptFailed = Boolean(onWriteSegmentPrompt && segment?.promptStatus === "failed");
     const editingShots = insert.isPending || remove.isPending;
     const shotActionsDisabled = editingShots || shotEditingUnavailable;
     const insertAfter = (anchor?: DramaShot) => {
@@ -173,7 +195,7 @@ export function WorkflowStoryboardPage({
         const ticket = operation.capture();
         modal.confirm({
             title: "删除镜头",
-            content: `确定删除「${shot.name || `分镜 ${shot.position + 1}`}」？本段视频提示词与视频会标记过期。`,
+            content: `确定删除「${shot.name || `分镜 ${shot.position + 1}`}」？${detail.episode.finalResourceId ? "已有成片需重新合成。" : ""}`,
             okText: "删除",
             okButtonProps: { danger: true },
             cancelText: "取消",
@@ -197,19 +219,18 @@ export function WorkflowStoryboardPage({
                 <label className="drama-storyboard-segment-select-all">
                     <input
                         type="checkbox"
-                        aria-label={`选择第 ${detail.episode.number} 集筛选出的 ${visibleSegments.length} 段`}
-                        checked={Boolean(visibleSegments.length && visibleSegments.every((item) => selectedSegmentIds.has(item.id)))}
-                        disabled={!visibleSegments.length}
+                        aria-label={`选择第 ${detail.episode.number} 集全部 ${segments.length} 段`}
+                        checked={segments.every((item) => selectedSegmentIds.has(item.id))}
                         onChange={(event) =>
                             onSelectSegments(
-                                visibleSegments.map((item) => item.id),
+                                segments.map((item) => item.id),
                                 event.target.checked,
                             )
                         }
                     />
-                    选择当前列表
+                    选择本集全部段
                 </label>
-                {visibleSegments.map((item) => {
+                {segments.map((item) => {
                     const itemShots = shotsBySegment.get(item.index) || [];
                     const itemStory = storyOf(itemShots[0]);
                     const labelNumber = itemStory || item.index + 1;
@@ -227,17 +248,11 @@ export function WorkflowStoryboardPage({
                                             ? `第 ${itemShots[0].position + 1}–${itemShots.at(-1)!.position + 1} 镜 · ${secondsLabel(itemShots.reduce((total, shot) => total + shot.durationMs, 0))}`
                                             : `0 镜 · ${secondsLabel(item.durationMs)}`}
                                     </small>
-                                    <SegmentStatus segment={item} phase={phase} />
                                 </span>
                             </button>
                         </div>
                     );
                 })}
-                {!visibleSegments.length ? (
-                    <p className="drama-storyboard-filter-note" role="status">
-                        没有符合筛选条件的段
-                    </p>
-                ) : null}
             </nav>
             <section className="drama-storyboard-segment" aria-label={segment ? `第 ${storyIndex || segment.index + 1} 段分镜` : undefined}>
                 <header className="drama-storyboard-segment-toolbar" hidden={!segment}>
@@ -249,7 +264,6 @@ export function WorkflowStoryboardPage({
                                     {shots.length} 镜 · {secondsLabel(shots.reduce((total, shot) => total + shot.durationMs, 0))}
                                 </span>
                             </h4>
-                            <SegmentStatus segment={segment} phase={phase} />
                         </div>
                     ) : null}
                     <div className="drama-storyboard-segment-actions">
@@ -257,7 +271,7 @@ export function WorkflowStoryboardPage({
                             <div className="drama-storyboard-action-group" role="group" aria-label="本段制作">
                                 <span>制作</span>
                                 {promptFailed ? (
-                                    <Button size="small" icon={<RefreshCw className="size-4" />} disabled={editingShots} onClick={() => onWriteSegmentPrompt(segment)}>
+                                    <Button size="small" icon={<RefreshCw className="size-4" />} disabled={editingShots} onClick={() => onWriteSegmentPrompt?.(segment)}>
                                         重试本段提示词
                                     </Button>
                                 ) : null}
@@ -298,21 +312,34 @@ export function WorkflowStoryboardPage({
                         <SegmentVideo segment={segment} aspectRatio={summary.production.settings.aspectRatio} />
                     </section>
                 ) : null}
-                {segment && segment.promptError ? (
-                    <p className="drama-storyboard-shot-error" role="status">
-                        {segment.promptError}
-                    </p>
+                {!collapsed && failedVideos.length > 0 ? (
+                    <div className="drama-storyboard-filter-note">
+                        <span role="status">本段有 {failedVideos.length} 个镜头的视频状态读取失败。</span>
+                        <Button
+                            type="link"
+                            size="small"
+                            loading={failedVideos.some((video) => video.isFetching)}
+                            onClick={() => {
+                                for (const video of failedVideos) void video.refetch();
+                            }}
+                        >
+                            重试读取视频状态
+                        </Button>
+                    </div>
                 ) : null}
                 {segment && !collapsed ? (
                     <div className="drama-storyboard-shots-grid">
-                        {shots.map((shot) => (
+                        {visibleShots.map(({ shot, video, state }) => (
                             <StoryboardShotCard
                                 key={shot.id}
                                 shot={shot}
                                 castById={castById}
-                                videoAllowed={videoAllowed}
+                                video={video}
+                                state={state}
+                                onPreview={(resourceId, title) => setShotPreview({ userId, projectId: summary.project.id, episodeId: detail.episode.id, resourceId, title })}
                                 defaultKind={defaultKind}
                                 onOpen={(kind) => onOpenShot(shot, kind)}
+                                onEditVideo={() => onEditShot(shot)}
                                 onRename={() => setNameEdit({ shot, draft: shot.name || "", revision: summary.production.revision, ticket: operation.capture() })}
                                 onOpenCast={onOpenCast}
                                 onInsert={() => insertAfter(shot)}
@@ -324,8 +351,17 @@ export function WorkflowStoryboardPage({
                     </div>
                 ) : null}
                 {segment && !collapsed && !shots.length ? <p role="status">本段暂无镜头。</p> : null}
-                {!segment ? <p role="status">切换“全部状态”查看本集剧情段。</p> : null}
+                {!collapsed && shots.length > 0 && !visibleShots.length ? (
+                    <p className="drama-storyboard-filter-note" role="status">
+                        {videos.some((video) => video.isPending) ? "正在读取镜头状态…" : "本段没有符合筛选条件的镜头。"}
+                    </p>
+                ) : null}
             </section>
+            {currentShotPreview ? (
+                <AppModal open centered title={currentShotPreview.title} width={760} footer={null} onCancel={() => setShotPreview(undefined)}>
+                    {shotPreviewUrl ? <video className="drama-storyboard-shot-video-preview" controls src={shotPreviewUrl} preload="metadata" playsInline /> : <p role="status">正在读取视频…</p>}
+                </AppModal>
+            ) : null}
             {nameEdit ? (
                 <AppModal
                     open
@@ -383,20 +419,31 @@ function castIds(shot: DramaShot) {
     return [...new Set(ids)];
 }
 
-function shotTone(video?: DramaShotMedia, allowed = true) {
-    if (video?.status === "failed") return "failed";
-    if (video?.status === "queued" || video?.status === "running") return "busy";
-    if (video?.status === "stale") return "stale";
-    if (video?.resourceId && ["ready", "succeeded"].includes(video.status)) return "ready";
-    return allowed ? "idle" : "blocked";
+function shotVideoState(shot: DramaShot, allowed: boolean, video: DramaShotMedia | undefined, loading: boolean, failedToLoad: boolean) {
+    if (failedToLoad) return { tone: "error", label: "状态读取失败" };
+    if (loading) return { tone: "loading", label: "读取中" };
+    if (video?.status === "failed") return { tone: "failed", label: "生成失败" };
+    if (video?.status === "queued") return { tone: "busy", label: "排队中" };
+    if (video?.status === "running") return { tone: "busy", label: "生成中" };
+    if (video?.status === "stale") return { tone: "stale", label: "核对视频版本" };
+    if (video?.status === "cancelled") return { tone: "cancelled", label: "已取消" };
+    if (video?.resourceId) return { tone: "ready", label: "视频已就绪" };
+    if (!allowed) return { tone: "blocked", label: "等待本集文字就绪" };
+    const hasShotContent = [shot.action, shot.imagePrompt, shot.videoPrompt, shot.dialogue].some((value) => value?.trim());
+    const manualPrompt = video?.config?.promptSourceHash === "" ? (video.config.prompt?.trim() ?? "") : undefined;
+    if (!(manualPrompt ?? hasShotContent)) return { tone: "draft", label: "待完善" };
+    return { tone: "idle", label: "待生成" };
 }
 
 function StoryboardShotCard({
     shot,
     castById,
-    videoAllowed,
+    video,
+    state,
+    onPreview,
     defaultKind,
     onOpen,
+    onEditVideo,
     onRename,
     onOpenCast,
     onInsert,
@@ -406,9 +453,12 @@ function StoryboardShotCard({
 }: {
     shot: DramaShot;
     castById: Map<string, DramaCast>;
-    videoAllowed: boolean;
+    video?: DramaShotMedia;
+    state: ReturnType<typeof shotVideoState>;
+    onPreview: (resourceId: string, title: string) => void;
     defaultKind: "image" | "video";
-    onOpen: (kind?: "image" | "video" | "audio") => void;
+    onOpen: (kind: "image" | "video") => void;
+    onEditVideo: () => void;
     onRename: () => void;
     onOpenCast: (id: string) => void;
     onInsert: () => void;
@@ -417,21 +467,19 @@ function StoryboardShotCard({
     canDelete: boolean;
 }) {
     const userId = useUserStore((state) => state.user?.id || "");
-    const [previewOpen, setPreviewOpen] = useState(false);
     const image = useQuery({
         queryKey: ["drama-shot-media", userId, shot.projectId, shot.id, "image"],
         queryFn: ({ signal }) => getDramaShotMedia(shot.projectId, shot.id, "image", signal),
         staleTime: 20_000,
         refetchInterval: (query) => (["queued", "running"].includes(query.state.data?.status || "") ? 3000 : false),
     });
-    const video = useQuery({
-        queryKey: ["drama-shot-media", userId, shot.projectId, shot.id, "video"],
-        queryFn: ({ signal }) => getDramaShotMedia(shot.projectId, shot.id, "video", signal),
-        staleTime: 20_000,
-        refetchInterval: (query) => (["queued", "running"].includes(query.state.data?.status || "") ? 3000 : false),
-    });
-    const videoUrl = useResourceMediaUrl(video.data?.resourceId, "playback");
-    const tone = shotTone(video.data, videoAllowed);
+    const videoResourceId = video?.resourceId;
+    const videoUrl = useResourceMediaUrl(videoResourceId, "playback");
+    const draft = state.tone === "draft";
+    const hasManualVideoPrompt = video?.config?.promptSourceHash === "";
+    const coverKind = draft || video?.resourceId ? "video" : defaultKind;
+    const openVideoForEditing = coverKind === "video" && (draft || hasManualVideoPrompt || state.tone === "error");
+    const showVideoEditor = coverKind === "image" && (hasManualVideoPrompt || ["failed", "stale", "error", "cancelled"].includes(state.tone));
     const name = shot.name || `分镜 ${shot.position + 1}`;
     const subjects = castIds(shot).flatMap((id) => {
         const cast = castById.get(id);
@@ -441,8 +489,8 @@ function StoryboardShotCard({
     const overflowSubjects = subjects.slice(visibleSubjects.length);
     const overflowSubjectLabel = `另有 ${overflowSubjects.length} 个主体：${overflowSubjects.map((cast) => cast.name).join("、")}`;
     return (
-        <article className="drama-storyboard-shot" data-tone={tone}>
-            <button className="drama-storyboard-shot-cover" type="button" aria-label={`编辑分镜 ${shot.position + 1} 的媒体`} onClick={() => onOpen(video.data?.resourceId ? "video" : defaultKind)}>
+        <article className="drama-storyboard-shot" data-tone={state.tone}>
+            <button className="drama-storyboard-shot-cover" type="button" aria-label={`编辑分镜 ${shot.position + 1} 的${draft ? "提示词" : "媒体"}`} onClick={() => (openVideoForEditing ? onEditVideo() : onOpen(coverKind))}>
                 {image.data?.resourceId ? (
                     <MediaThumb resourceId={image.data.resourceId} alt={`分镜 ${shot.position + 1}`} />
                 ) : videoUrl ? (
@@ -450,7 +498,7 @@ function StoryboardShotCard({
                 ) : (
                     <span>
                         <Clapperboard className="size-7" />
-                        {defaultKind === "video" ? "生成视频" : "生成图片"}
+                        {draft ? "编辑本镜提示词" : coverKind === "video" ? "生成视频" : "生成图片"}
                     </span>
                 )}
                 <span className="drama-storyboard-shot-time">{(shot.durationMs / 1000).toFixed(1)}s</span>
@@ -458,7 +506,7 @@ function StoryboardShotCard({
             <div className="drama-storyboard-shot-content">
                 <header>
                     <h5 title={name}>{name}</h5>
-                    <span className="drama-storyboard-shot-state">{MEDIA_STATE[video.data?.status || "idle"] || video.data?.status}</span>
+                    <span className="drama-storyboard-shot-state">{state.label}</span>
                 </header>
                 <p className="drama-storyboard-shot-description">
                     <span>【镜头语言】</span>
@@ -492,14 +540,15 @@ function StoryboardShotCard({
                         </div>
                     </section>
                 ) : null}
-                {image.isError || video.isError ? (
+                {image.isError || state.tone === "error" ? (
                     <p className="drama-storyboard-shot-error" role="status">
                         媒体状态读取失败，可打开镜头重试
                     </p>
                 ) : null}
             </div>
             <footer>
-                {video.data?.resourceId ? <Button type="text" size="small" aria-label={`预览分镜视频：${name}`} title="预览视频" icon={<Play className="size-3.5" />} onClick={() => setPreviewOpen(true)} /> : null}
+                {showVideoEditor ? <Button type="text" size="small" aria-label={`打开分镜视频：${name}`} title="打开视频工作区" icon={<Video className="size-3.5" />} onClick={onEditVideo} /> : null}
+                {videoResourceId ? <Button type="text" size="small" aria-label={`预览分镜视频：${name}`} title="预览视频" icon={<Play className="size-3.5" />} onClick={() => onPreview(videoResourceId, `预览分镜视频：${name}`)} /> : null}
                 <Button className="drama-storyboard-shot-edit" type="text" size="small" aria-label={`编辑分镜名称：${name}`} icon={<Pencil className="size-3.5" />} onClick={onRename}>
                     编辑分镜名称
                 </Button>
@@ -510,11 +559,6 @@ function StoryboardShotCard({
             <button type="button" className="drama-storyboard-shot-action is-insert" aria-label={`在此后增加镜头：${name}`} title="在此后增加镜头" disabled={actionsDisabled} onClick={onInsert}>
                 <Plus aria-hidden="true" />
             </button>
-            {previewOpen ? (
-                <AppModal open centered title={`预览分镜视频：${name}`} width={760} footer={null} onCancel={() => setPreviewOpen(false)}>
-                    {videoUrl ? <video className="drama-storyboard-shot-video-preview" controls src={videoUrl} preload="metadata" playsInline /> : <p role="status">正在读取视频…</p>}
-                </AppModal>
-            ) : null}
         </article>
     );
 }
