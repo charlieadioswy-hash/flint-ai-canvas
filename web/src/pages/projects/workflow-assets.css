@@ -396,7 +396,8 @@
 }
 
 .drama-guide-cast.is-compact:hover .drama-guide-asset-toolbar,
-.drama-guide-cast.is-compact:has(:focus-visible) .drama-guide-asset-toolbar {
+.drama-guide-cast.is-compact:has(:focus-visible) .drama-guide-asset-toolbar,
+.drama-guide-cast.is-compact[data-selected="true"] .drama-guide-asset-toolbar {
     opacity: 1;
     pointer-events: auto;
 }

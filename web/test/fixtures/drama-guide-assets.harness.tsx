@@ -414,6 +414,38 @@ test("紧凑卡顶工具栏独立于图片，三类资产快捷操作按真实�
     }
 });
 
+test("紧凑卡片勾选后在无悬停和焦点时保持快捷栏可见且可点击", async () => {
+    const hero = asset("hero", "秦子文");
+    const scene = asset("scene", "小区边缘", { kind: "scene" });
+    const prop = asset("prop", "消防斧", { kind: "prop" });
+    const cast = [hero, scene, prop];
+    const options = { compact: true, shortcuts: true, selectable: true };
+    const ui = await fixture(cast, options);
+    const stylesheet = document.createElement("style");
+    try {
+        stylesheet.textContent = await Bun.file(new URL("../../src/pages/projects/workflow-assets.css", import.meta.url)).text();
+        document.head.append(stylesheet);
+        const visibleToolbars = () =>
+            [...ui.host.querySelectorAll(".drama-guide-asset-toolbar")]
+                .filter((toolbar) => {
+                    const { opacity, pointerEvents } = getComputedStyle(toolbar);
+                    return opacity === "1" && pointerEvents === "auto";
+                })
+                .map((toolbar) => toolbar.getAttribute("aria-label"));
+
+        expect(visibleToolbars()).toEqual([]);
+        await ui.render(cast, { ...options, selectedIds: new Set([hero.id, prop.id]) });
+        expect(visibleToolbars()).toEqual(["秦子文的快捷操作", "消防斧的快捷操作"]);
+        await ui.render(cast, { ...options, selectedIds: new Set([scene.id]) });
+        expect(visibleToolbars()).toEqual(["小区边缘的快捷操作"]);
+        await ui.render(cast, options);
+        expect(visibleToolbars()).toEqual([]);
+    } finally {
+        stylesheet.remove();
+        await ui.dispose();
+    }
+});
+
 test("未提供可选回调不显示删除或存库图标，在途图片和全局忙碌阻止快捷操作", async () => {
     const hero = asset("hero", "林夏");
     const queued = asset("queued", "排队角色", { imageStatus: "queued" });
