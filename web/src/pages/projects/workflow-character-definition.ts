@@ -24,8 +24,3 @@ export function parseCharacterDefinition(raw?: string): Record<string, unknown> 
 export function characterFieldValues(definition: Record<string, unknown>, role: string) {
     return Object.fromEntries(CHARACTER_FIELDS.map(([key]) => [key, key === "role" ? role : typeof definition[key] === "string" ? definition[key] : definition[key] == null ? "" : JSON.stringify(definition[key])])) as Record<string, string>;
 }
-
-/** 仅提交用户改过的字段；未编辑字段和未知键留在服务端完整定义中。 */
-export function changedCharacterFields(baseline: Record<string, string>, current: Record<string, string>) {
-    return Object.fromEntries(CHARACTER_FIELDS.filter(([key]) => baseline[key] !== current[key]).map(([key]) => [key, current[key] ?? ""]));
-}

@@ -29,10 +29,7 @@ export function CastEditorDialog(props: CastEditorDialogProps) {
 
 function CastEditorDialogSession({ summary, cast, castId, episodeId, onClose, onChanged, children, onDirtyChange }: CastEditorDialogProps) {
     const { modal, message } = App.useApp();
-    const [editorState, setEditorState] = useState({ dirty: false, busy: false });
-    const [infoState, setInfoState] = useState({ dirty: false, busy: false });
-    const dirty = editorState.dirty || infoState.dirty;
-    const busy = editorState.busy || infoState.busy;
+    const [{ dirty, busy }, setEditorState] = useState({ dirty: false, busy: false });
     const stateChange = useRef(onDirtyChange);
     stateChange.current = onDirtyChange;
     useEffect(() => {
@@ -65,13 +62,7 @@ function CastEditorDialogSession({ summary, cast, castId, episodeId, onClose, on
     };
     return (
         <AppModal open onCancel={requestClose} mask={{ closable: !busy }} keyboard={!busy} footer={null} title={title} classNames={{ header: "sr-only" }} closable={false} flush width="100vw" rootClassName="drama-root drama-cast-workspace-modal">
-            <WorkflowCharacterLibrary
-                summary={summary}
-                cast={cast}
-                busy={editorState.busy}
-                onChanged={onChanged}
-                onDirtyChange={(dirty, busy) => setInfoState((previous) => (previous.dirty === dirty && previous.busy === busy ? previous : { dirty, busy }))}
-            >
+            <WorkflowCharacterLibrary summary={summary} cast={cast} busy={busy} onChanged={onChanged}>
                 {({ showInfo }) => (
                     <section className="drama-cast-dialog">
                         <header className="drama-cast-dialog-head">

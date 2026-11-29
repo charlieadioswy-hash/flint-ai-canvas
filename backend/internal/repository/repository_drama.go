@@ -78,9 +78,13 @@ var ErrDramaDraftStarted = errors.New("drama draft started")
 // 只在作品仍是草稿且没有任何作业时替换；名称与同用户其他项目重复时返回 ErrProjectNameConflict。
 func (r *Repository) ReplaceDramaDraft(project *model.Project, chapters []model.ProjectUnit, production *model.DramaProduction, episodes []model.DramaEpisode) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		var current model.DramaProduction
-		if err := tx.First(&current, "project_id = ? AND user_id = ?", project.ID, project.UserID).Error; err != nil {
+		// 与删除短剧保持同一锁顺序：先锁制作记录，再写项目、章节和剧集。
+		current, err := New(tx).DramaProductionForUpdate(project.ID)
+		if err != nil {
 			return err
+		}
+		if current.UserID != project.UserID {
+			return gorm.ErrRecordNotFound
 		}
 		var jobs int64
 		if err := tx.Model(&model.DramaJob{}).Where("project_id = ?", project.ID).Count(&jobs).Error; err != nil {
@@ -873,24 +877,22 @@ func (r *Repository) CancelUnboundDramaRenderJob(projectID, jobID string) (bool,
 	return result.RowsAffected == 1, result.Error
 }
 
-func (r *Repository) DeleteDramaProductionData(projectID string) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := New(tx).DeleteDramaShotMediaForProject(projectID); err != nil {
+func (r *Repository) deleteDramaProductionData(projectID string) error {
+	if err := r.DeleteDramaShotMediaForProject(projectID); err != nil {
+		return err
+	}
+	if err := r.DeleteDramaStoryboardForProject(projectID); err != nil {
+		return err
+	}
+	if err := r.DeleteDramaCastViews(projectID); err != nil {
+		return err
+	}
+	for _, entity := range []any{&model.DramaJob{}, &model.DramaTake{}, &model.DramaSegment{}, &model.DramaShot{}, &model.DramaSceneRevision{}, &model.DramaEpisode{}, &model.DramaCast{}, &model.DramaProduction{}} {
+		if err := r.db.Where("project_id = ?", projectID).Delete(entity).Error; err != nil {
 			return err
 		}
-		if err := New(tx).DeleteDramaStoryboardForProject(projectID); err != nil {
-			return err
-		}
-		if err := New(tx).DeleteDramaCastViews(projectID); err != nil {
-			return err
-		}
-		for _, entity := range []any{&model.DramaJob{}, &model.DramaTake{}, &model.DramaSegment{}, &model.DramaShot{}, &model.DramaSceneRevision{}, &model.DramaEpisode{}, &model.DramaCast{}, &model.DramaProduction{}} {
-			if err := tx.Where("project_id = ?", projectID).Delete(entity).Error; err != nil {
-				return err
-			}
-		}
-		return nil
-	})
+	}
+	return nil
 }
 
 // FailedDramaCastErrors 返回各角色/场景最近一次参考图失败的原因，供收件箱展示真实错误。

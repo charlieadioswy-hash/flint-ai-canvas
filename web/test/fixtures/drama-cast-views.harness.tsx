@@ -146,8 +146,12 @@ mock.module("@/services/api/drama-cast-views", () => ({
     },
     adoptDramaCastView: async (_projectId: string, _castId: string, viewId: string, input: { expectedRevision: number; viewRevision: number; takeId: string }) => {
         adoptions.push({ viewId, input });
+        const current = rows.find((row) => row.id === viewId)!;
+        const selected = current.takes.find((take) => take.id === input.takeId)!;
+        const adopted = { ...current, status: "ready" as const, resourceId: selected.resourceId, currentTakeId: selected.id, revision: current.revision + 1, takes: current.takes.map((take) => ({ ...take, current: take.id === selected.id })) };
+        rows = rows.map((row) => (row.id === viewId ? adopted : row));
         revision++;
-        return view();
+        return adopted;
     },
     deleteDramaCastView: async (_projectId: string, _castId: string, viewId: string) => {
         deletions.push(viewId);
@@ -440,6 +444,26 @@ test("采用视图真实历史版本只发送视图与结果归属", async () =>
     expect(adoptions).toEqual([{ viewId: "view-a", input: { expectedRevision: 3, viewRevision: 1, takeId: "take-real" } }]);
     expect(saves).toHaveLength(0);
     expect(ui.host.textContent).toContain("已将图片设为「角色背面」的当前版本");
+    await ui.close();
+});
+
+test("高级制作台多视图的历史可直接选为当前版本", async () => {
+    const takes = [
+        { id: "current", resourceId: "current-image", taskId: "current-task", version: 2, status: "ready", current: true },
+        { id: "previous", resourceId: "previous-image", taskId: "previous-task", version: 1, status: "ready", current: false },
+    ] as CastView["takes"];
+    const ui = await mount({ rows: [view({ status: "ready", currentTakeId: "current", resourceId: "current-image", takes })] });
+    const history = ui.host.querySelector<HTMLDetailsElement>("details")!;
+    history.open = true;
+    const control = history.querySelector<HTMLButtonElement>('[aria-label="选为当前版本（V1）"]')!;
+    expect(control.disabled).toBe(false);
+    await act(async () => {
+        control.click();
+        await settle();
+    });
+    expect(adoptions).toEqual([{ viewId: "view-a", input: { expectedRevision: 3, viewRevision: 1, takeId: "previous" } }]);
+    expect(history.textContent).toContain("版本 1 · 已就绪 · 当前使用");
+    expect(history.querySelector('[aria-label="选为当前版本（V1）"]')).toBeNull();
     await ui.close();
 });
 

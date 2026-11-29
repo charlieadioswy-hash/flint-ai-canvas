@@ -38,6 +38,7 @@ let refreshes = 0;
 let refreshFailure = false;
 mock.module("antd", () => ({
     Button: ({ children, loading: _loading, type: _type, size: _size, icon: _icon, iconPlacement: _iconPlacement, ...props }: Record<string, unknown>) => createElement("button", props, children as ReactNode),
+    Tooltip: ({ children }: { children: ReactNode }) => children,
     Popover: ({ open, onOpenChange, content, children }: { open: boolean; onOpenChange: (value: boolean) => void; content: ReactNode; children: ReactElement<{ onClick?: () => void }> }) => (
         <>
             {cloneElement(children, { onClick: () => onOpenChange(!open) })}
@@ -362,6 +363,29 @@ test("依赖阻塞与无法报价均禁用，不自动补图", async () => {
         await v.close();
     }
 });
+
+test("主体报价就绪时焦点从置灰提示移到可用按钮", async () => {
+    const v = await mount({ actions: ["cast_image"], onClearSelection: () => {} });
+    try {
+        const wrapper = v.host.querySelector<HTMLSpanElement>('[role="button"][aria-disabled="true"]')!;
+        expect(wrapper.tabIndex).toBe(0);
+        expect(wrapper.querySelector("button")?.disabled).toBe(true);
+        await act(async () => wrapper.focus());
+        expect(document.activeElement).toBe(wrapper);
+        await quote(v);
+        expect(wrapper.tabIndex).toBe(-1);
+        expect(document.activeElement).toBe(button(v.host, "批量生成图片 - 2积分"));
+
+        await v.rerender({ revision: 2 });
+        const clearSelection = button(v.host, "清空选择");
+        await act(async () => clearSelection.focus());
+        await quote(v);
+        expect(document.activeElement).toBe(clearSelection);
+    } finally {
+        await v.close();
+    }
+});
+
 test("账号切换隔离旧执行回执", async () => {
     const v = await mount();
     try {

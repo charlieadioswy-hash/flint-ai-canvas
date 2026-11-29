@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { App, Button, Input, InputNumber } from "antd";
 import { AlertCircle, Check, Pencil, Plus, Shirt, Trash2, X, Play, Upload, Library } from "lucide-react";
 
-import { addDramaCastLook, deleteDramaCastLook, updateDramaCastLook, setDramaCastImage, updateDramaCast, listDramaCast, getDrama, type DramaCast, type DramaCastImageStyle, type DramaSettings } from "@/services/api/drama";
+import { addDramaCastLook, deleteDramaCastLook, updateDramaCastLook, updateDramaCast, listDramaCast, getDrama, type DramaCast, type DramaCastImageStyle, type DramaSettings } from "@/services/api/drama";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { ApiError } from "@/services/api/request";
@@ -12,6 +12,7 @@ import { CastImageFields, type CastImageFieldsValue } from "./cast-image-fields"
 import { uploadResourceFile } from "@/services/api/resources";
 import { CastLibraryPicker } from "./cast-library-picker";
 import { CastImageNotSubmittedError, useCastImageQuote } from "./use-cast-image-quote";
+import { useCastImageReplacement } from "./use-cast-image-replacement";
 import { useDramaOperationScope } from "./use-drama-operation-scope";
 import { generationLabel } from "../workflow-generation";
 
@@ -261,6 +262,7 @@ export function CastLooks({
     const [adding, setAdding] = useState(false);
     const [editingId, setEditingId] = useState<string>();
     const [libraryLook, setLibraryLook] = useState<DramaCast>();
+    const [libraryPickPending, setLibraryPickPending] = useState(false);
     const [previewLook, setPreviewLook] = useState<DramaCast>();
     const [formState, setFormState] = useState({ dirty: false, busy: false });
     const [uncertain, setUncertain] = useState<Record<string, { version?: number; resourceId?: string }>>({});
@@ -274,6 +276,7 @@ export function CastLooks({
         setEditingId(undefined);
         onChanged();
     };
+    const replaceImage = useCastImageReplacement(projectId, restyle, (result) => done("自定义造型图已保存并锁定", result.affectedSegments));
     const add = useMutation({
         mutationFn: (value: LookInput) => addDramaCastLook(projectId, character.id, { ...value, ...(episodeId ? { episodeId } : {}) }),
         onSuccess: () => done("造型已保存，可上传自定义图或单独生成造型图"),
@@ -344,14 +347,17 @@ export function CastLooks({
         },
     });
     const upload = useMutation({
-        mutationFn: async ({ look, file }: { look: DramaCast; file: File }) => {
+        mutationFn: async ({ look, file, ticket }: { look: DramaCast; file: File; ticket: ReturnType<typeof operation.capture> }) => {
+            const isCurrent = () => operation.isCurrent(ticket);
+            if (!isCurrent()) return;
             const resource = await uploadResourceFile(file, "image", { fileName: file.name });
-            return setDramaCastImage(projectId, look.id, resource.id, restyle);
+            await replaceImage(look, resource.id, isCurrent);
         },
-        onSuccess: (result) => done("自定义造型图已保存并锁定", result.affectedSegments),
-        onError: (error) => message.error(error instanceof Error ? error.message : "上传失败"),
+        onError: (error, { ticket }) => {
+            if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "上传失败");
+        },
     });
-    const busy = add.isPending || remove.isPending || generate.isPending || upload.isPending || formState.busy;
+    const busy = add.isPending || remove.isPending || generate.isPending || upload.isPending || libraryPickPending || formState.busy;
     useEffect(() => {
         setUncertain((current) => {
             const next = Object.fromEntries(
@@ -501,20 +507,13 @@ export function CastLooks({
                         message.error("请选择不超过 20 MB 的图片");
                         return;
                     }
-                    modal.confirm({ title: `采用「${look.lookName}」的自定义图？`, content: "确认后保存并锁定这张图片，不调用模型生成。", okText: "确认保存", cancelText: "取消", onOk: () => upload.mutateAsync({ look, file }) });
+                    const ticket = operation.capture();
+                    modal.confirm({ title: `采用「${look.lookName}」的自定义图？`, content: "确认后保存并锁定这张图片，不调用模型生成。", okText: "确认保存", cancelText: "取消", onOk: () => upload.mutateAsync({ look, file, ticket }) });
                 }}
             />
             {previewLook?.imageResourceId ? <CanvasImagePreview storageKey={`resource:${previewLook.imageResourceId}`} alt={previewLook.lookName || "造型"} onClose={() => setPreviewLook(undefined)} /> : null}
             {libraryLook ? (
-                <CastLibraryPicker
-                    open
-                    cast={libraryLook}
-                    onClose={() => setLibraryLook(undefined)}
-                    onPick={async (resourceId) => {
-                        const result = await setDramaCastImage(projectId, libraryLook.id, resourceId, restyle);
-                        done("自定义造型图已保存并锁定", result.affectedSegments);
-                    }}
-                />
+                <CastLibraryPicker open projectId={projectId} cast={libraryLook} onClose={() => setLibraryLook(undefined)} onBusyChange={setLibraryPickPending} onPick={(resourceId, { isCurrent }) => replaceImage(libraryLook, resourceId, isCurrent)} />
             ) : null}
         </div>
     );

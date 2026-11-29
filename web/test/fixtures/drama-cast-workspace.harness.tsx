@@ -283,7 +283,8 @@ test("参考图历史打开所选原图，并使用当前参考图的缩放预�
     expect(resolveImage).toHaveBeenCalledWith(`resource:${historyResourceId}`, "");
     expect(image.src).toBe(originalImageUrl(`resource:${historyResourceId}`));
     expect(historyPreview.textContent).not.toContain("采用此版本");
-    expect(historyPanel.querySelector('[aria-label="采用 V2"]')).toBeNull();
+    expect(button("选为当前版本（V2）", historyPanel).closest("li")).toBe(historyTrigger.closest("li"));
+    expect(historyPanel.querySelector('[aria-label="选为当前版本（V3）"]')).toBeNull();
     expect(historyTrigger.getAttribute("draggable")).toBe("true");
     expect(adopt).not.toHaveBeenCalled();
     await act(async () => image.dispatchEvent(new Event("load")));
@@ -436,7 +437,11 @@ test("翻页读取并采用第 50 条之前的图片，迟到的分页结果不�
         void client.invalidateQueries({ queryKey: dramaKeys.takes("current", "cast", hero.id) });
     });
     await settleUntil(() => Boolean(finishOldPage));
-    expect(await dragHistoryImage(button("放大查看 V1", panel), mainImageTarget())).toBe(true);
+    const selectOlder = button("选为当前版本（V1）", panel);
+    await act(async () => {
+        selectOlder.click();
+        selectOlder.click();
+    });
     await settleUntil(() => panel.querySelector(".is-current b")?.textContent === "V1");
     await act(async () => finishOldPage());
     expect(panel.querySelectorAll(".is-current")).toHaveLength(1);
@@ -461,6 +466,7 @@ for (const status of ["failed", "stale"] as const) {
         await render(<RecoverableCast />);
         const panel = document.querySelector('[aria-label="参考图历史"]')!;
         await settleUntil(() => Boolean(panel.querySelector('[aria-label="放大查看 V1"]')));
+        expect(button("选为当前版本（V1）", panel).disabled).toBe(false);
         expect(await dragHistoryImage(button("放大查看 V1", panel), mainImageTarget())).toBe(true);
         await settleUntil(() => mainImageTarget().textContent?.includes("已就绪") === true);
         expect(adopt).toHaveBeenCalledWith("current", hero.id, { takeId: take.id, expectedCastRevision: original.revision, expectedImageVersion: 1, restyleSegments: true });
@@ -519,6 +525,7 @@ test("主视觉正在生成时历史图可预览，采用暂不可用", async ()
     await render(<DialogHarness castId={hero.id} items={[original]} />);
     const historyPanel = document.querySelector('[aria-label="参考图历史"]')!;
     await settleUntil(() => Boolean(historyPanel.querySelector('[aria-label="放大查看 V1"]')));
+    expect(button("选为当前版本（V1）", historyPanel).disabled).toBe(true);
     expect(await dragHistoryImage(button("放大查看 V1", historyPanel), mainImageTarget())).toBe(false);
     await click("放大查看 V1", historyPanel);
     await settleUntil(() => Boolean(document.querySelector(".canvas-image-preview-modal img")));
@@ -527,7 +534,7 @@ test("主视觉正在生成时历史图可预览，采用暂不可用", async ()
     expect(adopt).not.toHaveBeenCalled();
 });
 
-test("拖放到主图沿用待更新设置，失败保留当前图且可重试", async () => {
+test("点击选为当前版本沿用待更新设置，失败保留当前图且可重试", async () => {
     const original = { ...hero, imageVersion: 2, revision: 7, imageTakeId: "hero-take-2" };
     const old = castHistoryTake(1, "direct-older-image", false);
     const current = castHistoryTake(2, hero.imageResourceId!, true);
@@ -538,10 +545,8 @@ test("拖放到主图沿用待更新设置，失败保留当前图且可重试",
     await render(<DialogHarness castId={hero.id} items={[original]} />);
     const historyPanel = document.querySelector('[aria-label="参考图历史"]')!;
     await settleUntil(() => Boolean(historyPanel.querySelector('[aria-label="放大查看 V1"]')));
-    expect(historyPanel.querySelector('[aria-label="采用 V1"]')).toBeNull();
-    expect(historyPanel.querySelector('[aria-label="采用 V2"]')).toBeNull();
     await check("将引用视频标记为待更新", document.querySelector(".drama-cast-dialog")!);
-    expect(await dragHistoryImage(button("放大查看 V1", historyPanel), mainImageTarget())).toBe(true);
+    await click("选为当前版本（V1）", historyPanel);
     await settleUntil(() => Boolean(historyPanel.querySelector('[role="alert"]')?.textContent?.includes("图像暂不可采用")));
     expect(document.querySelector(".canvas-image-preview-modal")).toBeNull();
     expect(historyPanel.querySelector(".is-current b")?.textContent).toBe("V2");
@@ -554,11 +559,41 @@ test("拖放到主图沿用待更新设置，失败保留当前图且可重试",
             { ...old, current: true },
         ],
     });
-    expect(await dragHistoryImage(button("放大查看 V1", historyPanel), mainImageTarget())).toBe(true);
+    await click("选为当前版本（V1）", historyPanel);
     await settleUntil(() => historyPanel.querySelector(".is-current b")?.textContent === "V1");
+    expect(historyPanel.querySelector('[aria-label="选为当前版本（V1）"]')).toBeNull();
     expect(historyPanel.querySelector('[role="alert"]')).toBeNull();
     expect(adopt).toHaveBeenCalledTimes(2);
     expect(adopt).toHaveBeenLastCalledWith("current", hero.id, { takeId: old.id, expectedCastRevision: original.revision, expectedImageVersion: original.imageVersion, restyleSegments: false });
+});
+
+test("高级制作台设定的主图历史可直接选为当前版本", async () => {
+    const previous = castHistoryTake(1, "advanced-older-image", false);
+    const current = castHistoryTake(2, hero.imageResourceId!, true);
+    const original = { ...hero, imageVersion: 2, imageTakeId: current.id };
+    const updated = { ...original, imageResourceId: previous.resourceId, imageTakeId: previous.id, imageVersion: 3, revision: 2 };
+    const history = spyOn(api, "listDramaTakes").mockResolvedValue({ takes: [current, previous] });
+    const adopt = spyOn(api, "adoptDramaCastTake").mockImplementation(async () => {
+        history.mockResolvedValue({
+            takes: [
+                { ...current, current: false },
+                { ...previous, current: true },
+            ],
+        });
+        return { cast: updated, affectedSegments: 0 };
+    });
+    function AdvancedHistory() {
+        const [cast, setCast] = useState(original);
+        return <PanelHarness items={[cast]} onChanged={() => setCast(updated)} />;
+    }
+    await render(<AdvancedHistory />);
+    const panel = document.querySelector('[aria-label="参考图历史"]')!;
+    await settleUntil(() => panel.querySelector(".is-current b")?.textContent === "V2");
+    await click("选为当前版本（V1）", panel);
+    await settleUntil(() => panel.querySelector(".is-current b")?.textContent === "V1");
+    expect(adopt).toHaveBeenCalledTimes(1);
+    expect(adopt).toHaveBeenCalledWith("current", hero.id, { takeId: previous.id, expectedCastRevision: original.revision, expectedImageVersion: 2, restyleSegments: true });
+    expect(panel.querySelector('[aria-label="选为当前版本（V1）"]')).toBeNull();
 });
 
 for (const outcome of ["ready", "failed"] as const) {
@@ -1024,7 +1059,7 @@ for (const [target, label] of [
         expect(info.querySelector("h2")?.textContent).toBe(`${target.name} · ${label}信息`);
         expect(characterApi.getDramaCharacterUsage).toHaveBeenCalledWith("current", target.id, expect.any(AbortSignal));
         expect(info.querySelector(".drama-character-dialog-body > section")?.getAttribute("aria-label")).toBe("真实出镜与引用");
-        if (target.kind !== "character") expect(info.querySelector('[aria-label="年龄"]')).toBeNull();
+        expect(info.querySelector("input, textarea, select, footer")).toBeNull();
         await click("关闭", info);
         await settleUntil(() => !document.querySelector(".drama-character-dialog"));
         expect(document.querySelector(".drama-cast-dialog")).toBe(editor);
@@ -1041,68 +1076,59 @@ test("造型工作区保留辅助功能，不显示基础资产信息入口", as
     expect(characterApi.getDramaCharacterUsage).not.toHaveBeenCalled();
 });
 
-test("仅修改人物信息也会汇总到工作区未保存保护，取消关闭保留编辑", async () => {
+test("查看并关闭人物信息后可直接退出资产详情", async () => {
     const states: Array<[boolean, boolean]> = [];
     const closed = mock();
-    await render(<DialogHarness castId={hero.id} items={[hero]} onClose={closed} onDirtyChange={(dirty, busy) => states.push([dirty, busy])} />);
+    const changed = mock();
+    await render(<DialogHarness castId={hero.id} items={[hero]} onClose={closed} onChanged={changed} onDirtyChange={(dirty, busy) => states.push([dirty, busy])} />);
     const editor = document.querySelector(".drama-cast-dialog")!;
     await click("人物信息与出镜", editor);
     const info = document.querySelector(".drama-character-dialog")!;
-    await fill("年龄", "27岁", info);
-    expect(states.at(-1)).toEqual([true, false]);
-    expect(editor.querySelector(".drama-cast-dialog-save-state")?.textContent).toBe("有未保存的修改");
-    await click("关闭资产设定", editor);
-    expect(document.querySelector(".ant-modal-confirm")?.textContent).toContain("未保存的修改");
-    await click("继续编辑", document.querySelector(".ant-modal-confirm")!);
+    expect(states.at(-1)).toEqual([false, false]);
+    expect(editor.querySelector(".drama-cast-dialog-save-state")).toBeNull();
+    await click("关闭", info);
+    await settleUntil(() => !document.querySelector(".drama-character-dialog"));
     expect(closed).not.toHaveBeenCalled();
-    expect(info.querySelector<HTMLTextAreaElement>('[aria-label="年龄"]')?.value).toBe("27岁");
+    await click("关闭资产设定", editor);
+    expect(document.querySelector(".ant-modal-confirm")).toBeNull();
+    expect(closed).toHaveBeenCalledTimes(1);
+    expect(changed).not.toHaveBeenCalled();
 });
 
-test("主表单自动保存后可保存人物信息，刷新后按新版本继续保存", async () => {
+test("主表单自动保存后可查看人物信息，返回后按新版本继续保存", async () => {
     const states: Array<[boolean, boolean]> = [];
     const changed = mock();
-    const updated = { ...hero, revision: 3, appearance: "主表单中未保存的白色风衣", definitionJson: JSON.stringify({ age: "27岁" }) };
+    const updated = { ...hero, revision: 2, appearance: "主表单保存的白色风衣", definitionJson: JSON.stringify({ age: "27岁" }) };
     const refreshed = { ...dialogSummary, production: { ...dialogSummary.production, revision: 10 } };
-    let completeDefinition!: (value: { cast: DramaCast }) => void;
-    const definition = spyOn(characterApi, "updateDramaCharacterDefinition").mockReturnValue(
-        new Promise((resolve) => {
-            completeDefinition = resolve;
-        }),
-    );
     const save = spyOn(api, "updateDramaCast")
-        .mockResolvedValueOnce({ cast: { ...hero, revision: 2, appearance: updated.appearance } })
-        .mockResolvedValue({ cast: { ...updated, revision: 4 } });
+        .mockResolvedValueOnce({ cast: updated })
+        .mockResolvedValue({ cast: { ...updated, revision: 3 } });
     const generation = spyGeneration();
     const view = (current: DramaCast, summary = dialogSummary) => <DialogHarness castId={hero.id} items={[current]} summary={summary} onChanged={changed} onDirtyChange={(dirty, busy) => states.push([dirty, busy])} />;
     await render(view(hero));
     const editor = document.querySelector(".drama-cast-dialog")!;
-    await fill("外貌描述", "主表单中未保存的白色风衣", editor);
+    await fill("外貌描述", updated.appearance, editor);
     await waitForAutoSave();
     const appearance = editor.querySelector<HTMLTextAreaElement>('[aria-label="外貌描述"]');
-    await click("人物信息与出镜", editor);
-    const info = document.querySelector(".drama-character-dialog")!;
-    await fill("年龄", "27岁", info);
-    await click("保存人物信息", info);
-    await settleUntil(() => definition.mock.calls.length === 1);
-    expect(definition).toHaveBeenCalledWith("current", hero.id, { expectedRevision: 9, expectedCastRevision: 1, fields: { age: "27岁" } });
-    expect(states.at(-1)).toEqual([true, true]);
-    for (const label of ["关闭资产设定", "AI 补写外观", "图片反推提示词", "生成音色试听", "人物信息与出镜"]) expect(button(label, editor).disabled).toBe(true);
-    expect(save).toHaveBeenCalledTimes(1);
-    await act(async () => completeDefinition({ cast: updated }));
-    await settleUntil(() => !document.querySelector(".drama-character-dialog"));
-    expect(states.at(-1)).toEqual([false, false]);
-    expect(button("人物信息与出镜", editor).disabled).toBe(false);
     spyOn(api, "getDrama").mockResolvedValue(refreshed);
     await act(async () => {
         client.setQueryData(dramaKeys.summary("current"), refreshed);
     });
     await render(view(updated, refreshed));
+    await click("人物信息与出镜", editor);
+    const info = document.querySelector(".drama-character-dialog")!;
+    expect(info.textContent).toContain(updated.appearance);
+    expect(info.querySelector('[aria-label="结构化人物信息"]')?.textContent).toContain("27岁");
+    await click("关闭", info);
+    await settleUntil(() => !document.querySelector(".drama-character-dialog"));
+    expect(states.at(-1)).toEqual([false, false]);
+    expect(save).toHaveBeenCalledTimes(1);
     expect(editor.querySelector('[aria-label="外貌描述"]')).toBe(appearance);
-    expect(appearance?.value).toBe("主表单中未保存的白色风衣");
-    await fill("外貌描述", "人物信息保存后继续补充的白色风衣", editor);
+    expect(appearance?.value).toBe(updated.appearance);
+    await fill("外貌描述", "查看人物信息后补充的白色风衣", editor);
     await waitForAutoSave();
     await settleUntil(() => save.mock.calls.length === 2);
-    expect(save.mock.calls[1][2]).toEqual(expect.objectContaining({ expectedRevision: 10, expectedCastRevision: 3, appearance: "人物信息保存后继续补充的白色风衣" }));
+    expect(save.mock.calls[1][2]).toEqual(expect.objectContaining({ expectedRevision: 10, expectedCastRevision: 2, appearance: "查看人物信息后补充的白色风衣" }));
     expectNoGeneration(generation);
 });
 
@@ -2350,16 +2376,149 @@ for (const target of [hero, room, castFixture("prop", "玉佩", { kind: "prop" }
     });
 }
 
+async function openMainCastAction(label: string) {
+    await click("更多操作");
+    const action = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes(label));
+    await settleUntil(() => Boolean(action()));
+    await act(async () => action()!.click());
+}
+
 test("主视图的更多操作可打开当前资产的参考图素材库", async () => {
     const generation = spyGeneration();
     await render(<DialogHarness castId={hero.id} items={[hero]} />);
-    await click("更多操作");
-    const libraryItem = () => [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("从素材库选择"));
-    await settleUntil(() => Boolean(libraryItem()));
-    await act(async () => libraryItem()!.click());
+    await openMainCastAction("从素材库选择");
     await settleUntil(() => Boolean(document.body.textContent?.includes(`选择「${hero.name}」的角色参考图`)));
     expectNoGeneration(generation);
 });
+
+test("主图素材库按打开时的版本保存，冲突后刷新和重选", async () => {
+    const hydrated = useUserStore.getState().hydrated;
+    useUserStore.setState({ hydrated: true });
+    try {
+        const initial = { ...hero, imageVersion: 3 };
+        const refreshed = { ...initial, imageVersion: 4, imageResourceId: "newer-image", revision: 2 };
+        const asset: ImageAsset = {
+            id: "library-image",
+            kind: "image",
+            title: "素材库参考图",
+            coverUrl: "",
+            tags: [],
+            createdAt: "",
+            updatedAt: "",
+            data: { dataUrl: "", width: 1, height: 1, bytes: 1, mimeType: "image/png", storageKey: "resource:library-image" },
+        };
+        spyOn(userDataSync, "loadAssetLibraryPage").mockResolvedValue({ assets: [asset], page: 1, pageSize: 40, total: 1, hasMore: false });
+        const adopt = spyOn(api, "setDramaCastImage")
+            .mockRejectedValueOnce(new ApiError("参考图版本已变化，请刷新后重新选择", { status: 409 }))
+            .mockResolvedValue({ cast: { ...refreshed, imageVersion: 5, imageResourceId: "library-image" }, affectedSegments: 0 });
+        const invalidate = spyOn(client, "invalidateQueries");
+        await render(<DialogHarness castId={hero.id} items={[initial]} />);
+        await openMainCastAction("从素材库选择");
+        const card = () => document.querySelector<HTMLButtonElement>(`.asset-picker-card-action[title="${asset.title}"]`);
+        await settleUntil(() => Boolean(card()));
+        await render(<DialogHarness castId={hero.id} items={[refreshed]} />);
+        await act(async () => card()!.click());
+        await click("用作参考图并锁定");
+        expect(adopt).toHaveBeenLastCalledWith("current", hero.id, "library-image", true, { expectedImageVersion: initial.imageVersion });
+        expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drama", "current", "cast"], exact: true });
+        await settleUntil(() => !card());
+        await openMainCastAction("从素材库选择");
+        await settleUntil(() => Boolean(card()));
+        await act(async () => card()!.click());
+        await click("用作参考图并锁定");
+        expect(adopt).toHaveBeenLastCalledWith("current", hero.id, "library-image", true, { expectedImageVersion: refreshed.imageVersion });
+    } finally {
+        useUserStore.setState({ hydrated });
+    }
+});
+
+test("主图本地选图期间轮询更新，仍按打开文件选择器时的图片版本保存", async () => {
+    const initial = { ...hero, imageVersion: 3 };
+    const refreshed = { ...initial, imageVersion: 4, imageResourceId: "newer-image", revision: 2 };
+    const upload = spyOn(resources, "uploadResourceFile").mockResolvedValue({ id: "uploaded-image" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
+    const adopt = spyOn(api, "setDramaCastImage").mockRejectedValue(new ApiError("参考图版本已变化，请刷新后重新选择", { status: 409 }));
+    const invalidate = spyOn(client, "invalidateQueries");
+    await render(<DialogHarness castId={hero.id} items={[initial]} />);
+    await openMainCastAction("上传形象图");
+    await render(<DialogHarness castId={hero.id} items={[refreshed]} />);
+    const input = document.querySelector<HTMLInputElement>(`[aria-label="上传${hero.name}的形象图"]`)!;
+    const file = new File(["image"], "主图.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { value: [file], configurable: true });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    await settleUntil(() => adopt.mock.calls.length === 1);
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(adopt).toHaveBeenCalledWith("current", hero.id, "uploaded-image", true, { expectedImageVersion: initial.imageVersion });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drama", "current", "cast"], exact: true });
+});
+
+for (const pending of ["upload", "receipt"] as const) {
+    test(`离开资产详情后，迟到的${pending === "upload" ? "上传结果" : "保存回执"}不会覆盖新选图或刷新旧页面`, async () => {
+        const hydrated = useUserStore.getState().hydrated;
+        useUserStore.setState({ hydrated: true });
+        try {
+            const data = { dataUrl: "data:image/png;base64,AA==", width: 1, height: 1, bytes: 1, mimeType: "image/png" };
+            const original: ImageAsset = {
+                id: "old-library-asset",
+                kind: "image",
+                title: "旧参考图",
+                coverUrl: "",
+                tags: [],
+                createdAt: "",
+                updatedAt: "",
+                data: { ...data, storageKey: pending === "receipt" ? "resource:old-image" : undefined },
+            };
+            const recent: ImageAsset = { ...original, id: "new-library-asset", title: "新参考图", data: { ...data, storageKey: "resource:new-image" } };
+            spyOn(userDataSync, "loadAssetLibraryPage").mockResolvedValue({ assets: [original, recent], page: 1, pageSize: 40, total: 2, hasMore: false });
+            let finishUpload!: (result: Awaited<ReturnType<typeof imageStorage.uploadImage>>) => void;
+            const upload = spyOn(imageStorage, "uploadImage").mockImplementation(() => new Promise((resolve) => (finishUpload = resolve)));
+
+            const initial = { ...hero, imageVersion: 3 };
+            const refreshed = pending === "receipt" ? { ...initial, imageVersion: 4, revision: 2, imageResourceId: "old-image", locked: true } : initial;
+            let finishSave!: (result: Awaited<ReturnType<typeof api.setDramaCastImage>>) => void;
+            const adopt = spyOn(api, "setDramaCastImage").mockImplementation(async (_project, _cast, id) => {
+                if (id === "old-image") return new Promise((resolve) => (finishSave = resolve));
+                return { cast: { ...refreshed, imageResourceId: id, imageVersion: refreshed.imageVersion + 1, revision: refreshed.revision! + 1, locked: true }, affectedSegments: 0 };
+            });
+            const choose = async (asset: ImageAsset) => {
+                await openMainCastAction("从素材库选择");
+                const card = () => document.querySelector<HTMLButtonElement>(`.asset-picker-card-action[title="${asset.title}"]`);
+                await settleUntil(() => Boolean(card()));
+                await act(async () => card()!.click());
+                await click("用作参考图并锁定");
+            };
+
+            const oldChanged = mock(() => {});
+            const newChanged = mock(() => {});
+            const states: Array<[boolean, boolean]> = [];
+            await render(<DialogHarness castId={hero.id} items={[initial]} onChanged={oldChanged} onDirtyChange={(dirty, busy) => states.push([dirty, busy])} />);
+            await choose(original);
+            expect(states.at(-1)).toEqual([false, true]);
+            expect(button("返回").disabled).toBe(true);
+            if (pending === "upload") {
+                expect(upload).toHaveBeenCalledWith(data.dataUrl);
+                expect(adopt).not.toHaveBeenCalled();
+            } else {
+                expect(adopt).toHaveBeenCalledWith("current", hero.id, "old-image", true, { expectedImageVersion: 3 });
+            }
+
+            await render(null);
+            await render(<DialogHarness castId={hero.id} items={[refreshed]} onChanged={newChanged} />);
+            await choose(recent);
+            await settleUntil(() => newChanged.mock.calls.length === 1 && !button("返回").disabled);
+            expect(adopt).toHaveBeenLastCalledWith("current", hero.id, "new-image", true, { expectedImageVersion: refreshed.imageVersion });
+
+            await act(async () => {
+                if (pending === "upload") finishUpload({ ...data, url: "", storageKey: "resource:old-image" });
+                else finishSave({ cast: refreshed, affectedSegments: 0 });
+            });
+            expect(adopt).toHaveBeenCalledTimes(pending === "upload" ? 1 : 2);
+            expect(oldChanged).not.toHaveBeenCalled();
+            expect(newChanged).toHaveBeenCalledTimes(1);
+        } finally {
+            useUserStore.setState({ hydrated });
+        }
+    });
+}
 
 test("独立视图右侧版本可预览历史原图，关闭后停留在当前视图", async () => {
     const front = independentView(hero, "front-view", "正面图");
@@ -2390,7 +2549,7 @@ test("独立视图右侧版本可预览历史原图，关闭后停留在当前�
     expect(onClose).not.toHaveBeenCalled();
     expect(document.querySelector('[aria-label="正面图工作区"]') === workspace).toBe(true);
     expect(document.activeElement === trigger).toBe(true);
-    expect(historyPanel.textContent).not.toContain("采用此版本");
+    expect(button("选为当前版本（V8）", historyPanel).closest("li")).toBe(trigger.closest("li"));
     expect(trigger.getAttribute("draggable")).toBe("true");
 });
 
@@ -2539,9 +2698,10 @@ test("独立视图连续保存与采用后再保存都使用刷新后的作品�
         row = { ...row, revision: row.revision + 1, config: input.config };
         return row;
     });
-    spyOn(viewApi, "adoptDramaCastView").mockImplementation(async () => {
+    const adopt = spyOn(viewApi, "adoptDramaCastView").mockImplementation(async () => {
         revision++;
-        row = { ...row, revision: row.revision + 1 };
+        const take = row.takes[0];
+        row = { ...row, revision: row.revision + 1, resourceId: take.resourceId, currentTakeId: take.id, takes: [{ ...take, current: true }] };
         return row;
     });
     await render(<DialogHarness castId={hero.id} items={[hero]} />);
@@ -2554,8 +2714,12 @@ test("独立视图连续保存与采用后再保存都使用刷新后的作品�
     await settle();
     expect(save.mock.calls[0][3]).toEqual(expect.objectContaining({ expectedRevision: 9, viewRevision: 4 }));
     expect(save.mock.calls[1][3]).toEqual(expect.objectContaining({ expectedRevision: 10, viewRevision: 5 }));
-    expect(await dragHistoryImage(button("放大查看正面图版本 8"), document.querySelector('[aria-label="当前独立视图"]')!)).toBe(true);
-    await settle();
+    const historyPanel = document.querySelector('[aria-label="独立视图版本记录"]')!;
+    await click("选为当前版本（V8）", historyPanel);
+    await settleUntil(() => historyPanel.querySelector(".is-current b")?.textContent === "版本 8");
+    expect(adopt).toHaveBeenCalledTimes(1);
+    expect(adopt).toHaveBeenCalledWith("current", hero.id, row.id, { expectedRevision: 11, viewRevision: 6, takeId: row.takes[0].id });
+    expect(historyPanel.querySelector('[aria-label="选为当前版本（V8）"]')).toBeNull();
     await fill("视图补充提示词", "采用后继续编辑");
     await waitForAutoSave();
     await settle();

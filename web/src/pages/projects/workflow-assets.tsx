@@ -238,7 +238,14 @@ function WorkflowAssetsSession({
     const batchBusy = KINDS.some((kind) => batchActivity[kind]);
     const editingFrozen = locked || pending || Boolean(deleteDraft) || libraryState.busy || editorState.busy || batchBusy;
     const frozen = editingFrozen || extractionSubmitting;
-    const assetFrozen = frozen || assetEditBlocked || batchAddOpen;
+    let assetDisabledReason: string | undefined;
+    if (configurationBusy) {
+        if (!configurationEpisodeId) assetDisabledReason = "请先选择剧集";
+        else if (episodeSettingsQuery.isError || episodeSettingsQuery.isSuccess) assetDisabledReason = "本集配置读取失败，请重新读取";
+        else assetDisabledReason = "正在读取本集配置，请稍候";
+    } else if (assetEditBlocked) assetDisabledReason = "请先完成作品制作配置";
+    else if (frozen || batchAddOpen) assetDisabledReason = "请等待当前操作完成";
+    const assetFrozen = Boolean(assetDisabledReason);
     latest.current = { onChanged, onGenerate, onDirtyChange };
     const dirty = Boolean(addDraft.name.trim()) || batchAddState.dirty || libraryState.dirty || editorState.dirty;
     useEffect(() => {
@@ -513,10 +520,10 @@ function WorkflowAssetsSession({
                         kind={variant === "library" ? kind : undefined}
                         episodeId={variant === "episode" ? selectedEpisodeId : undefined}
                         showToolbar={variant === "library"}
-                        busy={assetFrozen}
+                        blockedReason={assetDisabledReason}
                         onChanged={onChanged}
                     >
-                        {(visible, refreshing) => (
+                        {(visible, refreshBlockReason) => (
                             <div className="drama-workflow-assets-columns">
                                 {(variant === "library" ? [kind] : KINDS).map((columnKind) => (
                                     <WorkflowAssetColumn
@@ -525,7 +532,7 @@ function WorkflowAssetsSession({
                                         episodeId={configurationEpisodeId || undefined}
                                         kind={columnKind}
                                         cast={visible.filter((item) => item.kind === columnKind)}
-                                        busy={assetFrozen || refreshing}
+                                        blockedReason={assetDisabledReason || refreshBlockReason}
                                         loading={loading}
                                         selectable={variant === "episode"}
                                         extractionAction={variant === "episode" ? renderExtraction(columnKind) : undefined}
@@ -539,7 +546,7 @@ function WorkflowAssetsSession({
                                                         episodeId={configurationEpisodeId || undefined}
                                                         kind={columnKind}
                                                         cast={projectCast}
-                                                        busy={libraryBlocked(columnKind) || refreshing}
+                                                        busy={libraryBlocked(columnKind) || Boolean(refreshBlockReason)}
                                                         onChanged={() => refreshProject(operation.capture())}
                                                         onDirtyChange={(dirty, busy) => reportLibraryState(columnKind, dirty, busy)}
                                                     />
@@ -635,7 +642,7 @@ function WorkflowAssetColumn({
     episodeId,
     kind,
     cast,
-    busy,
+    blockedReason,
     loading,
     selectable,
     extractionAction,
@@ -652,7 +659,7 @@ function WorkflowAssetColumn({
     episodeId?: string;
     kind: DramaCastKind;
     cast: DramaCast[];
-    busy: boolean;
+    blockedReason?: string;
     loading: boolean;
     selectable: boolean;
     extractionAction?: ReactNode;
@@ -666,6 +673,7 @@ function WorkflowAssetColumn({
     onSaveToLibrary?: (cast: DramaCast) => void;
 }) {
     const [selection, setSelection] = useState<Set<string>>(() => new Set());
+    const busy = Boolean(blockedReason);
     const ids = cast.map((item) => item.id);
     const selected = ids.filter((id) => selection.has(id));
     const selectedCurrent = ids.filter((id) => selection.has(id));
@@ -702,7 +710,7 @@ function WorkflowAssetColumn({
                             compact
                             triggerLabel={`生成${label}图片`}
                             scopeDescription={`范围：当前集已选 ${selected.length} 项${label}及关联造型。`}
-                            disabled={busy || loading}
+                            disabledReason={blockedReason || (loading ? "正在读取资产，请稍候" : undefined)}
                             onChanged={onChanged}
                             onBusyChange={onBusyChange}
                         />

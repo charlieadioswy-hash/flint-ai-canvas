@@ -196,6 +196,92 @@ func TestDeleteAssetKeepsResourceSharedByIndependentAsset(t *testing.T) {
 	}
 }
 
+func TestPurgeAssetRetainsNewDramaReferenceAndSharedObject(t *testing.T) {
+	const userID = "user-1"
+	svc, db, _ := newResourceDeletionTestService(t)
+	selected := model.Resource{ID: "selected-image", UserID: userID, Provider: "local", ObjectKey: "shared.png", Status: model.ResourceStatusReady, MimeType: "image/png"}
+	alias := model.Resource{ID: "image-alias", UserID: userID, Provider: "local", ObjectKey: selected.ObjectKey, Status: model.ResourceStatusReady}
+	unused := model.Resource{ID: "unused-image", UserID: userID, Provider: "local", ObjectKey: "unused.png", Status: model.ResourceStatusReady}
+	asset := model.Asset{ID: "asset-target", UserID: userID, Title: "待删除素材", PayloadJSON: `{"data":{"storageKey":"resource:selected-image"}}`}
+	project := model.Project{ID: "project", UserID: userID, Name: "短剧", Type: "short-drama"}
+	production := model.DramaProduction{ProjectID: project.ID, UserID: userID, GuideStep: model.DramaGuideAssets, Status: model.DramaStatusPaused}
+	cast := model.DramaCast{ID: "cast", ProjectID: project.ID, Kind: "prop", Name: "道具"}
+	for _, row := range []any{&selected, &alias, &unused, &asset, &project, &production, &cast} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	// 模拟检查结束后才出现短剧引用，删除已有的计划仍包含选中的资源。
+	ids := []string{selected.ID, alias.ID, unused.ID}
+	jobs := resourceDeletionJobs(userID, map[string]*model.Resource{resourceStorageIdentity(&alias): &alias, resourceStorageIdentity(&unused): &unused})
+	if _, err := svc.SetDramaCastImage(userID, project.ID, cast.ID, SetDramaCastImageRequest{ResourceID: selected.ID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.repo.DeleteAssetsAndResources(userID, []string{asset.ID}, ids, jobs, true); err != nil {
+		t.Fatal(err)
+	}
+	if assets, err := svc.repo.AssetsForUserIDs(userID, []string{asset.ID}); err != nil || len(assets) != 0 {
+		t.Fatalf("library record was not deleted: %+v, %v", assets, err)
+	}
+	if resources, err := svc.repo.ResourcesForUserIDs(userID, ids); err != nil || len(resources) != 1 || resources[0].ID != selected.ID {
+		t.Fatalf("incorrect resource rows after deletion: %+v, %v", resources, err)
+	}
+	var enqueued []model.ResourceDeletionJob
+	if err := db.Find(&enqueued).Error; err != nil || len(enqueued) != 1 || enqueued[0].ResourceID != unused.ID {
+		t.Fatalf("incorrect physical cleanup jobs: %+v, %v", enqueued, err)
+	}
+}
+
+func TestPurgeAssetRetainsPlaybackObjectsReferencedByDrama(t *testing.T) {
+	const userID = "user-1"
+	for _, referenceTiming := range []string{"before-planning", "after-planning"} {
+		t.Run(referenceTiming, func(t *testing.T) {
+			svc, db, _ := newResourceDeletionTestService(t)
+			selected := model.Resource{
+				ID: "selected-video", UserID: userID, Kind: "video", MimeType: "video/mp4", Provider: "test-cloud", Bucket: "videos", ObjectKey: "original.mp4",
+				Status: model.ResourceStatusReady, PlaybackStatus: model.PlaybackStatusReady, PlaybackObjectKey: "playback.mp4",
+			}
+			alias := selected
+			alias.ID, alias.ObjectKey = "video-alias", "alias-original.mp4"
+			alternate := selected
+			alternate.ID, alternate.PlaybackObjectKey = "alternate-playback", "alternate-playback.mp4"
+			asset := model.Asset{ID: "asset-target", UserID: userID, Title: "待删除素材", PayloadJSON: `{"data":{"storageKey":"resource:selected-video"},"metadata":{"referenceResourceIds":["video-alias","alternate-playback"]}}`}
+			project := model.Project{ID: "project", UserID: userID, Name: "短剧", Type: "short-drama"}
+			production := model.DramaProduction{ProjectID: project.ID, UserID: userID, Status: model.DramaStatusPaused}
+			take := model.DramaTake{ID: "take", ProjectID: project.ID, OwnerID: "segment", Kind: "video", ResourceID: selected.ID, Version: 1}
+			for _, row := range []any{&selected, &alias, &alternate, &asset, &project, &production} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			ids := []string{selected.ID, alias.ID, alternate.ID}
+			var jobs []model.ResourceDeletionJob
+			if referenceTiming == "after-planning" {
+				jobs = resourceDeletionJobs(userID, map[string]*model.Resource{selected.ID: &selected, alias.ID: &alias, alternate.ID: &alternate})
+			}
+			if err := db.Create(&take).Error; err != nil {
+				t.Fatal(err)
+			}
+			if referenceTiming == "before-planning" {
+				if err := svc.PurgeUserAsset(userID, asset.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := svc.repo.DeleteAssetsAndResources(userID, []string{asset.ID}, ids, jobs, true); err != nil {
+				t.Fatal(err)
+			}
+			if resources, err := svc.repo.ResourcesForUserIDs(userID, ids); err != nil || len(resources) != 1 || resources[0].ID != selected.ID {
+				t.Fatalf("incorrect resource rows after deletion: %+v, %v", resources, err)
+			}
+			var enqueued []model.ResourceDeletionJob
+			if err := db.Order("object_key").Find(&enqueued).Error; err != nil || len(enqueued) != 2 ||
+				enqueued[0].ResourceID != alias.ID || enqueued[0].ObjectKey != alias.ObjectKey ||
+				enqueued[1].ResourceID != alternate.ID || enqueued[1].ObjectKey != alternate.PlaybackObjectKey {
+				t.Fatalf("incorrect physical cleanup jobs: %+v, %v", enqueued, err)
+			}
+		})
+	}
+}
+
 func TestDeleteAssetStillRejectsLiveCanvasResourceReference(t *testing.T) {
 	svc, db, _ := newResourceDeletionTestService(t)
 	resource := model.Resource{ID: "resource-canvas", UserID: "user-1", Provider: "local", ObjectKey: "users/user-1/image/canvas.png", Status: model.ResourceStatusReady}
@@ -450,6 +536,37 @@ func TestDetachedResourceCleanupRemovesOrphanAndKeepsAssetBackedResource(t *test
 	}
 	if orphanCount != 0 || backedCount != 1 {
 		t.Fatalf("cleanup result: orphan=%d backed=%d", orphanCount, backedCount)
+	}
+}
+
+func TestDetachedResourceCleanupKeepsSharedPlaybackUntilLastReference(t *testing.T) {
+	const userID = "user-1"
+	svc, db, _ := newResourceDeletionTestService(t)
+	retained := model.Resource{
+		ID: "asset-video", UserID: userID, Kind: "video", MimeType: "video/mp4", Provider: "test-cloud", Bucket: "videos", ObjectKey: "asset.mp4",
+		Status: model.ResourceStatusReady, PlaybackStatus: model.PlaybackStatusReady, PlaybackObjectKey: "shared-playback.mp4",
+	}
+	orphan := retained
+	orphan.ID, orphan.ObjectKey = "orphan-video", "orphan.mp4"
+	asset := model.Asset{ID: "asset", UserID: userID, Title: "仍在使用的视频", PayloadJSON: `{"data":{"storageKey":"resource:asset-video"}}`}
+	for _, row := range []any{&retained, &orphan, &asset} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.cleanupDetachedUserResources(userID, []model.Resource{orphan}); err != nil {
+		t.Fatal(err)
+	}
+	var queued []model.ResourceDeletionJob
+	if err := db.Find(&queued).Error; err != nil || len(queued) != 1 || queued[0].ObjectKey != orphan.ObjectKey {
+		t.Fatalf("orphan cleanup must keep the shared playback copy: %+v, %v", queued, err)
+	}
+	if err := svc.PurgeUserAsset(userID, asset.ID); err != nil {
+		t.Fatal(err)
+	}
+	var playbackJobs int64
+	if err := db.Model(&model.ResourceDeletionJob{}).Where("object_key = ?", retained.PlaybackObjectKey).Count(&playbackJobs).Error; err != nil || playbackJobs != 1 {
+		t.Fatalf("expected one cleanup job after deleting the last reference: jobs=%d, err=%v", playbackJobs, err)
 	}
 }
 

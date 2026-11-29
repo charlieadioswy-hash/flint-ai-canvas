@@ -44,7 +44,6 @@ import {
     adoptDramaCastTake,
     getDrama,
     listDramaCast,
-    setDramaCastImage,
     updateDramaCast,
     updateDramaCastLook,
     deleteDramaCastLook,
@@ -80,6 +79,7 @@ import { CastViews, CastViewWorkspace, type SelectedCastView } from "./cast-view
 import { CastHistoryDragProvider, useCastHistoryDrag, type CastHistoryImage } from "./cast-history-drag";
 import { CastLooks } from "./cast-looks";
 import { useCastRegenerationGuard } from "./use-cast-regeneration-guard";
+import { useCastImageReplacement } from "./use-cast-image-replacement";
 import { useDramaOperationScope } from "./use-drama-operation-scope";
 import { CastImageNotSubmittedError, useCastImageQuote } from "./use-cast-image-quote";
 import { WorkflowBatch } from "../workflow-batch";
@@ -477,6 +477,7 @@ function CastEditorSession(props: CastEditorProps) {
             viewBusy={viewBusy || adoptMain.isPending}
             onDropOnMain={dropOnMain}
             mainDropDisabled={mainDropDisabled}
+            pendingAdoptionTakeId={adoptMain.isPending ? adoptMain.variables?.takeId : undefined}
             adoptionError={adoptMain.isError && !adoptMain.variables?.sourceViewId ? (adoptMain.error instanceof Error ? adoptMain.error.message : "设置主视图失败，请重试") : undefined}
             onDirtyChange={(dirty, busy) => setMainState((previous) => (previous.dirty === dirty && previous.busy === busy ? previous : { dirty, busy }))}
         />
@@ -520,6 +521,7 @@ function CastEditorForm({
     viewBusy,
     onDropOnMain,
     mainDropDisabled,
+    pendingAdoptionTakeId,
     adoptionError,
 }: CastEditorProps & {
     regenerationGuard: ReturnType<typeof useCastRegenerationGuard>;
@@ -530,6 +532,7 @@ function CastEditorForm({
     viewBusy: boolean;
     onDropOnMain: (source: CastHistoryImage) => void;
     mainDropDisabled: boolean;
+    pendingAdoptionTakeId?: string;
     adoptionError?: string;
 }) {
     const { message, modal } = App.useApp();
@@ -557,6 +560,7 @@ function CastEditorForm({
     const [to, setTo] = useState<number | null>(cast.lookToChapter || null);
     const [imageOptions, setImageOptions] = useState(() => castImageOptionsDraft(cast.imageOptionsJson));
     const [referenceUploadPending, setReferenceUploadPending] = useState(false);
+    const [libraryPickPending, setLibraryPickPending] = useState(false);
     const [baselineCast, setBaselineCast] = useState(cast);
     const summary = useQuery({ queryKey: dramaKeys.summary(projectId), queryFn: ({ signal }) => getDrama(projectId, signal) });
     const [generationNotice, setGenerationNotice] = useState<{ kind: "failed" | "uncertain" | "submitted"; text: string; version: number; resourceId?: string; saved: boolean }>();
@@ -781,23 +785,25 @@ function CastEditorForm({
     });
     // 上传或从素材库选的形象图直接成为参考图并锁定：不会被重新生成覆盖，剧情段视频按这张图生成。
     const fileRef = useRef<HTMLInputElement>(null);
-    const [libraryOpen, setLibraryOpen] = useState(false);
-    const imageAdopted = (result: Awaited<ReturnType<typeof setDramaCastImage>>) => {
+    const fileImageVersion = useRef(cast.imageVersion);
+    const [libraryCast, setLibraryCast] = useState<DramaCast>();
+    const replaceImage = useCastImageReplacement(projectId, restyle, (result) => {
         acceptIndependentUpdate(result.cast);
         if (result.unchanged) message.info("已在使用这张图");
         else message.success(result.affectedSegments ? `已替换并锁定形象；${result.affectedSegments} 个剧情段的视频已标记为待更新` : "已替换并锁定形象，之后的剧情段视频按这张图生成");
         onChanged();
-    };
-    const upload = useMutation({
-        mutationFn: async (file: File) => {
-            const resource = await uploadResourceFile(file, "image", { fileName: file.name });
-            return setDramaCastImage(projectId, cast.id, resource.id, restyle);
-        },
-        onSuccess: imageAdopted,
-        onError: (error) => message.error(error instanceof Error ? error.message : "上传失败"),
     });
-    // 素材库选图的失败由选择弹窗内联显示，这里只处理成功。
-    const adoptLibraryImage = async (resourceId: string) => imageAdopted(await setDramaCastImage(projectId, cast.id, resourceId, restyle));
+    const upload = useMutation({
+        mutationFn: async ({ file, expectedImageVersion, ticket }: { file: File; expectedImageVersion: number; ticket: ReturnType<typeof operation.capture> }) => {
+            const isCurrent = () => operation.isCurrent(ticket);
+            if (!isCurrent()) return;
+            const resource = await uploadResourceFile(file, "image", { fileName: file.name });
+            await replaceImage({ id: cast.id, imageVersion: expectedImageVersion }, resource.id, isCurrent);
+        },
+        onError: (error, { ticket }) => {
+            if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "上传失败");
+        },
+    });
     const isCharacter = cast.kind === "character" && !isLook;
     const kindLabel = isLook ? "造型" : CAST_KIND_LABEL[cast.kind];
     const previewResource = selectedView ? selectedView.resourceId : cast.imageResourceId;
@@ -808,13 +814,22 @@ function CastEditorForm({
         const label = `${cast.lookName || cast.name} · ${kindLabel}参考图`;
         setPreviewImage({ resourceId, alt: take ? `${label} · V${take.version}` : label });
     };
-    const editBlocked = Boolean(selectedView) || regenerate.isPending || upload.isPending || viewBusy || lock.isPending || lookState.busy || regenerationGuard.busy || mediaBusy(cast.imageStatus);
-    const saving = autoSave.isPending || regenerate.isPending || upload.isPending || referenceUploadPending || lock.isPending || lookState.busy || regenerationGuard.busy;
+    const editBlocked = Boolean(selectedView) || regenerate.isPending || upload.isPending || libraryPickPending || viewBusy || lock.isPending || lookState.busy || regenerationGuard.busy || mediaBusy(cast.imageStatus);
+    const saving = autoSave.isPending || regenerate.isPending || upload.isPending || libraryPickPending || referenceUploadPending || lock.isPending || lookState.busy || regenerationGuard.busy;
     const busy = saving || viewBusy || mediaBusy(cast.imageStatus) || dirty;
     const dropDisabled = selectedView ? selectedView.dropDisabled : busy || mainDropDisabled;
     const mainActions = [
-        { key: "upload", label: "上传形象图", icon: <Upload className="size-4" />, onClick: () => fileRef.current?.click(), loading: upload.isPending },
-        { key: "library", label: "从素材库选择", icon: <FolderOpen className="size-4" />, onClick: () => setLibraryOpen(true) },
+        {
+            key: "upload",
+            label: "上传形象图",
+            icon: <Upload className="size-4" />,
+            onClick: () => {
+                fileImageVersion.current = cast.imageVersion;
+                fileRef.current?.click();
+            },
+            loading: upload.isPending,
+        },
+        { key: "library", label: "从素材库选择", icon: <FolderOpen className="size-4" />, onClick: () => setLibraryCast(cast) },
         { key: "canvas", label: "在画布中精修", icon: <Brush className="size-4" />, onClick: onOpenCanvas, loading: canvasOpening, title: dirty ? "正在自动保存设定" : undefined },
     ];
     const deleteLook = () =>
@@ -1165,7 +1180,9 @@ function CastEditorForm({
                         </Button>
                     ) : null}
                 </div>
-                {libraryOpen ? <CastLibraryPicker open={libraryOpen} cast={cast} onClose={() => setLibraryOpen(false)} onPick={adoptLibraryImage} /> : null}
+                {libraryCast ? (
+                    <CastLibraryPicker open projectId={projectId} cast={libraryCast} onClose={() => setLibraryCast(undefined)} onBusyChange={setLibraryPickPending} onPick={(resourceId, { isCurrent }) => replaceImage(libraryCast, resourceId, isCurrent)} />
+                ) : null}
                 <input
                     ref={fileRef}
                     type="file"
@@ -1184,7 +1201,7 @@ function CastEditorForm({
                             message.warning("图片不超过 20MB");
                             return;
                         }
-                        upload.mutate(file);
+                        upload.mutate({ file, expectedImageVersion: fileImageVersion.current, ticket: operation.capture() });
                     }}
                 />
             </div>
@@ -1231,6 +1248,7 @@ function CastEditorForm({
                         showHeading={layout !== "workspace"}
                         onPreviewImage={(take) => previewReferenceImage(take.resourceId, take)}
                         imageDrag={{ sourceProps: (take) => historyDrag.sourceProps({ takeId: take.id }, dropDisabled), error: adoptionError }}
+                        imageAdoption={{ onAdopt: (takeId) => onDropOnMain({ takeId }), disabled: dropDisabled, pendingTakeId: pendingAdoptionTakeId, allowCurrent: cast.imageStatus === "failed" || cast.imageStatus === "stale" }}
                     />
                 )}
             </aside>

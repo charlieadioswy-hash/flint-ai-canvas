@@ -532,6 +532,8 @@ Pi 模型桥在保存待执行调用之前，复用单步输出限制校验：�
 
 删除画布或其所属领域项目时，与 Agent 入场共用画布锁，检查尚未写检查点的预留任务、运行中、等待审批/用户和终态清理。仍有活动时返回 HTTP 409、`reason=canvas_agent_busy`，需先停止并等待已提交的媒体处理结束；不会通过删除解除审批、丢弃任务关联或重建画布。
 
+删除画布所属的项目时，如果关联画布在读取后被更新，删除事务回滚并返回 `409 / conflict`。刷新后可以重试。
+
 Agent 取消先持久化终态和清理标记再中止运行进程，重启后只恢复未完成的终态清理，不再次调用模型。初始化冲突请求不再写入历史关联行；执行计数与消息/事件读取使用同一快照。客户端携带显式 `profileRevision` 时，已经接收的原请求可以在偏好变化或画布删除后按完整请求指纹确认幂等结果；同键变更正文、模型、父轮次或偏好快照仍拒绝，新键仍检查当前资源存在与归属。
 
 媒体准入发现解析规格与申请值不一致时，返回具体参数的 `field`、`issue=invalid_value` 及申请值与解析值，进入现有的有限次工具纠正流程；同一工具累计三次失败后停止。视频时长字段映射为 `durationSeconds`，视频清晰度映射为 `quality`。修正后仍须用户审批，未通过准入不创建媒体任务或媒体账单。图片 `quality` 档位已解析为同值 `imageResolution` 时按等价表达核对，不能因原质量字段为空误拒绝，也不能放过真正不同的分辨率。
@@ -723,7 +725,7 @@ CANVAS_BACKEND_DATA_DIR=/明确的数据目录 ./migrate-schema repair-canvas-re
 - 每次 1–1000 项，单个请求体最多 256 KiB；ID 去除首尾空白并去重，空 ID / 非数组返回 400，任一 ID 不存在或不属于当前用户返回 404，整批不删除。
 - 成功信封 `data.ids` 为请求传入的数组。前端等待服务端成功后一次更新本地集合并冲刷持久化；失败不回退为逐条 DELETE，不先移除本地记录。
 - 整批素材、版本、表现、业务关联、待删资源及对应历史资源索引，与物理删除 Outbox 在同一数据库事务中提交，数据库失败整批回滚。共享检查排除整批被删素材，避免两条互相共享的选中素材残留文件。
-- 物理空间由后台删除队列异步释放，失败保留任务重试；接口成功不代表对象存储已经清理完成。未选中素材使用的资源，以及其他 Resource 行（包括其他用户）复用的物理对象继续保留。
+- 物理空间由后台删除队列异步释放，失败保留任务重试。未选中素材或短剧制作引用的资源继续保留，其他 Resource 行（包括其他用户）引用的同一原件或云端播放副本也会保留。
 - 旧画布 / 任务 / 历史快照记录本身保留，但被删媒体链接将失效。此操作不可恢复；没有数据库结构迁移。
 
 清空回收站使用兼容的 `POST /assets/batch-delete?status=archived`，请求体仍为上述 ID 数组。可选 `status` 仅支持 `archived`；其他非空值返回 400。不传时保留普通批量彻底删除合同。传入时，服务端在删除事务中锁定并确认整批素材仍为归档状态；任一项已还原或状态变化返回 409，整批不删除，也不创建文件删除任务。
@@ -1567,7 +1569,7 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 | `POST /dramas/:id/cast/:castId/character-library/save` | `{ expectedRevision, expectedCastRevision, name }`，以当前角色完整定义、当前图片和绑定声音另存全新个人角色卡，返回既有 `{asset,character}` 合同。保留未知 JSON 键、原文定义及当前手工字段，不覆盖旧库卡、不修改来源作品；不生成缺失媒体 |
 | `PATCH /dramas/:id/cast/:castId/definition` | `{ expectedRevision, expectedCastRevision, fields }`，仅更新明确给出的结构化文字字段，返回 `{cast}`。支持角色定位、年龄、性别、性格、背景、体型、服装、随身物品、一致性/多视图说明、声音语言/年龄/音色；未知原有键及 `sourceDefinition` 全文保留，原文不可由此接口改写。默认参考图和后续剧本文字上下文使用明确字段，完整自定义图片提示词仍优先；不自动重写分镜或生成媒体 |
 | `GET /dramas/:id/cast/:castId/usage` | 只读 `{hasStory,appearances,audioReferences,imageReferences}`，支持本作品基础角色、场景与道具，造型从所属角色进入。角色出镜按分镜 `castIdsJson/lookCastIdsJson`（含实际造型）、场景按 `sceneCastId`、道具按 `propIdsJson` 每镜去重统计；每项包含 `episodeId/episodeNumber/episodeTitle/shotId/position/segmentIndex`，镜头位置与段索引从 0 起。段的显式参考图/音频 ID 引用独立列出 `episodeId/episodeNumber/segmentId/segmentIndex`，不计入出镜，不根据资产名称、对白或正文提及猜测。尚无分镜时 `hasStory=false`；已有分镜但此资产未出镜时为 true 与空出镜数组。按用户与作品校验归属，不修改资产或启动任务 |
-| `PUT /dramas/:id/cast/:castId/image` | `{ resourceId, restyleSegments, source?, taskId? }` 用当前用户已就绪的图片资源替换参考图并锁定：取消排队中的生图，写入版本记录；锁定的参考图生成剧情段视频时随请求发送，并在参考图说明里标明形象以图片为准。`source` 为 `upload`（默认）或 `canvas`（从精修画布采用），`taskId` 是产出这张图的画布任务，校验属于当前用户且结果包含该资源，否则忽略。同一资源已是当前且已锁定时不重复写版本，返回 `unchanged: true`。返回 `{ cast, affectedSegments, unchanged? }` |
+| `PUT /dramas/:id/cast/:castId/image` | `{ resourceId, restyleSegments, source?, taskId?, expectedImageVersion? }` 用当前用户已就绪的图片资源替换参考图并锁定。取消排队中的生图并写入版本记录。锁定的参考图生成剧情段视频时随请求发送，并在参考图说明里标明形象以图片为准。`source` 为 `upload`（默认，素材库选图或上传）时，引导中的主体资产及剧本确认阶段也可使用。`canvas` 用于制作台内从精修画布采用，`taskId` 是产出这张图的画布任务，校验属于当前用户且结果包含该资源，否则忽略。同一资源已是当前且已锁定时返回 `unchanged: true`。采用另一张图片时，可传入选图时的 `expectedImageVersion`，与当前版本不同时返回 `409 / conflict`。主体不存在时返回 404，图片不存在或无权使用时返回 400。返回 `{ cast, affectedSegments, unchanged? }` |
 | 同上，采用设定的历史图片 | 角色场景、剧本确认及后续制作阶段均可发送 `{ takeId, sourceViewId?, expectedCastRevision, expectedImageVersion, restyleSegments }`。省略 `sourceViewId` 时从主图历史读取，传入同一主体的独立视图 ID 时从该视图历史读取。跨视图共用图片资源并登记目标版本。两个版本字段取自当前设定的 `revision` 和 `imageVersion`。成功后返回 `{ cast, affectedSegments }`，`cast.imageTakeId` 指向主图采用的记录。重复采用已就绪的当前版本返回 `unchanged: true`。图片失败或过期时可采用历史图恢复就绪。主体图片正在生成或设定、图片版本已变化时返回 409。 |
 | `POST /dramas/:id/cast/:castId/views/:viewId/adopt` | 发送 `{ takeId, sourceViewId?, expectedRevision, viewRevision }`，将历史图片设为目标独立视图的当前版本。省略 `sourceViewId` 时读取目标视图历史，空字符串读取主图历史，传入同一主体的其他独立视图 ID 时读取该视图历史。返回更新后的独立视图。 |
 | `GET /dramas/:id/cast/:castId/impact` · `POST …/regenerate` | 预览引用该设定的集数与剧情段数 `{ episodes, segments }`；重新生成参考图，`restyleSegments=true` 时引用它、且已生成或生成中的剧情段视频标记过期，段提示词的资产绑定保持不变，返回实际受影响的 `{ affectedSegments }` |
@@ -1585,9 +1587,10 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 | `GET /dramas/:id/chapters/:chapterId/impact` | 查询正文保存的影响范围，返回 `{ chapterId, revision, episodes: [{ id, number, title, stage }], message }`。只包含直接引用该章节的剧集，按集号排序；没有引用时为 `episodes: []`。校验作品与章节归属，`revision` 为作品当前版本；查询不触发重新改编或媒体生成 |
 | `POST /dramas/:id/episodes/:episodeId/jianying-draft` | 导出剪映专业版草稿。提交预检返回的 `revision`、本机绝对草稿目录 `draftRoot`，以及字幕和跳过选项。逐镜与混合时间线沿用成片使用的素材顺序与时长，纯段视频模式也可确认后导出保留的旧版本。预检清单中的逐镜视频带有 `shotNumber`。确认跳过不可用视频后，导入说明会列出对应段号或镜号。没有可用视频时返回 400。ZIP 内含草稿 JSON、按顺序命名的 `materials/`、导入说明，以及可选封面和台词字幕。 |
 | `POST /dramas/:id/asset-package` | 打包资产：表单字段 `episodeId`（可重复，最多 500，只能是已拆出分镜的集）、`media=1`（设定参考图、角色声音样本、段视频、成片及所选集已采用镜头图片/视频/音频）、`prompts=1`（`设定/设定提示词.md`、每集 `提示词.md` 与清单提示词字段），两者至少一项。全剧设定总会打包。`资产清单.json` 的 `format=yingce.drama-asset-package`、`version=1`；镜头 `image/video/audio` 为真实文件路径，`imagePrompt/videoPrompt` 为当前脚本，`imageTakePrompt/videoTakePrompt/audioText` 为已采用版本的实际提示词或朗读文本。图视频分别位于每集“镜头图片/镜头视频”目录；未采用历史不导出，采用与 Take 不一致或请求打包的资源不可读时返回 400，不生成伪空文件。可导出用户保留的旧采用素材，导出不代表当前成片就绪；音频不自动混入成片或剪映。合计超过 8 GB 返回 400。现有浏览器导入只消费已支持的设定、图片、镜头与剧情段字段，不将新增导出字段视为完整图视频/音频往返导入合同；无新增导入接口。 |
+| `DELETE /dramas/:id` | 在同一事务中删除作品、清理制作记录并解除画布关联 |
+| `DELETE /projects/:id` | 删除项目并返回 `{ id }`。项目有关联的短剧制作记录时，使用同一短剧删除流程 |
 
-两个导出接口只读取已有资源，账号超出存储容量进入只读时仍可调用；`draftRoot` 走表单 POST，不进入访问日志的 URL。
-| `DELETE /dramas/:id` | 删除作品与全部制作记录 |
+两个导出接口只读取已有资源，账号超出存储容量进入只读时仍可调用。`draftRoot` 走表单 POST，不进入访问日志的 URL。
 
 编排由后端调度循环推进，浏览器只提交意图；制作台目前按 3 秒轮询摘要和当前集详情，没有新增 SSE，也不需要调整代理缓冲配置。模型选择只接受逻辑模型或系统渠道模型；浏览器自定义渠道密钥无法驱动无人值守流水线。
 

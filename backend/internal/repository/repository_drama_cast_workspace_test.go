@@ -14,7 +14,8 @@ import (
 	"yingce/backend/internal/model"
 )
 
-func TestDramaCastWorkspaceLockProtectsCheckedRevisionPostgres(t *testing.T) {
+func openDramaLockTestPostgres(t *testing.T) *gorm.DB {
+	t.Helper()
 	dsn := os.Getenv("CANVAS_TEST_POSTGRES_DSN")
 	if dsn == "" {
 		t.Skip("set CANVAS_TEST_POSTGRES_DSN to an isolated test database")
@@ -26,7 +27,7 @@ func TestDramaCastWorkspaceLockProtectsCheckedRevisionPostgres(t *testing.T) {
 	}
 	connection, _ := admin.DB()
 	t.Cleanup(func() { _ = connection.Close() })
-	schema := fmt.Sprintf("cast_workspace_%d", time.Now().UnixNano())
+	schema := fmt.Sprintf("drama_lock_%d", time.Now().UnixNano())
 	if err := admin.Exec("CREATE SCHEMA " + schema).Error; err != nil {
 		t.Fatal(err)
 	}
@@ -44,6 +45,11 @@ func TestDramaCastWorkspaceLockProtectsCheckedRevisionPostgres(t *testing.T) {
 	}
 	sqlDB, _ := db.DB()
 	t.Cleanup(func() { _ = sqlDB.Close() })
+	return db
+}
+
+func TestDramaCastWorkspaceLockProtectsCheckedRevisionPostgres(t *testing.T) {
+	db := openDramaLockTestPostgres(t)
 	if err := db.AutoMigrate(&model.DramaCast{}); err != nil {
 		t.Fatal(err)
 	}
@@ -88,5 +94,45 @@ func TestDramaCastWorkspaceLockProtectsCheckedRevisionPostgres(t *testing.T) {
 	current, err := repo.DramaCast("project", "cast")
 	if err != nil || current.Name != "工作区版本" || current.ImageStatus == model.DramaMediaQueued {
 		t.Fatalf("unexpected stored cast: %+v %v", current, err)
+	}
+}
+
+func TestDramaDraftLocksProductionBeforeProjectWritePostgres(t *testing.T) {
+	db := openDramaLockTestPostgres(t)
+	if err := db.AutoMigrate(&model.Project{}, &model.ProjectUnit{}, &model.DramaProduction{}, &model.DramaEpisode{}, &model.DramaJob{}); err != nil {
+		t.Fatal(err)
+	}
+	project := model.Project{ID: "project", UserID: "owner", Name: "旧草稿"}
+	production := model.DramaProduction{ProjectID: project.ID, UserID: project.UserID, Status: model.DramaStatusDraft, Revision: 1}
+	repo := New(db)
+	if err := repo.CreateDramaProject(&project, nil, &production); err != nil {
+		t.Fatal(err)
+	}
+
+	deletion := db.Begin()
+	if deletion.Error != nil {
+		t.Fatal(deletion.Error)
+	}
+	defer deletion.Rollback()
+	if _, err := New(deletion).DramaProductionForUpdate(project.ID); err != nil {
+		t.Fatal(err)
+	}
+	projectWrite := false
+	if err := db.Callback().Update().Before("gorm:update").Register("observe-draft-project-write", func(tx *gorm.DB) {
+		if tx.Statement.Table == "projects" {
+			projectWrite = true
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	project.Name = "新草稿"
+	blocked := db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SET LOCAL lock_timeout = '100ms'").Error; err != nil {
+			return err
+		}
+		return New(tx).ReplaceDramaDraft(&project, nil, &production, nil)
+	})
+	if blocked == nil || !strings.Contains(blocked.Error(), "lock timeout") || projectWrite {
+		t.Fatalf("draft writer reached the project before acquiring the production lock: wroteProject=%t err=%v", projectWrite, blocked)
 	}
 }

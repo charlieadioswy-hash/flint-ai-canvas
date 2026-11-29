@@ -264,7 +264,7 @@ func (s *Service) CreateProject(userID string, req CreateProjectRequest) (model.
 		return model.Project{}, err
 	}
 	if _, err := s.createProjectWorkflow(project.ID, "", "project"); err != nil {
-		if deleteErr := s.repo.DeleteProject(userID, project.ID, nil); deleteErr != nil {
+		if deleteErr := s.repo.DeleteProject(userID, project.ID, nil, false); deleteErr != nil {
 			return model.Project{}, errors.Join(err, fmt.Errorf("项目初始化失败，回滚项目记录失败：%w", deleteErr))
 		}
 		return model.Project{}, err
@@ -363,6 +363,19 @@ func (s *Service) DeleteProject(userID string, id string) error {
 	if _, err := s.repo.ProjectForUser(userID, id); err != nil {
 		return err
 	}
+	// 项目类型可编辑，通用项目也可使用 short-drama。以实际制作记录为准。
+	_, err := s.repo.DramaProduction(id)
+	switch {
+	case err == nil:
+		return s.deleteDramaProject(userID, id)
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		return s.deleteProject(userID, id, false)
+	default:
+		return err
+	}
+}
+
+func (s *Service) deleteProject(userID, id string, shortDrama bool) error {
 	canvases, err := s.repo.ProjectCanvasDocuments(userID, id)
 	if err != nil {
 		return err
@@ -388,9 +401,12 @@ func (s *Service) DeleteProject(userID string, id string) error {
 	if activeTaskCount > 0 {
 		return BadAuthRequest("项目仍有进行中的生成任务，请等待任务完成或取消后再删除")
 	}
-	if err := s.repo.DeleteProject(userID, id, canvasUpdates); err != nil {
+	if err := s.repo.DeleteProject(userID, id, canvasUpdates, shortDrama); err != nil {
 		if errors.Is(err, repository.ErrCanvasAgentBusy) {
 			return &AppError{Status: 409, Code: 409, Reason: "canvas_agent_busy", Message: "项目画布的 Agent 仍在执行或收尾，请先停止并等待任务完成后再删除"}
+		}
+		if errors.Is(err, repository.ErrCanvasRevisionConflict) {
+			return NewAppError(http.StatusConflict, err.Error())
 		}
 		if errors.Is(err, repository.ErrProjectHasActiveTasks) {
 			return BadAuthRequest("项目仍有进行中的生成任务，请等待任务完成或取消后再删除")

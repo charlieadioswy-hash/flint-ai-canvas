@@ -23,6 +23,7 @@ type Props = {
     showHeading?: boolean;
     onPreviewImage?: (take: DramaTake) => void;
     imageDrag?: { sourceProps: (take: DramaTake) => ReturnType<ReturnType<typeof useCastHistoryDrag>["sourceProps"]>; error?: string };
+    imageAdoption?: { onAdopt: (takeId: string) => void; disabled: boolean; pendingTakeId?: string; allowCurrent?: boolean };
     /** 当前正在右侧预览的版本；仅展示，不写库。 */
     previewTakeId?: string;
     onPreview?: (take: DramaTake) => void;
@@ -31,7 +32,7 @@ type Props = {
 };
 
 /** 设定参考图、剧情段视频或成片的版本记录，新版本在前；标出来源（流水线生成、上传、从精修画布采用）与当前版本。 */
-export function DramaTakeList({ projectId, ownerId, kind, limit = 6, showHeading = true, onPreviewImage, imageDrag, previewTakeId, onPreview, switchCurrent }: Props) {
+export function DramaTakeList({ projectId, ownerId, kind, limit = 6, showHeading = true, onPreviewImage, imageDrag, imageAdoption, previewTakeId, onPreview, switchCurrent }: Props) {
     const [expanded, setExpanded] = useState(false);
     const { message } = App.useApp();
     const queryClient = useQueryClient();
@@ -152,6 +153,11 @@ export function DramaTakeList({ projectId, ownerId, kind, limit = 6, showHeading
                                     content
                                 )}
                                 {take.current ? <em>当前</em> : previewing ? <em>预览中</em> : null}
+                                {imageAdoption && castImage && (!take.current || imageAdoption.allowCurrent) ? (
+                                    <Button size="small" className="ms-auto" aria-label={`选为当前版本（V${version}）`} disabled={imageAdoption.disabled} loading={imageAdoption.pendingTakeId === take.id} onClick={() => imageAdoption.onAdopt(take.id)}>
+                                        选为当前版本
+                                    </Button>
+                                ) : null}
                                 {switchable && !take.current ? (
                                     <Popconfirm
                                         title={`把 V${take.version} 设为本段当前视频？`}

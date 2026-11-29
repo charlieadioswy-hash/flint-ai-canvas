@@ -127,6 +127,7 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	}
 
 	usages := make([]resourceUsage, 0)
+	sharedAssetResourceIDs := map[string]struct{}{}
 	if !deleteReferencedResources {
 		for _, assetID := range assetIDs {
 			assetReferences, referenceErr := s.repo.AssetBusinessReferences(userID, assetID)
@@ -170,7 +171,6 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		if snapshotErr != nil {
 			return snapshotErr
 		}
-		sharedAssetResourceIDs := map[string]struct{}{}
 		for _, reference := range snapshot.Direct {
 			if _, exists := ownedIDSet[reference.ResourceID]; exists {
 				if reference.Kind == repository.APICallLogResourceReferenceKind && deleteReferencedResources {
@@ -243,20 +243,15 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		return BadAuthRequest(message)
 	}
 
-	// 所有引用校验必须先完成；仍被其他资源记录共享的物理对象不会进入删除队列。
-	physicalObjects := map[string]*model.Resource{}
+	// 原件与播放副本分别进入删除计划，事务再按最终保留的资源逐个过滤对象。
+	deletionCandidates := make(map[string]*model.Resource, len(ownedIDs))
 	for index := range resources {
 		resource := &resources[index]
-		sharedCount, countErr := s.repo.ResourceStorageReferenceCount(resource, ownedIDs)
-		if countErr != nil {
-			return countErr
+		if _, retained := sharedAssetResourceIDs[resource.ID]; !retained {
+			deletionCandidates[resource.ID] = resource
 		}
-		if sharedCount > 0 {
-			continue
-		}
-		physicalObjects[resourceStorageIdentity(resource)] = resource
 	}
-	deletionJobs := resourceDeletionJobs(userID, physicalObjects)
+	deletionJobs := resourceDeletionJobs(userID, deletionCandidates)
 	// 业务记录和 Outbox 必须在同一事务提交。事务失败时物理文件完全不动；
 	// 提交成功后由幂等 worker 清理，进程退出或对象存储暂时失败都可继续重试。
 	if err := s.repo.DeleteAssetsAndResources(userID, assetIDs, ownedIDs, deletionJobs, deleteReferencedResources, requireArchived); err != nil {
@@ -287,30 +282,36 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 	return nil
 }
 
-func resourceDeletionJobs(userID string, physicalObjects map[string]*model.Resource) []model.ResourceDeletionJob {
-	keys := make([]string, 0, len(physicalObjects))
-	for key := range physicalObjects {
+func resourceDeletionJobs(userID string, resources map[string]*model.Resource) []model.ResourceDeletionJob {
+	keys := make([]string, 0, len(resources))
+	for key := range resources {
 		keys = append(keys, key)
 	}
 	sort.Strings(keys)
 	now := time.Now()
 	jobs := make([]model.ResourceDeletionJob, 0, len(keys))
-	for _, key := range keys {
-		resource := physicalObjects[key]
+	queued := make(map[string]struct{}, len(keys))
+	queueObject := func(resource *model.Resource) {
+		key := resourceStorageIdentity(resource)
+		if _, exists := queued[key]; exists {
+			return
+		}
+		queued[key] = struct{}{}
 		jobs = append(jobs, model.ResourceDeletionJob{
 			ID: newID(), UserID: userID, ResourceID: resource.ID,
 			Provider: resource.Provider, Endpoint: resource.Endpoint, Bucket: resource.Bucket,
 			StorageSettingID: resource.StorageSettingID, ObjectKey: resource.ObjectKey,
 			Status: model.ResourceDeletionStatusPending, NextAttemptAt: now,
 		})
+	}
+	for _, key := range keys {
+		resource := resources[key]
+		queueObject(resource)
 		// 云端播放副本是独立对象；资源记录删除后只能由 outbox 保留其对象键。
-		if resource.Provider != "local" && resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" && resource.PlaybackObjectKey != resource.ObjectKey {
-			jobs = append(jobs, model.ResourceDeletionJob{
-				ID: newID(), UserID: userID, ResourceID: resource.ID,
-				Provider: resource.Provider, Endpoint: resource.Endpoint, Bucket: resource.Bucket,
-				StorageSettingID: resource.StorageSettingID, ObjectKey: resource.PlaybackObjectKey,
-				Status: model.ResourceDeletionStatusPending, NextAttemptAt: now,
-			})
+		if resource.Provider != "" && resource.Provider != "local" && resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" {
+			playback := *resource
+			playback.ObjectKey = resource.PlaybackObjectKey
+			queueObject(&playback)
 		}
 	}
 	return jobs

@@ -531,7 +531,8 @@ func (r *dramaRun) failJob(job *model.DramaJob, reason string) error {
 		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 			return err
 		}
-		_, err := r.s.repo.UpdateDramaCastRevision(job.CastID, payload.Revision, map[string]any{"image_status": model.DramaMediaFailed})
+		// 自动补图派发失败时，主体可能还没从空状态切到 running。
+		_, err := r.s.repo.UpdateDramaCastImageRevision(job.CastID, payload.Revision, []string{"", model.DramaMediaQueued, model.DramaMediaRunning}, map[string]any{"image_status": model.DramaMediaFailed})
 		return err
 	case model.DramaJobSegmentPrompt:
 		var payload dramaRevisionPayload
@@ -1981,20 +1982,54 @@ func (r *dramaRun) applyCastImage(job *model.DramaJob, task *model.Task) error {
 		}
 		return &dramaResultIssue{message: err.Error()}
 	}
-	// 版本始终入库；只有槽位仍在等待本任务时才切换当前参考图，用户期间发起的重做不会被旧结果覆盖。
-	if err := r.s.repo.CreateDramaTake(&model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.CastID, Kind: "cast", ResourceID: resourceID, TaskID: task.ID, Prompt: truncateRunes(task.Prompt, 2000), CreatedAt: time.Now()}); err != nil {
+	// 可用图片先登记为历史版本；只有槽位仍在等待本任务时才切换当前参考图。
+	var resource *model.Resource
+	err = r.s.repo.Transaction(func(tx *repository.Repository) error {
+		// 与手动采用共用作品行锁，在分配版本号前等已有历史写入提交。
+		if _, err := tx.DramaProductionForUpdate(r.project.ID); err != nil {
+			return err
+		}
+		if err := tx.LockDramaCastImageReferences(r.project.UserID, []string{resourceID}); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return &dramaResultIssue{message: "生成结果的图片已不存在或无权使用，请重新生成"}
+			}
+			return err
+		}
+		image, err := tx.ResourceForUser(r.project.UserID, resourceID)
+		if err != nil {
+			return err
+		}
+		if image.Status != model.ResourceStatusReady || !strings.HasPrefix(image.MimeType, "image/") {
+			return &dramaResultIssue{message: "生成结果没有可用的图片，请重新生成"}
+		}
+		resource = image
+		return tx.CreateDramaTake(&model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.CastID, Kind: "cast", ResourceID: resourceID, TaskID: task.ID, Prompt: truncateRunes(task.Prompt, 2000), CreatedAt: time.Now()})
+	})
+	if err != nil {
+		var issue *dramaResultIssue
+		if errors.As(err, &issue) {
+			if markErr := job.MarkResultUnusable(task.ID); markErr != nil {
+				return markErr
+			}
+		}
 		return err
 	}
 	// 有的模型会无视尺寸参数出方图：画幅明显不符时不设为当前参考图（否则会带进每个剧情段），
 	// 结果保留在版本记录里，设定标记失败并写明实际尺寸。
-	if cast, err := r.s.repo.DramaCast(r.project.ID, job.CastID); err == nil {
-		ratio, err := r.castImageResultRatio(job, task, *cast)
-		if err != nil {
-			return err
-		}
-		if resource, err := r.s.repo.ResourceForUser(r.project.UserID, resourceID); err == nil && resource != nil && dramaImageRatioMismatch(resource.Width, resource.Height, ratio) {
-			return &dramaResultIssue{message: fmt.Sprintf("图片模型返回了 %d×%d（%s）的参考图，与要求的 %s 不符；结果已保留在版本记录中，请换用支持 %s 的图片模型后重新生成", resource.Width, resource.Height, dramaRatioLabel(fmt.Sprintf("%dx%d", resource.Width, resource.Height)), ratio, ratio)}
-		}
+	cast, err := r.s.repo.DramaCast(r.project.ID, job.CastID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		// 主体目录移除后，已经生成的图片仍保留在历史记录中。
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	ratio, err := r.castImageResultRatio(job, task, *cast)
+	if err != nil {
+		return err
+	}
+	if dramaImageRatioMismatch(resource.Width, resource.Height, ratio) {
+		return &dramaResultIssue{message: fmt.Sprintf("图片模型返回了 %d×%d（%s）的参考图，与要求的 %s 不符；结果已保留在版本记录中，请换用支持 %s 的图片模型后重新生成", resource.Width, resource.Height, dramaRatioLabel(fmt.Sprintf("%dx%d", resource.Width, resource.Height)), ratio, ratio)}
 	}
 	var payload dramaRevisionPayload
 	_ = json.Unmarshal([]byte(job.PayloadJSON), &payload)

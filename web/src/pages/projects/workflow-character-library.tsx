@@ -7,14 +7,14 @@ import { IconButton } from "@/components/ui/base/buttons";
 import { Tooltip } from "@/components/ui/base/tooltip/tooltip";
 import { AppModal } from "@/components/ui/product/app-modal/app-modal";
 import { getActiveUserScope } from "@/lib/user-scope";
-import { getDramaCharacterUsage, importDramaCharacterLibrary, saveDramaCharacterLibrary, updateDramaCharacterDefinition } from "@/services/api/drama-character-library";
+import { getDramaCharacterUsage, importDramaCharacterLibrary, saveDramaCharacterLibrary } from "@/services/api/drama-character-library";
 import type { DramaCast, DramaSummary } from "@/services/api/drama";
 import { listCharacters, type CharacterRepresentation, type ProjectCharacterDetail } from "@/services/api/projects";
 import { useUserStore } from "@/stores/use-user-store";
 
 import { CAST_KIND_LABEL, useResourceMediaUrl } from "./drama-shared";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
-import { CHARACTER_FIELDS, changedCharacterFields, characterFieldValues, parseCharacterDefinition } from "./workflow-character-definition";
+import { CHARACTER_FIELDS, characterFieldValues, parseCharacterDefinition } from "./workflow-character-definition";
 import "./workflow-character-library.css";
 
 export type WorkflowCharacterLibraryControls = {
@@ -87,7 +87,7 @@ function CharacterLibrarySession({ summary, cast, episodeId, busy = false, onCha
             setDialogState({ dirty: false, busy: false });
         };
         if (dialogStateRef.current.dirty) {
-            modal.confirm({ title: "放弃当前人物信息修改？", content: "尚未提交的选择和修改会丢弃。", okText: "放弃修改", cancelText: "继续编辑", onOk: dismiss });
+            modal.confirm({ title: "放弃角色库操作？", content: "尚未提交的选择和修改会丢弃。", okText: "放弃修改", cancelText: "继续编辑", onOk: dismiss });
         } else dismiss();
     };
 
@@ -150,7 +150,7 @@ function CharacterDialog({
     const operation = useDramaOperationScope(projectId);
     const [target, setTarget] = useState(draft.target);
     const characterTarget = draft.target?.kind === "character";
-    const readOnlyInfo = draft.mode === "info" && !characterTarget;
+    const isInfo = draft.mode === "info";
     const targetLabel = characterTarget ? "人物" : draft.target ? CAST_KIND_LABEL[draft.target.kind] : "资产";
     const characters = cast.filter((item) => item.kind === "character");
     const [page, setPage] = useState(1);
@@ -173,10 +173,9 @@ function CharacterDialog({
     } catch (error) {
         if (characterTarget) definitionError = error instanceof Error ? error.message : "人物定义读取失败";
     }
-    const baseline = characterFieldValues(definition, draft.target?.role || "");
-    const [fields, setFields] = useState<Record<string, string>>(baseline);
-    const changes = changedCharacterFields(baseline, fields);
-    const dirty = draft.mode === "info" ? characterTarget && Object.keys(changes).length > 0 : draft.mode === "save" ? name !== target?.name : Boolean(library);
+    const fieldValues: Record<string, string> = isInfo && characterTarget ? characterFieldValues(definition, draft.target?.role || "") : {};
+    const fields = CHARACTER_FIELDS.filter(([key]) => fieldValues[key]?.trim());
+    const dirty = draft.mode === "save" ? name !== target?.name : draft.mode === "import" && Boolean(library);
     const currentTarget = target ? cast.find((item) => item.id === target.id) : undefined;
     const stale = draft.revision !== summary.production.revision || Boolean(target && (!currentTarget || currentTarget.revision !== target.revision));
     const renderTicket = operation.capture();
@@ -197,7 +196,7 @@ function CharacterDialog({
     const usage = useQuery({
         queryKey: ["drama-character-usage", userId, getActiveUserScope(), projectId, draft.target?.id, summary.production.revision],
         queryFn: ({ signal }) => readInSession(() => getDramaCharacterUsage(projectId, draft.target!.id, signal)),
-        enabled: draft.mode === "info" && Boolean(draft.target) && ownerIsActive,
+        enabled: isInfo && Boolean(draft.target) && ownerIsActive,
     });
 
     useEffect(() => {
@@ -212,7 +211,7 @@ function CharacterDialog({
         setFailure("");
     };
     const write = async () => {
-        if (readOnlyInfo || disabled || lock.current || definitionError || (target && target.kind !== "character") || !operation.isCurrent(renderTicket)) return;
+        if (isInfo || disabled || lock.current || definitionError || (target && target.kind !== "character") || !operation.isCurrent(renderTicket)) return;
         const ticket = operation.capture();
         const current = latest.current;
         if (current.busy || current.summary.production.revision !== draft.revision || (target && current.cast.find((row) => row.id === target.id)?.revision !== target.revision)) return;
@@ -238,15 +237,12 @@ function CharacterDialog({
                     ...(representationId ? { representationId } : {}),
                     includeVoice,
                 });
-            } else if (draft.mode === "save") {
+            } else {
                 if (!target || !name.trim()) throw new Error("请填写角色库名称");
                 await saveDramaCharacterLibrary(ticket.projectId, target.id, { expectedRevision: draft.revision, expectedCastRevision: target.revision!, name: name.trim() });
-            } else {
-                if (!target || !Object.keys(changes).length) return;
-                await updateDramaCharacterDefinition(ticket.projectId, target.id, { expectedRevision: draft.revision, expectedCastRevision: target.revision!, fields: changes });
             }
             if (!operation.isCurrent(ticket)) return;
-            message.success(draft.mode === "import" ? "已导入角色设定，不会自动生成图片或视频" : draft.mode === "save" ? "已另存为新的个人角色卡" : "已保存人物信息");
+            message.success(draft.mode === "import" ? "已导入角色设定，不会自动生成图片或视频" : "已另存为新的个人角色卡");
             latest.current.onChanged();
         } catch (error) {
             if (operation.isCurrent(ticket)) setFailure(error instanceof Error ? error.message : "保存失败，请刷新后重试");
@@ -298,7 +294,7 @@ function CharacterDialog({
             </header>
             <div className="drama-character-dialog-body">
                 {!ownerIsActive ? <p role="alert">登录状态已变化，请关闭后重新打开。</p> : null}
-                {stale ? <p role="alert">{readOnlyInfo ? "作品或资产已有更新，请关闭并重新打开查看最新信息。" : "作品或人物已有更新，当前选择和修改已保留。请关闭并重新打开后再提交。"}</p> : null}
+                {stale ? <p role="alert">{isInfo ? "作品或资产已有更新，请关闭并重新打开查看最新信息。" : "作品或人物已有更新，当前选择和修改已保留。请关闭并重新打开后再提交。"}</p> : null}
                 {failure ? <p role="alert">{failure}</p> : null}
                 {draft.mode === "import" ? (
                     <>
@@ -478,22 +474,17 @@ function CharacterDialog({
                                     <p>{draft.target?.description || "暂无说明"}</p>
                                     <p>外观：{draft.target?.appearance || "未填写"}</p>
                                     <p>声线：{draft.target?.voiceInstructions || "未填写"}</p>
-                                    <p>简介、外观和声线在资产编辑工作区调整。</p>
                                 </section>
-                                <section className="drama-character-structured" aria-label="结构化人物信息">
-                                    {CHARACTER_FIELDS.map(([key, label]) => (
-                                        <label className="drama-character-field" key={key}>
-                                            {label}
-                                            <Input.TextArea
-                                                aria-label={label}
-                                                rows={key === "background" || key.endsWith("Prompt") ? 3 : 1}
-                                                disabled={disabled || Boolean(definitionError)}
-                                                value={fields[key]}
-                                                onChange={(event) => setFields((previous) => ({ ...previous, [key]: event.target.value }))}
-                                            />
-                                        </label>
-                                    ))}
-                                </section>
+                                {fields.length ? (
+                                    <dl className="drama-character-structured" aria-label="结构化人物信息">
+                                        {fields.map(([key, label]) => (
+                                            <div key={key}>
+                                                <dt>{label}</dt>
+                                                <dd>{fieldValues[key]}</dd>
+                                            </div>
+                                        ))}
+                                    </dl>
+                                ) : null}
                             </>
                         ) : (
                             <>
@@ -514,7 +505,6 @@ function CharacterDialog({
                         <section aria-label={`${targetLabel}原文定义`}>
                             <h3>原文定义</h3>
                             <pre>{typeof definition.sourceDefinition === "string" && definition.sourceDefinition ? definition.sourceDefinition : draft.target?.definitionJson || "未保存独立的原文定义。现有说明仍保留在资产设定中。"}</pre>
-                            {characterTarget ? <p>原文保持完整，不随结构化信息编辑而改写。</p> : null}
                         </section>
                         <details>
                             <summary>其他已保存信息</summary>
@@ -523,14 +513,14 @@ function CharacterDialog({
                     </>
                 )}
             </div>
-            {!readOnlyInfo ? (
+            {!isInfo ? (
                 <footer>
                     <p>保存仅影响设定，不自动重写分镜或重新生成媒体。</p>
                     <Button disabled={pending} onClick={onClose}>
                         取消
                     </Button>
-                    <Button type="primary" loading={pending} disabled={disabled || Boolean(definitionError) || (draft.mode === "import" ? !library : draft.mode === "save" ? !name.trim() : !Object.keys(changes).length)} onClick={submit}>
-                        {draft.mode === "import" ? "确认导入" : draft.mode === "save" ? "另存新角色" : "保存人物信息"}
+                    <Button type="primary" loading={pending} disabled={disabled || Boolean(definitionError) || (draft.mode === "import" ? !library : !name.trim())} onClick={submit}>
+                        {draft.mode === "import" ? "确认导入" : "另存新角色"}
                     </Button>
                 </footer>
             ) : null}

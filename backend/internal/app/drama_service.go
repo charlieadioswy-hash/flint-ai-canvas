@@ -256,7 +256,7 @@ func (s *Service) SaveDramaDraft(userID string, projectID string, req CreateDram
 		case errors.Is(err, repository.ErrDramaDraftStarted):
 			return DramaSummary{}, BadAuthRequest("作品已开始制作，不能再按草稿修改")
 		}
-		return DramaSummary{}, err
+		return DramaSummary{}, dramaLookupError(err)
 	}
 	s.wakeDramaScheduler()
 	return s.DramaSummary(userID, project.ID)
@@ -953,13 +953,20 @@ func (s *Service) DramaChapter(userID string, projectID string, chapterID string
 }
 
 func (s *Service) DeleteDrama(userID string, projectID string) error {
-	if _, _, err := s.dramaForUser(userID, projectID); err != nil {
+	project, _, err := s.dramaForUser(userID, projectID)
+	if err != nil {
 		return err
 	}
-	if err := s.DeleteProject(userID, projectID); err != nil {
+	return s.deleteDramaProject(userID, project.ID)
+}
+
+func (s *Service) deleteDramaProject(userID, projectID string) error {
+	release, err := s.lockDramaSchedule(projectID)
+	if err != nil {
 		return err
 	}
-	return s.repo.DeleteDramaProductionData(projectID)
+	defer release()
+	return dramaLookupError(s.deleteProject(userID, projectID, true))
 }
 
 func decodeStringList(raw string) []string {

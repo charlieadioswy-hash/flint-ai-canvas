@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App } from "antd";
 import { ArrowRight, Image as ImageIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -45,12 +45,17 @@ function formatSeconds(ms: number) {
 export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onAdopted }: CanvasDramaAdoptModalProps) {
     const { t } = useTranslation();
     const { message } = App.useApp();
+    const queryClient = useQueryClient();
     const dramaId = summary.project.id;
     const isVideo = node.type === CanvasNodeType.Video;
     const resourceId = resourceIdFromStorageKey(node.metadata?.storageKey);
     const fallback = defaultDramaAdoptTarget(node, nodes);
     const firstEpisode = summary.episodes.find((episode) => episode.stats.segments > 0) || summary.episodes[0];
-    const [castId, setCastId] = useState(fallback?.kind === "cast" ? fallback.castId : "");
+    const [castSelection, setCastSelection] = useState(() => {
+        const id = fallback?.kind === "cast" ? fallback.castId : "";
+        return { id, imageVersion: cast?.find((item) => item.id === id)?.imageVersion };
+    });
+    const { id: castId, imageVersion: expectedImageVersion } = castSelection;
     const [episodeId, setEpisodeId] = useState(fallback?.kind === "segment" ? fallback.episodeId : firstEpisode?.id || "");
     const [segmentIndex, setSegmentIndex] = useState<number | null>(fallback?.kind === "segment" ? fallback.segmentIndex : null);
     const [restyle, setRestyle] = useState(false);
@@ -70,6 +75,11 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
     const segment = segmentIndex === null ? undefined : segments.find((item) => item.index === segmentIndex);
     const episode = summary.episodes.find((item) => item.id === episodeId);
     const targetCast = cast?.find((item) => item.id === castId);
+    // 默认目标可能先于资产列表就绪。只在首次读到目标时记录版本，后续轮询不更新它。
+    if (expectedImageVersion === undefined && targetCast?.imageVersion !== undefined) {
+        setCastSelection({ id: castId, imageVersion: targetCast.imageVersion });
+    }
+    const selectCast = (id: string) => setCastSelection({ id, imageVersion: cast?.find((item) => item.id === id)?.imageVersion });
     const character = targetCast?.parentId ? cast?.find((item) => item.id === targetCast.parentId) : targetCast;
     const characterLooks = character?.kind === "character" ? (cast || []).filter((item) => item.parentId === character.id).sort((left, right) => left.position - right.position) : [];
 
@@ -93,7 +103,7 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
           ? !segment
               ? t("canvasA.dramaAdopt.chooseSegment")
               : ""
-          : !targetCast
+          : !targetCast || expectedImageVersion === undefined
             ? t("canvasA.dramaAdopt.chooseCast")
             : "";
     const warnings = isVideo && segment ? videoWarnings(node, segment, summary.production.settings.aspectRatio).map((warning) => t(warning.key, warning.values)) : [];
@@ -103,7 +113,7 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
         setSubmitting(true);
         try {
             if (!isVideo && targetCast) {
-                const result = await setDramaCastImage(dramaId, targetCast.id, resourceId, restyle, { source: "canvas", taskId: node.metadata?.taskId });
+                const result = await setDramaCastImage(dramaId, targetCast.id, resourceId, restyle, { source: "canvas", taskId: node.metadata?.taskId, expectedImageVersion });
                 const name = dramaCastDisplayName(result.cast);
                 if (result.unchanged) message.info(t("canvasA.dramaAdopt.castUnchanged", { name }));
                 else message.success(result.affectedSegments ? t("canvasA.dramaAdopt.castReplacedRestyle", { name, count: result.affectedSegments }) : t("canvasA.dramaAdopt.castReplaced", { name }));
@@ -127,6 +137,10 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
                 return;
             }
             message.error(error instanceof Error && error.message ? error.message : t("canvasA.dramaAdopt.failed"));
+            if (!isVideo && error instanceof ApiError && error.status === 409) {
+                setCastSelection({ id: "", imageVersion: undefined });
+                await queryClient.invalidateQueries({ queryKey: dramaKeys.cast(dramaId), exact: true });
+            }
         } finally {
             setSubmitting(false);
         }
@@ -177,7 +191,8 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
                             optionFilterProp="label"
                             value={character?.id || undefined}
                             options={castOptions}
-                            onChange={(value: string) => setCastId(value)}
+                            onChange={selectCast}
+                            disabled={submitting}
                             placeholder={cast ? t("canvasA.dramaAdopt.castPlaceholder") : t("canvasA.dramaAdopt.loadingCast")}
                         />
                     </label>
@@ -191,7 +206,8 @@ export function CanvasDramaAdoptModal({ node, nodes, summary, cast, onClose, onA
                                 optionFilterProp="label"
                                 value={targetCast?.id}
                                 options={[{ value: character.id, label: t("canvasA.dramaAdopt.baseLook") }, ...characterLooks.map((item) => ({ value: item.id, label: item.lookName || item.name }))]}
-                                onChange={(value: string) => setCastId(value)}
+                                onChange={selectCast}
+                                disabled={submitting}
                             />
                             <span>{characterLooks.length ? t("canvasA.dramaAdopt.lookNote") : t("canvasA.dramaAdopt.noLooks")}</span>
                         </label>

@@ -264,7 +264,7 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
     const adoptHistory = (row: CastView, source: CastHistoryImage) => {
         if (revision === undefined || viewDropBlocked(row, source)) return;
         if (source.sourceViewId === row.id && source.takeId === row.currentTakeId && row.status === "ready") return;
-        void run(`adopt:${row.id}`, async (ticket) => {
+        void run(`adopt:${row.id}:${source.takeId}`, async (ticket) => {
             setNotice("");
             const sourceViewId = source.sourceViewId === row.id ? undefined : (source.sourceViewId ?? "");
             let updated: CastView;
@@ -288,6 +288,22 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
             await refresh(ticket, `已将图片设为「${row.config.name}」的当前版本`);
         });
     };
+    const renderAdoption = (row: CastView, take: CastView["takes"][number]) => {
+        if (!castViewTakeReady(take) || (take.current && row.status === "ready")) return null;
+        const source = { takeId: take.id, sourceViewId: row.id };
+        return (
+            <Button
+                size="small"
+                className={workspace ? "ms-auto" : "justify-self-start"}
+                aria-label={`选为当前版本（V${take.version}）`}
+                disabled={viewDropBlocked(row, source)}
+                loading={busy === `adopt:${row.id}:${take.id}`}
+                onClick={() => adoptHistory(row, source)}
+            >
+                选为当前版本
+            </Button>
+        );
+    };
     const renderHistory = (row: CastView) => (
         <div className="drama-cast-view-history">
             {row.takes.map((take) => (
@@ -308,6 +324,7 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
                         {take.current ? " · 当前使用" : ""}
                     </span>
                     {take.error ? <p role="alert">{take.error}</p> : null}
+                    {renderAdoption(row, take)}
                 </div>
             ))}
         </div>
@@ -315,6 +332,8 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
     const renderWorkspaceHistory = (row: CastView) => (
         <ol className="drama-takes-list">
             {row.takes.map((take) => {
+                const source = { takeId: take.id, sourceViewId: row.id };
+                const ready = castViewTakeReady(take);
                 const metadata = (
                     <>
                         <b>版本 {take.version}</b>
@@ -332,7 +351,7 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
                                 aria-label={label}
                                 aria-haspopup="dialog"
                                 onClick={(event) => openPreview(event.currentTarget, take.resourceId, `${row.config.name}版本 ${take.version}`)}
-                                {...historyDrag.sourceProps({ takeId: take.id, sourceViewId: row.id }, dropBlocked || !castViewTakeReady(take))}
+                                {...historyDrag.sourceProps(source, dropBlocked || !ready)}
                             >
                                 <span className="drama-take-thumb">
                                     <MediaThumb resourceId={take.resourceId} alt="" />
@@ -343,6 +362,7 @@ function CastViewsSession({ projectId, episodeId, cast, disabled, onChanged, onC
                             metadata
                         )}
                         {take.error ? <p role="alert">{take.error}</p> : null}
+                        {renderAdoption(row, take)}
                     </li>
                 );
             })}
@@ -1080,6 +1100,7 @@ function CastViewEditor({
             {picker ? (
                 <CastLibraryPicker
                     open
+                    projectId={projectId}
                     cast={cast}
                     referenceGroup={picker === "subjectReferenceIds" ? "主体" : "风格"}
                     onClose={() => setPicker(undefined)}

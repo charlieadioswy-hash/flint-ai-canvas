@@ -26,11 +26,12 @@ func (r *Repository) DeleteDetachedResources(resources []model.Resource, deletio
 	}
 	moderationProtection := r.db.Migrator().HasTable(&model.ImageModerationCheck{})
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := New(tx).RequireNoModel3DReferences(resourceIDs); err != nil {
+		repo := New(tx)
+		if err := repo.RequireNoModel3DReferences(resourceIDs); err != nil {
 			return err
 		}
 		if moderationProtection {
-			if err := New(tx).RequireNoImageModerationReferences(resourceIDs); err != nil {
+			if err := repo.RequireNoImageModerationReferences(resourceIDs); err != nil {
 				return err
 			}
 		}
@@ -76,7 +77,7 @@ func (r *Repository) DeleteDetachedResources(resources []model.Resource, deletio
 				}
 			}
 		}
-		logReferences, err := New(tx).APICallLogResourceReferences("", resourceIDs)
+		logReferences, err := repo.APICallLogResourceReferences("", resourceIDs)
 		if err != nil {
 			return err
 		}
@@ -160,8 +161,13 @@ func (r *Repository) DeleteDetachedResources(resources []model.Resource, deletio
 		if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.ArkPrivateAssetBinding{}).Error; err != nil {
 			return err
 		}
-		if len(deletionJobs) > 0 {
-			if err := tx.Create(&deletionJobs).Error; err != nil {
+		// 共享计数与素材删除一样在已有策略行锁内进行，避免复用事务外的旧引用结果。
+		remainingJobs, err := repo.unsharedResourceDeletionJobs(deletionJobs, resourceIDs)
+		if err != nil {
+			return err
+		}
+		if len(remainingJobs) > 0 {
+			if err := tx.Create(&remainingJobs).Error; err != nil {
 				return err
 			}
 		}

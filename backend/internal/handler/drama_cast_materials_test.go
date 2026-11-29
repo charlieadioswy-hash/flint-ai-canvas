@@ -112,6 +112,7 @@ func TestDramaCastMaterialRoutes(t *testing.T) {
 	for _, castID := range []string{"missing", "foreign-cast"} {
 		callMethod(http.MethodPatch, "/dramas/source/cast/"+castID, `{}`, true, http.StatusNotFound)
 		callMethod(http.MethodPatch, "/dramas/source/looks/"+castID, `{}`, true, http.StatusNotFound)
+		callMethod(http.MethodPut, "/dramas/source/cast/"+castID+"/image", `{"resourceId":"resource"}`, true, http.StatusNotFound)
 	}
 	var preview struct {
 		ImagePrompt string `json:"imagePrompt"`

@@ -24,10 +24,6 @@ export function saveDramaCharacterLibrary(projectId: string, castId: string, inp
     return http.post<ProjectCharacterDetail>(`${castBase(projectId, castId)}/character-library/save`, input);
 }
 
-export function updateDramaCharacterDefinition(projectId: string, castId: string, input: { expectedRevision: number; expectedCastRevision: number; fields: Record<string, string> }) {
-    return http.patch<{ cast: DramaCast }>(`${castBase(projectId, castId)}/definition`, input);
-}
-
 export type DramaCharacterUsage = {
     hasStory: boolean;
     appearances: Array<{ episodeId: string; episodeNumber: number; episodeTitle: string; shotId: string; position: number; segmentIndex: number }>;

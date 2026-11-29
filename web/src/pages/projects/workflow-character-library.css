@@ -82,6 +82,18 @@
     gap: var(--space-3);
 }
 
+.drama-character-structured {
+    margin: 0;
+    font-size: var(--fs-ui);
+}
+
+.drama-character-structured dd {
+    margin: var(--space-1) 0 0;
+    color: var(--text-secondary);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
 .drama-character-library-grid > button {
     display: flex;
     flex-direction: column;

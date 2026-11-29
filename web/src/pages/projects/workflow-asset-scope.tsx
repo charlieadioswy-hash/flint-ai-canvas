@@ -26,9 +26,9 @@ type ScopeProps = {
     kind?: DramaCastKind;
     episodeId?: string;
     showToolbar?: boolean;
-    busy: boolean;
+    blockedReason?: string;
     onChanged: () => void;
-    children: (cast: DramaCast[], refreshing: boolean) => ReactNode;
+    children: (cast: DramaCast[], refreshBlockReason: string | undefined) => ReactNode;
 };
 
 export function WorkflowAssetScope(props: ScopeProps) {
@@ -36,7 +36,8 @@ export function WorkflowAssetScope(props: ScopeProps) {
     return <AssetScopeSession key={`${userId}:${props.summary.project.id}`} {...props} userId={userId} />;
 }
 
-function AssetScopeSession({ summary, cast, kind, episodeId: controlledEpisodeId, showToolbar = true, busy, onChanged, children, userId }: ScopeProps & { userId: string }) {
+function AssetScopeSession({ summary, cast, kind, episodeId: controlledEpisodeId, showToolbar = true, blockedReason, onChanged, children, userId }: ScopeProps & { userId: string }) {
+    const busy = Boolean(blockedReason);
     const [localEpisodeId, setEpisodeId] = useState("");
     const episodeId = controlledEpisodeId ?? localEpisodeId;
     const [selecting, setSelecting] = useState(false);
@@ -66,7 +67,13 @@ function AssetScopeSession({ summary, cast, kind, episodeId: controlledEpisodeId
             return next;
         });
     const unavailable = episodeScoped && (!episode || !currentDetail);
-    const refreshing = Boolean(episodeId && (detail.isPending || detail.isFetching || detail.isError));
+    let refreshBlockReason: string | undefined;
+    if (episodeId && (detail.isPending || detail.isFetching || detail.isError)) {
+        if (!episode) refreshBlockReason = "本集已移除，请重新选择范围";
+        else if (detail.isError) refreshBlockReason = "本集引用资产读取失败，请重试";
+        else refreshBlockReason = "正在读取本集引用资产，请稍候";
+    }
+    const refreshing = Boolean(refreshBlockReason);
 
     return (
         <section className="drama-workflow-asset-scope" aria-label="资产展示与批量范围">
@@ -120,10 +127,18 @@ function AssetScopeSession({ summary, cast, kind, episodeId: controlledEpisodeId
                     ))}
                 </div>
             ) : (
-                children(visible, refreshing)
+                children(visible, refreshBlockReason)
             )}
             {selecting ? (
-                <WorkflowBatch projectId={projectId} revision={summary.production.revision} targetIds={selected} actions={["cast_image"]} disabled={busy || refreshing} onChanged={onChanged} onClearSelection={() => setSelection(new Set())} />
+                <WorkflowBatch
+                    projectId={projectId}
+                    revision={summary.production.revision}
+                    targetIds={selected}
+                    actions={["cast_image"]}
+                    disabledReason={blockedReason || refreshBlockReason}
+                    onChanged={onChanged}
+                    onClearSelection={() => setSelection(new Set())}
+                />
             ) : null}
         </section>
     );

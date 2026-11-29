@@ -10,6 +10,7 @@ import { useAssetStore, type Asset } from "@/stores/use-asset-store";
 
 import { CAST_KIND_LABEL } from "../drama-shared";
 import { savedDramaPickerImage } from "./drama-picker-image";
+import { useDramaOperationScope } from "./use-drama-operation-scope";
 
 const CATEGORY_LABELS: Record<string, string> = { all: "全部素材", ...ASSET_CATEGORY_LABELS };
 
@@ -24,7 +25,7 @@ function pickableReason(asset: Asset, character: boolean) {
  * 选中素材对应的服务端图片资源。已在服务端的素材直接复用同一资源；只存在本机的素材先上传，
  * 上传没有真正落到服务端时报错，不把本机缓存当成已保存。
  */
-async function pickedImageResourceId(item: AssetLibraryPickerItem) {
+async function pickedImageResourceId(item: AssetLibraryPickerItem, isCurrent: () => boolean) {
     if (item.officialAsset) return savedDramaPickerImage(item);
     if (item.external) {
         const url = item.external.item.fileUrl;
@@ -41,6 +42,7 @@ async function pickedImageResourceId(item: AssetLibraryPickerItem) {
     const direct = resourceIdFromStorageKey(asset.data.storageKey);
     if (direct) return direct;
     const blob = asset.data.storageKey ? await getImageBlob(asset.data.storageKey) : null;
+    if (!isCurrent()) return;
     const source = blob || asset.data.dataUrl || asset.coverUrl;
     if (!source) throw new Error(`“${item.title}”的图片文件已不存在`);
     return uploadedResourceId(await uploadImage(source));
@@ -55,19 +57,24 @@ function uploadedResourceId(uploaded: Awaited<ReturnType<typeof uploadImage>>) {
 /** 从素材库挑一张图作为设定参考图；选中后与上传形象图一样直接替换并锁定。 */
 export function CastLibraryPicker({
     open,
+    projectId,
     cast,
     onClose,
     onPick,
+    onBusyChange,
     segment = false,
     referenceGroup,
 }: {
     open: boolean;
+    projectId: string;
     cast: Pick<DramaCast, "kind" | "name">;
     onClose: () => void;
-    onPick: (resourceId: string, name: string, asset?: { assetId: string; category: AssetCategory }) => Promise<unknown>;
+    onPick: (resourceId: string, details: { name: string; asset?: { assetId: string; category: AssetCategory }; isCurrent: () => boolean }) => Promise<unknown>;
+    onBusyChange?: (busy: boolean) => void;
     segment?: boolean;
     referenceGroup?: "主体" | "风格";
 }) {
+    const operation = useDramaOperationScope(projectId);
     const assets = useAssetStore((state) => state.assets);
     const externalAssetSources = useExternalAssetSources(open);
     const character = cast.kind === "character";
@@ -118,8 +125,20 @@ export function CastLibraryPicker({
                 const item = ids[0] ? pool.get(ids[0]) : undefined;
                 if (!item) throw new Error("请选择一张图片");
                 const linkedAsset = item.remoteAssetId && item.asset?.kind === "image" ? { assetId: item.remoteAssetId, category: normalizeAssetCategory(item.category) } : undefined;
-                await onPick(await pickedImageResourceId(item), item.title, linkedAsset);
-                onClose();
+                const ticket = operation.capture();
+                const isCurrent = () => operation.isCurrent(ticket);
+                if (!isCurrent()) return;
+                onBusyChange?.(true);
+                try {
+                    const resourceId = await pickedImageResourceId(item, isCurrent);
+                    if (resourceId === undefined || !isCurrent()) return;
+                    await onPick(resourceId, { name: item.title, asset: linkedAsset, isCurrent });
+                    if (isCurrent()) onClose();
+                } catch (error) {
+                    if (isCurrent()) throw error;
+                } finally {
+                    onBusyChange?.(false);
+                }
             }}
         />
     );

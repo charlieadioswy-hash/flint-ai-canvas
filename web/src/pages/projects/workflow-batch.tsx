@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, Popover } from "antd";
 import { ChevronDown } from "lucide-react";
 
+import { AntTooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { formatDramaCredits } from "@/lib/drama/drama-format";
 import { ApiError } from "@/services/api/request";
@@ -29,6 +30,7 @@ export type WorkflowBatchProps = {
     actions: DramaStudioBatchAction[];
     targetLabels?: Record<string, string>;
     disabled?: boolean;
+    disabledReason?: string;
     onChanged: () => void | Promise<unknown>;
     onClearSelection?: () => void;
     triggerLabel?: string;
@@ -58,6 +60,14 @@ function batchMatches(view: DramaStudioBatchView, action: DramaStudioBatchAction
     return view.action === action && Array.isArray(view.items) && Array.isArray(view.targetIds) && JSON.stringify([...view.targetIds].sort()) === JSON.stringify(targetIds);
 }
 
+function castImageQuoteDisabledReason(quote: ButtonQuote | undefined, reason: string | undefined) {
+    if (!quote || quote.loading) return "正在计算图片生成费用，请稍候";
+    const preview = quote.preview;
+    if (!preview?.ready) return reason || preview?.items.find((item) => item.reason)?.reason || "所选资产暂时无法生成图片";
+    if (!preview.priced) return preview.reason || "当前图片模型无法报价，请检查模型与计费配置";
+    return preview.reason || "报价尚未确认，请重新勾选资产后重试";
+}
+
 export function WorkflowBatch(props: WorkflowBatchProps) {
     const userId = useUserStore((state) => state.user?.id);
     return <WorkflowBatchSession key={`${userId}:${props.projectId}`} {...props} />;
@@ -71,7 +81,8 @@ function WorkflowBatchSession({
     targetIds,
     actions,
     targetLabels = {},
-    disabled,
+    disabled: externallyDisabled,
+    disabledReason,
     onChanged,
     onClearSelection,
     triggerLabel,
@@ -85,6 +96,7 @@ function WorkflowBatchSession({
     videoModel,
 }: WorkflowBatchProps) {
     const operation = useDramaOperationScope(projectId);
+    const disabled = externallyDisabled || Boolean(disabledReason);
     const ids = [...new Set(targetIds)].sort();
     const signature = JSON.stringify([episodeId || "", ids, Boolean(regenerate), Boolean(restyleSegments), videoModel]);
     const batchOptions = { ...(regenerate ? { regenerate: true } : {}), ...(restyleSegments ? { restyleSegments: true } : {}), ...(videoModel ? { videoModel } : {}) };
@@ -96,6 +108,7 @@ function WorkflowBatchSession({
     const [quoteEpoch, setQuoteEpoch] = useState(0);
     const [actionsOpen, setActionsOpen] = useState(false);
     const triggerHost = useRef<HTMLSpanElement>(null);
+    const castImageTooltipTrigger = useRef<HTMLSpanElement>(null);
     const focusAction = useCallback((node: HTMLDivElement | null) => node?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus(), []);
     const quoteSignature = JSON.stringify([signature, revision, quoteEpoch]);
     const stateRef = useRef(state);
@@ -109,8 +122,22 @@ function WorkflowBatchSession({
         activity.current?.(busy);
     }, [busy]);
     useEffect(() => () => activity.current?.(false), []);
-    const validScope = Boolean(projectId && projectId.trim() === projectId) && ids.length > 0 && ids.length <= 200 && ids.every((id) => id.trim() === id && Boolean(id));
+    let scopeDisabledReason: string | undefined;
+    if (!ids.length) scopeDisabledReason = "请先勾选要生成图片的资产";
+    else if (ids.length > 200) scopeDisabledReason = "每批最多选择 200 项";
+    else if (!projectId || projectId.trim() !== projectId || ids.some((id) => !id || id.trim() !== id)) scopeDisabledReason = "当前批次范围无效，请刷新后重试";
+    const validScope = !scopeDisabledReason;
+
+    let batchDisabledReason = scopeDisabledReason;
+    if (state.phase === "uncertain") batchDisabledReason = "上次提交结果尚未确认，请先核对批次状态";
+    else if (busy) batchDisabledReason = "正在处理当前批次，请稍候";
+    else if (disabled) batchDisabledReason = disabledReason || "请等待当前操作完成";
     const expired = Boolean(state.preview && (state.preview.baseRevision !== revision || state.signature !== signature));
+
+    useLayoutEffect(() => {
+        const wrapper = castImageTooltipTrigger.current;
+        if (wrapper && wrapper.ownerDocument.activeElement === wrapper) wrapper.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    }, [batchDisabledReason, buttonQuotes, quoteSignature]);
 
     useEffect(() => {
         if (stateRef.current.phase !== "submitting" && stateRef.current.phase !== "uncertain") {
@@ -286,27 +313,47 @@ function WorkflowBatchSession({
         <>
             {actions.map((action) => {
                 const quoted = buttonQuotes[action]?.signature === quoteSignature ? buttonQuotes[action] : undefined;
+                const preview = quoted?.preview;
                 const media = action !== "segment_prompt";
-                const canGenerate = quoted?.preview?.ready && quoted.preview.priced && quoted.preview.confirmationToken;
-                const reason = quoted?.error || quoted?.preview?.reason || quoted?.preview?.items.find((item) => item.status === "blocked" || item.status === "failed" || item.status === "conflict")?.reason;
+                const canGenerate = preview?.ready && preview.priced && preview.confirmationToken;
+                const reason = quoted?.error || preview?.reason || preview?.items.find((item) => item.status === "blocked" || item.status === "failed" || item.status === "conflict")?.reason;
+                const tooltipTitle = action === "cast_image" ? batchDisabledReason || (!canGenerate ? castImageQuoteDisabledReason(quoted, reason) : undefined) : undefined;
                 const label = triggerLabel || (action === "cast_image" ? "批量生成图片" : action === "segment_assets" ? "生成缺失图片" : ACTION_LABEL[action]);
-                const readyCount = quoted?.preview?.counts.ready || 0;
+                const readyCount = preview?.counts.ready || 0;
                 const scopedLabel = action === "segment_video" && readyCount > 0 && readyCount < ids.length ? `${label}（${readyCount}/${ids.length}段）` : label;
-                return (
+                const buttonLabel = media ? generationLabel(scopedLabel, preview, Boolean(validScope && !disabled && (!quoted || quoted.loading))) : label;
+                const button = (
                     <Button
                         key={action}
                         size="small"
-                        disabled={disabled || !validScope || busy || state.phase === "uncertain" || (media && !canGenerate)}
-                        title={reason}
+                        disabled={Boolean(batchDisabledReason) || (media && !canGenerate)}
+                        aria-hidden={tooltipTitle ? true : undefined}
+                        title={tooltipTitle ? undefined : reason}
                         loading={busy && state.action === action}
                         onClick={() => {
                             closeActions();
-                            if (media) void confirm({ open: false, action, phase: "ready", preview: quoted?.preview, signature });
+                            if (media) void confirm({ open: false, action, phase: "ready", preview, signature });
                             else void check(action);
                         }}
                     >
-                        {media ? generationLabel(scopedLabel, quoted?.preview, Boolean(validScope && !disabled && (!quoted || quoted.loading))) : label}
+                        {buttonLabel}
                     </Button>
+                );
+                return action === "cast_image" ? (
+                    <AntTooltip key={action} title={tooltipTitle} trigger={["hover", "focus"]}>
+                        <span
+                            ref={castImageTooltipTrigger}
+                            className="inline-flex aria-disabled:cursor-not-allowed [&>button:disabled]:pointer-events-none"
+                            tabIndex={tooltipTitle ? 0 : -1}
+                            role={tooltipTitle ? "button" : undefined}
+                            aria-disabled={tooltipTitle ? true : undefined}
+                            aria-label={tooltipTitle ? buttonLabel : undefined}
+                        >
+                            {button}
+                        </span>
+                    </AntTooltip>
+                ) : (
+                    button
                 );
             })}
             {onClearSelection ? (
@@ -343,7 +390,7 @@ function WorkflowBatchSession({
     const notices = [
         ids.length > 200 ? (
             <span key="scope" role="alert">
-                每批最多选择 200 项
+                {scopeDisabledReason}
             </span>
         ) : null,
         ...actions

@@ -68,8 +68,9 @@ func (r *Repository) UpdateProject(project *model.Project) error {
 	}).Error
 }
 
-func (r *Repository) DeleteProject(userID string, id string, canvasUpdates []model.CanvasProject) error {
+func (r *Repository) DeleteProject(userID string, id string, canvasUpdates []model.CanvasProject, shortDrama bool) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
+		repo := New(tx)
 		var canvasIDs []string
 		if err := tx.Model(&model.CanvasProject{}).
 			Where("user_id = ? AND project_id = ?", userID, id).
@@ -80,15 +81,21 @@ func (r *Repository) DeleteProject(userID string, id string, canvasUpdates []mod
 		// Serialize unlinking with Agent admission before checking activity.
 		// Pi carriers are text_replay tasks, so the task-status count is insufficient.
 		for _, canvasID := range canvasIDs {
-			if err := New(tx).LockCanvasMutation(userID, canvasID); err != nil {
+			if err := repo.LockCanvasMutation(userID, canvasID); err != nil {
 				return err
 			}
-			activity, err := New(tx).CanvasAgentActivity(userID, canvasID)
+			activity, err := repo.CanvasAgentActivity(userID, canvasID)
 			if err != nil {
 				return err
 			}
 			if activity != nil {
 				return &CanvasAgentBusyError{Activity: *activity}
+			}
+		}
+		if shortDrama {
+			// Agent 采用也先锁画布再锁短剧。短剧行锁要先于资产和作业清理，避免与选图互相等待。
+			if _, err := repo.DramaProductionForUpdate(id); err != nil {
+				return err
 			}
 		}
 		projectScopeIDs := append([]string{id}, canvasIDs...)
@@ -115,7 +122,7 @@ func (r *Repository) DeleteProject(userID string, id string, canvasUpdates []mod
 				return result.Error
 			}
 			if result.RowsAffected != 1 {
-				return gorm.ErrRecordNotFound
+				return ErrCanvasRevisionConflict
 			}
 		}
 		var remainingCanvasCount int64
@@ -166,6 +173,11 @@ func (r *Repository) DeleteProject(userID string, id string, canvasUpdates []mod
 		}
 		if err := tx.Model(&model.Task{}).Where("user_id = ? AND project_id = ?", userID, id).Update("project_id", "").Error; err != nil {
 			return err
+		}
+		if shortDrama {
+			if err := repo.deleteDramaProductionData(id); err != nil {
+				return err
+			}
 		}
 		return tx.Delete(&model.Project{}, "id = ? AND user_id = ?", id, userID).Error
 	})

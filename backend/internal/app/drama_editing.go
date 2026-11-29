@@ -529,11 +529,11 @@ func (s *Service) DeleteDramaShot(userID, projectID, shotID string) error {
 	return s.reopenDrama(productionRow)
 }
 
-// SetDramaCastImage 设置视频使用的主体参考图。上传和画布采用会锁定参考图，重新采用历史版本沿用当前锁定状态。
+// SetDramaCastImage 设置视频使用的主体参考图。采用素材库、上传或画布图片会锁定参考图，采用历史版本沿用当前锁定状态。
 func (s *Service) SetDramaCastImage(userID, projectID, castID string, req SetDramaCastImageRequest) (map[string]any, error) {
-	project, productionRow, err := s.dramaForUser(userID, projectID)
+	project, err := s.repo.ProjectForUser(userID, strings.TrimSpace(projectID))
 	if err != nil {
-		return nil, err
+		return nil, dramaLookupError(err)
 	}
 	if takeID := strings.TrimSpace(req.TakeID); takeID != "" {
 		return s.adoptDramaCastImageTake(userID, project.ID, castID, takeID, req)
@@ -541,68 +541,92 @@ func (s *Service) SetDramaCastImage(userID, projectID, castID string, req SetDra
 	if strings.TrimSpace(req.SourceViewID) != "" {
 		return nil, BadAuthRequest("请指定要采用的历史版本")
 	}
-	if err := requireDramaGuideComplete(productionRow); err != nil {
-		return nil, err
-	}
-	cast, err := s.repo.DramaCast(project.ID, castID)
-	if err != nil {
-		return nil, err
-	}
+	source := strings.TrimSpace(req.Source)
 	resourceID := strings.TrimSpace(req.ResourceID)
 	if resourceID == "" {
 		return nil, BadAuthRequest("请先上传图片")
 	}
-	resource, err := s.repo.ResourceForUser(userID, resourceID)
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, BadAuthRequest("图片不存在或无权使用")
-		}
-		return nil, err
-	}
-	if resource.Status != model.ResourceStatusReady || !strings.HasPrefix(resource.MimeType, "image/") {
-		return nil, BadAuthRequest("请上传已完成的图片文件")
-	}
-	source := strings.TrimSpace(req.Source)
 	if source != "" && source != "upload" && source != "canvas" {
 		return nil, BadAuthRequest("参考图来源无效")
 	}
-	if cast.ImageResourceID == resource.ID && cast.ImageStatus == model.DramaMediaReady && cast.Locked {
-		// 重复采用同一张图（双击、Agent 重放）不再新增版本，也不再让剧情段过期。
-		return map[string]any{"cast": cast, "affectedSegments": 0, "unchanged": true}, nil
-	}
-	// 排队中的生图不再需要；生成中的结果回写时槽位已是 ready，只会进版本记录，不会覆盖上传的图。
-	if err := s.repo.CancelQueuedDramaJobs(project.ID, func(db *gorm.DB) *gorm.DB {
-		return db.Where("cast_id = ? AND kind = ?", cast.ID, model.DramaJobCastImage)
-	}); err != nil {
-		return nil, err
-	}
-	take := &model.DramaTake{ID: newID(), ProjectID: project.ID, OwnerID: cast.ID, Kind: "cast", ResourceID: resource.ID, Prompt: dramaTakeUploadPrompt, CreatedAt: time.Now()}
-	if source == "canvas" {
-		take.Prompt = dramaTakeCanvasPrompt
-		if task := s.dramaCanvasSourceTask(userID, req.TaskID, resource.ID); task != nil {
-			take.TaskID, take.Prompt = task.ID, truncateRunes(firstNonEmpty(strings.TrimSpace(task.Prompt), dramaTakeCanvasPrompt), 2000)
+	var cast *model.DramaCast
+	affected, unchanged := 0, false
+	err = s.repo.Transaction(func(tx *repository.Repository) error {
+		productionRow, err := tx.DramaProductionForUpdate(project.ID)
+		if err != nil {
+			return dramaLookupError(err)
 		}
-	}
-	if err := s.repo.CreateDramaTake(take); err != nil {
-		return nil, err
-	}
-	if err := s.repo.UpdateDramaCastFields(cast.ID, map[string]any{"image_resource_id": resource.ID, "image_status": model.DramaMediaReady, "image_version": gorm.Expr("image_version + 1"), "locked": true}); err != nil {
-		return nil, err
-	}
-	affected := 0
-	if req.RestyleSegments {
-		if affected, err = s.restyleDramaCastSegments(project.ID, cast.ID); err != nil {
-			return nil, err
+		switch {
+		case source == "canvas":
+			err = requireDramaGuideComplete(productionRow)
+		case dramaGuideActive(productionRow):
+			err = requireDramaGuideAssetEdit(productionRow)
 		}
-	}
-	if err := s.reopenDrama(productionRow); err != nil {
-		return nil, err
-	}
-	updated, err := s.repo.DramaCast(project.ID, cast.ID)
+		if err != nil {
+			return err
+		}
+		cast, err = tx.DramaCastForUpdate(project.ID, castID)
+		if err != nil {
+			return dramaLookupError(err)
+		}
+		resource, err := tx.ResourceForUserForUpdate(userID, resourceID)
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return BadAuthRequest("图片不存在或无权使用")
+			}
+			return err
+		}
+		if resource.Status != model.ResourceStatusReady || !strings.HasPrefix(resource.MimeType, "image/") {
+			return BadAuthRequest("请上传已完成的图片文件")
+		}
+		if cast.ImageResourceID == resource.ID && cast.ImageStatus == model.DramaMediaReady && cast.Locked {
+			// 重复采用同一张图（双击、Agent 重放）不再新增版本，也不再让剧情段过期。
+			unchanged = true
+			return nil
+		}
+		if req.ExpectedImageVersion != nil && *req.ExpectedImageVersion != cast.ImageVersion {
+			return dramaGuideConflict("参考图版本已变化，请刷新后重新选择")
+		}
+		// 排队中的生图不再需要；生成中的结果回写时槽位已是 ready，只会进版本记录，不会覆盖手动采用的图。
+		if err := tx.CancelQueuedDramaJobs(project.ID, func(db *gorm.DB) *gorm.DB {
+			return db.Where("cast_id = ? AND kind = ?", cast.ID, model.DramaJobCastImage)
+		}); err != nil {
+			return err
+		}
+		take := &model.DramaTake{ID: newID(), ProjectID: project.ID, OwnerID: cast.ID, Kind: "cast", ResourceID: resource.ID, Prompt: dramaTakeUploadPrompt, CreatedAt: time.Now()}
+		if source == "canvas" {
+			take.Prompt = dramaTakeCanvasPrompt
+			if task := s.withRepo(tx).dramaCanvasSourceTask(userID, req.TaskID, resource.ID); task != nil {
+				take.TaskID, take.Prompt = task.ID, truncateRunes(firstNonEmpty(strings.TrimSpace(task.Prompt), dramaTakeCanvasPrompt), 2000)
+			}
+		}
+		if err := tx.CreateDramaTake(take); err != nil {
+			return err
+		}
+		if err := tx.UpdateDramaCastFields(cast.ID, map[string]any{"image_resource_id": resource.ID, "image_status": model.DramaMediaReady, "image_version": gorm.Expr("image_version + 1"), "locked": true}); err != nil {
+			return err
+		}
+		if req.RestyleSegments {
+			if affected, err = s.withRepo(tx).restyleDramaCastSegments(project.ID, cast.ID); err != nil {
+				return err
+			}
+		}
+		if productionRow.Status == model.DramaStatusCompleted {
+			if err := tx.UpdateDramaProduction(project.ID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce}); err != nil {
+				return err
+			}
+		}
+		cast, err = tx.DramaCast(project.ID, castID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"cast": updated, "affectedSegments": affected}, nil
+	if unchanged {
+		return map[string]any{"cast": cast, "affectedSegments": 0, "unchanged": true}, nil
+	}
+	s.wakeDramaScheduler()
+	return map[string]any{"cast": cast, "affectedSegments": affected}, nil
 }
 
 func (s *Service) adoptDramaCastImageTake(userID, projectID, castID, takeID string, req SetDramaCastImageRequest) (map[string]any, error) {

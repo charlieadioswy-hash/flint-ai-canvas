@@ -122,11 +122,12 @@ func (r *Repository) ResourceStorageReferenceCount(resource *model.Resource, exc
 		return 0, nil
 	}
 	query := r.db.Model(&model.Resource{}).
-		Where("endpoint = ? AND bucket = ? AND object_key = ?", resource.Endpoint, resource.Bucket, resource.ObjectKey)
+		Where("endpoint = ? AND bucket = ?", resource.Endpoint, resource.Bucket)
 	if strings.TrimSpace(resource.Provider) == "" || strings.EqualFold(strings.TrimSpace(resource.Provider), "local") {
-		query = query.Where("provider IN ?", []string{"", "local"})
+		query = query.Where("provider IN ? AND object_key = ?", []string{"", "local"}, resource.ObjectKey)
 	} else {
-		query = query.Where("provider = ?", resource.Provider)
+		query = query.Where("provider = ? AND (object_key = ? OR (playback_status = ? AND playback_object_key = ?))",
+			resource.Provider, resource.ObjectKey, model.PlaybackStatusReady, resource.ObjectKey)
 	}
 	if len(excludedResourceIDs) > 0 {
 		query = query.Where("id NOT IN ?", excludedResourceIDs)
@@ -134,6 +135,21 @@ func (r *Repository) ResourceStorageReferenceCount(resource *model.Resource, exc
 	var count int64
 	err := query.Count(&count).Error
 	return count, err
+}
+
+func (r *Repository) unsharedResourceDeletionJobs(jobs []model.ResourceDeletionJob, resourceIDs []string) ([]model.ResourceDeletionJob, error) {
+	remaining := make([]model.ResourceDeletionJob, 0, len(jobs))
+	for _, job := range jobs {
+		object := model.Resource{Provider: job.Provider, Endpoint: job.Endpoint, Bucket: job.Bucket, ObjectKey: job.ObjectKey}
+		shared, err := r.ResourceStorageReferenceCount(&object, resourceIDs)
+		if err != nil {
+			return nil, err
+		}
+		if shared == 0 {
+			remaining = append(remaining, job)
+		}
+	}
+	return remaining, nil
 }
 
 func (r *Repository) ResourceReferenceSnapshot(userID string, excludingAssetID string, resourceIDs []string) (ResourceReferenceSnapshot, error) {
@@ -526,15 +542,16 @@ func (r *Repository) DeleteAssetAndResources(userID string, assetID string, reso
 func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, resourceIDs []string, deletionJobs []model.ResourceDeletionJob, deleteReferencedResources bool, archivedOnly ...bool) error {
 	moderationProtection := r.db.Migrator().HasTable(&model.ImageModerationCheck{})
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := New(tx).RequireNoModel3DReferences(resourceIDs); err != nil {
+		repo := New(tx)
+		if err := repo.RequireNoModel3DReferences(resourceIDs); err != nil {
 			return err
 		}
 		if moderationProtection {
-			if err := New(tx).RequireNoImageModerationReferences(resourceIDs); err != nil {
+			if err := repo.RequireNoImageModerationReferences(resourceIDs); err != nil {
 				return err
 			}
 		}
-		logReferences, err := New(tx).APICallLogResourceReferences(userID, resourceIDs)
+		logReferences, err := repo.APICallLogResourceReferences(userID, resourceIDs)
 		if err != nil {
 			return err
 		}
@@ -559,7 +576,7 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 				}
 			}
 		}
-		retained, err := New(tx).OfficialRecommendationResourceIDs()
+		retained, err := repo.OfficialRecommendationResourceIDs()
 		if err != nil {
 			return err
 		}
@@ -568,22 +585,39 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 				return ErrOfficialResourceReferenced
 			}
 		}
+		if r.Dialect() == "postgres" && len(resourceIDs) > 0 {
+			var resources []model.Resource
+			if err := tx.Select("id").Where("user_id = ? AND id IN ?", userID, resourceIDs).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&resources).Error; err != nil {
+				return err
+			}
+		}
+		// 选图可能在事务外检查之后完成。持有相同的资源锁时重查并保留最新短剧引用。
+		dramaReferences, err := repo.DramaResourceReferences(userID, resourceIDs)
+		if err != nil {
+			return err
+		}
+		protected := make(map[string]bool, len(dramaReferences))
+		for _, reference := range dramaReferences {
+			protected[reference.ResourceID] = true
+		}
+		if len(protected) > 0 {
+			resourceIDs = slices.DeleteFunc(slices.Clone(resourceIDs), func(id string) bool { return protected[id] })
+			deletionJobs = slices.DeleteFunc(slices.Clone(deletionJobs), func(job model.ResourceDeletionJob) bool { return protected[job.ResourceID] })
+		}
+		// 保留的资源可能与待删记录共用原件或云端播放副本。
+		remainingJobs, err := repo.unsharedResourceDeletionJobs(deletionJobs, resourceIDs)
+		if err != nil {
+			return err
+		}
 		if deleteReferencedResources {
 			// 彻底删除：移除被删资源的画布历史索引，让删除 worker 可以释放物理对象；
 			// 历史快照正文保留，恢复该版本时由画布断链修复处理失效媒体。
 			if len(resourceIDs) > 0 {
-				// 与历史快照写入串行化，避免清除索引后又插入外键引用。
-				if r.Dialect() == "postgres" {
-					var resources []model.Resource
-					if err := tx.Select("id").Where("id IN ?", resourceIDs).Order("id").Clauses(clause.Locking{Strength: "UPDATE"}).Find(&resources).Error; err != nil {
-						return err
-					}
-				}
 				if err := tx.Where("resource_id IN ?", resourceIDs).Delete(&model.CanvasSnapshotResource{}).Error; err != nil {
 					return err
 				}
 			}
-		} else if err := New(tx).RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
+		} else if err := repo.RequireNoCanvasHistoryReferences(resourceIDs); err != nil {
 			// 受保护删除不得让任何画布历史快照失效。
 			return err
 		}
@@ -609,8 +643,8 @@ func (r *Repository) DeleteAssetsAndResources(userID string, assetIDs []string, 
 		if err := tx.Delete(&model.Asset{}, "id IN ? AND user_id = ?", assetIDs, userID).Error; err != nil {
 			return err
 		}
-		if len(deletionJobs) > 0 {
-			if err := tx.Create(&deletionJobs).Error; err != nil {
+		if len(remainingJobs) > 0 {
+			if err := tx.Create(&remainingJobs).Error; err != nil {
 				return err
 			}
 		}

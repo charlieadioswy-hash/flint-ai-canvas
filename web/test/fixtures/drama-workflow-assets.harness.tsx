@@ -1,6 +1,6 @@
 import { afterAll, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
-import { createElement, useState, type ReactNode } from "react";
+import { createElement, useId, useState, type ComponentProps, type ReactNode } from "react";
 import { create } from "zustand";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import type {
@@ -37,10 +37,15 @@ for (const [key, value] of Object.entries({
     Element: browser.Element,
     Node: browser.Node,
     SVGElement: browser.SVGElement,
+    ShadowRoot: browser.ShadowRoot,
     Event: browser.Event,
     InputEvent: browser.InputEvent,
+    PointerEvent: browser.PointerEvent,
+    ResizeObserver: browser.ResizeObserver,
     File: browser.File,
     getComputedStyle: browser.getComputedStyle.bind(browser),
+    requestAnimationFrame: browser.requestAnimationFrame.bind(browser),
+    cancelAnimationFrame: browser.cancelAnimationFrame.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
 })) {
     originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
@@ -49,6 +54,7 @@ for (const [key, value] of Object.entries({
 
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { Tooltip } = await import("antd");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { environmentManager } = await import("@tanstack/query-core");
 environmentManager.setIsServer(() => false);
@@ -117,6 +123,10 @@ mock.module("@/pages/projects/studio/drama-media-action-context", () => ({
     ),
 }));
 mock.module("antd", () => ({
+    // Ant Design 在测试环境默认使用固定 ID，三栏提示需要各自独立的描述关联。
+    Tooltip: function TestTooltip(props: ComponentProps<typeof Tooltip>) {
+        return <Tooltip {...props} id={useId()} />;
+    },
     App: {
         useApp: () => ({
             message: {
@@ -827,6 +837,66 @@ async function click(node: HTMLElement) {
         await settle();
     });
 }
+
+async function expectGenerationTooltip(button: HTMLButtonElement, reason: string) {
+    expect(button.disabled).toBe(true);
+    const trigger = button.parentElement!;
+    expect(trigger.tabIndex).toBe(0);
+    await act(async () => {
+        trigger.dispatchEvent(new PointerEvent("pointerover", { bubbles: true, pointerType: "mouse" }));
+        await Bun.sleep(520);
+    });
+    const tooltip = document.getElementById(trigger.getAttribute("aria-describedby") || "");
+    expect(tooltip?.getAttribute("role")).toBe("tooltip");
+    expect(tooltip?.textContent).toBe(reason);
+    await act(async () => {
+        trigger.dispatchEvent(new PointerEvent("pointerout", { bubbles: true, pointerType: "mouse", relatedTarget: document.body }));
+        await Bun.sleep(120);
+    });
+}
+
+test("角色、场景、道具的置灰生成按钮可悬停查看当前原因", async () => {
+    resetFixture();
+    deferBatchChecks = true;
+    const view = await mount(summaryOf("project-a", 4));
+    try {
+        for (const label of ["角色", "场景", "道具"]) {
+            await expectGenerationTooltip(button(view.container, `生成${label}图片 - 暂无报价`), "请先勾选要生成图片的资产");
+        }
+        await click(field(view.container, "选择本集全部场景"));
+        await expectGenerationTooltip(button(view.container, "生成场景图片 - 计价中"), "正在计算图片生成费用，请稍候");
+        const reason = "当前模型无法报价，请检查模型与计费配置";
+        await act(async () => {
+            const quote = batchResponse(batchChecks[0].input, "ready");
+            pendingBatchChecks[0].resolve({ ...quote, ready: false, amountMicrocredits: 0, items: quote.items.map((item) => ({ ...item, status: "blocked", reason })), counts: { ...quote.counts, ready: 0, blocked: 1 } });
+            await settle();
+        });
+        const blocked = button(view.container, "生成场景图片 - 0积分");
+        await expectGenerationTooltip(blocked, reason);
+        const trigger = blocked.parentElement!;
+        expect(trigger.getAttribute("aria-describedby")).toBeNull();
+        await act(async () => trigger.focus());
+        expect(document.getElementById(trigger.getAttribute("aria-describedby") || "")?.textContent).toBe(reason);
+        expect(batchExecutions).toHaveLength(0);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("作品资产库批选期间配置受阻时显示具体原因", async () => {
+    resetFixture();
+    const summary = summaryOf("project-a", 4);
+    const view = await mount(summary, projectCast(), { variant: "library" });
+    try {
+        await click(button(view.container, "批量选择"));
+        await click(button(view.container, "选择当前范围"));
+        await view.update({ summary: { ...summary, guide: { step: "configuring", canConfirm: false } } });
+        await expectGenerationTooltip(button(view.container, "批量生成图片"), "请先完成作品制作配置");
+        expect(batchExecutions).toHaveLength(0);
+    } finally {
+        await view.dispose();
+    }
+});
 
 test("三列同时展示类型和角色造型，不展示其他作品资产", async () => {
     resetFixture();

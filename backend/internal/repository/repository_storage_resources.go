@@ -208,6 +208,10 @@ func (r *Repository) ResourceForUser(userID string, id string) (*model.Resource,
 	return &resource, nil
 }
 
+func (r *Repository) ResourceForUserForUpdate(userID, id string) (*model.Resource, error) {
+	return New(r.db.Clauses(clause.Locking{Strength: "UPDATE"})).ResourceForUser(userID, id)
+}
+
 func (r *Repository) Resources(userID string, limit int) ([]model.Resource, error) {
 	var resources []model.Resource
 	if limit <= 0 || limit > 500 {

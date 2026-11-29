@@ -112,25 +112,14 @@ func (s *Service) cleanupDetachedUserResources(userID string, candidates []model
 	if len(detached) == 0 {
 		return nil
 	}
-	detachedIDs := make([]string, 0, len(detached))
-	for _, resource := range detached {
-		detachedIDs = append(detachedIDs, resource.ID)
-	}
-	physicalObjects := map[string]*model.Resource{}
+	deletionCandidates := make(map[string]*model.Resource, len(detached))
 	for index := range detached {
 		resource := &detached[index]
-		if strings.TrimSpace(resource.ObjectKey) == "" {
-			continue
-		}
-		sharedCount, countErr := s.repo.ResourceStorageReferenceCount(resource, detachedIDs)
-		if countErr != nil {
-			return countErr
-		}
-		if sharedCount == 0 {
-			physicalObjects[resourceStorageIdentity(resource)] = resource
+		if strings.TrimSpace(resource.ObjectKey) != "" {
+			deletionCandidates[resource.ID] = resource
 		}
 	}
-	deletionJobs := resourceDeletionJobs(userID, physicalObjects)
+	deletionJobs := resourceDeletionJobs(userID, deletionCandidates)
 	if err := s.repo.DeleteDetachedResources(detached, deletionJobs); err != nil {
 		return err
 	}

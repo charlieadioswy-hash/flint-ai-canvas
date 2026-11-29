@@ -393,7 +393,7 @@ type InsertDramaShotRequest struct {
 	Position string `json:"position"`
 }
 
-// SetDramaCastImageRequest 上传或从画布采用新图，也可重新采用主体的历史版本。
+// SetDramaCastImageRequest 采用素材库、上传或画布图片，也可重新采用主体的历史版本。
 type SetDramaCastImageRequest struct {
 	ResourceID      string `json:"resourceId"`
 	RestyleSegments bool   `json:"restyleSegments"`
@@ -402,7 +402,7 @@ type SetDramaCastImageRequest struct {
 	SourceViewID         string `json:"sourceViewId,omitempty"`
 	ExpectedCastRevision *int64 `json:"expectedCastRevision"`
 	ExpectedImageVersion *int   `json:"expectedImageVersion"`
-	// Source 为 canvas 表示从精修画布采用，版本记录标为“来自画布”；空串或 upload 为直接上传。
+	// Source 为 canvas 表示从精修画布采用并记录画布来源，空串或 upload 用于素材库和直接上传。
 	Source string `json:"source"`
 	// TaskID 是产出这张图的画布生成任务，只用于版本来源与提示词回看；与资源对不上时忽略。
 	TaskID string `json:"taskId"`

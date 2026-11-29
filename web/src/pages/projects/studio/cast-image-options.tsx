@@ -379,6 +379,7 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
             {picker ? (
                 <CastLibraryPicker
                     open
+                    projectId={projectId}
                     cast={cast}
                     referenceGroup={picker === "subject" ? "主体" : "风格"}
                     onClose={() => setPicker(undefined)}

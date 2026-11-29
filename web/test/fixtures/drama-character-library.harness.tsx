@@ -107,7 +107,6 @@ function write(kind: string, projectId: string, input: Record<string, unknown>, 
 mock.module("@/services/api/drama-character-library", () => ({
     importDramaCharacterLibrary: (projectId: string, input: Record<string, unknown>) => write("import", projectId, input),
     saveDramaCharacterLibrary: (projectId: string, castId: string, input: Record<string, unknown>) => write("save", projectId, input, castId),
-    updateDramaCharacterDefinition: (projectId: string, castId: string, input: Record<string, unknown>) => write("definition", projectId, input, castId),
     getDramaCharacterUsage: async (projectId: string, castId: string) => {
         usageReads.push({ projectId, castId });
         if (usagePending) return usagePending.promise;
@@ -278,20 +277,14 @@ async function chooseLibrary(container: HTMLElement, targetId?: string) {
     if (!item) throw new Error("missing library card");
     await click(item as HTMLElement);
 }
-async function prepareWrite(fixture: Awaited<ReturnType<typeof mount>>, kind: "import" | "save" | "definition") {
+async function prepareWrite(fixture: Awaited<ReturnType<typeof mount>>, kind: "import" | "save") {
     const { container } = fixture;
     if (kind === "import") {
         await chooseLibrary(container);
         await click(button(container, "确认导入"));
-    }
-    if (kind === "save") {
+    } else {
         await click(button(container, "加入剧本秦子文到角色库"));
         await click(button(container, "另存新角色"));
-    }
-    if (kind === "definition") {
-        await click(button(container, "查看剧本秦子文信息与出镜"));
-        await edit(control<HTMLTextAreaElement>(container, "年龄"), "27岁");
-        await click(button(container, "保存人物信息"));
     }
 }
 
@@ -429,20 +422,25 @@ test("制作或人物版本变化时保留选择并停止提交", async () => {
     }
 });
 
-test("人物信息只提交修改字段，完整原文与未知定义保持只读", async () => {
+test("人物信息与出镜只读展示已保存的字段、原文和引用，关闭时无修改", async () => {
     reset();
     const fixture = await mount();
     try {
         await click(button(fixture.container, "查看剧本秦子文信息与出镜"));
-        expect(fixture.container.textContent).toContain("原文人物定义\n完整保留");
-        expect(fixture.container.textContent).toContain('"preserve": true');
-        expect(fixture.container.textContent).toContain("实际出镜 1 镜");
-        expect(fixture.container.textContent).toContain("（不计入出镜）");
-        await edit(control<HTMLTextAreaElement>(fixture.container, "年龄"), "27岁");
-        await click(button(fixture.container, "保存人物信息"));
-        expect(writes[0].kind).toBe("definition");
-        expect(writes[0].input).toEqual({ expectedRevision: 12, expectedCastRevision: 4, fields: { age: "27岁" } });
-        expect(writes[0].input).not.toHaveProperty("definitionJson");
+        const dialog = control<HTMLElement>(fixture.container, "人物信息与出镜");
+        expect(Array.from(dialog.querySelectorAll("dt"), (item) => item.textContent)).toEqual(["角色定位", "年龄"]);
+        expect(Array.from(dialog.querySelectorAll("dd"), (item) => item.textContent)).toEqual(["哥哥", "未知"]);
+        for (const text of ["当前剧本的原文说明", "当前外观", "当前声线", "原文人物定义\n完整保留", '"preserve": true', "实际出镜 1 镜", "第 1 集 · 第 1 段 · 镜头 3", "（不计入出镜）"]) {
+            expect(dialog.textContent).toContain(text);
+        }
+        expect(dialog.querySelector("input, textarea, select, footer")).toBeNull();
+        expect(Array.from(dialog.querySelectorAll("button"), (item) => item.textContent)).toEqual(["关闭"]);
+        expect(fixture.states.at(-1)).toEqual({ dirty: false, busy: false });
+        await click(button(dialog, "关闭"));
+        expect(fixture.container.querySelector('[role="dialog"]')).toBeNull();
+        expect(confirms).toHaveLength(0);
+        expect(writes).toHaveLength(0);
+        expect(fixture.changed).toHaveLength(0);
     } finally {
         await fixture.dispose();
     }
@@ -511,14 +509,16 @@ test("资产信息的迟到出镜回执不展示到已切换的账号 scope", as
     }
 });
 
-test("损坏的定义不会被空白表单覆盖", async () => {
+test("格式异常的人物定义显示错误和原始内容", async () => {
     reset();
     const fixture = await mount();
     try {
         await fixture.update({ cast: [castOf({ definitionJson: "[]" })] });
         await click(button(fixture.container, "查看剧本秦子文信息与出镜"));
-        expect(fixture.container.textContent).toContain("人物定义格式异常");
-        expect(button(fixture.container, "保存人物信息").disabled).toBe(true);
+        const dialog = control<HTMLElement>(fixture.container, "人物信息与出镜");
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("人物定义格式异常");
+        expect(dialog.querySelector('[aria-label="人物原文定义"] pre')?.textContent).toBe("[]");
+        expect(dialog.querySelector("input, textarea, select, footer")).toBeNull();
         expect(writes).toHaveLength(0);
     } finally {
         await fixture.dispose();
@@ -636,12 +636,12 @@ test("读取支持搜索和分页，服务端失败能重试", async () => {
     }
 });
 
-test("未保存编辑关闭前需要确认", async () => {
+test("编辑另存角色库的名称后关闭需要确认", async () => {
     reset();
     const fixture = await mount();
     try {
-        await click(button(fixture.container, "查看剧本秦子文信息与出镜"));
-        await edit(control<HTMLTextAreaElement>(fixture.container, "年龄"), "30岁");
+        await click(button(fixture.container, "加入剧本秦子文到角色库"));
+        await edit(control<HTMLInputElement>(fixture.container, "角色库名称"), "秦子文·本剧");
         await click(button(fixture.container, "关闭"));
         expect(confirms).toHaveLength(1);
         expect(fixture.container.querySelector('[role="dialog"]')).not.toBeNull();
@@ -676,7 +676,7 @@ test("账号scope变化后晚到的角色库读取不展示旧数据", async () 
     }
 });
 
-for (const kind of ["import", "save", "definition"] as const) {
+for (const kind of ["import", "save"] as const) {
     test(`${kind} 的晚到回执隔离账号、同账号scope、作品与卸载`, async () => {
         for (const lifecycle of ["account", "scope", "project", "unmount"]) {
             reset();

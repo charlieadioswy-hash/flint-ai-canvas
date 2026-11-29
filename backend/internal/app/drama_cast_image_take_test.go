@@ -1,15 +1,42 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"testing"
+	"time"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
+
+func TestDramaCastLibraryImageRejectsStaleVersion(t *testing.T) {
+	const userID = "usr-drama"
+	svc, fake := newDramaTestService(t)
+	projectID := newDramaMaterialProject(t, svc, "素材库选图版本")
+	cast := createDramaMaterial(t, svc, projectID, "character", "角色")
+	newImage := SetDramaCastImageRequest{ResourceID: fake.resource(userID, "image", "image/png"), ExpectedImageVersion: &cast.ImageVersion}
+	oldImage := SetDramaCastImageRequest{ResourceID: fake.resource(userID, "image", "image/png"), ExpectedImageVersion: &cast.ImageVersion}
+	if _, err := svc.SetDramaCastImage(userID, projectID, cast.ID, newImage); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetDramaCastImage(userID, projectID, cast.ID, oldImage); !isAppErrorStatus(err, http.StatusConflict) {
+		t.Fatalf("stale selection should conflict: %v", err)
+	}
+	replayed, err := svc.SetDramaCastImage(userID, projectID, cast.ID, newImage)
+	if err != nil || replayed["unchanged"] != true {
+		t.Fatalf("retrying the current locked image must be idempotent: %+v %v", replayed, err)
+	}
+	current := replayed["cast"].(*model.DramaCast)
+	takes, err := svc.repo.DramaTakes(projectID, cast.ID, "cast", 100)
+	if err != nil || len(takes) != 1 || takes[0].ResourceID != newImage.ResourceID || current.ImageResourceID != newImage.ResourceID || current.ImageVersion != cast.ImageVersion+1 || !current.Locked {
+		t.Fatalf("selection changed the current image or history: cast=%+v takes=%+v err=%v", current, takes, err)
+	}
+}
 
 func TestDramaCastImageTakeAdoptionRejectsImageVersionBeforeGenerationResult(t *testing.T) {
 	svc, fake := newDramaTestService(t)
@@ -150,6 +177,178 @@ func TestDramaCastImageTakeAdoptionGuideAndLegacyImage(t *testing.T) {
 		}
 		adopted := result["cast"].(*model.DramaCast)
 		req = SetDramaCastImageRequest{TakeID: preserved.ID, ExpectedCastRevision: &adopted.Revision, ExpectedImageVersion: &adopted.ImageVersion}
+	}
+}
+
+func TestDramaCastImageReplacementDuringGuide(t *testing.T) {
+	for _, test := range []struct {
+		name, step, kind, source string
+		wantStatus               int
+	}{
+		{name: "library-character", step: model.DramaGuideAssets, kind: "character"},
+		{name: "library-scene", step: model.DramaGuideAssets, kind: "scene"},
+		{name: "library-prop", step: model.DramaGuideStory, kind: "prop"},
+		{name: "upload", step: model.DramaGuideStory, kind: "character", source: "upload"},
+		{name: "configuring", step: model.DramaGuideConfiguring, kind: "character", wantStatus: http.StatusConflict},
+		{name: "canvas", step: model.DramaGuideStory, kind: "character", source: "canvas", wantStatus: http.StatusBadRequest},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const userID = "usr-drama"
+			svc, fake := newDramaTestService(t)
+			projectID := newDramaMaterialProject(t, svc, "引导内采用素材库参考图")
+			cast := createDramaMaterial(t, svc, projectID, test.kind, "主体")
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": test.step, "status": model.DramaStatusPaused}); err != nil {
+				t.Fatal(err)
+			}
+			resourceID := fake.resource(userID, "image", "image/png")
+			req := SetDramaCastImageRequest{ResourceID: resourceID, Source: test.source, RestyleSegments: true}
+			result, err := svc.SetDramaCastImage(userID, projectID, cast.ID, req)
+			if test.wantStatus != 0 {
+				if !isAppErrorStatus(err, test.wantStatus) {
+					t.Fatalf("expected status %d, got %v", test.wantStatus, err)
+				}
+				current, err := svc.repo.DramaCast(projectID, cast.ID)
+				if err != nil || current.ImageResourceID != "" || current.Locked || current.Revision != cast.Revision {
+					t.Fatalf("rejected image changed the asset: %+v, err=%v", current, err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			applied := result["cast"].(*model.DramaCast)
+			if applied.ImageResourceID != resourceID || applied.ImageStatus != model.DramaMediaReady || !applied.Locked || applied.ImageVersion != cast.ImageVersion+1 {
+				t.Fatalf("image was not set and locked: %+v", applied)
+			}
+			if result, err := svc.SetDramaCastImage(userID, projectID, cast.ID, req); err != nil || result["unchanged"] != true {
+				t.Fatalf("repeating the same selection created another version: result=%+v err=%v", result, err)
+			}
+			takes, err := svc.repo.DramaTakes(projectID, cast.ID, "cast", 10)
+			if err != nil || len(takes) != 1 || takes[0].ResourceID != resourceID {
+				t.Fatalf("unexpected reference image history: %+v, err=%v", takes, err)
+			}
+			production, err := svc.repo.DramaProduction(projectID)
+			if err != nil || production.GuideStep != test.step || production.Status != model.DramaStatusPaused {
+				t.Fatalf("image selection advanced the guide or resumed production: %+v, err=%v", production, err)
+			}
+		})
+	}
+}
+
+func TestDramaCastImageReplacementReportsInvalidRequestAndMissingCast(t *testing.T) {
+	const userID = "usr-drama"
+	svc, fake := newDramaTestService(t)
+	projectID := newDramaMaterialProject(t, svc, "参考图校验")
+	cast := createDramaMaterial(t, svc, projectID, "prop", "道具")
+	resourceID := fake.resource(userID, "image", "image/png")
+	if _, err := svc.SetDramaCastImage(userID, projectID, "missing-cast", SetDramaCastImageRequest{ResourceID: resourceID}); !isAppErrorStatus(err, http.StatusNotFound) {
+		t.Fatalf("missing cast: %v", err)
+	}
+	if _, err := svc.SetDramaCastImage(userID, projectID, cast.ID, SetDramaCastImageRequest{ResourceID: "missing-resource"}); !isAppErrorStatus(err, http.StatusBadRequest) {
+		t.Fatalf("missing image resource: %v", err)
+	}
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideConfiguring, "status": model.DramaStatusPaused}); err != nil {
+		t.Fatal(err)
+	}
+	for _, request := range []SetDramaCastImageRequest{{}, {ResourceID: resourceID, Source: "invalid"}} {
+		if _, err := svc.SetDramaCastImage(userID, projectID, cast.ID, request); !isAppErrorStatus(err, http.StatusBadRequest) {
+			t.Errorf("invalid image request %+v: %v", request, err)
+		}
+	}
+}
+
+func TestDramaCastImageReplacementRollsBackOnWriteFailure(t *testing.T) {
+	const userID = "usr-drama"
+	svc, fake := newDramaTestService(t)
+	projectID := newDramaMaterialProject(t, svc, "参考图保存失败")
+	cast := createDramaMaterial(t, svc, projectID, "character", "角色")
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideAssets}); err != nil {
+		t.Fatal(err)
+	}
+	job := model.DramaJob{ID: newID(), ProjectID: projectID, CastID: cast.ID, Kind: model.DramaJobCastImage, Status: model.DramaJobQueued}
+	if err := fake.db.Create(&job).Error; err != nil {
+		t.Fatal(err)
+	}
+	resourceID := fake.resource(userID, "image", "image/png")
+	writeFailure := errors.New("injected cast write failure")
+	if err := fake.db.Callback().Update().Before("gorm:update").Register("replace-reference-failure", func(tx *gorm.DB) {
+		if tx.Statement.Table == "drama_casts" {
+			tx.AddError(writeFailure)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetDramaCastImage(userID, projectID, cast.ID, SetDramaCastImageRequest{ResourceID: resourceID}); !errors.Is(err, writeFailure) {
+		t.Fatalf("expected original write error, got %v", err)
+	}
+	if err := fake.db.First(&job, "id = ?", job.ID).Error; err != nil || job.Status != model.DramaJobQueued {
+		t.Fatalf("failed replacement canceled the existing image job: %+v, err=%v", job, err)
+	}
+	takes, err := svc.repo.DramaTakes(projectID, cast.ID, "cast", 10)
+	if err != nil || len(takes) != 0 {
+		t.Fatalf("failed replacement left a history row: %+v, err=%v", takes, err)
+	}
+	current, err := svc.repo.DramaCast(projectID, cast.ID)
+	if err != nil || current.ImageResourceID != cast.ImageResourceID || current.Revision != cast.Revision || current.Locked {
+		t.Fatalf("failed replacement changed the asset: %+v, err=%v", current, err)
+	}
+}
+
+func TestDramaCastImageReplacementSerializesGeneratedHistory(t *testing.T) {
+	const userID = "usr-drama"
+	svc, fake := newDramaTestService(t)
+	projectID := newDramaMaterialProject(t, svc, "选图和生成回写")
+	cast := createDramaMaterial(t, svc, projectID, "character", "角色")
+	project, production, err := svc.dramaForUser(userID, projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := fake.resource(userID, "image", "image/png")
+	generated := fake.resourceSized(userID, "image", "image/png", 768, 1024)
+	job := &model.DramaJob{Kind: model.DramaJobCastImage, CastID: cast.ID, PayloadJSON: encodeDramaRevision(cast.Revision)}
+	task := &model.Task{ID: newID(), ResultJSON: fmt.Sprintf(`{"images":[{"resourceId":%q}]}`, generated), InputJSON: `{"metadata":{"assetRatio":"3:4"}}`}
+
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	lockAttempted, selectionFinished := make(chan struct{}), make(chan struct{})
+	if err := fake.db.Callback().Update().Before("gorm:update").Register("generated-history-lock", func(tx *gorm.DB) {
+		if tx.Statement.Context == ctx && tx.Statement.Table == "drama_productions" {
+			// SQLite 先写作品行取得写锁。等选图提交再执行这次写入，保留两条事务的先后顺序。
+			close(lockAttempted)
+			<-selectionFinished
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run := &dramaRun{s: svc.withRepo(svc.repo.WithContext(ctx)), project: project, production: production}
+	result := make(chan error, 1)
+	err = svc.repo.Transaction(func(tx *repository.Repository) error {
+		if _, err := svc.withRepo(tx).SetDramaCastImage(userID, projectID, cast.ID, SetDramaCastImageRequest{ResourceID: selected}); err != nil {
+			return err
+		}
+		go func() { result <- run.applyCastImage(job, task) }()
+		select {
+		case <-lockAttempted:
+			return nil
+		case err := <-result:
+			return fmt.Errorf("generation wrote history before taking the production lock: %v", err)
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	close(selectionFinished)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	takes, err := svc.repo.DramaTakes(projectID, cast.ID, "cast", 10)
+	if err != nil || len(takes) != 2 || takes[0].Version != 2 || takes[0].ResourceID != generated || takes[1].Version != 1 || takes[1].ResourceID != selected {
+		t.Fatalf("manual and generated takes have incorrect versions: %+v, %v", takes, err)
+	}
+	if current, err := svc.repo.DramaCast(projectID, cast.ID); err != nil || current.ImageResourceID != selected || !current.Locked {
+		t.Fatalf("late result replaced the locked image: %+v, %v", current, err)
 	}
 }
 

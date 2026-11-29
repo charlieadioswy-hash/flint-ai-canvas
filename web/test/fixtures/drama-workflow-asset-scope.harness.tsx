@@ -99,10 +99,10 @@ async function render(kind: DramaCastKind | null = "character", busy = false, op
     await act(async () => {
         root!.render(
             <QueryClientProvider client={client}>
-                <WorkflowAssetScope summary={currentSummary} cast={cast} kind={kind ?? undefined} busy={busy} {...scopeOptions} onChanged={() => undefined}>
-                    {(items, refreshing) => (
+                <WorkflowAssetScope summary={currentSummary} cast={cast} kind={kind ?? undefined} blockedReason={busy ? "请等待当前操作完成" : undefined} {...scopeOptions} onChanged={() => undefined}>
+                    {(items, refreshBlockReason) => (
                         <>
-                            <output aria-label="可见资产" data-refreshing={String(refreshing)}>
+                            <output aria-label="可见资产" data-refreshing={String(Boolean(refreshBlockReason))}>
                                 {items.map((item) => item.id).join(",")}
                             </output>
                         </>

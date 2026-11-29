@@ -1113,13 +1113,15 @@ export function updateDramaCast(projectId: string, castId: string, patch: DramaC
 
 /**
  * 用已上传或画布采用的图片资源替换参考图并锁定；restyleSegments=true 时引用它的剧情段视频标记过期。
- * origin.source=canvas 时版本记录标为“来自画布”，taskId 是产出这张图的画布生成任务（可省略）。
+ * source=canvas 时版本记录标为“来自画布”，taskId 是产出这张图的画布生成任务（可省略）。
+ * expectedImageVersion 用于按用户选图时看到的版本保存。
  */
-export function setDramaCastImage(projectId: string, castId: string, resourceId: string, restyleSegments: boolean, origin?: { source: "canvas"; taskId?: string }) {
+export function setDramaCastImage(projectId: string, castId: string, resourceId: string, restyleSegments: boolean, options?: { source?: "canvas"; taskId?: string; expectedImageVersion?: number }) {
     return http.put<{ cast: DramaCast; affectedSegments: number; unchanged?: boolean }>(`${base(projectId)}/cast/${encodeURIComponent(castId)}/image`, {
         resourceId,
         restyleSegments,
-        ...(origin ? { source: origin.source, taskId: origin.taskId || "" } : {}),
+        ...(options?.source ? { source: options.source, taskId: options.taskId || "" } : {}),
+        expectedImageVersion: options?.expectedImageVersion,
     });
 }
 

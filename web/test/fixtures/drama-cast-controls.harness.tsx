@@ -40,8 +40,8 @@ const resources = await import("../../src/services/api/resources");
 const projects = await import("../../src/services/api/projects");
 const imageStorage = await import("../../src/services/image-storage");
 const imageLoader = await import("../../src/services/canvas-image-loader");
-const character = { id: "hero", name: "主角", kind: "character", imageStatus: "ready", imageResourceId: "base" } as DramaCast;
-const look = { id: "look", projectId: "project", name: "主角", parentId: "hero", kind: "character", revision: 1, lookName: "晚宴", appearance: "黑色礼服", imagePrompt: "银色耳饰，柔和侧光", imageStatus: "draft" } as DramaCast;
+const character = { id: "hero", name: "主角", kind: "character", imageStatus: "ready", imageResourceId: "base", imageVersion: 1 } as DramaCast;
+const look = { id: "look", projectId: "project", name: "主角", parentId: "hero", kind: "character", revision: 1, lookName: "晚宴", appearance: "黑色礼服", imagePrompt: "银色耳饰，柔和侧光", imageStatus: "draft", imageVersion: 2 } as DramaCast;
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let client: InstanceType<typeof QueryClient>;
@@ -339,10 +339,31 @@ test("custom appearance image is uploaded and assigned only after confirmation",
     expect(document.querySelector('[role="dialog"]')?.textContent).toContain("确认后保存并锁定这张图片，不调用模型生成");
     expect(upload).not.toHaveBeenCalled();
     expect(save).not.toHaveBeenCalled();
+    await renderLooks([{ ...look, imageVersion: look.imageVersion + 1 }]);
     await click("确认保存", document);
     expect(upload).toHaveBeenCalledWith(file, "image", { fileName: "舞台妆.png" });
-    expect(save).toHaveBeenCalledWith("project", "look", "custom-look", false);
+    expect(save).toHaveBeenCalledWith("project", "look", "custom-look", false, { expectedImageVersion: look.imageVersion });
     expect(generate).not.toHaveBeenCalled();
+});
+
+test("造型上传遇到版本冲突后关闭旧确认，不重复上传", async () => {
+    const upload = spyOn(resources, "uploadResourceFile").mockResolvedValue({ id: "custom-look" } as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
+    const save = spyOn(api, "setDramaCastImage").mockRejectedValue(new ApiError("参考图版本已变化，请刷新后重新选择", { status: 409 }));
+    const invalidate = spyOn(client, "invalidateQueries");
+    const changed = mock(() => {});
+    await renderLooks([look], changed);
+    await click("自定义图");
+    const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new dom.File(["image"], "舞台妆.png", { type: "image/png" });
+    Object.defineProperty(input, "files", { configurable: true, value: [file] });
+    await act(async () => input.dispatchEvent(new Event("change", { bubbles: true })));
+    const confirm = document.querySelector<HTMLElement>(".ant-modal-confirm")!;
+    await click("确认保存", document);
+    await settleUntil(() => !confirm.isConnected || confirm.classList.contains("ant-zoom-leave"));
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drama", "project", "cast"], exact: true });
+    expect(upload).toHaveBeenCalledTimes(1);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(changed).not.toHaveBeenCalled();
 });
 
 test("saved draft quotes automatically and generates through one click", async () => {
@@ -873,7 +894,7 @@ test("reference image opens the real large preview and can return to the referen
 
 const adoptCast = [character, look, { ...character, id: "second", name: "配角" }, { ...character, id: "hall", kind: "scene", name: "大厅" }, { ...character, id: "sword", kind: "prop", name: "宝剑" }] as DramaCast[];
 
-async function renderAdopt(boundCastId?: string) {
+async function renderAdopt(boundCastId?: string, initialCast = adoptCast) {
     const summary = { project: { id: "project" }, episodes: [], production: { settings: {} } } as unknown as DramaSummary;
     const node = {
         id: "canvas-image",
@@ -891,16 +912,19 @@ async function renderAdopt(boundCastId?: string) {
     const impact = spyOn(api, "getDramaCastImpact").mockResolvedValue({ episodes: 1, segments: 2 });
     const save = spyOn(api, "setDramaCastImage").mockImplementation(async (_projectId, castId, imageResourceId) => ({ cast: { ...adoptCast.find((item) => item.id === castId)!, imageResourceId, imageVersion: 4 }, affectedSegments: 0 }));
     spyOn(resources, "getResourceAccess").mockRejectedValue(new Error("Preview unavailable in this fixture"));
-    await act(async () =>
-        root.render(
-            <QueryClientProvider client={client}>
-                <App>
-                    <CanvasDramaAdoptModal node={node} nodes={[node]} summary={summary} cast={adoptCast} onClose={closed} onAdopted={adopted} />
-                </App>
-            </QueryClientProvider>,
-        ),
-    );
-    return { save, adopted, closed, impact };
+    async function renderCast(items: DramaCast[]) {
+        await act(async () =>
+            root.render(
+                <QueryClientProvider client={client}>
+                    <App>
+                        <CanvasDramaAdoptModal node={node} nodes={[node]} summary={summary} cast={items} onClose={closed} onAdopted={adopted} />
+                    </App>
+                </QueryClientProvider>,
+            ),
+        );
+    }
+    await renderCast(initialCast);
+    return { save, adopted, closed, impact, renderCast };
 }
 
 async function selectAdoptOption(label: string, optionText: string) {
@@ -920,13 +944,34 @@ test("canvas adoption selects a character outfit and submits its own slot", asyn
     await selectAdoptOption("选择服装或妆造", "晚宴");
     expect(impact.mock.calls.at(-1)?.slice(0, 2)).toEqual(["project", "look"]);
     await click("采用", dialog);
-    expect(save).toHaveBeenCalledWith("project", "look", "canvas-outfit", false, { source: "canvas", taskId: undefined });
+    expect(save).toHaveBeenCalledWith("project", "look", "canvas-outfit", false, { source: "canvas", taskId: undefined, expectedImageVersion: look.imageVersion });
     expect(adopted).toHaveBeenCalledWith("canvas-image", { projectId: "project", kind: "cast", id: "look", baseResourceId: "canvas-outfit", baseImageVersion: 4, baseTakeId: undefined });
     expect(closed).toHaveBeenCalledTimes(1);
 });
 
-test("an outfit-bound canvas image defaults to the same character and outfit", async () => {
-    const { save } = await renderAdopt("look");
+test("画布采用保持已选目标的版本，冲突刷新后需要重新选择", async () => {
+    const { save, adopted, closed, renderCast } = await renderAdopt("look");
+    save.mockRejectedValueOnce(new ApiError("参考图版本已变化，请刷新后重新选择", { status: 409 }));
+    const invalidate = spyOn(client, "invalidateQueries");
+    const refreshed = { ...look, imageVersion: look.imageVersion + 1, imageResourceId: "newer-look" };
+    await renderCast(adoptCast.map((item) => (item.id === refreshed.id ? refreshed : item)));
+    await click("采用", document);
+    expect(save).toHaveBeenLastCalledWith("project", "look", "canvas-outfit", false, { source: "canvas", taskId: undefined, expectedImageVersion: look.imageVersion });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["drama", "project", "cast"], exact: true });
+    expect(adopted).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect([...dialog.querySelectorAll("button")].find((item) => item.textContent?.replace(/\s/g, "") === "采用")?.disabled).toBe(true);
+    await selectAdoptOption("选择设定", "主角");
+    await selectAdoptOption("选择服装或妆造", "晚宴");
+    await click("采用", dialog);
+    expect(save).toHaveBeenLastCalledWith("project", "look", "canvas-outfit", false, { source: "canvas", taskId: undefined, expectedImageVersion: refreshed.imageVersion });
+    expect(closed).toHaveBeenCalledTimes(1);
+});
+
+test("an outfit-bound canvas image defaults to the same character and outfit after loading the cast", async () => {
+    const { save, renderCast } = await renderAdopt("look", []);
+    await renderCast(adoptCast);
     expect(document.querySelector('[aria-label="选择设定"]')?.closest(".app-unified-select")?.textContent).toContain("主角");
     expect(document.querySelector('[aria-label="选择服装或妆造"]')?.closest(".app-unified-select")?.textContent).toContain("晚宴");
     await click("采用", document);

@@ -1,8 +1,10 @@
 package app
 
 import (
+	"net/http"
 	"testing"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 )
 
@@ -59,5 +61,28 @@ func TestDramaDraftReplaceThenStart(t *testing.T) {
 	}
 	if _, err := svc.DramaDraft("usr-drama", project); err == nil {
 		t.Fatal("started drama has no draft")
+	}
+}
+
+func TestDramaDraftSaveReturnsNotFoundWhenDeletedBeforeWrite(t *testing.T) {
+	const userID = "usr-drama"
+	svc, fake := newDramaTestService(t)
+	projectID := newDramaMaterialProject(t, svc, "先删除的草稿")
+	deleted := false
+	if err := fake.db.Callback().Query().After("gorm:query").Register("delete-before-draft-write", func(tx *gorm.DB) {
+		if deleted || tx.Error != nil || tx.Statement.Table != "drama_productions" {
+			return
+		}
+		// 读取初始草稿后，让删除在保存事务开始前提交。
+		deleted = true
+		if err := svc.DeleteDrama(userID, projectID); err != nil {
+			t.Fatal(err)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	req := CreateDramaRequest{Name: "过期的修改", Settings: DramaSettings{Models: fakeDramaModels, MediaMode: DramaMediaManual}, Chapters: []DramaChapterInput{{Title: "第一章", Text: "新正文"}}}
+	if _, err := svc.SaveDramaDraft(userID, projectID, req); !deleted || !isAppErrorStatus(err, http.StatusNotFound) {
+		t.Fatalf("draft save lost to deletion: deleted=%t error=%v", deleted, err)
 	}
 }
