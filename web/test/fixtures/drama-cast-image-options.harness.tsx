@@ -328,7 +328,7 @@ test("主体参考上传把超过 20 MiB 且没有浏览器 MIME 的图片交给
     const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
     await mount({ ...fixture, imageOptionsJson: JSON.stringify({ subjectReferenceIds: ["existing-subject"], styleReferenceIds: ["existing-style"] }) });
     const input = host.querySelector<HTMLInputElement>('input[type="file"]')!;
-    expect(host.querySelectorAll('input[type="file"]')).toHaveLength(1);
+    expect(host.querySelectorAll('input[type="file"]')).toHaveLength(2);
     expect(input.accept).toBe("image/*");
     expect(input.multiple).toBe(false);
     const uploadButton = button("本地上传");
@@ -347,6 +347,47 @@ test("主体参考上传把超过 20 MiB 且没有浏览器 MIME 的图片交给
     await waitForAutoSave();
     expect(save).toHaveBeenCalledTimes(1);
     expect(save.mock.calls[0]?.[4]).toEqual({ model: {}, ratio: "", resolution: "", subjectReferenceIds: ["existing-subject", "uploaded-subject"], styleReferenceIds: ["existing-style"] });
+});
+
+test("风格参考可重试本地上传并保存到风格组，两组共用 8 张上限", async () => {
+    let resolveUpload!: (resource: resources.RemoteResource) => void;
+    const pendingUpload = new Promise<resources.RemoteResource>((resolve) => {
+        resolveUpload = resolve;
+    });
+    const upload = spyOn(resources, "uploadResourceFile").mockRejectedValueOnce(new Error("参考图上传失败")).mockReturnValue(pendingUpload);
+    const save = spyOn(api, "updateDramaCastImageOptions").mockResolvedValue({ cast: fixture });
+    const subjectReferenceIds = Array.from({ length: 6 }, (_, index) => `existing-subject-${index + 1}`);
+    await mount({ ...fixture, imageOptionsJson: JSON.stringify({ subjectReferenceIds, styleReferenceIds: ["existing-style"] }) });
+
+    const styleField = host.querySelector('[data-resource="existing-style"]')!.closest(".drama-field")!;
+    const input = styleField.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const uploadButton = host.querySelector<HTMLButtonElement>('[aria-label="本地上传风格参考图"]')!;
+    const uploadStatus = host.querySelector('[aria-label="图片生成配置"] > [role="status"]');
+    expect(uploadStatus?.textContent).toBe("");
+    expect(uploadButton.closest(".drama-field")).toBe(styleField);
+    const openPicker = spyOn(input, "click");
+    await act(async () => uploadButton.click());
+    expect(openPicker).toHaveBeenCalledTimes(1);
+    expect(upload).not.toHaveBeenCalled();
+
+    const file = new File(["image"], "风格参考.png", { type: "image/png" });
+    await chooseLocalImage(input, file);
+    expect(styleField.querySelector('[role="alert"]')?.textContent).toContain("参考图上传失败");
+    expect(uploadStatus?.textContent).toBe("");
+    expect(dirty).toBe(false);
+
+    await chooseLocalImage(input, file);
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(uploadStatus?.textContent).toBe("正在上传风格参考图");
+    await act(async () => resolveUpload({ id: "uploaded-style", kind: "image", status: "ready", mimeType: "image/png" } as resources.RemoteResource));
+    expect(uploadStatus?.textContent).toBe("");
+    expect(styleField.querySelector('[role="alert"]')).toBeNull();
+    expect(styleField.querySelector('[data-resource="uploaded-style"]')).not.toBeNull();
+    expect(uploadButton.disabled).toBe(true);
+    expect(host.querySelector<HTMLButtonElement>('[aria-label="本地上传主体参考图"]')?.disabled).toBe(true);
+    await waitForAutoSave();
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0]?.[4]).toEqual({ model: {}, ratio: "", resolution: "", subjectReferenceIds, styleReferenceIds: ["existing-style", "uploaded-style"] });
 });
 
 test("服务端识别为普通文件的上传不会加入主体参考", async () => {
@@ -404,6 +445,7 @@ test("切换账号取消在途主体参考上传并忽略迟到的资源", async
     expect(meta?.expectedUserId).toBe("user-a");
     expect(meta?.signal?.aborted).toBe(false);
     expect(referenceUploadPending).toBe(true);
+    expect(host.querySelector('[aria-label="图片生成配置"] > [role="status"]')?.textContent).toBe("正在上传主体参考图");
 
     await act(async () => {
         setActiveUserScope("user-b");
@@ -411,6 +453,7 @@ test("切换账号取消在途主体参考上传并忽略迟到的资源", async
         useUserStore.setState({ user: { id: "user-b" } as never });
     });
     expect(referenceUploadPending).toBe(false);
+    expect(host.querySelector('[aria-label="图片生成配置"] > [role="status"]')?.textContent).toBe("");
     await act(async () => resolveUpload({ id: "previous-account-resource" } as UploadedResource));
     await waitForAutoSave();
 

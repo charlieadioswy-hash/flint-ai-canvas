@@ -14,6 +14,9 @@ import { MediaThumb } from "../drama-shared";
 import { CastLibraryPicker } from "./cast-library-picker";
 import "./cast-image-options.css";
 
+const referenceGroupLabels = { subject: "主体", style: "风格" } as const;
+type ReferenceGroup = keyof typeof referenceGroupLabels;
+
 export function readCastImageOptions(value?: string): DramaCastImageOptions {
     const parsed = value ? JSON.parse(value) : {};
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("图片配置格式错误");
@@ -140,13 +143,13 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
     const castRevision = useRef(cast.revision);
     const savingRef = useRef(false);
     const mounted = useRef(true);
-    const fileRef = useRef<HTMLInputElement>(null);
+    const fileInputs = { subject: useRef<HTMLInputElement>(null), style: useRef<HTMLInputElement>(null) };
     const uploadController = useRef<AbortController | null>(null);
-    const [uploading, setUploading] = useState(false);
-    const [uploadError, setUploadError] = useState("");
+    const [uploadingGroup, setUploadingGroup] = useState<ReferenceGroup>();
+    const [uploadError, setUploadError] = useState<{ group: ReferenceGroup; message: string }>();
     const uploadPendingChange = useRef(onReferenceUploadPendingChange);
     uploadPendingChange.current = onReferenceUploadPendingChange;
-    const [picker, setPicker] = useState<"subject" | "style">();
+    const [picker, setPicker] = useState<ReferenceGroup>();
     const summary = useQuery({ queryKey: dramaKeys.summary(projectId), queryFn: ({ signal }) => getDrama(projectId, signal) });
     const episodeSettings = useQuery({
         queryKey: ["drama-episode-style", userId, projectId, episodeId, summary.data?.production.revision || 0],
@@ -189,7 +192,8 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
     const ratioLabel = options.ratio || defaultRatioLabel;
     const resolutionLabel = options.resolution?.toUpperCase() || defaultResolutionLabel;
     const referenceCount = options.subjectReferenceIds.length + options.styleReferenceIds.length;
-    const addReference = (id: string, group: "subject" | "style") => {
+    const referenceActionsDisabled = disabled || saving || Boolean(uploadingGroup) || referenceCount >= 8;
+    const addReference = (id: string, group: ReferenceGroup) => {
         const latest = pickerState.current;
         if (!current() || latest.inputDisabled) throw new Error("当前状态已变化，请重新选择");
         const references = [...latest.options.subjectReferenceIds, ...latest.options.styleReferenceIds];
@@ -198,9 +202,9 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
         const key = group === "subject" ? "subjectReferenceIds" : "styleReferenceIds";
         setOptions((current) => ({ ...current, [key]: [...current[key], id] }));
     };
-    const uploadReference = async (file: File) => {
+    const uploadReference = async (file: File, group: ReferenceGroup) => {
         if (!current() || disabled || savingRef.current || uploadController.current || referenceCount >= 8) return;
-        setUploadError("");
+        setUploadError(undefined);
         const controller = new AbortController();
         let signal = controller.signal;
         try {
@@ -210,7 +214,7 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
             if (session.userId !== userId) throw new Error("账号已切换，请重新选择图片");
             signal = AbortSignal.any([session.signal, controller.signal]);
             uploadController.current = controller;
-            setUploading(true);
+            setUploadingGroup(group);
             uploadPendingChange.current?.(true);
             const resource = await uploadResourceFile(file, "image", { fileName: file.name, expectedUserId: session.scope, signal });
             if (signal.aborted) return;
@@ -219,13 +223,13 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
             if (resource.status !== "ready" || resource.kind !== "image") {
                 throw new Error("上传的文件不是有效图片，请重新选择");
             }
-            if (current()) addReference(resource.id, "subject");
+            if (current()) addReference(resource.id, group);
         } catch (reason) {
-            if (current() && !signal.aborted) setUploadError(reason instanceof Error ? reason.message : "上传参考图失败");
+            if (current() && !signal.aborted) setUploadError({ group, message: reason instanceof Error ? reason.message : "上传参考图失败" });
         } finally {
             if (uploadController.current === controller) {
                 uploadController.current = null;
-                setUploading(false);
+                setUploadingGroup(undefined);
                 uploadPendingChange.current?.(false);
             }
         }
@@ -262,6 +266,9 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
     }, [value, disabled, saving, dirty, corrupt, summary.data, optionsKey]);
     return (
         <section className="drama-cast-image-options" aria-label="图片生成配置">
+            <span className="sr-only" role="status">
+                {uploadingGroup ? `正在上传${referenceGroupLabels[uploadingGroup]}参考图` : ""}
+            </span>
             <div className="drama-cast-image-options-body">
                 {episodeId && !episodeSettings.data ? <p role={episodeSettings.isError ? "alert" : "status"}>{episodeSettings.isError ? "本集图片配置读取失败，请重新进入" : "正在读取本集图片配置…"}</p> : null}
                 {corrupt ? (
@@ -321,7 +328,7 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
                 </div>
                 {(["subject", "style"] as const).map((group) => {
                     const key = group === "subject" ? "subjectReferenceIds" : "styleReferenceIds";
-                    const label = group === "subject" ? "主体" : "风格";
+                    const label = referenceGroupLabels[group];
                     return (
                         <Field key={group} label={`${label}参考`} hint={group === "subject" ? "参考身份、外形与结构；造型仍会先引用角色本体图" : "仅参考画风、材质、光照与色彩"}>
                             <div className="drama-cast-image-reference-row">
@@ -338,29 +345,25 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
                                         />
                                     </div>
                                 ))}
-                                <Button size="small" icon={<Plus className="size-3" />} disabled={disabled || saving || uploading || referenceCount >= 8} onClick={() => setPicker(group)}>
+                                <Button size="small" icon={<Plus className="size-3" />} disabled={referenceActionsDisabled} onClick={() => setPicker(group)}>
                                     从资产库添加
                                 </Button>
-                                {group === "subject" ? (
-                                    <>
-                                        <input
-                                            ref={fileRef}
-                                            type="file"
-                                            accept="image/*"
-                                            hidden
-                                            onChange={(event) => {
-                                                const file = event.currentTarget.files?.[0];
-                                                event.currentTarget.value = "";
-                                                if (file) void uploadReference(file);
-                                            }}
-                                        />
-                                        <Button size="small" icon={<Upload className="size-3" />} loading={uploading} disabled={disabled || saving || uploading || referenceCount >= 8} onClick={() => fileRef.current?.click()}>
-                                            本地上传
-                                        </Button>
-                                    </>
-                                ) : null}
+                                <input
+                                    ref={fileInputs[group]}
+                                    type="file"
+                                    accept="image/*"
+                                    hidden
+                                    onChange={(event) => {
+                                        const file = event.currentTarget.files?.[0];
+                                        event.currentTarget.value = "";
+                                        if (file) void uploadReference(file, group);
+                                    }}
+                                />
+                                <Button size="small" icon={<Upload className="size-3" />} aria-label={`本地上传${label}参考图`} loading={uploadingGroup === group} disabled={referenceActionsDisabled} onClick={() => fileInputs[group].current?.click()}>
+                                    本地上传
+                                </Button>
                             </div>
-                            {group === "subject" && uploadError ? <p role="alert">{uploadError}</p> : null}
+                            {uploadError?.group === group ? <p role="alert">{uploadError.message}</p> : null}
                         </Field>
                     );
                 })}
@@ -381,7 +384,7 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
                     open
                     projectId={projectId}
                     cast={cast}
-                    referenceGroup={picker === "subject" ? "主体" : "风格"}
+                    referenceGroup={referenceGroupLabels[picker]}
                     onClose={() => setPicker(undefined)}
                     onPick={async (id) => {
                         if (pickerState.current.picker !== picker) throw new Error("当前状态已变化，请重新选择");
