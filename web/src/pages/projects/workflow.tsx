@@ -128,7 +128,7 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
     const episodesView = managing && managementTab === "episodes";
     const queryEpisodeId = searchParams.get("episode");
     const allEpisodesPreview = requested === "preview" && !routeEpisodeId && !queryEpisodeId;
-    const selectedEpisodeId = routeEpisodeId || queryEpisodeId || summary?.episodes.toSorted((left, right) => left.number - right.number)[0]?.id;
+    const selectedEpisodeId = routeEpisodeId || queryEpisodeId || summary?.episodes.slice().sort((left, right) => left.number - right.number)[0]?.id;
     const assetsPending = Boolean(summary && episodeAssetsPending(summary, selectedEpisodeId));
     const resolvedStep = summary && allEpisodesPreview && isWorkflowStepAllowed(summary, "preview", { manualPreview: true }) ? "preview" : summary ? resolveWorkflowStep(summary, requested, selectedEpisodeId) : "review";
     const active = managing ? (managementTab === "script" ? "review" : managementTab === "style" ? "style" : managementTab === "assets" ? "assets" : "story") : routeEpisodeId && resolvedStep === "source" ? "review" : resolvedStep;
@@ -267,7 +267,7 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
             params.delete("manage");
             let confirmedEpisodeId = episodeId;
             if (expectedStep === "configuring") {
-                confirmedEpisodeId = (episodeNumber === undefined ? next.episodes.toSorted((left, right) => left.number - right.number)[0] : next.episodes.find((episode) => episode.number === episodeNumber))?.id;
+                confirmedEpisodeId = (episodeNumber === undefined ? next.episodes.slice().sort((left, right) => left.number - right.number)[0] : next.episodes.find((episode) => episode.number === episodeNumber))?.id;
             }
             if (expectedStep === "configuring" || expectedStep === "assets") {
                 for (const key of ["scope", "segment", "shot", "editor", "media", "status"]) params.delete(key);

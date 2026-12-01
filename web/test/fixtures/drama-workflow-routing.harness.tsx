@@ -5,6 +5,8 @@ import { create } from "zustand";
 import type { DramaListItem, DramaSummary } from "@/services/api/drama";
 
 const browser = new Window({ url: "http://localhost/projects" });
+const arrayToSorted = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted");
+Reflect.deleteProperty(Array.prototype, "toSorted");
 for (const [key, value] of Object.entries({
     window: browser,
     document: browser.document,
@@ -249,7 +251,10 @@ function fileDrag(target: EventTarget, type: string, options: { file?: File; rel
     target.dispatchEvent(event);
 }
 
-afterAll(() => browser.happyDOM.abort());
+afterAll(() => {
+    if (arrayToSorted) Object.defineProperty(Array.prototype, "toSorted", arrayToSorted);
+    return browser.happyDOM.abort();
+});
 
 test("新建入口在 StrictMode 中传入原 File，并保留正文聚焦与主题外壳", async () => {
     const file = new File(["第一集 正文"], "剧本.docx");

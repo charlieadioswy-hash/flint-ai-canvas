@@ -210,7 +210,9 @@ func (s *Service) ResolveLogicalModel(access *userGroupAccess, logicalModelID st
 	}
 	cached, ok := snapshot.Models[strings.TrimSpace(logicalModelID)]
 	if !ok {
-		return nil, BadAuthRequest("所选模型不可用")
+		unavailable := BadAuthRequest("所选模型不可用")
+		unavailable.Cause = errTaskModelUnavailable
+		return nil, unavailable
 	}
 	intent, eligible, err := s.logicalModelRoutesForIntent(access, cached, intent)
 	if err != nil {
@@ -245,7 +247,11 @@ func (s *Service) logicalModelRoutesForIntent(access *userGroupAccess, cached ca
 	}
 	eligible := s.eligibleLogicalRoutes(access, cached.Routes, intent, nil, cached.Model.PricePolicy == "channel")
 	if len(eligible) == 0 {
-		return intent, nil, BadAuthRequest("当前模型暂时无法满足这组输入和参数")
+		unavailable := BadAuthRequest("当前模型暂时无法满足这组输入和参数")
+		if len(cached.Routes) == 0 {
+			unavailable.Cause = errTaskModelUnavailable
+		}
+		return intent, nil, unavailable
 	}
 	return intent, eligible, nil
 }

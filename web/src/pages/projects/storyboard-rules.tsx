@@ -252,6 +252,8 @@ export function StoryboardRules({
 }) {
     const rules = normalizeStoryboard(value);
     const set = (patch: Partial<DramaStoryboardSettings>) => onChange(normalizeStoryboard({ ...rules, ...patch }));
+    const fixedShotCount = rules.shotCountMode === "fixed";
+    const shotCount = shotTarget(rules, episodeSeconds);
     const dialogue = dialogueRule(rules);
     const effectiveLineSeconds = lineEverySeconds(rules);
     const useLineLengthAsGuide = rules.dialogue !== "custom";
@@ -324,18 +326,20 @@ export function StoryboardRules({
                             { value: "smart", label: "智能" },
                             { value: "fixed", label: "固定" },
                         ]}
-                        onChange={(shotCountMode) => set({ shotCountMode, targetShotCount: shotCountMode === "fixed" ? shotTarget(rules, episodeSeconds) : rules.targetShotCount })}
+                        onChange={(shotCountMode) => {
+                            if (shotCountMode !== rules.shotCountMode) set({ shotCountMode, targetShotCount: shotCountMode === "fixed" ? shotCount : 0 });
+                        }}
                     />
                     <InputNumber
-                        aria-label={rules.shotCountMode === "fixed" ? "目标镜头数" : "参考镜头数"}
-                        min={rules.shotCountMode === "fixed" ? 1 : 0}
+                        aria-label={fixedShotCount ? "目标镜头数" : "参考镜头数"}
+                        disabled={!fixedShotCount}
+                        min={1}
                         max={240}
                         precision={0}
-                        placeholder={`自动估算 ${shotTarget({ ...rules, targetShotCount: 0 }, episodeSeconds)} 镜`}
-                        value={rules.targetShotCount || undefined}
-                        onChange={(value) => set({ targetShotCount: typeof value === "number" ? value : rules.shotCountMode === "fixed" ? 1 : 0 })}
+                        value={fixedShotCount ? rules.targetShotCount || null : shotCount}
+                        onChange={fixedShotCount ? (value) => set({ targetShotCount: value ?? 1 }) : undefined}
                     />
-                    <span className="drama-sbrules-hint">{rules.shotCountMode === "fixed" ? "初稿按指定镜数生成，超时镜头重拆后可能增加。导入已有分镜保留原镜数。" : "镜头数仅供参考，按剧情和台词完整拆分；留空或填 0 自动估算。"}</span>
+                    <span className="drama-sbrules-hint">{fixedShotCount ? "初稿按指定镜数生成，超时镜头重拆后可能增加。导入已有分镜保留原镜数。" : "智能模式按剧情和台词自动拆分，显示的镜头数仅供参考。"}</span>
                 </div>
             </div>
             {onEpisodeSecondsChange ? (
@@ -422,7 +426,7 @@ export function StoryboardRules({
             <div className="drama-sbrules-summary">
                 <Film className="size-3.5" />
                 <span>
-                    每集约 <b>{shotTarget(rules, episodeSeconds)}</b> 个镜头、至少 <b>{lineTarget(rules, episodeSeconds)}</b> 句台词 · {segmentRuleLabel(limits)}
+                    每集约 <b>{shotCount}</b> 个镜头、至少 <b>{lineTarget(rules, episodeSeconds)}</b> 句台词 · {segmentRuleLabel(limits)}
                     {target ? (
                         <>
                             ，{limits.mode === "auto" ? "至少" : "约"} <b>{Math.max(1, Math.ceil(episodeSeconds / target))}</b> 段 · 每段约 <b>{Math.max(1, Math.round(target / GENERATED_SHOT_TARGET_SECONDS))}</b> 镜

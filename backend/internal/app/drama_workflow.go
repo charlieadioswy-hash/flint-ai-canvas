@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -165,6 +166,17 @@ func dramaGuideAllowsScopedJob(repo *repository.Repository, p *model.DramaProduc
 		}
 		if err != nil || episode.Stage == model.DramaEpisodeDraft {
 			return false, err
+		}
+		if job.Kind == model.DramaJobScript && job.Status == model.DramaJobRunning {
+			// The production lock also guards shot edits, so the check and reservation
+			// for the continuation see the same episode revision.
+			var payload dramaRevisionPayload
+			if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+				return false, err
+			}
+			if payload.ShotRetrySourceTaskID != "" && episode.Revision != payload.Revision {
+				return false, nil
+			}
 		}
 	}
 	if dramaGuideAllowsJob(p, job.Kind) {

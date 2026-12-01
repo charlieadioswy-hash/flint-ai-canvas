@@ -59,7 +59,7 @@ export function WorkflowStoryboardPage({
     const operation = useDramaOperationScope(summary.project.id);
     const queryClient = useQueryClient();
     const userId = useUserStore((state) => state.user?.id || "");
-    const segments = detail.segments.toSorted((left, right) => left.index - right.index);
+    const segments = detail.segments.slice().sort((left, right) => left.index - right.index);
     const [selectedSegmentId, setSelectedSegmentId] = useState("");
     const [collapsed, setCollapsed] = useState(false);
     const [board, setBoard] = useState<{ projectId: string; episodeId: string; shots: DramaShot[]; title: string }>();
@@ -74,7 +74,12 @@ export function WorkflowStoryboardPage({
     const defaultKind = mode === "grid_image" || mode === "storyboard" ? "image" : "video";
     const segment = segments.find((item) => (segmentIndex === undefined ? item.id === selectedSegmentId : item.index === segmentIndex)) || segments[0];
     const storyOf = (shot?: DramaShot) => (shot?.storyIndex && shot.storyIndex > 0 ? shot.storyIndex : undefined);
-    const shotsBySegment = Map.groupBy(detail.shots, (shot) => shot.segmentIndex);
+    const shotsBySegment = new Map<number, DramaShot[]>();
+    for (const shot of detail.shots) {
+        const group = shotsBySegment.get(shot.segmentIndex);
+        if (group) group.push(shot);
+        else shotsBySegment.set(shot.segmentIndex, [shot]);
+    }
     const shots = segment ? shotsBySegment.get(segment.index) || [] : [];
     const expandedShots = collapsed ? [] : shots;
     const videos = useQueries({

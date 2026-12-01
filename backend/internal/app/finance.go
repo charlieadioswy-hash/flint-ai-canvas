@@ -524,8 +524,14 @@ func (s *Service) taskBillingOrder(userID string, task *model.Task, input map[st
 
 func (s *Service) newLogicalModelBillingOrder(userID string, task *model.Task, input map[string]any) (*model.BillingOrder, error) {
 	logicalModel, err := s.repo.LogicalModel(task.LogicalModelID)
-	if err != nil || (!logicalModel.Enabled && logicalModel.ArchivedAt == nil) || logicalModel.ActiveRevisionID != task.LogicalModelRevisionID {
-		return nil, BadAuthRequest("所选模型计费配置已失效，请重新选择")
+	disabled := logicalModel != nil && !logicalModel.Enabled && logicalModel.ArchivedAt == nil
+	if err != nil || disabled || logicalModel.ActiveRevisionID != task.LogicalModelRevisionID {
+		unavailable := BadAuthRequest("所选模型计费配置已失效，请重新选择")
+		unavailable.Cause = err
+		if disabled || errors.Is(err, gorm.ErrRecordNotFound) {
+			unavailable.Cause = errors.Join(errTaskModelUnavailable, err)
+		}
+		return nil, unavailable
 	}
 	route, err := s.repo.LogicalModelRoute(task.RouteID)
 	if err != nil || route.LogicalModelRevisionID != task.LogicalModelRevisionID || route.ChannelModelID != task.ChannelModelID {

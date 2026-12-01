@@ -124,7 +124,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
     const media = useDramaMediaAction({ projectId, revision: summary.production.revision, refreshKey: JSON.stringify(summary.jobCounts), onChanged: refresh });
     const episodes = summary.episodes;
     const queryEpisodeId = search.get("episode");
-    const activeEpisodeId = selectedEpisodeId(routeEpisodeId, queryEpisodeId) || (step === "story" ? episodes.toSorted((left, right) => left.number - right.number)[0]?.id || "" : "");
+    const activeEpisodeId = selectedEpisodeId(routeEpisodeId, queryEpisodeId) || (step === "story" ? episodes.slice().sort((left, right) => left.number - right.number)[0]?.id || "" : "");
     const all = step === "preview" && !activeEpisodeId;
     const castSelectionOwner = JSON.stringify([userId, projectId, activeEpisodeId, all]);
     useEffect(() => setCastSelection(undefined), [castSelectionOwner]);

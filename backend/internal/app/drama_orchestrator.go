@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -1569,6 +1570,7 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 	}
 	draft := dramaStoryboardDraft{ID: job.ID, Revision: payload.Revision, Snapshot: payload.Snapshot, Story: storyMode, Shots: scripted, Groups: groups, Hints: production.ParseScriptCast(text), Info: production.ParseScriptEpisode(text), Imported: imported}
 	var applyErr error
+	var retryPrompt string
 	settings := dramaEpisodeSettings(r.settings, *episode)
 	rules := settings.Storyboard
 	sourceStoryboard := imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
@@ -1578,17 +1580,32 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 			applyErr = &dramaResultIssue{message: err.Error()}
 		} else if payload.ShotRetrySourceTaskID != "" {
 			draft.Shots, draft.Groups = rules.ApplyGeneratedShotRetry(scripted, groups, retryText, production.MaxScriptShots)
-		} else if len(scripted) < production.MaxScriptShots {
-			if prompt := rules.GeneratedShotRetryPrompt(scripted); prompt != "" {
-				if err := r.retryScriptShots(job, task.ID, payload, settings, prompt); err != nil {
-					return err
-				}
-			}
+		} else if len(scripted) < production.MaxScriptShots && r.production.Status == model.DramaStatusRunning {
+			retryPrompt = rules.GeneratedShotRetryPrompt(scripted)
 		}
 	}
 	if draft.Story {
 		durations := dramaStoryboardDurations(rules, draft.Shots, sourceStoryboard)
 		draft.Groups = production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
+		// Splitting long shots only remaps group boundaries. Any group under 10 seconds
+		// cannot contain a shot that qualifies for splitting.
+		if retryPrompt != "" && production.ValidateStorySegments(draft.Groups, durations) != nil {
+			retryPrompt = ""
+		}
+	}
+	if retryPrompt != "" {
+		issue, err := dramaDraftDialogueIssue(r.s.repo, episode, scripted)
+		if err != nil {
+			return err
+		}
+		// Splitting a shot preserves its dialogue, so it cannot recover a missing source line.
+		if issue == "" {
+			if err := r.retryScriptShots(job, task.ID, payload, settings, retryPrompt); err != nil {
+				return err
+			}
+		} else if !payload.Preview {
+			applyErr = &dramaResultIssue{message: issue}
+		}
 	}
 	if applyErr == nil && payload.Preview {
 		applyErr = r.saveStoryboardDraft(episode, draft)
@@ -1616,9 +1633,6 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 // Bind the continuation and its source task in the same transaction. Submission
 // failure leaves the source task bound so its result can be used immediately.
 func (r *dramaRun) retryScriptShots(job *model.DramaJob, sourceTaskID string, payload dramaRevisionPayload, settings DramaSettings, prompt string) error {
-	if r.production.Status != model.DramaStatusRunning {
-		return nil
-	}
 	previousPayload := job.PayloadJSON
 	payload.ShotRetrySourceTaskID = sourceTaskID
 	encoded, _ := json.Marshal(payload)
@@ -1848,16 +1862,12 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 			}
 		}
 		if !allowMissingDialogue && (!imported || applyDraft != nil) {
-			chapters, err := tx.DramaChaptersByIDs(r.project.ID, decodeStringList(latest.ChapterIDsJSON))
+			issue, err := dramaDraftDialogueIssue(tx, latest, scripted)
 			if err != nil {
 				return err
 			}
-			check, err := dramaDialogueCheckWithRepo(tx, r.project.ID, latest, chapters, dramaDraftDialogues(scripted))
-			if err != nil {
-				return err
-			}
-			if check != nil && check.MissingCount > 0 {
-				return &dramaResultIssue{message: dramaMissingDialogueError(check)}
+			if issue != "" {
+				return &dramaResultIssue{message: issue}
 			}
 		}
 		revision := episode.Revision
@@ -2382,16 +2392,40 @@ func (r *dramaRun) createTaskWith(job *model.DramaJob, choice DramaModelChoice, 
 	if choice.Empty() {
 		return nil, fmt.Errorf("没有可用的%s模型", map[string]string{"text": "文本", "image": "图片", "video": "视频"}[capability])
 	}
-	config, _ := input["config"].(map[string]any)
-	if config == nil {
-		config = map[string]any{}
+	baseConfig, _ := input["config"].(map[string]any)
+	submit := func(selected DramaModelChoice) (*model.Task, error) {
+		config := maps.Clone(baseConfig)
+		if config == nil {
+			config = map[string]any{}
+		}
+		if selected.ChannelID != "" {
+			config["channelId"], config["model"], config["channelModelKey"] = selected.ChannelID, selected.ModelKey, selected.ModelKey
+		}
+		taskInput := maps.Clone(input)
+		taskInput["config"], taskInput["mode"], taskInput["prompt"] = config, capability, prompt
+		req := CreateTaskRequest{ProjectID: r.project.ID, Type: "canvas_" + capability, Operation: operation, Prompt: prompt, LogicalModelID: selected.LogicalModelID, Model: selected.ModelKey, Input: taskInput}
+		return r.s.submitDramaTask(r.project.UserID, req, job)
 	}
-	if choice.ChannelID != "" {
-		config["channelId"], config["model"], config["channelModelKey"] = choice.ChannelID, choice.ModelKey, choice.ModelKey
+	task, err := submit(choice)
+	// 原模型下线或失去全部启用线路时，准入尚未创建任务或冻结积分，可改用默认文本模型。
+	if capability == "text" && errors.Is(err, errTaskModelUnavailable) {
+		options, _, lookupErr := r.s.dramaModelOptions(r.project.UserID, capability)
+		if lookupErr != nil {
+			return nil, WrapAppError(500, "读取默认文本模型失败，请稍后重试", errors.Join(err, lookupErr))
+		}
+		options = slices.DeleteFunc(options, func(option DramaModelOption) bool {
+			return dramaChoiceCacheKey(option.Choice) == dramaChoiceCacheKey(choice)
+		})
+		fallback, ok := preferredDramaOption(options, r.settings)
+		if !ok {
+			name := firstNonEmpty(choice.ModelKey, choice.LogicalModelID, choice.Label)
+			unavailable := NewModelError(ErrCodeInvalidModelSelection, fmt.Sprintf("文本模型「%s」不可用，当前没有可用的默认文本模型，请联系管理员检查文本模型配置", name))
+			unavailable.Cause = err
+			return nil, unavailable
+		}
+		choice = fallback.Choice
+		task, err = submit(choice)
 	}
-	input["config"], input["mode"], input["prompt"] = config, capability, prompt
-	req := CreateTaskRequest{ProjectID: r.project.ID, Type: "canvas_" + capability, Operation: operation, Prompt: prompt, LogicalModelID: choice.LogicalModelID, Model: choice.ModelKey, Input: input}
-	task, err := r.s.submitDramaTask(r.project.UserID, req, job)
 	// 准入只说“指定的模型不存在”；作品里可能选了多个模型，点名是哪一个、去哪里改。
 	var modelErr *ModelError
 	if errors.As(err, &modelErr) && modelErr.ErrorCode == ErrCodeInvalidModelSelection {
@@ -2905,7 +2939,12 @@ func (s *Service) persistDramaTask(job *model.DramaJob, task *model.Task, order 
 		return nil, BadAuthRequest("积分不足，请先使用兑换码充值")
 	}
 	if errors.Is(err, repository.ErrLogicalModelUnavailable) {
-		return nil, BadAuthRequest("所选模型已停用、归档或配置已更新，请重新选择")
+		unavailable := BadAuthRequest("所选模型已停用、归档或配置已更新，请重新选择")
+		unavailable.Cause = err
+		if errors.Is(err, repository.ErrLogicalModelInactive) {
+			unavailable.Cause = errors.Join(errTaskModelUnavailable, err)
+		}
+		return nil, unavailable
 	}
 	if err != nil {
 		return nil, err

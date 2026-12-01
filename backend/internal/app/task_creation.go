@@ -13,6 +13,8 @@ import (
 	"gorm.io/gorm"
 )
 
+var errTaskModelUnavailable = errors.New("selected task model is unavailable in the enabled catalog")
+
 // Internal admission constraints are not JSON fields. Callers cannot select a
 // task ID or bypass the quoted-charge ceiling through the public tasks API.
 type taskAdmission struct {
@@ -418,7 +420,11 @@ func (s *Service) resolveTaskModelSelection(userID string, input map[string]any,
 	}
 
 	if logicalModelID != "" {
-		return nil, input, ModelCatalogMismatch("模型目录已更新，请重新选择")
+		mismatch := NewModelError(ErrCodeModelCatalogMismatch, "模型目录已更新，请重新选择")
+		if !frontendEnabled {
+			mismatch.Cause = errTaskModelUnavailable
+		}
+		return nil, input, mismatch
 	}
 	// 自定义渠道没有系统 channelId；它会在后续由自定义渠道功能开关、
 	// 能力校验和 provider 配置校验共同处理，不能误报为“缺少系统渠道”。
@@ -624,6 +630,15 @@ func (s *Service) requireCustomChannelsForTaskInput(input map[string]any) error 
 	return s.RequireFeature(FeatureCustomChannels)
 }
 
+func taskModelLookupError(message string, cause error) error {
+	err := NewModelError(ErrCodeInvalidModelSelection, message)
+	err.Cause = cause
+	if errors.Is(cause, gorm.ErrRecordNotFound) {
+		err.Cause = errors.Join(errTaskModelUnavailable, cause)
+	}
+	return err
+}
+
 // resolveSystemChannelModelSelection 是系统渠道任务的 admission 边界。
 // 客户端只负责表达创作参数；模型协议、能力合同、价格档和上游模型标识必须从服务端记录重建，
 // 避免出现“按一个规格校验/计费，却按另一个规格执行”的跨阶段漂移。
@@ -642,7 +657,7 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 
 	channel, err := s.repo.SystemChannel(channelID)
 	if err != nil {
-		return input, InvalidModelSelection("指定的渠道不存在")
+		return input, taskModelLookupError("指定的渠道不存在", err)
 	}
 	if !channel.Enabled || channel.Scope != model.ChannelScopeSystem {
 		return input, InvalidModelSelection("指定的渠道不可用")
@@ -653,7 +668,7 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 
 	channelModel, err := s.repo.ChannelModelByKey(channelID, modelKey)
 	if err != nil {
-		return input, InvalidModelSelection("指定的模型不存在")
+		return input, taskModelLookupError("指定的模型不存在", err)
 	}
 	if !channelModel.Enabled {
 		return input, InvalidModelSelection("指定的模型已停用")

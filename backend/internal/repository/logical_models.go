@@ -3,6 +3,7 @@ package repository
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"yingce/backend/internal/model"
@@ -20,6 +21,7 @@ type LogicalModelGraph struct {
 
 var ErrLogicalModelInUse = errors.New("该模型正在被使用，无法删除或停用")
 var ErrLogicalModelUnavailable = errors.New("所选模型已停用或不可用，请重新选择")
+var ErrLogicalModelInactive = fmt.Errorf("inactive logical model: %w", ErrLogicalModelUnavailable)
 
 func (r *Repository) LogicalModels(includeDisabled bool) ([]model.LogicalModel, error) {
 	var items []model.LogicalModel
@@ -551,21 +553,21 @@ func (r *Repository) requireActiveLogicalModelForTask(tx *gorm.DB, task *model.T
 	if task == nil || task.LogicalModelID == "" {
 		return nil
 	}
-	var item model.LogicalModel
-	query := tx.Select("id").Where(
-		"id = ? AND enabled = ? AND archived_at IS NULL AND active_revision_id = ?",
-		task.LogicalModelID,
-		true,
-		task.LogicalModelRevisionID,
-	)
+	var status struct{ RevisionMatches bool }
+	query := tx.Model(&model.LogicalModel{}).
+		Select("COALESCE(active_revision_id = ?, false) AS revision_matches", task.LogicalModelRevisionID).
+		Where("id = ? AND enabled = ? AND archived_at IS NULL", task.LogicalModelID, true)
 	if r.Dialect() == "postgres" {
 		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
 	}
-	if err := query.First(&item).Error; err != nil {
+	if err := query.First(&status).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return ErrLogicalModelUnavailable
+			return ErrLogicalModelInactive
 		}
 		return err
+	}
+	if !status.RevisionMatches {
+		return ErrLogicalModelUnavailable
 	}
 	return nil
 }

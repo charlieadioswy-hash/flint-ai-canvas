@@ -49,7 +49,7 @@ export function isLegacyDramaWorkflow(summary: DramaSummary) {
  */
 export function allowedWorkflowSteps(summary: DramaSummary, options: WorkflowStepOptions = {}): WorkflowStep[] {
     const stage = guideStep(summary);
-    const episode = options.episodeId ? summary.episodes?.find((item) => item.id === options.episodeId) : summary.episodes?.toSorted((left, right) => left.number - right.number)[0];
+    const episode = options.episodeId ? summary.episodes?.find((item) => item.id === options.episodeId) : summary.episodes?.slice().sort((left, right) => left.number - right.number)[0];
     const canPreview = options.episodeId ? (episode ? episodeCanPreview(episode) : false) : !summary.episodes?.length || summary.episodes.some(episodeCanPreview);
     const preview = options.manualPreview && canPreview ? (["preview"] as const) : [];
     if (stage !== "configuring" && episodeAssetsPending(summary, options.episodeId)) return ["source", "review", "style", "assets"];

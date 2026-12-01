@@ -258,7 +258,7 @@ paths:
     post:
       tags: [dramas]
       summary: 从独立文本提取同类资产候选
-      description: 按当前作品文字模型和预算执行。输入独立用于提取，最多返回 100 项。
+      description: 按当前作品文字模型和预算执行。带 previewId 的请求断开后，已受理的任务继续运行，可用相同标识和输入重试并复用任务。最多返回 100 项。
       parameters:
         - {in: path, name: id, required: true, schema: {type: string}}
       requestBody:

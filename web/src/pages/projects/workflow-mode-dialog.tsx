@@ -83,6 +83,7 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
     const resolutionOptions = dramaVideoResolutionTiers(videoModel ? [videoModel] : []).map((value) => ({ value, label: formatVideoResolutionLabel(value) }));
     const hasVideo = mode !== "grid_image";
     const hasImage = mode === "storyboard";
+    const fixedShotCount = draft.storyboard.shotCountMode === "fixed";
     const savedResolution = dramaVideoResolutionValue(videoModel, draft.videoResolution);
     const defaultResolution = dramaVideoResolutionValue(videoModel, videoModel?.defaultVideoResolution) || resolutionOptions[0]?.value;
     const fallbackResolution = hasVideo && !savedResolution && resolutionOptions.length > 0 ? defaultResolution : undefined;
@@ -279,31 +280,28 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
                                             <Select<"smart" | "fixed">
                                                 aria-label="分镜数量方式"
                                                 disabled={disabled}
-                                                value={draft.storyboard.shotCountMode === "fixed" ? "fixed" : "smart"}
+                                                value={fixedShotCount ? "fixed" : "smart"}
                                                 options={[
                                                     { value: "smart", label: "智能" },
                                                     { value: "fixed", label: "固定" },
                                                 ]}
-                                                onChange={(shotCountMode) =>
-                                                    update({ storyboard: { ...draft.storyboard, shotCountMode, targetShotCount: shotCountMode === "fixed" ? shotTarget(draft.storyboard, draft.episodeSeconds) : draft.storyboard.targetShotCount } })
-                                                }
+                                                onChange={(shotCountMode) => update({ storyboard: { ...draft.storyboard, shotCountMode, targetShotCount: shotCountMode === "fixed" ? shotTarget(draft.storyboard, draft.episodeSeconds) : 0 } })}
                                             />
                                         </label>
                                         <label>
-                                            <span>{draft.storyboard.shotCountMode === "fixed" ? "目标镜头数" : "参考镜头数"}</span>
+                                            <span>{fixedShotCount ? "目标镜头数" : "参考镜头数"}</span>
                                             <InputNumber
-                                                aria-label={draft.storyboard.shotCountMode === "fixed" ? "目标镜头数" : "参考镜头数"}
-                                                disabled={disabled}
-                                                min={draft.storyboard.shotCountMode === "fixed" ? 1 : 0}
+                                                aria-label={fixedShotCount ? "目标镜头数" : "参考镜头数"}
+                                                disabled={disabled || !fixedShotCount}
+                                                min={1}
                                                 max={240}
                                                 precision={0}
-                                                placeholder={`自动估算 ${shotTarget({ ...draft.storyboard, targetShotCount: 0 }, draft.episodeSeconds)} 镜`}
-                                                value={draft.storyboard.targetShotCount || undefined}
-                                                onChange={(value) => update({ storyboard: { ...draft.storyboard, targetShotCount: typeof value === "number" ? value : draft.storyboard.shotCountMode === "fixed" ? 1 : 0 } })}
+                                                value={fixedShotCount ? draft.storyboard.targetShotCount || null : shotTarget(draft.storyboard, draft.episodeSeconds)}
+                                                onChange={fixedShotCount ? (value) => update({ storyboard: { ...draft.storyboard, targetShotCount: value ?? 1 } }) : undefined}
                                             />
                                         </label>
                                     </div>
-                                    <p className="drama-workflow-mode-intro">{draft.storyboard.shotCountMode === "fixed" ? "固定模式要求生成指定数量；导入已有分镜保留原镜数。" : "镜头数仅供参考，按剧情和台词完整拆分；留空或填 0 自动估算。"}</p>
+                                    <p className="drama-workflow-mode-intro">{fixedShotCount ? "固定模式要求生成指定数量；导入已有分镜保留原镜数。" : "智能模式按剧情和台词自动拆分，显示的镜头数仅供参考。"}</p>
                                     {hasImage ? (
                                         <label>
                                             <span>生图模型</span>

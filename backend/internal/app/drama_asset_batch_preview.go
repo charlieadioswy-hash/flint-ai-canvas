@@ -72,6 +72,11 @@ func (s *Service) PreviewDramaAssetBatch(ctx context.Context, userID, projectID 
 
 	ctx, cancel := context.WithTimeout(ctx, dramaAssetBatchTimeout)
 	defer cancel()
+	resumable := req.PreviewID != ""
+	if !resumable {
+		// A request without a replay ID owns its tasks and can cancel them on disconnect.
+		req.PreviewID = newID()
+	}
 	// Use source offsets so changing a model's chunk size preserves the completed prefix.
 	encoded, _ := json.Marshal(req)
 	scope := sha256.Sum256(encoded)
@@ -79,7 +84,7 @@ func (s *Service) PreviewDramaAssetBatch(ctx context.Context, userID, projectID 
 	var chunks []string
 	for remaining := req.Text; remaining != ""; {
 		key := fmt.Sprintf("%s:%x:%d", project.ID, scope, len(req.Text)-len(remaining))
-		pair, err := s.previewDramaAssetBatchChunk(ctx, userID, req.Kind, key, func() (CreateTaskRequest, error) {
+		pair, err := s.previewDramaAssetBatchChunk(ctx, userID, req.Kind, key, resumable, func() (CreateTaskRequest, error) {
 			if len(chunks) == 0 {
 				if choice.Empty() {
 					return CreateTaskRequest{}, BadAuthRequest("请先在制作设置中选择资产提取模型")
@@ -114,7 +119,7 @@ type dramaAssetBatchChunkResult struct {
 	assets []DramaAssetBatchItem
 }
 
-func (s *Service) previewDramaAssetBatchChunk(ctx context.Context, userID, kind, key string, prepare func() (CreateTaskRequest, error)) (dramaAssetBatchChunkResult, error) {
+func (s *Service) previewDramaAssetBatchChunk(ctx context.Context, userID, kind, key string, resumable bool, prepare func() (CreateTaskRequest, error)) (dramaAssetBatchChunkResult, error) {
 	chunkID := sha256.Sum256([]byte(key))
 	for attempt := 0; ; attempt++ {
 		if err := ctx.Err(); err != nil {
@@ -140,7 +145,7 @@ func (s *Service) previewDramaAssetBatchChunk(ctx context.Context, userID, kind,
 				}
 				return candidates, nil
 			default:
-				return s.waitDramaAssetBatchChunk(ctx, userID, kind, task)
+				return s.waitDramaAssetBatchChunk(ctx, userID, kind, task, resumable)
 			}
 		}
 
@@ -165,17 +170,20 @@ func (s *Service) previewDramaAssetBatchChunk(ctx context.Context, userID, kind,
 		if err != nil {
 			return dramaAssetBatchChunkResult{}, err
 		}
-		return s.waitDramaAssetBatchChunk(ctx, userID, kind, task)
+		return s.waitDramaAssetBatchChunk(ctx, userID, kind, task, resumable)
 	}
 }
 
-func (s *Service) waitDramaAssetBatchChunk(ctx context.Context, userID, kind string, task *model.Task) (dramaAssetBatchChunkResult, error) {
+func (s *Service) waitDramaAssetBatchChunk(ctx context.Context, userID, kind string, task *model.Task, resumable bool) (dramaAssetBatchChunkResult, error) {
 	if task.Status != model.TaskStatusSucceeded {
 		taskID := task.ID
 		var err error
 		task, err = s.waitCloudAgentTask(ctx, taskID)
 		if ctx.Err() != nil {
-			_, _ = s.CancelTask(context.WithoutCancel(ctx), userID, taskID)
+			// Another request may already be waiting for a resumable task.
+			if !resumable {
+				_, _ = s.CancelTask(context.WithoutCancel(ctx), userID, taskID)
+			}
 			return dramaAssetBatchChunkResult{}, dramaAssetBatchContextError(ctx.Err())
 		}
 		if err != nil {

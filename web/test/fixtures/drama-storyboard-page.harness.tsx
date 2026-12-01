@@ -5,6 +5,11 @@ import { create } from "zustand";
 import type { DramaEpisodeDetail, DramaEpisodeStyle, DramaGenerationConfigurationPatch, DramaModelChoice, DramaModelOption, DramaSettings, DramaShot, DramaSummary, UpdateDramaEpisodeStyleRequest } from "@/services/api/drama";
 
 const browser = new Window({ url: "http://localhost/projects/p?step=story" });
+// Exercise the actual page with the built-in methods available on older build targets.
+const mapGroupBy = Object.getOwnPropertyDescriptor(Map, "groupBy");
+const arrayToSorted = Object.getOwnPropertyDescriptor(Array.prototype, "toSorted");
+Reflect.deleteProperty(Map, "groupBy");
+Reflect.deleteProperty(Array.prototype, "toSorted");
 for (const [key, value] of Object.entries({ window: browser, document: browser.document, navigator: browser.navigator, HTMLElement: browser.HTMLElement, Element: browser.Element, Node: browser.Node, Event: browser.Event, IS_REACT_ACT_ENVIRONMENT: true }))
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 const { act, useState } = await import("react");
@@ -42,8 +47,10 @@ mock.module("antd", () => ({
             { ...props, onChange: (event: { target: { value: string } }) => onChange(event.target.value) },
             options.map((option) => createElement("option", { key: option.value, value: option.value }, option.label)),
         ),
-    InputNumber: ({ onChange, ...props }: { onChange: (value: number) => void }) => createElement("input", { ...props, type: "number", onInput: (event: { target: { value: string } }) => onChange(Number(event.target.value)) }),
+    InputNumber: ({ onChange, ...props }: { onChange?: (value: number) => void }) => createElement("input", { ...props, type: "number", onInput: (event: { target: { value: string } }) => onChange?.(Number(event.target.value)) }),
     Input: ({ onChange, autoFocus: _autoFocus, ...props }: { onChange: (event: { target: { value: string } }) => void; autoFocus?: boolean }) => createElement("input", { ...props, onInput: onChange }),
+    Dropdown: () => null,
+    Slider: () => null,
 }));
 mock.module("@/components/ui/product/app-modal", () => ({
     AppModal: ({
@@ -229,8 +236,13 @@ mock.module("@/services/api/drama-shot-media", () => ({
 const { WorkflowStoryboardPage } = await import("@/pages/projects/workflow-storyboard-page");
 const { WorkflowStoryboardDraft } = await import("@/pages/projects/workflow-storyboard-draft");
 const { WorkflowModeDialog } = await import("@/pages/projects/workflow-mode-dialog");
+const { StoryboardRules } = await import("@/pages/projects/storyboard-rules");
 const { dramaKeys } = await import("@/lib/drama/drama-query-keys");
-afterAll(() => browser.happyDOM.abort());
+afterAll(() => {
+    if (mapGroupBy) Object.defineProperty(Map, "groupBy", mapGroupBy);
+    if (arrayToSorted) Object.defineProperty(Array.prototype, "toSorted", arrayToSorted);
+    return browser.happyDOM.abort();
+});
 
 const settings = {
     stylePrompt: "",
@@ -1401,6 +1413,12 @@ test("参考生视频窗口的生成配置自动生效，镜头数量仍待确�
     );
     try {
         await choose(view.host, "分镜数量方式", "fixed");
+        await act(async () => {
+            const target = view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!;
+            target.value = "18";
+            target.dispatchEvent(new Event("input", { bubbles: true }));
+            await settle();
+        });
         await click(view.host, "选择分镜视频模型");
         await choose(view.host, "分镜视频与生图比例", "9:16");
         await waitGeneration();
@@ -1410,7 +1428,7 @@ test("参考生视频窗口的生成配置自动生效，镜头数量仍待确�
         expect(view.host.textContent).not.toContain("作品设置已有更新");
         await click(view.host, "确认并进入分镜");
         expect(saved).toHaveLength(1);
-        expect(saved[0]).toMatchObject({ storyboard: { generationMode: "reference_video", directorTemplate: "", shotCountMode: "fixed", targetShotCount: 12 }, models: { video: { modelKey: "video-new" } }, aspectRatio: "9:16" });
+        expect(saved[0]).toMatchObject({ storyboard: { generationMode: "reference_video", directorTemplate: "", shotCountMode: "fixed", targetShotCount: 18 }, models: { video: { modelKey: "video-new" } }, aspectRatio: "9:16" });
     } finally {
         await view.close();
     }
@@ -1465,7 +1483,7 @@ test("重编窗口带入本集参数，媒体自动保存时保留旧模式，�
         expect(episodeWrites[1]).toMatchObject({
             projectId: "p",
             episodeId: "e",
-            input: { expectedRevision: 3, expectedEpisodeRevision: 8, settings: { storyboard: { generationMode: "reference_video", directorTemplate: "", shotCountMode: "smart", targetShotCount: 32 } } },
+            input: { expectedRevision: 3, expectedEpisodeRevision: 8, settings: { storyboard: { generationMode: "reference_video", directorTemplate: "", shotCountMode: "smart", targetShotCount: 0 } } },
         });
         expect(confirmed).toEqual([{ writes: 2, settings: episodeWrites[1].input.settings }]);
         expect(generationWrites).toHaveLength(0);
@@ -1510,41 +1528,60 @@ test("重编设置写入失败时不编排，成功后编排失败可直接重�
     }
 });
 
-test("已有参考镜头数默认智能，切换固定再切回智能仍保留参考值", async () => {
+test("已有智能参考镜头数以只读方式回显并随确认保留", async () => {
     const saved: DramaSettings[] = [];
     const value = { ...summary, production: { ...summary.production, settings: { ...settings, storyboard: { ...settings.storyboard, targetShotCount: 27 } } } };
     const view = await mount(<WorkflowModeDialog open summary={value} onCancel={() => undefined} onConfirm={(draft) => saved.push(draft)} />);
     try {
         expect(view.host.querySelector<HTMLSelectElement>("[aria-label='分镜数量方式']")!.value).toBe("smart");
-        expect(view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!.value).toBe("27");
-        expect(view.host.textContent).toContain("镜头数仅供参考");
-        await choose(view.host, "分镜数量方式", "fixed");
-        expect(view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!.value).toBe("27");
-        await choose(view.host, "分镜数量方式", "smart");
-        expect(view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!.value).toBe("27");
+        const reference = view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!;
+        expect(reference.disabled).toBe(true);
+        expect(reference.value).toBe("27");
         await click(view.host, "确认并进入分镜");
-        expect(saved[0].storyboard).toMatchObject({ shotCountMode: "smart", targetShotCount: 27 });
+        expect(saved[0].storyboard).toEqual(value.production.settings.storyboard);
     } finally {
         await view.close();
     }
 });
 
-test("智能参考数清空后按约 5 秒一镜估算，切到固定时填入估算数量", async () => {
+test("智能分镜锁定估算数量，切到固定再切回智能恢复自动估算", async () => {
     const saved: DramaSettings[] = [];
-    const value = { ...summary, production: { ...summary.production, settings: { ...settings, episodeSeconds: 120, storyboard: { ...settings.storyboard, pacing: "relaxed" as const, targetShotCount: 18 } } } };
+    const value = { ...summary, production: { ...summary.production, settings: { ...settings, episodeSeconds: 120 } } };
     const view = await mount(<WorkflowModeDialog open summary={value} onCancel={() => undefined} onConfirm={(draft) => saved.push(draft)} />);
     try {
-        await act(async () => {
-            const input = view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!;
-            input.value = "";
-            input.dispatchEvent(new Event("input", { bubbles: true }));
-            await settle();
-        });
-        expect(view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!.placeholder).toBe("自动估算 24 镜");
+        const reference = view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!;
+        expect(reference.disabled).toBe(true);
+        expect(reference.value).toBe("24");
         await choose(view.host, "分镜数量方式", "fixed");
-        expect(view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!.value).toBe("24");
+        const target = view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!;
+        expect(target.disabled).toBe(false);
+        expect(target.value).toBe("24");
+        await choose(view.host, "分镜数量方式", "smart");
+        expect(reference.disabled).toBe(true);
+        expect(reference.value).toBe("24");
         await click(view.host, "确认并进入分镜");
-        expect(saved[0].storyboard).toMatchObject({ shotCountMode: "fixed", targetShotCount: 24 });
+        expect(saved[0].storyboard).toMatchObject({ shotCountMode: "smart", targetShotCount: 0 });
+    } finally {
+        await view.close();
+    }
+});
+
+test("通用分镜规则只在固定模式允许编辑镜头数", async () => {
+    const Rules = () => {
+        const [storyboard, setStoryboard] = useState<DramaSettings["storyboard"]>({ ...settings.storyboard, targetShotCount: 27 });
+        return <StoryboardRules value={storyboard} episodeSeconds={120} onChange={setStoryboard} />;
+    };
+    const view = await mount(<Rules />);
+    try {
+        const reference = view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!;
+        expect(reference.disabled).toBe(true);
+        await click(view.host, "智能");
+        expect(reference.value).toBe("27");
+        await click(view.host, "固定");
+        expect(view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!.disabled).toBe(false);
+        await click(view.host, "智能");
+        expect(reference.disabled).toBe(true);
+        expect(reference.value).toBe("24");
     } finally {
         await view.close();
     }

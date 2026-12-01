@@ -1,12 +1,191 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
+	"strings"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
+
+	"gorm.io/gorm"
 )
+
+func TestDramaScriptTaskFallsBackToCurrentDefaultTextModel(t *testing.T) {
+	const userID, projectID, episodeID = "user", "drama-project", "episode"
+	const defaultModel, savedModel = "text-test", "text-saved"
+	const savedLogicalID = "logical-saved"
+	saved := DramaModelChoice{ChannelID: "channel", ModelKey: savedModel}
+	for _, tc := range []struct {
+		name                string
+		choice              DramaModelChoice
+		disableSaved        bool
+		disableDefault      bool
+		disableFrontend     bool
+		disableAfterLookup  bool
+		changeBeforeReserve map[string]any
+		noProtocol          bool
+		wantModel           string
+		wantError           string
+	}{
+		{name: "model removed", choice: DramaModelChoice{ChannelID: "channel", ModelKey: "text-removed"}, wantModel: defaultModel},
+		{name: "channel removed", choice: DramaModelChoice{ChannelID: "removed", ModelKey: savedModel}, wantModel: defaultModel},
+		{name: "model disabled", choice: saved, disableSaved: true, wantModel: defaultModel},
+		{name: "logical model removed", choice: DramaModelChoice{LogicalModelID: "removed-logical"}, wantModel: defaultModel},
+		{name: "logical model route disabled", choice: DramaModelChoice{LogicalModelID: savedLogicalID}, disableSaved: true, wantModel: defaultModel},
+		{name: "logical model catalog switched off", choice: DramaModelChoice{LogicalModelID: savedLogicalID}, disableFrontend: true, wantModel: defaultModel},
+		{name: "logical model disabled after route lookup", choice: DramaModelChoice{LogicalModelID: savedLogicalID}, disableAfterLookup: true, wantModel: defaultModel},
+		{name: "logical model disabled during admission", choice: DramaModelChoice{LogicalModelID: savedLogicalID}, changeBeforeReserve: map[string]any{"enabled": false}, wantModel: defaultModel},
+		{name: "logical model revision changed during admission", choice: DramaModelChoice{LogicalModelID: savedLogicalID}, changeBeforeReserve: map[string]any{"active_revision_id": "new-revision"}, wantError: "所选模型已停用、归档或配置已更新"},
+		{name: "model still available", choice: saved, wantModel: savedModel},
+		{name: "protocol misconfigured", choice: saved, noProtocol: true, wantError: "指定的模型未配置请求协议"},
+		{name: "no available default", choice: saved, disableSaved: true, disableDefault: true, wantError: "当前没有可用的默认文本模型"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, _, _ := creationTestService(t)
+			if tc.choice.LogicalModelID != "" {
+				features := defaultFeatureAvailability()
+				features.FrontendModelsEnabled = true
+				if _, err := s.UpdateFeatureAvailability(&model.User{ID: "admin", Role: model.UserRoleAdmin}, features); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.disableDefault {
+				if err := db.Model(&model.ChannelModel{}).Where("id = ?", "cm").Update("enabled", false).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			savedChannelModel := model.ChannelModel{
+				ID: "cm-saved", ChannelID: "channel", ModelKey: savedModel, Capability: "text", SortOrder: 1,
+				Protocol: model.ChannelInterfaceChatCompletion, Enabled: !tc.disableSaved,
+				CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceChatCompletion), savedModel)),
+			}
+			if tc.noProtocol {
+				savedChannelModel.Protocol = ""
+			}
+			project := model.Project{ID: projectID, UserID: userID, Name: "分镜模型兜底", Status: model.ProjectStatusActive}
+			p := model.DramaProduction{ProjectID: projectID, UserID: userID, GuideStep: model.DramaGuideStory, Status: model.DramaStatusRunning}
+			settings := DramaSettings{Models: DramaModels{ScriptText: tc.choice}, TextThinking: DramaTextThinking{Script: "max"}}
+			settings.Storyboard.SegmentMode = production.SegmentStory
+			episode := model.DramaEpisode{ID: episodeID, ProjectID: projectID, Number: 1, Title: "第一集", Stage: model.DramaEpisodeScript,
+				ChapterIDsJSON: `["chapter"]`, SettingsJSON: encodeDramaSettings(settings)}
+			job := model.DramaJob{ID: "script-job", ProjectID: projectID, EpisodeID: episodeID, Kind: model.DramaJobScript, Status: model.DramaJobQueued}
+			for _, row := range []any{
+				&savedChannelModel,
+				&model.ChannelModelPriceTier{ID: "tier-saved", ChannelModelID: savedChannelModel.ID, SelectorKey: "{}", SelectorJSON: "{}", BillingMode: "fixed_request", UnitPriceMicrocredits: 175, PriceConfigured: true, Enabled: true},
+				&project, &p, &episode, &job,
+				&model.ProjectUnit{ID: "chapter", ProjectID: projectID, Kind: model.ProjectUnitKindChapter, SourceText: "小林打开门，发现地上有一封信。"},
+			} {
+				if err := db.Create(row).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.choice.LogicalModelID == savedLogicalID {
+				logical := model.LogicalModel{
+					ID: savedLogicalID, Code: savedLogicalID, Name: "Saved text model", Capability: "text",
+					Enabled: true, ActiveRevisionID: "saved-revision", PricePolicy: "channel",
+				}
+				for _, row := range []any{
+					&logical,
+					&model.LogicalModelRevision{ID: logical.ActiveRevisionID, LogicalModelID: logical.ID, Version: 1, CapabilitySpecJSON: `{"version":1,"capability":"text"}`, DefaultOptionsJSON: `{}`},
+					&model.LogicalModelRoute{ID: "saved-route", LogicalModelRevisionID: logical.ActiveRevisionID, ChannelModelID: savedChannelModel.ID, Enabled: true, Weight: 1},
+				} {
+					if err := db.Create(row).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				s.routeCatalogTTL = time.Minute
+				snapshot, err := s.routeCatalogSnapshot()
+				if err != nil {
+					t.Fatal(err)
+				}
+				cached, ok := snapshot.Models[savedLogicalID]
+				wantRoutes := 1
+				if tc.disableSaved {
+					wantRoutes = 0
+				}
+				if !ok || len(cached.Routes) != wantRoutes {
+					t.Fatalf("expected logical model in the directory with %d routes, got %+v", wantRoutes, cached)
+				}
+				if tc.disableAfterLookup {
+					if err := db.Model(&logical).Update("enabled", false).Error; err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.changeBeforeReserve != nil {
+					changed := false
+					if err := db.Callback().Query().After("gorm:query").Register("test:change-model-after-quote-route", func(tx *gorm.DB) {
+						if changed || tx.Statement.Table != "logical_model_routes" || len(tx.Statement.Vars) != 1 || tx.Statement.Vars[0] != "saved-route" {
+							return
+						}
+						changed = true
+						if err := db.Model(&logical).Updates(tc.changeBeforeReserve).Error; err != nil {
+							t.Error(err)
+						}
+					}); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if !changed {
+							t.Error("model did not change between pricing and reservation")
+						}
+					})
+				}
+				if tc.disableFrontend {
+					features := defaultFeatureAvailability()
+					features.FrontendModelsEnabled = false
+					if _, err := s.UpdateFeatureAvailability(&model.User{ID: "admin", Role: model.UserRoleAdmin}, features); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			run := &dramaRun{s: s, project: &project, production: &p, settings: parseDramaSettings(p.SettingsJSON)}
+			task, skip, err := run.submitScript(&job)
+			var tasks []model.Task
+			var orders []model.BillingOrder
+			if readErr := db.Find(&tasks).Error; readErr != nil {
+				t.Fatal(readErr)
+			}
+			if readErr := db.Find(&orders).Error; readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.wantError != "" {
+				if skip || err == nil || !strings.Contains(err.Error(), tc.wantError) || len(tasks) != 0 || len(orders) != 0 {
+					t.Fatalf("submit = %v, skip=%v, err=%v, tasks=%d, orders=%d", task, skip, err, len(tasks), len(orders))
+				}
+				return
+			}
+			if skip || err != nil || task == nil || len(tasks) != 1 || len(orders) != 1 {
+				t.Fatalf("submit = %v, skip=%v, err=%v, tasks=%d, orders=%d", task, skip, err, len(tasks), len(orders))
+			}
+			storedTask, order := tasks[0], orders[0]
+			var input canvasGenerationInput
+			if err := json.Unmarshal([]byte(storedTask.InputJSON), &input); err != nil {
+				t.Fatal(err)
+			}
+			if storedTask.Model != tc.wantModel || input.Config.ChannelID != "channel" || input.Config.Model != tc.wantModel || storedTask.LogicalModelID != "" {
+				t.Fatalf("task model = %q, logical model = %q, provider config model = %q on %q", storedTask.Model, storedTask.LogicalModelID, input.Config.Model, input.Config.ChannelID)
+			}
+			if input.TextOptions.ThinkingLevel != "max" {
+				t.Fatalf("task must keep the selected thinking level: %+v", input.TextOptions)
+			}
+			wantTier, wantPrice := "tier", int64(100)
+			if tc.wantModel == savedModel {
+				wantTier, wantPrice = "tier-saved", 175
+			}
+			if order.TaskID != task.ID || storedTask.BillingOrderID != order.ID || order.Model != tc.wantModel || order.PriceTierID != wantTier || order.AmountMicrocredits != wantPrice {
+				t.Fatalf("billing order = model %q, tier %q, amount %d, task %q", order.Model, order.PriceTierID, order.AmountMicrocredits, order.TaskID)
+			}
+			storedEpisode, err := s.repo.DramaEpisode(projectID, episodeID)
+			if err != nil || storedEpisode.SettingsJSON != episode.SettingsJSON {
+				t.Fatalf("episode settings changed during task submission: %v", err)
+			}
+		})
+	}
+}
 
 // 派发期间作业被取消：任务与作业绑定在同一事务里，绑定落空时任务一起回滚，不留下无人认领的任务。
 func TestPersistDramaTaskRollsBackWhenJobChanged(t *testing.T) {
@@ -91,6 +270,39 @@ func TestPersistDramaTaskRejectsJobAfterGuideStepChanged(t *testing.T) {
 	var stored model.DramaJob
 	if err := fake.db.First(&stored, "id = ?", job.ID).Error; err != nil || stored.Status != model.DramaJobQueued || stored.TaskID != "" {
 		t.Fatalf("wrong-step dispatch must preserve the existing job: %+v %v", stored, err)
+	}
+}
+
+func TestPersistDramaTaskRejectsStaleScriptContinuation(t *testing.T) {
+	svc, db, _, _ := creationTestService(t)
+	const projectID, episodeID, sourceTaskID = "script-project", "script-episode", "initial-task"
+	job := model.DramaJob{ID: newID(), ProjectID: projectID, EpisodeID: episodeID, Kind: model.DramaJobScript,
+		Status: model.DramaJobRunning, TaskID: sourceTaskID, PayloadJSON: `{"revision":1,"preview":true}`}
+	for _, row := range []any{
+		&model.DramaProduction{ProjectID: projectID, Status: model.DramaStatusRunning, GuideStep: model.DramaGuideCompleted},
+		&model.DramaEpisode{ID: episodeID, ProjectID: projectID, Stage: model.DramaEpisodePrompts, Revision: 2},
+		&job,
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	continuation := job
+	continuation.PayloadJSON = `{"revision":1,"preview":true,"shotRetrySourceTaskId":"initial-task"}`
+	task := &model.Task{ID: newID(), ProjectID: projectID, UserID: "user", Status: model.TaskStatusQueued, Type: "canvas_text"}
+	order := &model.BillingOrder{ID: newID(), TaskID: task.ID, UserID: task.UserID, IdempotencyKey: newID(), AmountMicrocredits: 100}
+	if _, err := svc.persistDramaTask(&continuation, task, order); !errors.Is(err, repository.ErrDramaJobChanged) {
+		t.Fatalf("a continuation for an obsolete revision must be rejected: %v", err)
+	}
+	for _, row := range []any{&model.Task{}, &model.BillingOrder{}, &model.CreditLedgerEntry{}} {
+		var count int64
+		if err := db.Model(row).Count(&count).Error; err != nil || count != 0 {
+			t.Fatalf("obsolete continuation created %T rows: %d, %v", row, count, err)
+		}
+	}
+	var stored model.DramaJob
+	if err := db.First(&stored, "id = ?", job.ID).Error; err != nil || stored.TaskID != sourceTaskID || stored.PayloadJSON != job.PayloadJSON {
+		t.Fatalf("the original task binding must be preserved: %+v, %v", stored, err)
 	}
 }
 

@@ -1,6 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { App, Button, Input } from "antd";
 import { CircleCheck, CircleMinus, Trash2, Upload } from "lucide-react";
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex } from "@noble/hashes/utils";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { createClientUUID } from "@/lib/client-id";
@@ -17,6 +19,19 @@ type Pending = "read" | "preview" | "save";
 function exceedsTextLimit(text: string) {
     const limit = DRAMA_ASSET_BATCH_MAX_TEXT_RUNES;
     return text.length > limit && (text.length > limit * 2 || Array.from(text).length > limit);
+}
+
+function rememberPreviewId(key: string) {
+    try {
+        const stored = window.sessionStorage.getItem(key);
+        if (stored) return stored;
+        const id = createClientUUID();
+        window.sessionStorage.setItem(key, id);
+        return id;
+    } catch {
+        // 无法在重开后恢复编号时，让服务端在断开连接后取消请求自己的任务。
+        return undefined;
+    }
 }
 
 export function WorkflowAssetBatchImport({
@@ -50,7 +65,7 @@ export function WorkflowAssetBatchImport({
     const operation = useDramaOperationScope(projectId);
     const fileInput = useRef<HTMLInputElement>(null);
     const request = useRef<AbortController>(null);
-    const previewRequest = useRef<{ text: string; episodeId?: string; kind: DramaCastKind; id: string }>(null);
+    const previewStorageKey = useRef<string>(null);
     const textId = useId();
     const [source, setSource] = useState("");
     const [candidates, setCandidates] = useState<BatchCandidate[]>();
@@ -79,7 +94,7 @@ export function WorkflowAssetBatchImport({
     useEffect(() => onStateChange({ dirty, busy }), [onStateChange, dirty, busy]);
     useEffect(() => () => request.current?.abort(), []);
 
-    async function run<T>(stage: Pending, fallback: string, task: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) {
+    async function run<T>(stage: Pending, fallback: string, task: (signal: AbortSignal, ticket: ReturnType<typeof operation.capture>) => Promise<T>, apply: (result: T) => void) {
         if (disabled || request.current) return;
         const ticket = operation.capture();
         const controller = new AbortController();
@@ -88,7 +103,7 @@ export function WorkflowAssetBatchImport({
         setError("");
         setPending(stage);
         try {
-            const result = await task(controller.signal);
+            const result = await task(controller.signal, ticket);
             if (isCurrent()) apply(result);
         } catch (reason) {
             if (isCurrent()) {
@@ -118,10 +133,11 @@ export function WorkflowAssetBatchImport({
         void run(
             "preview",
             "提取资产失败，请重试",
-            (signal) => {
-                const previous = previewRequest.current;
-                const previewId = previous?.text === text && previous.episodeId === episodeId && previous.kind === kind ? previous.id : createClientUUID();
-                previewRequest.current = { text, episodeId, kind, id: previewId };
+            (signal, ticket) => {
+                const digest = bytesToHex(sha256(JSON.stringify([ticket.account, projectId, episodeId, kind, text])));
+                const key = `yingce:drama-asset-preview:${digest}`;
+                const previewId = rememberPreviewId(key);
+                previewStorageKey.current = previewId ? key : null;
                 return previewDramaAssetBatch(projectId, { kind, text, episodeId, previewId }, signal);
             },
             (result) => {
@@ -138,6 +154,13 @@ export function WorkflowAssetBatchImport({
             "新增资产失败，请重试",
             (signal) => createDramaAssetBatch(projectId, { kind, assets: selectedAssets, episodeId, expectedRevision }, signal),
             ({ created, skipped }) => {
+                if (previewStorageKey.current) {
+                    try {
+                        window.sessionStorage.removeItem(previewStorageKey.current);
+                    } catch {
+                        // 浏览器可能在提取后禁用存储，资产已经保存。
+                    }
+                }
                 onChanged();
                 const result = `新增 ${created} 项${skipped > 0 ? `，跳过 ${skipped} 项同名资产` : ""}`;
                 if (created > 0) message.success(result);

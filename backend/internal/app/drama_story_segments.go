@@ -69,6 +69,15 @@ func dramaDraftDialogues(shots []production.ScriptShot) []string {
 	return dialogues
 }
 
+func dramaDraftDialogueIssue(repo *repository.Repository, episode *model.DramaEpisode, shots []production.ScriptShot) (string, error) {
+	chapters, err := repo.DramaChaptersByIDs(episode.ProjectID, decodeStringList(episode.ChapterIDsJSON))
+	if err != nil {
+		return "", err
+	}
+	check, err := dramaDialogueCheckWithRepo(repo, episode.ProjectID, episode, chapters, dramaDraftDialogues(shots))
+	return dramaMissingDialogueError(check), err
+}
+
 func readDramaStoryboardSource(episode *model.DramaEpisode, chapters []production.Chapter) ([]production.ScriptShot, bool) {
 	if production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard {
 		return nil, false

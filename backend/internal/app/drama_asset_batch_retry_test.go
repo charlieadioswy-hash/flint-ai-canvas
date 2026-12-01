@@ -3,8 +3,10 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -185,6 +187,61 @@ func TestPreviewDramaAssetBatchRetryReusesCompletedBilledChunks(t *testing.T) {
 				t.Fatalf("retry charged the wrong total: %+v, %v", account, err)
 			}
 		})
+	}
+}
+
+func TestPreviewDramaAssetBatchDisconnectKeepsTaskForRetry(t *testing.T) {
+	svc, db, _ := sceneSplitFixture(t)
+	sqlDB, err := db.DB()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sqlDB.SetMaxOpenConns(1)
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	firstCtx, disconnect := context.WithCancel(ctx)
+	defer disconnect()
+	req := PreviewDramaAssetBatchRequest{PreviewID: "shared-preview", Kind: "scene", Text: "仓库在城外。"}
+
+	type retryContextKey struct{}
+	waiting := make(chan struct{})
+	var seen sync.Once
+	if err := db.Callback().Query().After("gorm:query").Register("test:preview-retry-waiting", func(tx *gorm.DB) {
+		if tx.Statement.Context.Value(retryContextKey{}) == true && tx.Statement.Table == "tasks" &&
+			len(tx.Statement.Selects) == 1 && tx.Statement.Selects[0] == "status" {
+			seen.Do(func() { close(waiting) })
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	first := startDramaAssetRetryPreview(firstCtx, svc, req)
+	task := awaitDramaAssetRetryTask(t, ctx, db, first)
+	retry := startDramaAssetRetryPreview(context.WithValue(ctx, retryContextKey{}, true), svc, req)
+	select {
+	case <-waiting:
+	case <-ctx.Done():
+		t.Fatal("retry did not start waiting for the accepted task")
+	}
+	disconnect()
+	if response := awaitDramaAssetRetryPreview(t, ctx, first); !errors.Is(response.err, context.Canceled) {
+		t.Fatalf("disconnected request returned %v", response.err)
+	}
+	stored, err := svc.repo.Task(task.ID)
+	if err != nil || stored.Status != model.TaskStatusQueued {
+		t.Fatalf("accepted task was interrupted: %+v, %v", stored, err)
+	}
+
+	completeDramaAssetRetryTask(t, svc, &task, `{"assets":[{"kind":"scene","name":"仓库"}]}`)
+	response := awaitDramaAssetRetryPreview(t, ctx, retry)
+	if response.err != nil || len(response.result.Assets) != 1 || response.result.Assets[0].Name != "仓库" {
+		t.Fatalf("retry did not reuse the accepted result: %+v, %v", response.result, response.err)
+	}
+	var tasks, orders int64
+	if err := db.Model(&model.Task{}).Count(&tasks).Error; err != nil || tasks != 1 {
+		t.Fatalf("expected one task, got %d, %v", tasks, err)
+	}
+	if err := db.Model(&model.BillingOrder{}).Count(&orders).Error; err != nil || orders != 1 {
+		t.Fatalf("expected one billing order, got %d, %v", orders, err)
 	}
 }
 

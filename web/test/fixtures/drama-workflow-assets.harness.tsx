@@ -698,6 +698,7 @@ function episodeWithExtractedAssets(episodeId: string, assetIds: string[]): Dram
 }
 
 function resetFixture() {
+    browser.sessionStorage.clear();
     notices.length = 0;
     extractCalls.length = 0;
     pendingExtractions.length = 0;
@@ -1579,13 +1580,13 @@ test("批量录入标记作品已有资产，移除候选后只保存勾选的�
     }
 });
 
-test("停止等待与失败后沿用提取编号，材料变更和切换作品隔离请求", async () => {
+test("停止等待、重开和失败后沿用提取编号，材料变更和切换作品隔离请求", async () => {
     resetFixture();
     const view = await mount(summaryOf("project-a", 4), projectCast(), { variant: "library" });
     try {
         await click(button(view.container, "新增角色"));
         await click(button(view.container, "批量录入"));
-        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="批量录入角色"]')!;
+        let dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="批量录入角色"]')!;
         await edit(dialog.querySelector("textarea")!, "林夏穿深蓝工作服。");
         await click(button(dialog, "AI 提取并预览"));
         expect(assetImportPreviews[0].input.episodeId).toBeUndefined();
@@ -1595,6 +1596,11 @@ test("停止等待与失败后沿用提取编号，材料变更和切换作品�
         expect(assetImportPreviews[0].signal?.aborted).toBe(true);
         expect(dialog.querySelector("textarea")?.value).toBe("林夏穿深蓝工作服。");
         expect(view.dirtyStates.at(-1)).toEqual([true, false]);
+        await click(button(dialog, "取消批量录入"));
+        expect(view.container.contains(dialog)).toBe(false);
+        await click(button(view.container, "批量录入"));
+        dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="批量录入角色"]')!;
+        await edit(dialog.querySelector("textarea")!, "林夏穿深蓝工作服。");
         await click(button(dialog, "AI 提取并预览"));
         expect(assetImportPreviews[1].input.previewId).toBe(initialPreviewId);
         await act(async () => {

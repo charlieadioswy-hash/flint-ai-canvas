@@ -88,7 +88,7 @@ function WorkflowAssetsSession({
         refetchOnWindowFocus: false,
     });
     const [kind, setKind] = useState<DramaCastKind>("character");
-    const [localEpisodeId, setLocalEpisodeId] = useState(() => summary.episodes.toSorted((left, right) => left.number - right.number)[0]?.id || "");
+    const [localEpisodeId, setLocalEpisodeId] = useState(() => summary.episodes.slice().sort((left, right) => left.number - right.number)[0]?.id || "");
     const [addOpen, setAddOpen] = useState(false);
     const [batchAddOpen, setBatchAddOpen] = useState(false);
     const [batchAddState, setBatchAddState] = useState({ dirty: false, busy: false });
@@ -107,7 +107,7 @@ function WorkflowAssetsSession({
 
     const projectCast = cast.filter((item) => belongsToProject(item, projectId));
     const counts = Object.fromEntries(KINDS.map((item) => [item, projectCast.filter((entry) => entry.kind === item && !entry.parentId).length])) as Record<DramaCastKind, number>;
-    const episodes = summary.episodes.filter((episode) => episode.id).toSorted((left, right) => left.number - right.number);
+    const episodes = summary.episodes.filter((episode) => episode.id).sort((left, right) => left.number - right.number);
     const selectedEpisodeId = episodeId ?? localEpisodeId;
     const configurationEpisodeId = variant === "episode" ? selectedEpisodeId : "";
     const episodeSettingsQuery = useQuery({

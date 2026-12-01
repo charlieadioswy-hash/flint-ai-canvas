@@ -385,7 +385,7 @@ func TestDramaStorySegmentsFirstCompilationIgnoresSignText(t *testing.T) {
 }
 
 func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
-	for _, name := range []string{"valid retry", "overlong retry", "failed retry", "failed retry with very long dialogue", "submission rejected"} {
+	for _, name := range []string{"valid retry", "overlong retry", "failed retry", "failed retry with very long dialogue", "submission rejected", "omitted dialogue", "invalid story boundary"} {
 		t.Run(name, func(t *testing.T) {
 			line := strings.Repeat("话", 91)
 			wantFallbackDuration := int64(20522)
@@ -393,9 +393,13 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 				line = strings.Repeat("话", dramaMaxDialogueRunes) + "尾"
 				wantFallbackDuration = production.MaxStoryboardShotSeconds * 1000
 			}
+			group := production.StorySegment{FirstShot: 1, LastShot: 1, Title: "屋内对话"}
+			if name == "invalid story boundary" {
+				group.FirstShot, group.LastShot = 2, 2
+			}
 			text, _ := json.Marshal(map[string]any{
 				"shots":         []production.ScriptShot{{Scene: "屋内", Speaker: "旁白", Dialogue: line, DurationSeconds: 10}, {Scene: "屋内", Action: "转身", DurationSeconds: 5}},
-				"storySegments": []production.StorySegment{{FirstShot: 1, LastShot: 1, Title: "屋内对话"}},
+				"storySegments": []production.StorySegment{group},
 			})
 			f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
 			episode, firstTask, job := seedDramaScriptRetry(t, f, string(text), "")
@@ -403,7 +407,12 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 			if len(chapterIDs) != 1 {
 				t.Fatalf("expected one source chapter, got %v", chapterIDs)
 			}
-			if err := f.fake.db.Model(&model.ProjectUnit{}).Where("id = ?", chapterIDs[0]).Update("source_text", "她说：「"+line+"」").Error; err != nil {
+			const omittedLine = "请帮我关上这扇门。"
+			source := "她说：「" + line + "」"
+			if name == "omitted dialogue" {
+				source += " 他回答：「" + omittedLine + "」"
+			}
+			if err := f.fake.db.Model(&model.ProjectUnit{}).Where("id = ?", chapterIDs[0]).Update("source_text", source).Error; err != nil {
 				t.Fatal(err)
 			}
 			p, err := f.svc.repo.DramaProduction(episode.ProjectID)
@@ -451,6 +460,26 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 			run := &dramaRun{s: f.svc, project: &f.summary.Project, production: p, settings: parseDramaSettings(p.SettingsJSON)}
 			if err := run.syncRunningJob(&job); err != nil {
 				t.Fatal(err)
+			}
+			if name == "invalid story boundary" {
+				detail, err := f.svc.DramaEpisodeDetail(firstTask.UserID, episode.ProjectID, episode.ID)
+				if err != nil || calls != 0 || job.Status != model.DramaJobFailed || detail.StoryboardDraft == nil ||
+					!strings.Contains(detail.StoryboardDraft.Error, "请从第 1 镜开始") {
+					t.Fatalf("invalid boundary must keep the draft without dispatching: status=%s, draft=%+v, calls=%d, error=%v", job.Status, detail.StoryboardDraft, calls, err)
+				}
+				return
+			}
+			if name == "omitted dialogue" {
+				if calls != 0 {
+					t.Fatalf("an incomplete draft started %d paid continuations", calls)
+				}
+				detail, err := f.svc.DramaEpisodeDetail(firstTask.UserID, episode.ProjectID, episode.ID)
+				if err != nil || detail.StoryboardDraft == nil || detail.StoryboardDraft.ID != job.ID ||
+					detail.StoryboardDraft.DialogueCheck == nil || detail.StoryboardDraft.DialogueCheck.MissingCount != 1 ||
+					!strings.Contains(detail.StoryboardDraft.Error, omittedLine) {
+					t.Fatalf("expected the draft with the missing line to be kept: %+v, %v", detail.StoryboardDraft, err)
+				}
+				return
 			}
 			if name != "submission rejected" {
 				if err := f.fake.db.First(&job, "id = ?", job.ID).Error; err != nil {
