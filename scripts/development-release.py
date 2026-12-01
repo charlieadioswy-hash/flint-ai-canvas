@@ -22,6 +22,7 @@ SOURCE = Path('/home/dev/flint-ai-canvas')
 STATE = Path('/home/dev/.flint-deploy')
 BACKUPS = Path('/home/dev/flint-backups')
 APPS = ('backend', 'web', 'yingce-agent')
+WORKER_HOLD_FILE = '.development-release-worker-hold'
 SERVICES = (*APPS, 'postgres', 'redis')
 FIELDS = ('version', 'commit', 'builtAt', 'baseCommit', 'worktreeDigest', 'archiveSha256')
 DOCKER = ['docker', '--host', 'unix:///var/run/docker.sock']
@@ -442,6 +443,7 @@ def rollback():
         docker('run', '--rm', '-i', '--network', 'none', '--user', 'root', '--volumes-from', 'flint-ai-canvas-' + service + '-1',
                '--entrypoint', 'sh', before['services'][service]['image'], '-c', 'exec tar -xzf - -C "$1"', 'sh', destination,
                data=(RUN / filename).read_bytes())
+    (data_root('backend', '/data') / WORKER_HOLD_FILE).unlink(missing_ok=True)
     snapshot('rollback.json')
     original, restored = read(RUN / 'business.before.json'), read(RUN / 'rollback.json')
     require(all(original[key] == restored[key] for key in ('tables', 'columns', 'ledgerRows')), 'Restored database differs')
@@ -494,7 +496,7 @@ def deploy():
     rehearse()
     preserve_infrastructure()
     idle()
-    stopped, migrated, public_started = False, False, False
+    stopped, migrated, writes_resumed = False, False, False
     try:
         mark('stopping-idle-apps')
         stopped = True
@@ -509,6 +511,8 @@ def deploy():
         snapshot('business.migrated.json', reference='business.before.json')
         compare('business.before.json', 'business.migrated.json')
         require(resources() == baseline['migratedResources'], 'Resource bytes changed during migration')
+        worker_hold = data_root('backend', '/data') / WORKER_HOLD_FILE
+        worker_hold.touch(exist_ok=False)
         for name in ('yingce-agent', 'backend'):
             mark('starting-' + name)
             run(compose('up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180', name))
@@ -526,10 +530,10 @@ def deploy():
         frozen, live = read(RUN / 'business.migrated.json'), read(RUN / 'business.after.json')
         for table in ('canvas_projects', 'assets', 'resources', 'tasks', 'model_channels', 'channel_models', 'model_pricings', 'model3d_configs', 'image_moderation_configs', 'image_moderation_policies', 'image_moderation_providers'):
             require(frozen['tables'].get(table) == live['tables'].get(table), 'Protected table changed on startup: ' + table)
-        # Reopen the public entry only after validation. Once new requests may
-        # write data, never automatically replace their database with a backup.
+        # Workers can write as soon as the hold is removed, before web is healthy.
         mark('publishing-web')
-        public_started = True
+        worker_hold.unlink()
+        writes_resumed = True
         run(compose('up', '-d', '--no-deps', '--no-build', '--pull', 'never', '--wait', '--wait-timeout', '180', 'web'))
         write(RUN / 'receipt.json', dict(identity={k: settings[k] for k in FIELDS}, http=http, plugins=plugins,
                                        resources=baseline['migratedResources'], completedAt=now(), services=services()))
@@ -537,8 +541,8 @@ def deploy():
         (SOURCE / '.deployment-commit').write_text(settings['commit'] + '\n')
         mark('deployed', backup=str(RUN), **http)
     except Exception:
-        if public_started:
-            mark('requires-attention', reason='Public entry reopening started; preserve new writes and inspect before restoring a backup')
+        if writes_resumed:
+            mark('requires-attention', reason='Background writes and public startup resumed; preserve new writes and inspect before restoring a backup')
         elif migrated:
             rollback()
         elif stopped:

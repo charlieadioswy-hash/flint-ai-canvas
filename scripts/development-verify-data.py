@@ -36,6 +36,122 @@ WORKSPACE_TABLES = {
     "team_asset_resources": "resources",
 }
 WORKSPACE_RETIRED = set(WORKSPACE_TABLES) | {"team_asset_references"}
+STORY_SEGMENTS_VERSION = 136
+STORY_SEGMENTS_NAME = "drama_story_segments"
+STORY_SEGMENTS_CHECKSUM = "sha256:drama-story-segments-v1"
+STORY_SEGMENTS_BACKFILL = "story_segments_136_"
+STORY_SEGMENTS_BASELINE_VERSION = 116
+STORY_QUEUE_TABLES = {"drama_jobs", "drama_segments"}
+STORY_SEGMENTS_TABLES = STORY_QUEUE_TABLES | {"drama_productions", "drama_episodes"}
+
+# Project the data part of migrateDramaStoryDefaults and retireQueuedDramaSegmentVideos.
+# Keep unrelated columns in the digest, including timestamps on untouched rows.
+STORY_SEGMENTS_BASELINE_SQL = r"""
+SELECT $story_segments$
+  WITH settings AS (
+    SELECT 'drama_productions' AS relation, project_id AS id, field, raw
+    FROM public.drama_productions p
+    -- v117 added the initial and episode settings columns. The reference
+    -- digest only includes columns already present in the baseline.
+    CROSS JOIN LATERAL (VALUES ('settings_json', settings_json),
+                               ('initial_settings_json', to_jsonb(p) ->> 'initial_settings_json')) AS setting(field, raw)
+    UNION ALL
+    SELECT 'drama_episodes', id, 'settings_json', to_jsonb(e) ->> 'settings_json'
+    FROM public.drama_episodes e
+    WHERE e.stage IN ('draft', 'queued')
+      AND NOT EXISTS (SELECT 1 FROM public.drama_shots s WHERE s.episode_id = e.id)
+  ), parsed AS (
+    -- JSON retains RawMessage spellings such as 10.0 and 1e1. Shield escapes
+    -- in the stored settings text that PostgreSQL cannot decode, then restore
+    -- them when hashing. The marker is escaped in the input as well.
+    SELECT relation, id, field, CASE WHEN raw IS JSON OBJECT THEN
+      regexp_replace(replace(raw, chr(983040), chr(983040) || '0'),
+        $unicode$((?<!\\)(?:\\\\)*)\\u(0000|[dD][89a-fA-F][0-9a-fA-F]{2})$unicode$,
+        '\1' || chr(983040) || '1\2', 'g')::json
+    END AS doc
+    FROM settings
+  ), legacy AS (
+    SELECT *, doc -> 'storyboard' AS board
+    FROM parsed
+    WHERE (doc -> 'storyboard' -> 'segmentMode')::text = '"fixed"'
+      AND (doc -> 'storyboard' -> 'segmentSeconds')::text = '10'
+      AND (doc -> 'storyboard' -> 'pacing')::text = '"rapid"'
+  ), rewritten AS (
+    -- Go marshals the two maps in key order and compacts nested RawMessages.
+    SELECT relation, id, jsonb_object_agg(field,
+      replace(regexp_replace(normalized.compact, chr(983040) || '1([0-9a-fA-F]{4})',
+                             '\\u\1', 'g'), chr(983040) || '0', chr(983040))) AS fields
+    FROM legacy
+    CROSS JOIN LATERAL (
+      SELECT json_object_agg(key, CASE key
+        WHEN 'segmentMode' THEN '"story"'::json
+        WHEN 'pacing' THEN '"five_seconds"'::json ELSE value
+      END ORDER BY key COLLATE "C") AS board
+      FROM (SELECT DISTINCT ON (key COLLATE "C") key, value
+            FROM json_each(legacy.board) WITH ORDINALITY
+            ORDER BY key COLLATE "C", ordinality DESC) AS entries
+    ) AS storyboard
+    CROSS JOIN LATERAL (
+      SELECT json_object_agg(key, CASE WHEN key = 'storyboard' THEN storyboard.board ELSE value END
+                             ORDER BY key COLLATE "C")::text AS settings
+      FROM (SELECT DISTINCT ON (key COLLATE "C") key, value
+            FROM json_each(legacy.doc) WITH ORDINALITY
+            ORDER BY key COLLATE "C", ordinality DESC) AS entries
+    ) AS root
+    CROSS JOIN LATERAL (
+      SELECT regexp_replace(
+        replace(replace(replace(replace(replace(root.settings, '<', '\u003c'), '>', '\u003e'),
+          '&', '\u0026'), chr(8232), '\u2028'), chr(8233), '\u2029'),
+        $compact$("([^"\\]|\\.)*")|[ \t\r\n]+$compact$, '\1', 'g') AS compact
+    ) AS normalized
+    GROUP BY relation, id
+  ), submitted AS (
+    SELECT j.id FROM public.drama_jobs j JOIN public.tasks t
+      ON j.task_id = t.id AND j.project_id = t.project_id
+    WHERE j.kind = 'segment_video' AND j.status = 'queued' AND j.task_id <> ''
+  ), rows AS (
+    SELECT 'drama_productions' AS relation, t.project_id AS id,
+           to_jsonb(t) || coalesce(r.fields, '{}'::jsonb) AS value, false AS stamped
+    FROM public.drama_productions t
+    LEFT JOIN rewritten r ON r.relation = 'drama_productions' AND r.id = t.project_id
+    UNION ALL
+    SELECT 'drama_episodes', t.id, to_jsonb(t) || coalesce(r.fields, '{}'::jsonb), false
+    FROM public.drama_episodes t
+    LEFT JOIN rewritten r ON r.relation = 'drama_episodes' AND r.id = t.id
+    UNION ALL
+    SELECT 'drama_jobs', t.id, CASE WHEN t.kind = 'segment_video' AND t.status = 'queued'
+      THEN (to_jsonb(t) - 'updated_at') || CASE WHEN s.id IS NOT NULL
+        THEN jsonb_build_object('status', 'running')
+        ELSE jsonb_build_object('status', 'canceled', 'error', '已改为逐镜生成视频') END
+      ELSE to_jsonb(t) END, t.kind = 'segment_video' AND t.status = 'queued'
+    FROM public.drama_jobs t LEFT JOIN submitted s ON s.id = t.id
+    UNION ALL
+    SELECT 'drama_segments', t.id, CASE WHEN retire.queued
+      THEN (to_jsonb(t) - 'updated_at') || jsonb_build_object(
+        'video_status', CASE WHEN coalesce(t.video_resource_id, '') <> '' THEN 'stale' ELSE '' END,
+        'video_error', '')
+      ELSE to_jsonb(t) END, retire.queued
+    FROM public.drama_segments t
+    CROSS JOIN LATERAL (
+      SELECT t.video_status = 'queued' AND NOT EXISTS (
+        SELECT 1 FROM public.drama_jobs j LEFT JOIN submitted s ON s.id = j.id
+        WHERE j.kind = 'segment_video' AND j.project_id = t.project_id AND j.shot_id = t.id
+          AND (j.status = 'running' OR s.id IS NOT NULL)
+      ) AS queued
+    ) AS retire
+  )
+  SELECT jsonb_build_object('kind', 'backfill', 'table', '__STORY_PREFIX__' || n.relation,
+    'count', count(rows.id),
+    'hash', md5(coalesce(string_agg(md5(rows.value::text), '' ORDER BY rows.id), '')),
+    'updatedIds', coalesce(jsonb_object_agg(md5(rows.id), true)
+                           FILTER (WHERE rows.stamped), '{}'::jsonb))::text
+  FROM (VALUES ('drama_productions'), ('drama_episodes'), ('drama_jobs'), ('drama_segments')) n(relation)
+  LEFT JOIN rows USING (relation) GROUP BY n.relation;
+$story_segments$
+WHERE (SELECT max(version) FROM public.schema_migrations)
+      BETWEEN __STORY_BASELINE_VERSION__ AND __STORY_VERSION__ - 1
+\gexec
+"""
 
 
 class VerificationError(Exception):
@@ -124,7 +240,8 @@ def read_snapshot(path):
 
 def snapshot_sql(reference=None):
     # All discovery and hashing share one read-only repeatable-read transaction.
-    # SQL format quotes identifiers/literals; JSON contains column names only.
+    # SQL format quotes identifiers and literals. The reference supplies schema
+    # metadata and digests of affected row IDs.
     reference_columns = {} if reference is None else {
         name: table["hashColumns"] for name, table in reference["tables"].items()
     }
@@ -135,6 +252,16 @@ def snapshot_sql(reference=None):
         **{name: "left(coalesce(t.user_id, ''), 2) <> 't:'" for name in ("canvas_projects", "tasks", "assets", "resources")},
     } if workspace_update else {}
     scopes = dump_json(projected_scopes).replace("'", "''")
+    story_baseline = STORY_SEGMENTS_BASELINE_SQL if reference is None else ""
+    # Scope timestamp normalization to the baseline's updated rows. The after
+    # snapshot also checks that v136 was recorded with the expected identity.
+    story_updated_ids = {} if reference is None or STORY_SEGMENTS_VERSION in ledger_map(reference) else {
+        name: backfill["updatedIds"]
+        for name in STORY_QUEUE_TABLES
+        if (backfill := reference.get("backfills", {}).get(STORY_SEGMENTS_BACKFILL + name))
+        and backfill.get("updatedIds")
+    }
+    stamp_rows = dump_json(story_updated_ids).replace("'", "''")
     return r"""
 \set ON_ERROR_STOP on
 BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
@@ -203,6 +330,7 @@ FROM (VALUES
 ) AS after_migration(relation, keys, filter)
 WHERE '__SCOPES__'::jsonb ? relation AND to_regclass('public.team_canvases') IS NULL
 \gexec
+__STORY_BASELINE__
 WITH relations AS (
   SELECT c.oid, n.nspname, c.relname,
     coalesce((SELECT array_agg(a.attname::text ORDER BY a.attnum)
@@ -210,6 +338,10 @@ WITH relations AS (
       ARRAY[]::text[]) AS columns,
     ('__REFERENCE__'::jsonb ? c.relname) AS has_reference,
     CASE WHEN to_regclass('public.team_canvases') IS NULL THEN ('__SCOPES__'::jsonb ->> c.relname) END AS reference_filter,
+    CASE WHEN EXISTS (SELECT 1 FROM public.schema_migrations
+                      WHERE version = __STORY_VERSION__ AND name = '__STORY_NAME__'
+                        AND checksum = '__STORY_CHECKSUM__')
+         THEN '__STORY_STAMP_ROWS__'::jsonb -> c.relname END AS story_stamps,
     ARRAY(SELECT jsonb_array_elements_text('__REFERENCE__'::jsonb -> c.relname)) AS reference_columns,
     (SELECT string_agg(format('t.%I', a.attname), ', ' ORDER BY k.ordinality)
       FROM pg_index AS i
@@ -240,7 +372,10 @@ $snapshot$,
   pk::text, to_jsonb(columns)::text,
   CASE WHEN has_reference THEN format(
     'md5(coalesce(string_agg(md5(%s::text), '''' ORDER BY %s) FILTER (WHERE %s), ''''))',
-    reference_expression, coalesce(pk_order, reference_expression || '::text COLLATE "C"'), coalesce(reference_filter, 'true')
+    CASE WHEN story_stamps IS NULL THEN reference_expression ELSE format(
+      '(%s - CASE WHEN %L::jsonb ? md5(t.id) AND t.updated_at IS NOT NULL
+                  THEN ARRAY[''updated_at''] ELSE ARRAY[]::text[] END)', reference_expression, story_stamps)
+    END, coalesce(pk_order, reference_expression || '::text COLLATE "C"'), coalesce(reference_filter, 'true')
   ) ELSE 'NULL' END,
   CASE WHEN has_reference THEN to_jsonb(reference_columns)::text ELSE NULL END,
   nspname, relname
@@ -248,7 +383,13 @@ $snapshot$,
 FROM projected ORDER BY relname
 \gexec
 COMMIT;
-""".replace("__REFERENCE__", encoded).replace("__SCOPES__", scopes)
+""".replace("__STORY_BASELINE__", story_baseline).replace(
+        "__STORY_PREFIX__", STORY_SEGMENTS_BACKFILL
+    ).replace("__STORY_BASELINE_VERSION__", str(STORY_SEGMENTS_BASELINE_VERSION)).replace(
+        "__STORY_VERSION__", str(STORY_SEGMENTS_VERSION)
+    ).replace("__STORY_NAME__", STORY_SEGMENTS_NAME).replace(
+        "__STORY_CHECKSUM__", STORY_SEGMENTS_CHECKSUM
+    ).replace("__STORY_STAMP_ROWS__", stamp_rows).replace("__REFERENCE__", encoded).replace("__SCOPES__", scopes)
 
 
 def collect_snapshot(args):
@@ -340,6 +481,12 @@ def compare_values(before, after):
     workspace_update = (133 in added_versions and migration.get("name") == "shared_workspace_content"
                         and migration.get("checksum") == "sha256:shared-workspace-content-v108"
                         and WORKSPACE_RETIRED.issubset(removed_tables) and reference_matches)
+    story_migration = new_ledger.get(STORY_SEGMENTS_VERSION, ({}, ""))[0]
+    story_update = (STORY_SEGMENTS_VERSION in added_versions and old_version >= STORY_SEGMENTS_BASELINE_VERSION
+                    and story_migration.get("name") == STORY_SEGMENTS_NAME
+                    and story_migration.get("checksum") == STORY_SEGMENTS_CHECKSUM)
+    if story_update and not reference_matches:
+        problems.append("Schema 136 verification requires snapshot --reference BEFORE")
     unexplained_removals = set(removed_tables) - (WORKSPACE_RETIRED if workspace_update else set())
     if unexplained_removals:
         problems.append("Old business tables disappeared: %s" % sorted(unexplained_removals))
@@ -369,6 +516,12 @@ def compare_values(before, after):
         expected_count, expected_hash = old["count"] + workspace_imports.get(name, 0), old["hash"]
         if workspace_update and name == "billing_orders":
             expected = before.get("backfills", {}).get("workspace_133_billing_orders", {})
+            expected_hash = expected.get("hash")
+        if story_update and name in STORY_SEGMENTS_TABLES:
+            expected = before.get("backfills", {}).get(STORY_SEGMENTS_BACKFILL + name, {})
+            if expected.get("count") != old["count"]:
+                problems.append("Missing or incomplete schema 136 projection: " + name)
+                continue
             expected_hash = expected.get("hash")
         if expected_count != new["count"] or expected_hash != comparable_hash or old["primaryKey"] != new["primaryKey"]:
             changed_tables.append(name)

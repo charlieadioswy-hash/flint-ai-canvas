@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -25,6 +26,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// The development publisher creates this marker in the backend data volume
+// while it compares the migrated data with the privately running server.
+const developmentWorkerHoldFile = ".development-release-worker-hold"
 
 func main() {
 	logConfig, err := logging.ConfigFromEnv()
@@ -144,6 +149,11 @@ func run(ctx context.Context) error {
 	handler.RegisterCanvasAPI(api, svc)
 	r.NoRoute(handler.SystemProxyNoRouteHandler(svc))
 
+	holdPath := filepath.Join(dataDir, developmentWorkerHoldFile)
+	workersHeld, err := developmentWorkersHeld(holdPath)
+	if err != nil {
+		return err
+	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
@@ -154,22 +164,52 @@ func run(ctx context.Context) error {
 		return err
 	}
 	httpServer := &http.Server{Handler: r, ReadHeaderTimeout: 10 * time.Second}
-	svc.StartWorker()
-	// 启动后回填存量视频的播放副本转码（幂等，无待处理项即退出）。
-	go svc.BackfillPlaybackTranscodes()
-	// 启动后为本地存储中尺寸未知的存量视频补探测宽高（有界、幂等；对象存储视频在短剧投送时按需修复）。
-	go svc.BackfillVideoResourceDimensions(ctx)
+	startBackground := func() {
+		svc.StartWorker()
+		// 启动后回填存量视频的播放副本转码（幂等，无待处理项即退出）。
+		go svc.BackfillPlaybackTranscodes()
+		// 启动后为本地存储中尺寸未知的存量视频补探测宽高（有界、幂等；对象存储视频在短剧投送时按需修复）。
+		go svc.BackfillVideoResourceDimensions(ctx)
+	}
+	var workerHoldTicker *time.Ticker
+	var workerHoldTick <-chan time.Time
+	if workersHeld {
+		workerHoldTicker = time.NewTicker(time.Second)
+		defer workerHoldTicker.Stop()
+		workerHoldTick = workerHoldTicker.C
+	} else {
+		startBackground()
+	}
 	status.markStarted()
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
 	slog.Info("backend listening", "addr", addr)
 
 	var serveFailure error
-	select {
-	case <-ctx.Done():
-	case err := <-serveErr:
-		if err != nil && !errors.Is(err, http.ErrServerClosed) {
-			serveFailure = fmt.Errorf("HTTP 服务异常退出：%w", err)
+serving:
+	for {
+		select {
+		case <-ctx.Done():
+			break serving
+		case err := <-serveErr:
+			if err != nil && !errors.Is(err, http.ErrServerClosed) {
+				serveFailure = fmt.Errorf("HTTP 服务异常退出：%w", err)
+			}
+			break serving
+		case <-workerHoldTick:
+			if ctx.Err() != nil {
+				break serving
+			}
+			held, err := developmentWorkersHeld(holdPath)
+			if err != nil {
+				serveFailure = err
+				break serving
+			}
+			if !held {
+				workerHoldTicker.Stop()
+				workerHoldTick = nil
+				startBackground()
+			}
 		}
 	}
 
@@ -194,6 +234,14 @@ func run(ctx context.Context) error {
 	}
 	slog.Info("backend stopped gracefully")
 	return nil
+}
+
+func developmentWorkersHeld(holdPath string) (bool, error) {
+	_, err := os.Stat(holdPath)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return err == nil, nil
+	}
+	return false, fmt.Errorf("检查开发机发布任务标记：%w", err)
 }
 
 func ensureBuiltinWorkbenchCatalog(svc *service.Service) error {
