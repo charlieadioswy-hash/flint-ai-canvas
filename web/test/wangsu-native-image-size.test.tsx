@@ -5,6 +5,22 @@ import { imageResolutionTiers, imageSizePresets, imageTierAvailable, nativeImage
 import { defaultImageCapabilityConfig, normalizeImageValue, normalizeLegacyImageResolutionConfig } from "../src/lib/model-capabilities";
 
 describe("Wangsu native image sizes", () => {
+    test("GPT Image groups concrete size presets without an upstream resolution parameter", () => {
+        const profile = defaultImageCapabilityConfig("wangsu-images", "gpt-image-2");
+        profile.parameters = [{ name: "size", type: "imageSize", default: "1280x720" }];
+        profile.size.values = ["1280x720", "2752x1536", "3840x2160"];
+        profile.size.presets = [
+            { tier: "1k", ratio: "16:9", size: "1280x720", width: 1280, height: 720 },
+            { tier: "2k", ratio: "16:9", size: "2752x1536", width: 2752, height: 1536 },
+            { tier: "4k", ratio: "16:9", size: "3840x2160", width: 3840, height: 2160 },
+        ];
+        expect(profile.resolution.supported).toBe(false);
+        const picker = renderToStaticMarkup(<ImageSizePicker profile={profile} size="3840x2160" onChange={() => {}} />);
+        for (const tier of ["1K", "2K", "4K"]) expect(picker).toMatch(new RegExp(`<button[^>]*>${tier}`));
+        expect(picker).toMatch(/aria-pressed="true"[^>]*>4K/);
+        expect(picker).toContain("16:9 · 3840 × 2160 px");
+    });
+
     test("Nano displays all documented ratios and independent resolution without invented pixels", () => {
         const profile = defaultImageCapabilityConfig("wangsu-gemini-image", "gemini-nano-banana-2.1");
         expect(profile.references.maxImages).toBe(14);

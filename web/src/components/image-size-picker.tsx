@@ -39,13 +39,15 @@ export function ImageSizePicker({
     declaredSizeOptions?: boolean;
     onChange: (size: string, quality?: string, resolution?: string) => void;
 }) {
-    const ungrouped = Boolean(profile.parameters && !profile.resolution.supported);
+    const configuredPresets = imageSizePresets(profile);
+    const pixelGroups = profile.size.parameter === "size" && configuredPresets.length > 0 && profile.parameters?.every((parameter) => parameter.name !== "imageResolution");
+    const ungrouped = Boolean(profile.parameters && !profile.resolution.supported && !pixelGroups);
     // 只在显式开启且模型没有 size.presets 时合成，避免影响画布和创作页。
     const declaredPresets = declaredSizeOptions ? imageDeclaredSizePresets(profile) : [];
-    const tierValues = ungrouped ? [...new Set(imageSizePresets(profile).map((p) => p.tier))] : imageResolutionTiers(profile);
+    const tierValues = ungrouped || pixelGroups ? [...new Set(configuredPresets.map((preset) => preset.tier))] : imageResolutionTiers(profile);
     // 声明值可能是大写的 1K/2K/4K，合成选项按小写档位对齐。
     const IMAGE_RESOLUTIONS = declaredPresets.length ? tierValues.map((value) => value.trim().toLowerCase() as ImageResolutionTier) : tierValues;
-    const presets = (declaredPresets.length ? declaredPresets : imageSizePresets(profile)).filter((preset) => imageTierAvailable(profile, preset.tier));
+    const presets = (declaredPresets.length ? declaredPresets : configuredPresets).filter((preset) => imageTierAvailable(profile, preset.tier));
     const visibleTiers = IMAGE_RESOLUTIONS.filter((value) => presets.some((preset) => preset.tier === value));
     const [chosenTier, setChosenTier] = useState<ImageResolutionTier>("1k");
     const [customPreset, setCustomPreset] = useState<ImageResolutionOption>();
