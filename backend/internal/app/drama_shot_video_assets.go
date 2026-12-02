@@ -85,7 +85,7 @@ func (s *Service) dramaShotVideoAssetInstructions(repo *repository.Repository, u
 	if profileErr != nil && profile.video == nil {
 		return "", nil, profileErr
 	}
-	generateAudio := config.GenerateAudio && profile.GenerateAudio
+	generateAudio := config.GenerateAudio && profile.shotAudioSupported
 	audios := []any{}
 	audioLabel := ""
 	if generateAudio && config.Operation == "reference_to_video" && len(config.ReferenceResourceIDs) > 0 && profile.MaxAudios > 0 && speakerID != "" {

@@ -96,6 +96,7 @@ const videoModels: DramaModelOption[] = [
         label: "范围模型",
         capability: "video",
         priceLabel: "",
+        generateAudio: false,
         videoOperations: ["text_to_video", "reference_to_video", "image_to_video"],
         videoResolutions: ["720p", "1080p"],
         defaultVideoResolution: "720p",
@@ -107,6 +108,7 @@ const videoModels: DramaModelOption[] = [
         label: "档位模型",
         capability: "video",
         priceLabel: "",
+        generateAudio: true,
         videoOperations: ["text_to_video", "image_to_video"],
         videoResolutions: ["720p"],
         defaultVideoResolution: "720p",
@@ -642,27 +644,39 @@ test("镜头模型标题命名控件组，点击标题不会转发到选择器",
     }
 });
 
-test("同步生成声音只在操作开关时切换并保存", async () => {
-    const view = await mount(false, undefined, "video");
+test.each([true, false])("同步生成声音初始为 %s，只有操作开关才切换并保存", async (enabled) => {
+    const view = await mount(
+        false,
+        () => {
+            server.video.config.model = enumVideoChoice;
+            server.video.config.seconds = 6;
+            if (enabled) server.video = { ...server.video, id: "", revision: 0, config: { ...server.video.config, generateAudio: true } };
+        },
+        "video",
+    );
     try {
         const row = view.host.querySelector<HTMLElement>(".drama-shot-media-audio")!;
         const control = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
         const title = document.getElementById(control.getAttribute("aria-labelledby") || "");
+        const initialSaves = enabled ? 1 : 0;
 
         expect(title?.textContent).toBe("同步生成声音");
         expect(control.closest("label")).toBeNull();
+        expect(control.checked).toBe(enabled);
+        expect(saves).toHaveLength(initialSaves);
+        if (enabled) expect(saves[0].input.config.generateAudio).toBe(true);
         await act(async () => {
             title?.click();
             row.click();
         });
-        expect(control.checked).toBe(false);
-        expect(saves).toHaveLength(0);
+        expect(control.checked).toBe(enabled);
+        expect(saves).toHaveLength(initialSaves);
 
         await act(async () => control.click());
-        expect(control.checked).toBe(true);
+        expect(control.checked).toBe(!enabled);
         await waitPrice(view.host);
-        expect(saves).toHaveLength(1);
-        expect(saves[0].input.config.generateAudio).toBe(true);
+        expect(saves).toHaveLength(initialSaves + 1);
+        expect(saves.at(-1)?.input.config.generateAudio).toBe(!enabled);
     } finally {
         await view.close();
     }
@@ -705,12 +719,13 @@ test("镜头视频秒数在失焦或回车时按模型上下限和步长校正",
     }
 });
 
-test("切换到参考生视频时改选兼容模型并保留本镜参考图", async () => {
+test("切换到参考生视频时改选兼容模型，适配原声并保留本镜参考图", async () => {
     const view = await mount(
         false,
         () => {
             casts = [cast()];
             server.video.config.model = enumVideoChoice;
+            server.video.config.generateAudio = true;
             server.video.config.seconds = 6;
             server.video.config.referenceResourceIds = ["cast-current"];
             server.video.config.referenceSubjects = { "cast-current": "cast-one" };
@@ -720,6 +735,7 @@ test("切换到参考生视频时改选兼容模型并保留本镜参考图", as
         { castIdsJson: '["cast-one"]' },
     );
     const model = () => view.host.querySelector<HTMLSelectElement>('[aria-label="镜头视频模型"]')!;
+    const audio = () => view.host.querySelector<HTMLInputElement>('.drama-shot-media-audio input[type="checkbox"]')!;
     const availableModels = () =>
         Array.from(model().options)
             .filter((option) => !option.disabled)
@@ -727,19 +743,24 @@ test("切换到参考生视频时改选兼容模型并保留本镜参考图", as
     try {
         expect(availableModels()).toEqual([rangeVideoChoice.modelKey, enumVideoChoice.modelKey]);
         expect(model().value).toBe(enumVideoChoice.modelKey);
+        expect(audio().checked).toBe(true);
         expect(view.host.querySelector('[aria-label="参考内容"] img[data-resource="cast-current"]')).toBeTruthy();
         await click(view.host, "参考生视频");
         expect(availableModels()).toEqual([rangeVideoChoice.modelKey]);
         expect(model().value).toBe(rangeVideoChoice.modelKey);
+        expect(audio().checked).toBe(false);
+        expect(audio().disabled).toBe(true);
         await waitPrice(view.host);
         expect(saves).toHaveLength(1);
         expect(saves[0].input.config).toMatchObject({
             operation: "reference_to_video",
             model: rangeVideoChoice,
             seconds: 7,
+            generateAudio: false,
             referenceResourceIds: ["cast-current"],
             referenceSubjects: { "cast-current": "cast-one" },
         });
+        expect(draftChecks.at(-1)?.config.generateAudio).toBe(false);
         expect(view.host.querySelector('[aria-label="参考内容"] img[data-resource="cast-current"]')).toBeTruthy();
         await click(view.host, "文生视频");
         await waitPrice(view.host);
@@ -830,7 +851,7 @@ test("已有镜头缺少兼容模型时保留提示词编辑，选好模型后�
     }
 });
 
-test("切换镜头视频模型时在同一次保存中校正秒数和分辨率", async () => {
+test("手动切换镜头视频模型时在同一次保存中校正秒数、分辨率和原声", async () => {
     const rangeModel = videoModels[0];
     const view = await mount(
         false,
@@ -844,7 +865,9 @@ test("切换镜头视频模型时在同一次保存中校正秒数和分辨率",
     try {
         const model = view.host.querySelector<HTMLSelectElement>('[aria-label="镜头视频模型"]')!;
         const resolution = () => view.host.querySelector<HTMLSelectElement>('[aria-label="镜头分辨率"]')?.value;
+        const audio = () => view.host.querySelector<HTMLInputElement>('.drama-shot-media-audio input[type="checkbox"]')!;
         expect(resolution()).toBe("1080p");
+        expect(audio().disabled).toBe(true);
         await act(async () => {
             model.value = enumVideoChoice.modelKey;
             model.dispatchEvent(new Event("change", { bubbles: true }));
@@ -853,20 +876,23 @@ test("切换镜头视频模型时在同一次保存中校正秒数和分辨率",
         const duration = view.host.querySelector<HTMLSelectElement>('select[aria-label="镜头视频秒数"]')!;
         expect(Array.from(duration.options, (option) => Number(option.value))).toEqual([6, 10, 12]);
         expect(duration.value).toBe("10");
+        expect(audio().checked).toBe(false);
+        expect(audio().disabled).toBe(false);
         await waitPrice(view.host);
         expect(saves).toHaveLength(1);
         expect(resolution()).toBe("720p");
-        expect(saves[0].input.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p" });
-        expect(draftChecks.at(-1)?.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p" });
+        expect(saves[0].input.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p", generateAudio: false });
+        expect(draftChecks.at(-1)?.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p", generateAudio: false });
 
         await act(async () => {
             duration.value = "12";
             duration.dispatchEvent(new Event("change", { bubbles: true }));
+            audio().click();
             await settle();
         });
         await waitPrice(view.host);
         expect(saves).toHaveLength(2);
-        expect(saves[1].input.config).toMatchObject({ model: enumVideoChoice, seconds: 12 });
+        expect(saves[1].input.config).toMatchObject({ model: enumVideoChoice, seconds: 12, generateAudio: true });
 
         await act(async () => {
             model.value = rangeVideoChoice.modelKey;
@@ -874,11 +900,13 @@ test("切换镜头视频模型时在同一次保存中校正秒数和分辨率",
             await settle();
         });
         expect(view.host.querySelector<HTMLInputElement>('input[aria-label="镜头视频秒数"]')?.value).toBe("11");
+        expect(audio().checked).toBe(false);
+        expect(audio().disabled).toBe(true);
         await waitPrice(view.host);
         expect(saves).toHaveLength(3);
         expect(resolution()).toBe("720p");
-        expect(saves[2].input.config).toMatchObject({ model: rangeVideoChoice, seconds: 11, resolution: "720p" });
-        expect(draftChecks.at(-1)?.config).toMatchObject({ model: rangeVideoChoice, seconds: 11, resolution: "720p" });
+        expect(saves[2].input.config).toMatchObject({ model: rangeVideoChoice, seconds: 11, resolution: "720p", generateAudio: false });
+        expect(draftChecks.at(-1)?.config).toMatchObject({ model: rangeVideoChoice, seconds: 11, resolution: "720p", generateAudio: false });
         expect(executions).toHaveLength(0);
     } finally {
         videoModels[0] = rangeModel;

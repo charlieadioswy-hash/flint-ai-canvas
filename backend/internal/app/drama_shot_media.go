@@ -157,8 +157,9 @@ func (s *Service) loadDramaShotMedia(repo *repository.Repository, shot model.Dra
 		settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
 		config := defaultDramaShotMediaConfig(shot, settings, kind)
 		var configErr error
+		var profile dramaVideoProfile
 		if kind == "video" {
-			profile, _ := s.dramaVideoProfileFor(repo, config.Model)
+			profile, _ = s.dramaVideoProfileFor(repo, config.Model)
 			config.Seconds, _ = dramaShotVideoSeconds(config.Seconds, profile)
 			config.Resolution = dramaShotEpisodeResolution(settings, profile.video)
 			if config.Operation == "image_to_video" {
@@ -167,6 +168,9 @@ func (s *Service) loadDramaShotMedia(repo *repository.Repository, shot model.Dra
 		}
 		if configErr == nil {
 			config, configErr = s.readDramaShotMediaConfig(repo, shot, p, kind, config)
+		}
+		if configErr == nil && kind == "video" {
+			config.GenerateAudio, configErr = s.withRepo(repo).defaultDramaShotVideoAudio(p.UserID, config, profile)
 		}
 		return model.DramaShotMedia{ProjectID: shot.ProjectID, EpisodeID: shot.EpisodeID, ShotID: shot.ID, Kind: kind, Status: "idle"}, config, configErr
 	}
@@ -205,6 +209,49 @@ func (s *Service) loadDramaShotMedia(repo *repository.Repository, shot model.Dra
 	}
 	config, err = s.readDramaShotMediaConfig(repo, shot, p, kind, config)
 	return *row, config, err
+}
+
+func (s *Service) defaultDramaShotVideoAudio(userID string, config DramaShotMediaConfig, profile dramaVideoProfile) (bool, error) {
+	if !profile.shotAudioSupported {
+		return false, nil
+	}
+	intent := ModelRequestIntent{
+		Capability: "video",
+		Operation:  config.Operation,
+		Options:    map[string]any{"videoSeconds": strconv.Itoa(config.Seconds)},
+	}
+	dramaShotVideoRequestScreen(profile, config).apply(intent.Options)
+	if config.Operation != "text_to_video" {
+		images := len(config.ReferenceResourceIDs)
+		for _, frame := range []string{config.FirstFrameResourceID, config.LastFrameResourceID} {
+			if frame != "" {
+				images++
+			}
+		}
+		// Drafts can be opened before a reference image is ready.
+		if images == 0 {
+			images = max(1, profile.MinImages)
+		}
+		intent.Inputs = map[string]int{"image": images}
+	}
+	if config.Model.LogicalModelID == "" {
+		audio, _, _ := s.quoteDramaChannelVideoWithDefaultAudio(userID, config.Model, profile, intent)
+		return audio, nil
+	}
+	access, err := s.userGroupAccess(userID)
+	if err != nil {
+		return false, err
+	}
+	snapshot, err := s.routeCatalogSnapshot()
+	if err != nil {
+		return false, err
+	}
+	cached, ok := snapshot.Models[strings.TrimSpace(config.Model.LogicalModelID)]
+	if !ok {
+		return false, nil
+	}
+	resolved, _, err := s.dramaVideoRoutesWithDefaultAudio(access, cached, intent)
+	return err == nil && resolved.Options["videoGenerateAudio"] == "true", nil
 }
 
 func (s *Service) readDramaShotMediaConfig(repo *repository.Repository, shot model.DramaShot, p model.DramaProduction, kind string, config DramaShotMediaConfig) (DramaShotMediaConfig, error) {
@@ -844,6 +891,20 @@ func (s *Service) dramaShotMediaInput(repo *repository.Repository, userID string
 	return s.dramaShotMediaInputForCameraVersion(repo, userID, shot, kind, config, dramaShotCameraPromptVersion)
 }
 
+func dramaShotVideoRequestScreen(profile dramaVideoProfile, config DramaShotMediaConfig) dramaVideoScreen {
+	screen := dramaVideoScreen{Size: config.AspectRatio, Resolution: config.Resolution}
+	if profile.video != nil {
+		if profile.video.FixedScreenSpec != nil {
+			if resolved := profile.screen(config.AspectRatio, config.Resolution); resolved.Issue == "" {
+				return resolved
+			}
+		} else if option := dramaShotVideoResolutionOption(profile.video, config.AspectRatio, config.Resolution); option != "" {
+			screen.Resolution = option
+		}
+	}
+	return screen
+}
+
 func (s *Service) dramaShotMediaInputForCameraVersion(repo *repository.Repository, userID string, shot model.DramaShot, kind string, config DramaShotMediaConfig, cameraVersion int) (map[string]any, error) {
 	if kind == "audio" {
 		return dramaShotAudioInput(shot, config), nil
@@ -856,17 +917,10 @@ func (s *Service) dramaShotMediaInputForCameraVersion(repo *repository.Repositor
 	if kind == "image" {
 		providerConfig["imageResolution"] = config.Resolution
 	} else {
-		resolution := config.Resolution
-		if profile, _ := s.dramaVideoProfileFor(repo, config.Model); profile.video != nil {
-			if profile.video.FixedScreenSpec != nil {
-				if screen := profile.screen(config.AspectRatio, resolution); screen.Issue == "" {
-					providerConfig["size"], resolution = screen.Size, screen.Resolution
-				}
-			} else if option := dramaShotVideoResolutionOption(profile.video, config.AspectRatio, resolution); option != "" {
-				resolution = option
-			}
-		}
-		providerConfig["vquality"], providerConfig["videoSeconds"], providerConfig["videoGenerateAudio"] = resolution, strconv.Itoa(config.Seconds), strconv.FormatBool(config.GenerateAudio)
+		profile, _ := s.dramaVideoProfileFor(repo, config.Model)
+		screen := dramaShotVideoRequestScreen(profile, config)
+		providerConfig["size"], providerConfig["vquality"] = screen.Size, screen.Resolution
+		providerConfig["videoSeconds"], providerConfig["videoGenerateAudio"] = strconv.Itoa(config.Seconds), strconv.FormatBool(config.GenerateAudio)
 		metadata["videoEditOperation"] = config.Operation
 	}
 	refs := []any{}

@@ -488,6 +488,7 @@ function ShotMediaEditor({
                 const limits = dramaVideoDurationLimits(option);
                 next.seconds = snapDramaVideoSeconds(next.seconds ?? limits.min, limits);
                 next.resolution = dramaVideoResolutionValue(option, next.resolution) || option.defaultVideoResolution || option.videoResolutions?.[0] || "";
+                if (option.generateAudio === false) next.generateAudio = false;
             }
         }
         editor.current.draft = next;
@@ -839,7 +840,7 @@ function ShotMediaEditor({
                     {isVideo ? (
                         <div className="drama-shot-media-audio">
                             <span id={generateAudioLabelId}>同步生成声音</span>
-                            <Switch aria-labelledby={generateAudioLabelId} disabled={controlsDisabled} checked={draft.generateAudio} onChange={(value) => patch({ generateAudio: value })} />
+                            <Switch aria-labelledby={generateAudioLabelId} disabled={controlsDisabled || (model?.generateAudio === false && !draft.generateAudio)} checked={draft.generateAudio} onChange={(value) => patch({ generateAudio: value })} />
                         </div>
                     ) : null}
                     <WorkflowShotReferences projectId={projectId} userId={userId} shot={shot} kind={kind} config={draft} disabled={configLocked} onChange={patch} onBusyChange={setReferenceBusy} onRefreshReferences={refreshReferences} />

@@ -94,6 +94,8 @@ func (s *Service) dramaModelOptions(userID string, capability string) ([]DramaMo
 		option := s.dramaModelOption(access, choice, capability, label, priceLabel)
 		if capability == "video" && logical != nil {
 			option.VideoOperations = dramaLogicalVideoOperations(*logical)
+			audio := dramaVideoAudioSupported(logical.CapabilitySpec) && slices.ContainsFunc(logical.CapabilityProfiles, dramaVideoAudioSupported)
+			option.GenerateAudio = &audio
 		}
 		options = append(options, option)
 	}
@@ -354,6 +356,8 @@ type dramaVideoProfile struct {
 	MaxAudios       int
 	MaxAudioSeconds int
 	GenerateAudio   bool
+	// Shot audio follows the public product options; segment audio follows the selected route.
+	shotAudioSupported bool
 	// PromptMaxChars 是提示词字符上限（含系统追加的参考图说明），与任务准入同一份能力合同；0 表示不限。
 	PromptMaxChars int
 	video          *VideoCapabilityConfig
@@ -455,6 +459,7 @@ func (s *Service) dramaVideoProfile(choice DramaModelChoice) (dramaVideoProfile,
 
 func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice DramaModelChoice) (dramaVideoProfile, error) {
 	var capability *ModelCapabilityConfig
+	var logicalAudio bool
 	var logicalDuration production.DurationOptions
 	var logicalResolutions []string
 	var logicalDefaultResolution string
@@ -474,6 +479,7 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 			return dramaVideoProfile{}, parseErr
 		}
 		product := routed.productSpec
+		logicalAudio = dramaVideoAudioSupported(product)
 		logicalDuration = dramaLogicalVideoDurationOptions(product.Options["videoSeconds"])
 		logicalResolutions = dramaLogicalStringOptions(product.Options["vquality"])
 		logicalRatios = dramaLogicalStringOptions(product.Options["size"])
@@ -500,11 +506,13 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 	video := &videoCopy
 	options := dramaDurationOptions(video.Duration)
 	durationSupported := videoDurationSupported(video)
+	generateAudio := video.GenerateAudio.Supported
 	if choice.LogicalModelID != "" {
 		// The logical model promises its own product-level options across routes.
 		// Its default route can support a different subset from routes selected for
 		// an explicit duration, resolution, or aspect ratio.
 		options, durationSupported = logicalDuration, true
+		generateAudio = logicalAudio
 		if video.FixedScreenSpec == nil {
 			if logicalResolutions != nil {
 				video.Resolutions = logicalResolutions
@@ -518,7 +526,7 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 		}
 	}
 	// 不声明同步生成声音的模型也可以用：段视频没有对白与音效，由用户在选模型时自行取舍。
-	profile := dramaVideoProfile{Durations: options, durationSupported: durationSupported, Operations: video.Operations, MaxImages: video.References.MaxImages, MinImages: max(video.References.MinImages, 0), MaxAudios: max(video.References.MaxAudios, 0), MaxAudioSeconds: max(video.References.MaxAudioDuration, 0), GenerateAudio: video.GenerateAudio.Supported, PromptMaxChars: max(video.References.PromptMaxChars, 0), video: video}
+	profile := dramaVideoProfile{Durations: options, durationSupported: durationSupported, Operations: video.Operations, MaxImages: video.References.MaxImages, MinImages: max(video.References.MinImages, 0), MaxAudios: max(video.References.MaxAudios, 0), MaxAudioSeconds: max(video.References.MaxAudioDuration, 0), GenerateAudio: video.GenerateAudio.Supported, shotAudioSupported: generateAudio, PromptMaxChars: max(video.References.PromptMaxChars, 0), video: video}
 	if profile.maxSeconds() <= 0 {
 		return profile, errors.New("未声明可生成时长，无法按剧情段切分")
 	}
@@ -526,6 +534,23 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 		return profile, errors.New("短剧需要支持文生视频、图生视频或参考图生视频")
 	}
 	return profile, nil
+}
+
+func dramaVideoAudioSupported(spec CapabilitySpec) bool {
+	return matchOptionConstraint("videoGenerateAudio", spec.Options["videoGenerateAudio"], true)
+}
+
+// A product may offer audio only for some combinations of operation, duration, and inputs.
+func (s *Service) dramaVideoRoutesWithDefaultAudio(access *userGroupAccess, cached cachedLogicalModel, intent ModelRequestIntent) (ModelRequestIntent, []cachedLogicalRoute, error) {
+	intent.Options = mergeIntentDefaults(intent.Options, nil)
+	if dramaVideoAudioSupported(cached.ProductSpec) {
+		intent.Options["videoGenerateAudio"] = "true"
+		if resolved, routes, err := s.logicalModelRoutesForIntent(access, cached, intent); err == nil {
+			return resolved, routes, nil
+		}
+	}
+	intent.Options["videoGenerateAudio"] = "false"
+	return s.logicalModelRoutesForIntent(access, cached, intent)
 }
 
 func (s *Service) quoteDramaChoice(userID string, choice DramaModelChoice, intent ModelRequestIntent) (int64, bool) {
@@ -630,7 +655,7 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 	if operation == "image_to_video" || operation == "reference_to_video" {
 		inputs = map[string]int{"image": max(1, profile.MinImages)}
 	}
-	videoOptions := map[string]any{"videoSeconds": itoa(videoSeconds), "videoGenerateAudio": "false"}
+	videoOptions := map[string]any{"videoSeconds": itoa(videoSeconds)}
 	screen := profile.screen(settings.AspectRatio, profile.effectiveResolution(settings.VideoResolution))
 	if screen.Issue == "" {
 		screen.apply(videoOptions)
@@ -676,32 +701,13 @@ func (s *Service) quoteDramaVideoEstimate(userID string, choice DramaModelChoice
 	if choice.Empty() || profile.video == nil {
 		return 0, 0, false
 	}
-	if choice.LogicalModelID == "" && profile.video.providerID != "wangsu-videos" {
-		cost, ok := s.quoteDramaChoice(userID, choice, intent)
+	if choice.LogicalModelID == "" {
+		_, cost, ok := s.quoteDramaChannelVideoWithDefaultAudio(userID, choice, profile, intent)
 		return cost, cost, ok
 	}
 	access, err := s.userGroupAccess(userID)
 	if err != nil {
 		return 0, 0, false
-	}
-	if choice.LogicalModelID == "" {
-		input := quoteInput(intent, choice.ModelKey)
-		input["config"].(map[string]any)["channelId"] = choice.ChannelID
-		input, err := s.resolveSystemChannelModelSelection(access, input, "canvas_video", intent.Operation)
-		if err != nil {
-			return 0, 0, false
-		}
-		modelName := stringValue(inputConfigValue(input, "providerModelKey"))
-		seconds := stringValue(inputConfigValue(input, "videoSeconds"))
-		resolution := stringValue(inputConfigValue(input, "vquality"))
-		if wangsuVideoDurationError(modelName, seconds, resolution, intent.Operation, intent.Inputs["image"] > 0) != nil {
-			return 0, 0, false
-		}
-		quote, err := s.quoteResolvedChannelModel(userID, ChannelModelQuoteRequest{ChannelID: choice.ChannelID, ModelKey: choice.ModelKey, Intent: intent}, input)
-		if err != nil || quote == nil {
-			return 0, 0, false
-		}
-		return quote.AmountMicrocredits, quote.AmountMicrocredits, true
 	}
 	snapshot, err := s.routeCatalogSnapshot()
 	if err != nil {
@@ -711,7 +717,7 @@ func (s *Service) quoteDramaVideoEstimate(userID string, choice DramaModelChoice
 	if !ok {
 		return 0, 0, false
 	}
-	resolved, eligible, err := s.logicalModelRoutesForIntent(access, cached, intent)
+	resolved, eligible, err := s.dramaVideoRoutesWithDefaultAudio(access, cached, intent)
 	if err != nil {
 		return 0, 0, false
 	}
@@ -731,6 +737,48 @@ func (s *Service) quoteDramaVideoEstimate(userID string, choice DramaModelChoice
 		priced = true
 	}
 	return lowest, highest, priced
+}
+
+func (s *Service) quoteDramaChannelVideoWithDefaultAudio(userID string, choice DramaModelChoice, profile dramaVideoProfile, intent ModelRequestIntent) (audio bool, cost int64, priced bool) {
+	audio = profile.shotAudioSupported
+	intent.Options = mergeIntentDefaults(intent.Options, nil)
+	intent.Options["videoGenerateAudio"] = strconv.FormatBool(audio)
+	cost, priced = s.quoteDramaChannelVideo(userID, choice, profile, intent)
+	if audio && !priced {
+		// A capable channel can publish a price for silent video only.
+		intent.Options["videoGenerateAudio"] = "false"
+		if silentCost, ok := s.quoteDramaChannelVideo(userID, choice, profile, intent); ok {
+			return false, silentCost, true
+		}
+	}
+	return audio, cost, priced
+}
+
+func (s *Service) quoteDramaChannelVideo(userID string, choice DramaModelChoice, profile dramaVideoProfile, intent ModelRequestIntent) (int64, bool) {
+	if profile.video.providerID != "wangsu-videos" {
+		return s.quoteDramaChoice(userID, choice, intent)
+	}
+	access, err := s.userGroupAccess(userID)
+	if err != nil {
+		return 0, false
+	}
+	input := quoteInput(intent, choice.ModelKey)
+	input["config"].(map[string]any)["channelId"] = choice.ChannelID
+	input, err = s.resolveSystemChannelModelSelection(access, input, "canvas_video", intent.Operation)
+	if err != nil {
+		return 0, false
+	}
+	modelName := stringValue(inputConfigValue(input, "providerModelKey"))
+	seconds := stringValue(inputConfigValue(input, "videoSeconds"))
+	resolution := stringValue(inputConfigValue(input, "vquality"))
+	if wangsuVideoDurationError(modelName, seconds, resolution, intent.Operation, intent.Inputs["image"] > 0) != nil {
+		return 0, false
+	}
+	quote, err := s.quoteResolvedChannelModel(userID, ChannelModelQuoteRequest{ChannelID: choice.ChannelID, ModelKey: choice.ModelKey, Intent: intent}, input)
+	if err != nil || quote == nil {
+		return 0, false
+	}
+	return quote.AmountMicrocredits, true
 }
 
 func (s *Service) dramaVideoDurationAllowedOnRoute(route *RoutedModel, intent ModelRequestIntent) bool {
@@ -1175,7 +1223,7 @@ func (s *Service) dramaModelOption(access *userGroupAccess, choice DramaModelCho
 					option.VideoOperations = append(option.VideoOperations, operation)
 				}
 			}
-			audio := profile.GenerateAudio
+			audio := profile.shotAudioSupported
 			option.GenerateAudio = &audio
 			option.VideoResolutions, option.DefaultVideoResolution = dramaVideoResolutionsFor(profile.video)
 		}

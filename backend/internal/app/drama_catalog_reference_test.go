@@ -191,6 +191,53 @@ func TestEstimateDramaPricesOneVideoPerShot(t *testing.T) {
 	}
 }
 
+func TestEstimateDramaPricesDefaultShotAudio(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	if err := fake.db.Create(&model.ModelChannel{ID: "ch", Scope: model.ChannelScopeSystem, Enabled: true, Name: "视频模型测试"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.db.Model(&model.ChannelModel{}).Where("id = ?", "drama-video").Updates(map[string]any{"billing_mode": "per_second", "price_configured": true}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tier := range []model.ChannelModelPriceTier{
+		{ID: "video-silent-price", SelectorJSON: `{"videoGenerateAudio":"false"}`, UnitPriceMicrocredits: 10},
+		{ID: "video-audio-price", SelectorJSON: `{"videoGenerateAudio":"true"}`, UnitPriceMicrocredits: 20},
+	} {
+		tier.ChannelModelID, tier.SelectorKey = "drama-video", tier.SelectorJSON
+		tier.BillingMode, tier.PriceConfigured, tier.Enabled = "per_second", true, true
+		if err := fake.db.Create(&tier).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	settings := DramaSettings{EpisodeMode: DramaEpisodeModeChapter, ChaptersPerEpisode: 1, Models: fakeDramaModels}
+	settings.EpisodeSeconds = 90
+	settings.Storyboard.GenerationMode = "text_to_video"
+	for _, tc := range []struct {
+		name           string
+		audioSupported bool
+		audioPriceSet  bool
+		pricePerSecond int64
+	}{
+		{"audio supported", true, true, 20},
+		{"silent model", false, true, 10},
+		{"only silent SKU priced", true, false, 10},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			video := dramaVideoFixture()
+			video.GenerateAudio = VideoBooleanConfig{Supported: tc.audioSupported}
+			setDramaVideoCapability(t, svc, fake, video)
+			if err := fake.db.Model(&model.ChannelModelPriceTier{}).Where("id = ?", "video-audio-price").Update("enabled", tc.audioPriceSet).Error; err != nil {
+				t.Fatal(err)
+			}
+			estimate, err := svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 1, Settings: settings})
+			// The sample uses 18 five-second shots; the maximum uses ten-second shots with a retry allowance.
+			if err != nil || !estimate.Priced || estimate.Videos != 18 || estimate.SampleMicrocredit != 18*5*tc.pricePerSecond || estimate.MaxMicrocredits != 18*10*tc.pricePerSecond*14/10 {
+				t.Fatalf("estimate did not use the %d-microcredit audio tier: %+v, %v", tc.pricePerSecond, estimate, err)
+			}
+		})
+	}
+}
+
 func TestDramaVideoEstimateWithoutCapability(t *testing.T) {
 	for _, choice := range []DramaModelChoice{{}, fakeDramaModels.Video, {LogicalModelID: "unavailable"}} {
 		if low, high, priced := (&Service{}).quoteDramaVideoEstimate("usr-drama", choice, dramaVideoProfile{}, ModelRequestIntent{}); low != 0 || high != 0 || priced {

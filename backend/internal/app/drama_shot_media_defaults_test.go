@@ -113,6 +113,181 @@ func TestDramaShotMediaDefaultsUseEpisodeVideoResolution(t *testing.T) {
 	}
 }
 
+func TestDramaShotMediaDefaultsGenerateAudioWhenSupported(t *testing.T) {
+	const user, project, shot = "user", "drama-project", "real-shot"
+	for _, tc := range []struct {
+		name            string
+		supported       bool
+		silentPriceOnly bool
+		requestAudio    string
+	}{
+		{"audio supported", true, false, "true"},
+		{"audio unsupported", false, false, "false"},
+		{"only silent SKU priced", true, true, "false"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db := newShotMediaDefaultsFixture(t, "text_to_video")
+			capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+			capability.Video.GenerateAudio.Supported = tc.supported
+			if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", mustEncodeModelCapabilityConfig(t, capability)).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.silentPriceOnly {
+				const selector = `{"videoGenerateAudio":"false"}`
+				if err := db.Model(&model.ChannelModelPriceTier{}).Where("id = ?", "video-tier").Updates(map[string]any{"selector_key": selector, "selector_json": selector}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			draft, err := s.DramaShotMedia(user, project, shot, "video")
+			if err != nil || draft.ID != "" || draft.Config.GenerateAudio != (tc.requestAudio == "true") {
+				t.Fatalf("unexpected new video setting: %+v, %v", draft, err)
+			}
+			saved, err := s.SaveDramaShotMedia(user, project, shot, "video", DramaShotMediaSaveRequest{ExpectedRevision: &draft.Revision, Config: draft.Config})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checkRequestAudio := func(expected string) {
+				t.Helper()
+				plan, err := s.prepareDramaShotMedia(s.repo, user, project, shot, "video", DramaShotMediaActionRequest{})
+				if err != nil || !plan.view.Ready {
+					t.Fatalf("video preflight = %+v, %v", plan.view, err)
+				}
+				options, _ := plan.request.Input["config"].(map[string]any)
+				if got := options["videoGenerateAudio"]; got != expected {
+					t.Fatalf("videoGenerateAudio = %v, want %s", got, expected)
+				}
+			}
+			checkRequestAudio(tc.requestAudio)
+			if tc.requestAudio == "true" {
+				saved.Config.GenerateAudio = false
+				if _, err := s.SaveDramaShotMedia(user, project, shot, "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: saved.Config}); err != nil {
+					t.Fatal(err)
+				}
+				reopened, err := s.DramaShotMedia(user, project, shot, "video")
+				if err != nil || reopened.Config.GenerateAudio {
+					t.Fatalf("saved audio choice was not preserved: %+v, %v", reopened, err)
+				}
+				checkRequestAudio("false")
+			}
+		})
+	}
+}
+
+func TestDramaShotMediaDefaultsHonorLogicalAudioConstraints(t *testing.T) {
+	const user, project, shot = "user", "drama-project", "real-shot"
+	s, db := newShotMediaDefaultsFixture(t, "text_to_video")
+	silent := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+	silent.Video.Duration = VideoDurationConfig{Selection: "enum", Values: []int{5}, Default: 5}
+	silent.Video.GenerateAudio = VideoBooleanConfig{}
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", mustEncodeModelCapabilityConfig(t, silent)).Error; err != nil {
+		t.Fatal(err)
+	}
+	audible := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-audio-test")
+	audible.Video.Duration = VideoDurationConfig{Selection: "enum", Values: []int{10}, Default: 10}
+	audible.Video.GenerateAudio = VideoBooleanConfig{Supported: true}
+	if err := db.Create(&model.ChannelModel{
+		ID: "video-audio-cm", ChannelID: "channel", ModelKey: "seedance-audio-test", ProviderModelKey: "seedance-audio-test",
+		Capability: "video", Protocol: model.ChannelInterfaceVolcengineArkVideo, Enabled: true,
+		CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, audible), BillingMode: "per_second", PriceConfigured: true,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, tier := range []model.ChannelModelPriceTier{
+		{ID: "extended-silent-tier", SelectorJSON: `{"videoGenerateAudio":"false"}`, UnitPriceMicrocredits: 2},
+		{ID: "extended-audio-tier", SelectorJSON: `{"videoGenerateAudio":"true"}`, UnitPriceMicrocredits: 3},
+	} {
+		tier.ChannelModelID, tier.SelectorKey = "video-audio-cm", tier.SelectorJSON
+		tier.BillingMode, tier.PriceConfigured, tier.Enabled = "per_second", true, true
+		if err := db.Create(&tier).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	contract, err := CapabilitySpecFromModelCapabilityConfig(audible, "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contract.Options["videoSeconds"] = OptionConstraint{Values: []any{5, 10}}
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	if _, err := s.UpdateFeatureAvailability(admin, FeatureAvailability{ShortDramaEnabled: true, TaskCenterEnabled: true, CreditsEnabled: true, FrontendModelsEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	modelRequest := LogicalModelRequest{
+		Code: "logical-video-audio", Name: "Video with audio options", Capability: "video", Enabled: true,
+		CapabilitySpec: contract, DefaultOptions: map[string]any{"size": "9:16", "vquality": "720p", "videoSeconds": 5, "videoGenerateAudio": false},
+		PricePolicy: "channel",
+		Routes: []LogicalRouteRequest{
+			{ChannelModelID: "video-cm", Enabled: true, Weight: 1},
+			{ChannelModelID: "video-audio-cm", Enabled: true, Weight: 1},
+		},
+	}
+	logical, err := s.SaveAdminLogicalModel(admin, "", modelRequest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.repo.DramaProduction(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := parseDramaSettings(p.SettingsJSON)
+	settings.Models.Video = DramaModelChoice{LogicalModelID: logical.ID}
+	settings.AspectRatio, settings.VideoResolution = "9:16", "720p"
+	if err := db.Model(p).Update("settings_json", encodeDramaSettings(settings)).Error; err != nil {
+		t.Fatal(err)
+	}
+	checkCatalog := func(wantAudio bool) {
+		t.Helper()
+		options, unavailable, err := s.dramaModelOptions(user, "video")
+		if err != nil {
+			t.Fatal(err)
+		}
+		index := slices.IndexFunc(options, func(option DramaModelOption) bool { return option.Choice.LogicalModelID == logical.ID })
+		if index < 0 {
+			t.Fatalf("logical model missing from available options: %+v", unavailable)
+		}
+		if option := options[index]; option.GenerateAudio == nil || *option.GenerateAudio != wantAudio {
+			t.Fatalf("catalog option must advertise audio availability as %t: %+v", wantAudio, option)
+		}
+	}
+	checkDefault := func(seconds int, wantAudio bool, wantQuote int64) {
+		t.Helper()
+		if err := db.Model(&model.DramaShot{}).Where("id = ?", shot).Update("duration_ms", seconds*1000).Error; err != nil {
+			t.Fatal(err)
+		}
+		view, err := s.DramaShotMedia(user, project, shot, "video")
+		if err != nil || view.ID != "" || view.Config.Seconds != seconds || view.Config.GenerateAudio != wantAudio {
+			t.Fatalf("new %ds shot must default to audio=%t: %+v, %v", seconds, wantAudio, view, err)
+		}
+		quote, err := s.QuoteDramaShotMedia(user, project, shot, "video", DramaShotMediaSaveRequest{ExpectedRevision: &view.Revision, Config: view.Config})
+		if err != nil || !quote.Ready || !quote.Priced || quote.AmountMicrocredits != wantQuote {
+			t.Fatalf("%ds default with audio=%t must quote %d: %+v, %v", seconds, wantAudio, wantQuote, quote, err)
+		}
+	}
+	checkBudget := func(wantMax int64) {
+		t.Helper()
+		estimateSettings := settings
+		estimateSettings.EpisodeMode, estimateSettings.ChaptersPerEpisode, estimateSettings.EpisodeSeconds = DramaEpisodeModeChapter, 1, 90
+		// Keep the budget limited to video prices.
+		estimateSettings.Models.Text, estimateSettings.Models.Image = fakeDramaModels.Text, fakeDramaModels.Image
+		estimate, err := s.EstimateDrama(user, DramaEstimateRequest{ChapterCount: 1, Settings: estimateSettings})
+		if err != nil || !estimate.Priced || estimate.Videos != 18 || estimate.SampleMicrocredit != 18*5 || estimate.MaxMicrocredits != wantMax {
+			t.Fatalf("estimate must use the default audio choice at each duration: %+v, %v", estimate, err)
+		}
+	}
+	checkDefault(5, false, 5)
+	checkDefault(10, true, 30)
+	checkCatalog(true)
+	checkBudget(18 * 30 * 14 / 10)
+
+	modelRequest.CapabilitySpec.Options["videoGenerateAudio"] = OptionConstraint{Values: []any{false}}
+	modelRequest.DefaultOptions["videoSeconds"] = 10
+	if _, err := s.SaveAdminLogicalModel(admin, logical.ID, modelRequest); err != nil {
+		t.Fatal(err)
+	}
+	checkDefault(10, false, 20)
+	checkCatalog(false)
+	checkBudget(18 * 20 * 14 / 10)
+}
+
 func TestDramaShotMediaDefaultsRecoverLegacyScreenSettings(t *testing.T) {
 	s, db, saved := shotMediaFixture(t)
 	p, err := s.repo.DramaProduction(saved.ProjectID)
