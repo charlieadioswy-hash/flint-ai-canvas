@@ -5,6 +5,7 @@ import { emptyScreenWizardFields, type ScreenWizardFields } from "./irregular-sc
 import type { IrregularScreenMaskMode } from "./irregular-screen-mask";
 import type { ScreenGenerationSettings } from "./irregular-screen-model";
 import type { ControlNetBinding } from "./generation-contract.generated";
+import type { ScreenUVGeometry } from "./irregular-screen-geometry";
 
 export type ScreenProjectStep = 1 | 2 | 3 | 4 | 5;
 export type ScreenReviewCheck = "outline" | "overlap" | "seam";
@@ -51,6 +52,8 @@ export type ScreenVersionSnapshot = {
     standardReferences?: true;
     controls?: ControlNetBinding[];
     loras?: { modelId: string; name: string; weight: number }[];
+    rawImage?: { storageKey: string };
+    uvGeometry?: ScreenUVGeometry;
     executionConfirmed?: boolean;
     createdAt: string;
 };

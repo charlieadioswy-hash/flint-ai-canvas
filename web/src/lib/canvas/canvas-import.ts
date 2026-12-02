@@ -84,7 +84,11 @@ export function remapImportedCanvasNode(node: CanvasNodeData, media: ReadonlyMap
         if (completed) {
             next.screenVersionId = completed;
             next.taskCompletedAt = metadata.taskCompletedAt;
-            if (metadata.screenVersionSnapshot) next.screenVersionSnapshot = { ...metadata.screenVersionSnapshot, draft: remapScreenDraft(metadata.screenVersionSnapshot.draft, media) };
+            if (metadata.screenVersionSnapshot) {
+                const { rawImage, draft, ...snapshot } = metadata.screenVersionSnapshot;
+                const importedRaw = rawImage && importedScreenImage(rawImage.storageKey, "", media);
+                next.screenVersionSnapshot = { ...snapshot, draft: remapScreenDraft(draft, media), ...(importedRaw && { rawImage: { storageKey: importedRaw.storageKey } }) };
+            }
         } else if (screen && metadata.status === "loading") {
             // The pending node can still carry its previous run's pixels; that version has its own archive node.
             delete next.storageKey;

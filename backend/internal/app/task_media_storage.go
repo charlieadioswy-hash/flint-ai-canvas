@@ -154,6 +154,38 @@ func (s *Service) stageInlineMedia(data []byte) (string, error) {
 	return filepath.Base(file.Name()), nil
 }
 
+// Restage the owned raw image if a masked staging file expires before delivery.
+func (s *Service) stageScreenRawImage(userID string, resource *model.Resource) (name string, err error) {
+	stream, err := s.openResourceRange(userID, resource, "")
+	if err != nil {
+		return "", err
+	}
+	defer stream.Body.Close()
+	file, err := s.newMediaTemp(resource.Size)
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		if err != nil {
+			_ = os.Remove(file.Name())
+		}
+	}()
+	size, err := io.Copy(file, io.LimitReader(stream.Body, resource.Size))
+	if err == nil && size != resource.Size {
+		err = io.ErrUnexpectedEOF
+	}
+	if err == nil {
+		err = file.Sync()
+	}
+	if closeErr := file.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return "", err
+	}
+	return filepath.Base(file.Name()), nil
+}
+
 func (s *Service) downloadTaskMedia(ctx context.Context, config providerConfig, url, mode string) (name, mimeType string, err error) {
 	policy, err := s.RuntimePolicy()
 	if err != nil {

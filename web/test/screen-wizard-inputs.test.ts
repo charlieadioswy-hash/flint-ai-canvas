@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { emptyScreenWizardFields, screenWizardAutomaticPrompt, screenWizardPrompt, screenWizardStepIssue } from "../src/lib/canvas/irregular-screen-fields";
-import { extractScreenDisplayArea, prepareScreenDisplayMask, prepareScreenUV, screenDisplayAspectMatches, screenWorkSize } from "../src/pages/screen-creation/screen-wizard-media";
+import { extractScreenDisplayArea } from "../src/lib/canvas/irregular-screen-mask";
+import { prepareScreenDisplayMask, prepareScreenUV, screenDisplayAspectMatches, screenWorkSize } from "../src/pages/screen-creation/screen-wizard-media";
 
 function pixels(rows: string[]) {
     const data = new Uint8ClampedArray(rows.join("").length * 4);
@@ -52,7 +53,9 @@ describe("screen wizard prompt and progression", () => {
         expect(prompt).toContain("Image 1 is the display-area mask");
         expect(prompt).toContain("Image 2 is the content image");
         expect(prompt).not.toContain("fold lines");
-        expect(screenWizardAutomaticPrompt({ ...input, standardReferences: false })).toBe("");
+        const controlPrompt = screenWizardAutomaticPrompt({ ...input, standardReferences: false });
+        expect(controlPrompt).toContain("Follow the active silhouette and openings");
+        expect(controlPrompt).not.toContain("Image 1");
     });
     test("manual prompt editing preserves whitespace and an explicitly cleared English draft", () => {
         const fields = { ...emptyScreenWizardFields(), scene: "场景", manualPrompt: true, promptOverride: "" };

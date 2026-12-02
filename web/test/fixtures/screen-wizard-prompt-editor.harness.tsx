@@ -24,7 +24,6 @@ for (const [key, value] of Object.entries({
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { ScreenWizardPromptEditor } = await import("../../src/pages/screen-creation/screen-wizard-prompt-editor");
-const { Screen3DPromptEditor } = await import("../../src/pages/screen-creation/screen-3d-prompt-editor");
 
 const sourcePrompt = "圆台中央的双人木雕";
 const sourceNegative = "空圆台";
@@ -149,50 +148,4 @@ test("优化在途修改输入时，结果不能覆盖最新文字", async () =>
 
     expect(positive().value).toBe(editedPrompt);
     expect(negative().value).toBe(sourceNegative);
-});
-
-test("3D 构图提示词默认收起，展开后可修改并恢复服务端默认文本", async () => {
-    const defaultPrompt = "Build a continuous perspective across the screen faces.";
-    const changes: (string | undefined)[] = [];
-    function Editor3D() {
-        const [value, setValue] = useState<string>();
-        return (
-            <Screen3DPromptEditor
-                value={value}
-                defaultPrompt={defaultPrompt}
-                onRetry={() => {}}
-                onChange={(prompt) => {
-                    changes.push(prompt);
-                    setValue(prompt);
-                }}
-            />
-        );
-    }
-    await act(async () => root.render(<Editor3D />));
-    const disclosure = host.querySelector("details")!;
-    expect(disclosure.open).toBe(false);
-    await act(async () => {
-        disclosure.open = true;
-    });
-    const input = host.querySelector("textarea")!;
-    expect(input.getAttribute("aria-labelledby")).toBe(disclosure.querySelector("summary")!.id);
-    expect(input.value).toBe(defaultPrompt);
-    await enterPrompt(input, "");
-    expect(changes).toEqual([""]);
-    await act(async () => findButton("恢复默认提示词").click());
-    expect(changes).toEqual(["", undefined]);
-    expect(input.value).toBe(defaultPrompt);
-});
-
-test("3D 构图默认提示词读取失败时可主动重试", async () => {
-    let loads = 0;
-    await act(async () => root.render(<Screen3DPromptEditor error="默认提示词读取失败" onRetry={() => loads++} onChange={() => {}} />));
-    const disclosure = host.querySelector("details")!;
-    await act(async () => {
-        disclosure.open = true;
-    });
-    expect(loads).toBe(0);
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe("默认提示词读取失败");
-    await act(async () => findButton("重新读取默认提示词").click());
-    expect(loads).toBe(1);
 });

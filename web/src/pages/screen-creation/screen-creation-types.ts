@@ -77,23 +77,15 @@ export type ScreenCreationWorkspaceProps = {
     inpaint: boolean;
     setInpaint: (value: boolean) => void;
     inpaintUnavailableReason?: string;
-    applyExample?: () => void;
     prompt: string;
     automaticPrompt?: string;
-    translatedPromptSections?: { scene: boolean; composition: boolean };
-    screen3DDefaults: {
-        prompt?: string;
-        loading: boolean;
-        error?: string;
-        retry: () => void;
-    };
-    setPrompt: (prompt: string) => void;
+    promptTranslated?: boolean;
+    promptOptimizationUnavailableReason?: string;
     promptOptimization?: {
         run: (input: { positive: string; negative: string }, signal: AbortSignal) => Promise<{ positive: string; negative: string }>;
         context: string;
         hint: string;
     };
-    promptOptimizationUnavailableReason?: string;
     advanced: ScreenAdvancedSettings;
     setAdvanced: (patch: Partial<ScreenAdvancedSettings>) => void;
     effectiveMaskUrl?: string;

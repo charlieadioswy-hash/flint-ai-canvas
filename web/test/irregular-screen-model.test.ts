@@ -16,7 +16,6 @@ import {
     screenSubjectControls,
     screenWorkingSize,
 } from "../src/lib/canvas/irregular-screen-model";
-import { applyScreenCarExample, screenCarExample } from "../src/lib/canvas/irregular-screen-example";
 import { controlNetConfigurationError, isIndependentSubjectControl, switchControlNetType } from "../src/lib/canvas/controlnet-options";
 import { liblibLoraConfigurationError } from "../src/lib/canvas/liblib-lora";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
@@ -319,16 +318,6 @@ describe("irregular screen model settings", () => {
         expect(screenControlParameters(next)).toMatchObject({ controlType: "inpaint", strength: 1, start: 0, end: 1, pixelPerfect: false, processorParameters: {} });
         expect(screenControlParameters(next)).not.toHaveProperty("canny");
         expect(next.seed).toBe(8765);
-    });
-
-    test("the car example preserves non-Canny controls while applying general generation settings", () => {
-        const { config, model } = inpaintSetup();
-        const settings = { ...screenDefaultSettings(config, model), strength: 0.45, start: 0.15, end: 0.85 };
-        const applied = applyScreenCarExample(settings);
-        expect(screenControlParameters(applied)).toEqual(screenControlParameters(settings));
-        expect(applied).toMatchObject({ seed: screenCarExample.settings.seed, steps: screenCarExample.settings.steps, negativePrompt: screenCarExample.settings.negativePrompt });
-        const canny = applyScreenCarExample(screenDefaultSettings(config, model, "img2img"));
-        expect(screenControlParameters(canny)).toMatchObject({ controlType: "canny", strength: 0.6, start: 0, end: 0.6, canny: { resolution: 512, lowThreshold: 100, highThreshold: 200 } });
     });
 
     test("lists only enabled available system image models with usable Canny controls", () => {

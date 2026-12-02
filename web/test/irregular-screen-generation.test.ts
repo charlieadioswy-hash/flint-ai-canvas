@@ -70,7 +70,7 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
         if (url !== "/tasks/screen-task") throw new Error(`Unexpected GET ${url}`);
         return polledTask as never;
     });
-    const { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration } = await import("../src/services/irregular-screen-generation");
+    const { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration, prepareScreenWorkingStructure, persistScreenWorkingControl } = await import("../src/services/irregular-screen-generation");
 
     function task(status: GenerationTask["status"]): GenerationTask {
         return { id: "screen-task", projectId: "screen-canvas", type: "canvas_image", status, stage: status, prompt: "A colorful landscape", attempts: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
@@ -153,13 +153,13 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
                 getContext: () => ({
                     drawImage: (_: unknown, ...rect: number[]) => draws.push(rect),
                     fillRect() {},
-                    getImageData: (_x: number, _y: number, width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+                    getImageData: (_x: number, _y: number, width: number, height: number) => ({ width, height, data: new Uint8ClampedArray(width * height * 4) }),
                     putImageData() {},
                 }),
                 toBlob: (done: (value: Blob) => void) => done(new Blob(["working image"])),
             };
             Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => ({ ...raster }) } });
-            Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: async () => ({ close() {} }) });
+            Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: async () => ({ width: 1024, height: 1024, close() {} }) });
             const read = spyOn(storage, "getImageBlob").mockResolvedValue(new Blob(["original"]));
             const upload = spyOn(resources, "uploadResourceFile").mockImplementation(async (blob, _kind, meta) => ({ id: meta!.fileName!, size: blob.size }) as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
             const asset = spyOn(assets, "ensureCanvasNodeAsset").mockImplementation(async ({ node }) => ({ assetId: "asset-" + node.id, created: true, linkedToProject: false, syncPending: false }));
@@ -189,15 +189,32 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
                     };
                     await expect(saveScreenCanvas(project.id, { ...input, contentReference: { ...contentReference, height: contentReference.height - 1 } })).rejects.toThrow("像素尺寸一致");
                     config.size = input.size;
-                    const prepared = await saveScreenCanvas(project.id, input);
-                    await submitScreenGeneration(prepared, config);
+                    const signal = new AbortController().signal;
+                    const control = { ...input.controlImage, url: "" };
+                    const workingStructure = padded ? await prepareScreenWorkingStructure(control, { ...input.outputMask, url: "" }, input.size, "uv", signal) : undefined;
+                    const optimizationControl = workingStructure && (await persistScreenWorkingControl(control, workingStructure, signal));
+                    if (workingStructure) {
+                        expect(workingStructure.geometry).toMatchObject({ width: 1024, height: 1024, hasMask: true });
+                        expect(draws.slice(0, 2)).toEqual([rect, rect]);
+                    }
+                    draws.length = 0;
+                    const canvas = await saveScreenCanvas(project.id, { ...input, workingStructure });
+                    await submitScreenGeneration(canvas, config);
                     const [width, height] = padded ? frame : working;
-                    expect(draws).toEqual(padded ? [rect, rect, rect] : [rect]);
+                    expect(draws).toEqual([rect]);
                     const submittedInput = submitted.at(-1)!.input!;
                     expect(submittedInput.referenceImages).toMatchObject([{ storageKey: "resource:base-工作图.png", width, height }]);
                     expect(submittedInput.mask).toMatchObject({ width, height });
                     expect(submittedInput.outputMask!.image).toMatchObject({ width, height });
                     expect(submittedInput.controlNet![0].image).toMatchObject({ width, height });
+                    if (optimizationControl && workingStructure) {
+                        expect(submittedInput.controlNet![0].image.storageKey).toBe(optimizationControl.storageKey);
+                        const uvUploads = upload.mock.calls.filter(([, , meta]) => meta?.fileName === "uv-工作图.png");
+                        expect(uvUploads).toHaveLength(2);
+                        expect(uvUploads[0][0]).toBe(workingStructure.controlBlob!);
+                        expect(uvUploads[1][0]).toBe(uvUploads[0][0]);
+                        expect(uvUploads[1][2]?.idempotencyKey).toBe(uvUploads[0][2]?.idempotencyKey);
+                    }
                 }
             } finally {
                 read.mockRestore();
@@ -474,11 +491,11 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
             });
         }
 
-        test("projects the executed prompt and automatic LoRA onto the version while keeping its editable draft", async () => {
+        test("projects the executed prompt, automatic LoRA and pre-mask image onto the version while keeping its editable draft", async () => {
             const { buildGenerationTaskNodeResult } = await import("../src/lib/canvas/canvas-generation-task-sync");
             const original = { draft: emptyScreenWorkflow().drafts.main, prompt: "clock", loras: [], modelLabel: "Liblib", createdAt: "2026-01-01" };
             node().metadata = { ...node().metadata, taskId: "screen-task", screenVersionSnapshot: original };
-            const effective = { prompt: "clock\nproject style\ntrigger", loras: [{ modelId: "automatic", name: "项目画风", weight: 0.8 }] };
+            const effective = { prompt: "clock\nproject style\ntrigger", loras: [{ modelId: "automatic", name: "项目画风", weight: 0.8 }], rawImage: { storageKey: "resource:raw" } };
             const completed = { ...task("succeeded"), resultJson: JSON.stringify({ mode: "image", images: [{ dataUrl: "/result.png", storageKey: "resource:result", width: 1024, height: 1024 }], screenGeneration: effective }) };
             const storage = await import("../src/services/image-storage");
             const resolve = spyOn(storage, "resolveImageUrl").mockResolvedValue("/result.png");
@@ -490,15 +507,15 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
                 resolve.mockRestore();
             }
         });
-        test.each(["  Preserve the corner occlusion.  ", " ", undefined])("submits the 3D composition override independently of the main prompt (%s)", async (screen3DPrompt) => {
+        test("submits only the main prompt even when an old draft stores a separate composition prompt", async () => {
             const draft = emptyScreenWorkflow().drafts.main;
-            draft.fields.screen3DPrompt = screen3DPrompt;
-            const snapshot = { draft, prompt: "A colorful landscape", modelLabel: "Liblib", createdAt: "2026-01-01" };
+            const legacyFields = { ...draft.fields, screen3DPrompt: "Preserve the corner occlusion.", screen3DSkillOptimized: true };
+            const snapshot = { draft: { ...draft, fields: legacyFields }, prompt: "A colorful landscape", modelLabel: "Liblib", createdAt: "2026-01-01" };
             await submitScreenGeneration(project, config, undefined, snapshot);
             const input = submitted[0].input!;
             expect(input.prompt).toBe(snapshot.prompt);
-            expect((input.metadata as { screen3DPrompt?: string }).screen3DPrompt).toBe(screen3DPrompt?.trim() || undefined);
-            expect(node().metadata?.screenVersionSnapshot?.draft.fields.screen3DPrompt).toBe(screen3DPrompt);
+            expect(input.metadata?.screen3DPrompt).toBeUndefined();
+            expect(input.metadata?.screen3DSkillOptimized).toBeUndefined();
         });
         test("regeneration retains the previous result without inheriting its persistence stamp", async () => {
             const previous = node();

@@ -14,6 +14,13 @@ import (
 )
 
 func runTextTask(ctx context.Context, input canvasGenerationInput) (map[string]interface{}, error) {
+	if input.Mode == "text" && metadataString(input.Metadata, "source") == screenPromptOptimizationSource {
+		prompt, err := screenPromptOptimizationSystemPrompt()
+		if err != nil {
+			return nil, err
+		}
+		input.Config.SystemPrompt = prompt
+	}
 	if _, ok := declarativeProtocolAdapterForContext(ctx, input.Config.InterfaceType); ok {
 		return runDeclarativeProtocolTask(ctx, input)
 	}

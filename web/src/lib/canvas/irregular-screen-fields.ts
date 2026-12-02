@@ -1,3 +1,5 @@
+import { screenUVGeometryPrompt, type ScreenUVGeometry } from "./irregular-screen-geometry";
+
 export type ScreenWizardFields = {
     scene: string;
     frameMaterial: string;
@@ -17,7 +19,6 @@ export type ScreenWizardFields = {
     referenceMode: "joint" | "structure";
     legacyPrompt: string;
     promptOverride: string;
-    screen3DPrompt?: string;
     /** Older drafts used a nonempty override as the only signal for manual editing. */
     manualPrompt?: boolean;
 };
@@ -50,14 +51,17 @@ export function screenWizardPrompt(fields: ScreenWizardFields): string {
 }
 
 const uvGeometryPrompt =
-    "Use the UV as a fixed projection. Match its orientation, scale, silhouette and corner positions. Align all visible fold lines, inner-frame edges, and floor, wall, ceiling or platform boundaries to the guide. Continue matching edges across faces in the UV perspective. A silhouette-only guide sets only the display boundary. Keep the artwork within that boundary and omit construction lines.";
+    "Use the UV as a fixed projection. Its geometry overrides conflicting text and references. Match orientation, scale, silhouette and corners. Align all visible fold lines, inner-frame edges, and floor, wall, ceiling or platform boundaries. Continue matching edges across faces. A silhouette-only guide sets only the display boundary. Keep artwork inside it and omit guide lines.";
 
-export function screenWizardAutomaticPrompt({ hasUV, standardReferences, useSubject, hasContent }: { hasUV: boolean; standardReferences: boolean; useSubject: boolean; hasContent: boolean }) {
-    if (!standardReferences) return hasUV ? uvGeometryPrompt : "";
+export function screenWizardAutomaticPrompt({ hasUV, standardReferences, useSubject, hasContent, geometry }: { hasUV: boolean; standardReferences: boolean; useSubject: boolean; hasContent: boolean; geometry?: ScreenUVGeometry }) {
     return [
-        hasUV ? "Image 1 is the screen UV layout. " + uvGeometryPrompt : "Image 1 is the display-area mask. Follow its active silhouette and openings, and compose the interior from the scene description.",
-        useSubject && "Image 2 is the subject reference. Preserve the subject's appearance and pose while placing it within the display layout.",
-        hasContent && `Image ${useSubject ? 3 : 2} is the content image to redraw using that layout.`,
+        hasUV
+            ? `${standardReferences ? "Image 1 is the screen UV layout. " : ""}${uvGeometryPrompt}`
+            : `${standardReferences ? "Image 1 is the display-area mask. " : ""}Follow the active silhouette and openings. Compose the interior from the scene description.`,
+        geometry && screenUVGeometryPrompt(geometry),
+        useSubject &&
+            `${standardReferences ? "Image 2 is the subject reference. " : ""}Use the subject reference only for identity, count, appearance, material, pose and relative proportions. Fit its placement and scale to the scene and the screen guide. Exclude its background, staging and camera geometry.`,
+        hasContent && `${standardReferences ? `Image ${useSubject ? 3 : 2} is the content image to redraw. ` : ""}Adapt the content image to the screen guide's geometry.`,
     ]
         .filter(Boolean)
         .join("\n\n");

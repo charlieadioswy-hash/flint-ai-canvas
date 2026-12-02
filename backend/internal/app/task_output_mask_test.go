@@ -309,3 +309,105 @@ func TestOutputMaskCheckpointFailureKeepsOriginal(t *testing.T) {
 		t.Fatal("retry should start from intact original", err)
 	}
 }
+
+func TestIrregularScreenOutputMaskKeepsOriginalForComparisonAndRecovery(t *testing.T) {
+	s, db := newMediaRecoveryTestService(t)
+	task := seedMediaTask(t, db, providerConfig{})
+	seedTaskOutputMask(t, s, db, task, outputMaskRow(
+		color.NRGBA{R: 128, G: 128, B: 128, A: 255},
+		color.NRGBA{A: 255},
+	), "luminance")
+	source := outputMaskPNG(t, outputMaskRow(color.NRGBA{R: 255, A: 255}, color.NRGBA{B: 255, A: 255}))
+	temp, err := s.stageInlineMedia(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint := &mediaCheckpoint{
+		Mode:             "image",
+		StartedAt:        time.Now(),
+		ScreenGeneration: &screenGenerationParameters{Prompt: "shape reference"},
+		Items:            []mediaCheckpointItem{{TempName: temp, MIMEType: "image/png"}},
+	}
+	if err := db.Exec(`CREATE TRIGGER reject_masked_save BEFORE UPDATE OF media_recovery_json ON tasks WHEN NEW.media_stage = 'local_save' BEGIN SELECT RAISE(ABORT, 'injected delivery failure'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.materializeTaskMedia(context.Background(), task, providerConfig{}, checkpoint); err == nil {
+		t.Fatal("injected delivery failure was ignored")
+	}
+	saved, err := s.decodeMediaCheckpoint(task)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawImage := saved.ScreenGeneration.RawImage
+	if rawImage == nil || !strings.HasPrefix(rawImage.StorageKey, "resource:") {
+		t.Fatalf("missing original resource in checkpoint: %+v", saved.ScreenGeneration)
+	}
+	rawID := strings.TrimPrefix(rawImage.StorageKey, "resource:")
+	_, rawBody, err := s.OpenResource(task.UserID, rawID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawData, err := io.ReadAll(rawBody)
+	rawBody.Close()
+	if err != nil || !bytes.Equal(rawData, source) {
+		t.Fatalf("original resource differs from provider result: %v", err)
+	}
+	if _, body, err := s.OpenResource("other-user", rawID); err == nil {
+		body.Close()
+		t.Fatal("other user can read original resource")
+	}
+	if _, err := os.Stat(s.mediaTempPath(temp)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("original staging file retained after durable checkpoint")
+	}
+	// The staged masked image expired and the inline upstream result has no URL.
+	if err := os.Remove(s.mediaTempPath(saved.Items[0].TempName)); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Exec(`DROP TRIGGER reject_masked_save`).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		result, err := s.resumeTaskMedia(context.Background(), task)
+		if err != nil {
+			t.Fatal(err)
+		}
+		images := result["images"].([]interface{})
+		parameters := result["screenGeneration"].(*screenGenerationParameters)
+		if len(images) != 1 || parameters.RawImage == nil || parameters.RawImage.StorageKey != rawImage.StorageKey {
+			t.Fatalf("unexpected recovered output: %+v", result)
+		}
+		finalID := images[0].(map[string]interface{})["resourceId"].(string)
+		if finalID == rawID {
+			t.Fatal("raw image used as delivered result")
+		}
+		_, body, err := s.OpenResource(task.UserID, finalID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		picture, err := png.Decode(body)
+		body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := color.NRGBAModel.Convert(picture.At(0, 0)); got != (color.NRGBA{R: 128, A: 255}) {
+			t.Fatalf("mask was not applied exactly once: %+v", got)
+		}
+		if got := color.NRGBAModel.Convert(picture.At(1, 0)); got != (color.NRGBA{A: 255}) {
+			t.Fatalf("outside mask leaked pixels: %+v", got)
+		}
+		if err := s.registerRecoveredMediaAssets(*task); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var assets []model.Asset
+	if err := db.Find(&assets, "user_id = ?", task.UserID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if len(assets) != 1 || strings.Contains(assets[0].PayloadJSON, rawID) {
+		t.Fatalf("original image registered as generated asset: %+v", assets)
+	}
+	files, err := os.ReadDir(s.dataDir + "/media-staging")
+	if err != nil || len(files) != 0 {
+		t.Fatalf("staging files were not cleaned after recovery: %v, %v", files, err)
+	}
+}

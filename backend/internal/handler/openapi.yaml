@@ -2579,27 +2579,6 @@ paths:
           $ref: "#/components/responses/Error"
         "401":
           $ref: "#/components/responses/Error"
-  /screen-creation/defaults:
-    get:
-      tags: [canvas]
-      summary: 读取异形屏创作的默认 3D 构图提示词
-      responses:
-        "200":
-          description: 异形屏制作台使用的服务端默认值
-          content:
-            application/json:
-              schema:
-                allOf:
-                  - $ref: "#/components/schemas/Envelope"
-                  - type: object
-                    properties:
-                      data:
-                        type: object
-                        required: [screen3DPrompt]
-                        properties:
-                          screen3DPrompt: {type: string}
-        "401":
-          $ref: "#/components/responses/Error"
   /canvas-projects:
     servers: &workspaceContentServers
       - url: /api
@@ -5320,7 +5299,7 @@ paths:
     get:
       tags: [tasks]
       summary: 查询当前空间的任务详情
-      description: 团队空间的任务详情通过 canCancel 返回当前成员能否取消该任务。异形屏制作台提交的生图任务成功后，解析 resultJson 可读取 screenGeneration.prompt 和 screenGeneration.loras。prompt 包含执行时合并的项目画风与触发词，loras 数组记录每个生效模型的 modelId、name、weight，空数组表示未使用。旧任务可以缺少 screenGeneration。
+      description: 团队空间的任务详情通过 canCancel 返回当前成员能否取消该任务。异形屏制作台提交的生图任务成功后，解析 resultJson 可读取 screenGeneration.prompt 和 screenGeneration.loras。prompt 包含执行时合并的项目画风与触发词，loras 数组记录每个生效模型的 modelId、name、weight，空数组表示未使用。应用输出蒙版时，images[0] 是裁切后的交付图，screenGeneration.rawImage.storageKey 指向对应的裁切前原图。旧任务可以缺少 screenGeneration 或 rawImage。
       parameters:
         - { in: path, name: id, required: true, schema: { type: string } }
       responses:

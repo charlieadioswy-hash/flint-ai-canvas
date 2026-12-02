@@ -6,25 +6,22 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"yingce/backend/internal/protocol"
 )
 
-func TestScreen3DPromptAdmissionAndOpenAIEdit(t *testing.T) {
+func TestScreenImagePromptOpenAIEditAndHistory(t *testing.T) {
 	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
 	const main = "Two wooden dancers on a central platform."
 	for _, tc := range []struct {
-		name, source, override, rules string
+		name, source, frozenRules string
 	}{
-		{name: "default", source: "irregular-screen", rules: DefaultScreen3DPrompt},
-		{name: "edited", source: "irregular-screen", override: "  Keep the pedestal across the fold.  ", rules: "Keep the pedestal across the fold."},
-		{name: "blank", source: "irregular-screen", override: "  ", rules: DefaultScreen3DPrompt},
-		{name: "ordinary image", source: "workbench", override: "Ignored outside the screen workflow."},
+		{name: "new screen image", source: "irregular-screen"},
+		{name: "previously admitted screen image", source: "irregular-screen", frozenRules: "Keep the pedestal across the fold."},
+		{name: "ordinary image", source: "workbench", frozenRules: "Ignored outside the screen workflow."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			want := main
-			if tc.rules != "" {
-				want += "\n\n" + tc.rules
+			if tc.source == "irregular-screen" && tc.frozenRules != "" {
+				want += "\n\n" + tc.frozenRules
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if err := r.ParseMultipartForm(1 << 20); err != nil {
@@ -41,8 +38,8 @@ func TestScreen3DPromptAdmissionAndOpenAIEdit(t *testing.T) {
 			defer server.Close()
 
 			metadata := map[string]any{"source": tc.source}
-			if tc.override != "" {
-				metadata[screen3DPromptKey] = tc.override
+			if tc.frozenRules != "" {
+				metadata[legacyScreen3DPromptKey] = tc.frozenRules
 			}
 			raw := map[string]any{
 				"mode": "image", "prompt": main, "metadata": metadata,
@@ -54,6 +51,9 @@ func TestScreen3DPromptAdmissionAndOpenAIEdit(t *testing.T) {
 			}
 			if raw["prompt"] != main {
 				t.Fatal("admission rewrote the editable main prompt")
+			}
+			if frozen := metadataString(raw["metadata"].(map[string]any), legacyScreen3DPromptKey); frozen != tc.frozenRules {
+				t.Fatalf("stored composition prompt = %q, want %q", frozen, tc.frozenRules)
 			}
 			encoded, err := json.Marshal(raw)
 			if err != nil {
@@ -68,27 +68,71 @@ func TestScreen3DPromptAdmissionAndOpenAIEdit(t *testing.T) {
 				t.Fatal(err)
 			}
 			screen, ok := result["screenGeneration"].(*screenGenerationParameters)
-			if tc.rules != "" && (!ok || screen.Prompt != want) || tc.rules == "" && ok {
+			if tc.source == "irregular-screen" && (!ok || screen.Prompt != want) || tc.source != "irregular-screen" && ok {
 				t.Fatalf("unexpected version prompt: %+v", screen)
 			}
 		})
 	}
 }
 
-func TestScreen3DPromptValidation(t *testing.T) {
-	input := canvasGenerationInput{Mode: "image", Config: providerConfig{InterfaceType: protocol.LiblibImageProtocolID, Size: "1024x1024"}, Metadata: map[string]any{"source": "irregular-screen"}}
-	input.Metadata[screen3DPromptKey] = []string{"invalid"}
-	if err := prepareScreen3DPrompt(map[string]any{}, &input); err == nil {
-		t.Fatal("accepted a non-text composition prompt")
-	}
-	input.Metadata[screen3DPromptKey] = "Depth."
-	input.Prompt = strings.Repeat("木", 2000-len("Depth.")-2)
-	profile := DefaultImageCapabilityConfig(protocol.LiblibImageProtocolID, "test")
-	if err := validateImageTask(profile, input); err != nil {
-		t.Fatalf("valid 2000-character prompt: %v", err)
-	}
-	input.Prompt += "木"
-	if err := validateImageTask(profile, input); err == nil || !strings.Contains(err.Error(), "2001") || !strings.Contains(err.Error(), "3D 构图") {
-		t.Fatalf("combined prompt limit error = %v", err)
+func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
+	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
+	const userPrompt = `{"positive":"Two wooden dancers on a circular platform.","negative":""}`
+	const originalSystemPrompt = "Task-specific client instructions."
+	ctx := withProtocolRegistry(t.Context(), loadOfficialFallbackRegistry())
+	for _, protocolID := range []string{"chat-completion", "wangsu-chat"} {
+		t.Run(protocolID, func(t *testing.T) {
+			for _, source := range []string{screenPromptOptimizationSource, "irregular-screen-prompt-translate", "workbench"} {
+				t.Run(source, func(t *testing.T) {
+					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						var body struct {
+							Messages []struct {
+								Role    string          `json:"role"`
+								Content json.RawMessage `json:"content"`
+							} `json:"messages"`
+						}
+						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+							t.Error(err)
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						if len(body.Messages) != 2 || body.Messages[0].Role != "system" || body.Messages[1].Role != "user" {
+							t.Error("expected one system message followed by the user message")
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						var systemPrompt string
+						if err := json.Unmarshal(body.Messages[0].Content, &systemPrompt); err != nil {
+							t.Error(err)
+						}
+						if source == screenPromptOptimizationSource {
+							for _, want := range []string{screenPromptOptimizationContract, "# 裸眼3D设计 Skill", "# 01｜屏幕结构与几何规范", "# 02｜空间纵深、透视与出屏规范", "# 05｜交付质量检查清单"} {
+								if !strings.Contains(systemPrompt, want) {
+									t.Errorf("system prompt omitted %q", want)
+								}
+							}
+							if strings.Contains(systemPrompt, originalSystemPrompt) || strings.Contains(systemPrompt, userPrompt) {
+								t.Error("client text was promoted to the skill system message")
+							}
+						} else if systemPrompt != originalSystemPrompt {
+							t.Errorf("system prompt changed for %s", source)
+						}
+						if !strings.Contains(string(body.Messages[1].Content), `Two wooden dancers on a circular platform.`) {
+							t.Error("user prompt missing")
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"positive\":\"Two dancers.\",\"negative\":\"\"}"}}]}`))
+					}))
+					defer server.Close()
+					result, err := runTextTask(ctx, canvasGenerationInput{
+						Mode: "text", Prompt: userPrompt, Metadata: map[string]any{"source": source},
+						Config: providerConfig{BaseURL: server.URL, APIKey: "test", Model: "test-text", InterfaceType: protocolID, SystemPrompt: originalSystemPrompt},
+					})
+					if err != nil || result["text"] != `{"positive":"Two dancers.","negative":""}` {
+						t.Fatalf("result = %#v, err = %v", result, err)
+					}
+				})
+			}
+		})
 	}
 }

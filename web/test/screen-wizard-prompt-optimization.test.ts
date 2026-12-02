@@ -5,8 +5,8 @@ const input: ScreenPromptOptimizationInput = {
     positive: "两位木雕舞者相拥站在圆台中央\nVisible window mullions behind the pedestal",
     negative: "模糊，不要过曝",
     structure: "uv",
-    structureSize: { width: 1280, height: 720 },
-    hasStructureImage: true,
+    geometry: { width: 1280, height: 720, hasMask: false, uv: { bounds: { left: 12, top: 8, right: 89, bottom: 92 }, turns: {} } },
+    attachedReferenceRoles: ["structure"],
     hasSubjectReference: true,
     generationMode: "img2img",
     triggerWords: ["  showroom  ", "showroom"],
@@ -15,26 +15,29 @@ const input: ScreenPromptOptimizationInput = {
 describe("AI optimization for irregular-screen prompts", () => {
     test("uses the edited text, structural guide and image roles separately", () => {
         const prompt = buildScreenPromptOptimization(input);
-        expect(prompt).toContain("In positive, describe the layout shown by the guide or specified in the current text");
         expect(prompt).toContain("alignment across faces");
-        expect(prompt).toContain("Where visible, describe how scene structures meet the inner frame edges and continue across folds or seams");
-        expect(prompt).toContain("preserve the silhouette without assuming fold lines or perspective");
-        expect(prompt).toContain("the attached image only as the structural guide");
+        expect(prompt).toContain("continue corresponding edges across visible folds");
+        expect(prompt).toContain("Its visible geometry takes priority over conflicting scene text and other reference images.");
+        expect(prompt).toContain("A silhouette alone gives no interior geometry.");
+        expect(prompt).toContain("UV silhouette bounds (12,8)–(89,92)");
+        expect(prompt).toContain("Keep raster coordinates, boundary measurements and standalone geometry instructions out of the editable positive prompt.");
+        expect(prompt).toContain("Image 1 is the UV projection guide");
+        expect(prompt).toContain("which foreground part overlaps which inner edge");
         expect(prompt).toContain("A separate subject image");
         expect(prompt).toContain("a content base image");
         expect(prompt).toContain("Aim for at most 1991 characters");
         expect(JSON.parse(prompt.slice(prompt.lastIndexOf("\n\n") + 2))).toEqual({
             positive: input.positive,
             negative: input.negative,
-            structureSize: { width: 1280, height: 720 },
             loraTriggerWords: ["showroom"],
         });
     });
 
     test("keeps UV guidance without having the text model invent details it cannot see", () => {
-        const prompt = buildScreenPromptOptimization({ ...input, hasStructureImage: false });
-        expect(prompt).toContain("The UV image is the projection template");
+        const prompt = buildScreenPromptOptimization({ ...input, attachedReferenceRoles: [] });
+        expect(prompt).toContain("The UV working image is the projection template");
         expect(prompt).toContain("No structure image is attached for this text step. Do not guess");
+        expect(prompt).toContain("UV silhouette bounds (12,8)–(89,92)");
     });
 
     test("asks for a dimensional scene without inventing objects or details for a mask-only project", () => {
@@ -45,6 +48,21 @@ describe("AI optimization for irregular-screen prompts", () => {
         expect(prompt).not.toContain("projection template");
         expect(prompt).not.toContain("A separate subject image");
         expect(prompt).not.toContain("a content base image");
+    });
+
+    test("preserves manual and structured inputs and asks one-prompt providers for visible guardrails", () => {
+        const positive = "Make both full-body dancers slightly smaller.";
+        const structuredPositive = "Background: carved walnut panels and arched windows";
+        const request = { positive, negative: "别把圆台拆成两半", structuredPositive, structure: "uv", supportsNegative: false } as const;
+        const prompt = buildScreenPromptOptimization(request);
+        expect(prompt).toContain("current positive field is authoritative for manual edits");
+        expect(prompt).toContain("as concrete visible requirements in positive");
+        expect(prompt).not.toContain("2000 characters");
+        expect(JSON.parse(prompt.slice(prompt.lastIndexOf("\n\n") + 2))).toEqual({ positive, negative: request.negative, structuredPositive, loraTriggerWords: [] });
+
+        const output = "Both full-body dancers stand on one continuous circular platform.";
+        expect(parseScreenPromptOptimization(JSON.stringify({ positive: output, negative: "" }), request)).toEqual({ positive: output, negative: "" });
+        expect(() => parseScreenPromptOptimization(JSON.stringify({ positive: output, negative: "No split platform." }), request)).toThrow("未将限制写入正向");
     });
 
     test("accepts English JSON including a markdown fence and a deliberately empty negative", () => {
@@ -64,21 +82,13 @@ describe("AI optimization for irregular-screen prompts", () => {
 
     test("validates the actual Liblib prompt including unique LoRA triggers", () => {
         expect(screenWizardLiblibPromptError("A dancer", "过曝")).toContain("英文");
+        expect(screenWizardLiblibPromptError("舞者", "blur")).toContain("AI 优化");
         expect(screenWizardEffectivePrompt("A dancer", ["dancer", " sculpture ", "sculpture", ""])).toBe("A dancer\nsculpture");
         expect(screenWizardLiblibPromptError("A dancer", "", ["dancer", "dancer"])).toBe("");
         expect(screenWizardLiblibPromptError("A dancer", "", ["舞者"])).toContain("触发词含有中文");
         expect(screenWizardLiblibPromptError("a".repeat(1998), "", ["ab"])).toContain("触发词");
         expect(screenWizardLiblibPromptError("scene", "a".repeat(2001))).toContain("负向");
         expect(screenWizardLiblibPromptError("", "blur")).toContain("正向");
-    });
-
-    test("points a Chinese Liblib composition override to its own editor", () => {
-        const override = "用侧光强调层次";
-        const error = screenWizardLiblibPromptError(`A dancer\n\n${override}`, "blur", [], 0, override);
-        expect(error).toContain("展开「3D 构图提示词」");
-        expect(error).toContain("恢复默认提示词");
-        expect(error).not.toContain("AI 优化");
-        expect(screenWizardLiblibPromptError("舞者", "blur")).toContain("AI 优化");
     });
 
     test("reserves positive prompt space for UV structure and LoRA triggers in code points", () => {

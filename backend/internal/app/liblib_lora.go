@@ -411,8 +411,13 @@ func liblibLoRAPrompt(input canvasGenerationInput, prompt string) string {
 // Result parameters come from the executed input after style and tool expansion.
 // Keep the task's private route and credentials out of the canvas history.
 type screenGenerationParameters struct {
-	Prompt string                 `json:"prompt"`
-	LoRAs  []screenGenerationLoRA `json:"loras"`
+	Prompt   string                    `json:"prompt"`
+	LoRAs    []screenGenerationLoRA    `json:"loras"`
+	RawImage *screenGenerationRawImage `json:"rawImage,omitempty"`
+}
+
+type screenGenerationRawImage struct {
+	StorageKey string `json:"storageKey"`
 }
 
 type screenGenerationLoRA struct {

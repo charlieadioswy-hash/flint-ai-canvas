@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { persistScreenImage, readScreenImage, readScreenMask } from "../src/services/irregular-screen-media";
+import { screenMaskDifference } from "../src/pages/screen-creation/screen-delivery";
 import * as storage from "../src/services/image-storage";
 import * as resources from "../src/services/api/resources";
 import { getActiveUserScope } from "../src/lib/user-scope";
@@ -98,4 +99,33 @@ test("a valid PNG signature with corrupt contents produces an actionable PNG-onl
         await expect(readScreenMask(png())).rejects.toThrow("屏幕蒙版无法读取，请上传完整且有效的透明背景 PNG");
         await expect(readScreenImage(new Blob([pngSignature], { type: "image/jpeg" }))).rejects.toThrow("PNG 或 JPEG");
     });
+});
+
+test("the mask overlay marks lost image content and ignores pixels that were already black or unchanged", async () => {
+    const before = new Uint8ClampedArray([220, 120, 80, 255, 0, 0, 0, 255, 50, 100, 150, 255, 120, 110, 100, 255]);
+    const after = new Uint8ClampedArray([0, 0, 0, 255, 0, 0, 0, 255, 50, 100, 150, 255, 116, 110, 100, 255]);
+    const read = spyOn(storage, "getImageBlob").mockResolvedValue(png());
+    try {
+        await withDecodedImage({ width: 4, height: 1, data: before }, async (counts) => {
+            let current = 0;
+            let overlay: Uint8ClampedArray | undefined;
+            const canvas = { toBlob: (callback: (blob: Blob) => void) => callback(png()) };
+            const context = {
+                canvas,
+                fillRect() {},
+                drawImage() {},
+                getImageData: () => ({ data: current++ ? after : before }),
+                createImageData: () => ({ data: new Uint8ClampedArray(before.length) }),
+                putImageData: ({ data }: { data: Uint8ClampedArray }) => (overlay = data),
+            };
+            Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => ({ getContext: () => context }) } });
+            const signal = new AbortController().signal;
+            expect(await screenMaskDifference("resource:before", "resource:after", signal)).toBeInstanceOf(Blob);
+            expect(overlay).toEqual(new Uint8ClampedArray([255, 68, 135, 160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
+            expect(await screenMaskDifference("resource:before", "resource:after", signal)).toBeNull();
+            expect(counts.closed).toBe(4);
+        });
+    } finally {
+        read.mockRestore();
+    }
 });

@@ -20,7 +20,7 @@ import (
 )
 
 func runImageTask(ctx context.Context, input canvasGenerationInput) (map[string]interface{}, error) {
-	input.Prompt = screenImageProviderPrompt(input)
+	input.Prompt = legacyScreenImageProviderPrompt(input)
 	result, err := executeImageTask(ctx, input)
 	if err == nil && result != nil && result["screenGeneration"] == nil {
 		if screen := effectiveScreenGeneration(input); screen != nil {

@@ -27,7 +27,7 @@ export { logicalModelIDForConfig };
 export type BackendGenerationMode = "text" | "image" | "video" | "audio";
 
 export type BackendGenerationResult = {
-    screenGeneration?: { prompt: string; loras: { modelId: string; name: string; weight: number }[] };
+    screenGeneration?: { prompt: string; loras: { modelId: string; name: string; weight: number }[]; rawImage?: { storageKey: string } };
     projectAssetImageStatus?: "bound" | "stale";
     mode?: BackendGenerationMode;
     images?: Array<{ dataUrl: string; storageKey?: string; width?: number; height?: number; bytes?: number; mimeType?: string }>;

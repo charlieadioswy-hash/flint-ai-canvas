@@ -49,10 +49,6 @@ export type ScreenLibrarySummary = {
     recentVersions: { taskId: string; storageKey: string; createdAt?: string; number: number }[];
 };
 
-export function fetchScreenCreationDefaults(signal?: AbortSignal) {
-    return http.get<{ screen3DPrompt: string }>("/screen-creation/defaults", { signal });
-}
-
 export type CanvasOperation =
     | { type: "create_canvas"; id: string; patch?: Record<string, unknown> }
     | { type: "create_node"; node: CanvasProject["nodes"][number] }

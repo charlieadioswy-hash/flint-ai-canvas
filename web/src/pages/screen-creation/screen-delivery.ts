@@ -67,6 +67,53 @@ export async function screenUVOutline(key: string, signal?: AbortSignal) {
     }
 }
 
+export async function screenMaskDifference(rawKey: string, resultKey: string, signal: AbortSignal): Promise<Blob | null> {
+    const raw = await resourceBitmap(rawKey, signal);
+    let result: ImageBitmap | undefined;
+    try {
+        result = await resourceBitmap(resultKey, signal);
+        signal.throwIfAborted();
+        if (raw.width !== result.width || raw.height !== result.height) throw new Error("原图与合成图尺寸不同，无法对齐遮挡区域");
+        const size = screenDeliverySize(raw, Math.min(1280, Math.max(raw.width, raw.height)));
+        const ctx = surface(size);
+        const pixelsOnBlack = (image: ImageBitmap) => {
+            ctx.fillStyle = "black";
+            ctx.fillRect(0, 0, size.width, size.height);
+            ctx.drawImage(image, 0, 0, size.width, size.height);
+            return ctx.getImageData(0, 0, size.width, size.height).data;
+        };
+        const before = pixelsOnBlack(raw);
+        const after = pixelsOnBlack(result);
+        const difference = ctx.createImageData(size.width, size.height);
+        let hasDifference = false;
+        const batch = 1024 * 1024;
+        for (let start = 0; start < before.length; start += batch) {
+            if (start) {
+                await new Promise<void>((resolve) => setTimeout(resolve, 0));
+                signal.throwIfAborted();
+            }
+            const end = Math.min(start + batch, before.length);
+            for (let p = start; p < end; p += 4) {
+                // Ignore small decoder and color conversion differences between the source and the composite PNG.
+                if (Math.max(before[p] - after[p], before[p + 1] - after[p + 1], before[p + 2] - after[p + 2]) <= 8) continue;
+                difference.data[p] = 255;
+                difference.data[p + 1] = 68;
+                difference.data[p + 2] = 135;
+                difference.data[p + 3] = 160;
+                hasDifference = true;
+            }
+        }
+        if (!hasDifference) return null;
+        ctx.putImageData(difference, 0, 0);
+        const overlay = await png(ctx);
+        signal.throwIfAborted();
+        return overlay;
+    } finally {
+        raw.close();
+        result?.close();
+    }
+}
+
 export async function screenDeliveryArchive(resultKey: string, snapshot: ScreenVersionSnapshot, signal?: AbortSignal) {
     signal?.throwIfAborted();
     const { draft } = snapshot;

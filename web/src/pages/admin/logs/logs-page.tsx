@@ -638,6 +638,7 @@ function requestKindText(value: ApiCallLog["requestKind"]) {
         download: "结果下载",
         upload: "上传 OSS",
         local_save: "保存文件",
+        raw_save: "保存裁切前原图",
         local_fallback: "本地兜底保存",
         offload: "同步 OSS",
         register: "登记素材",

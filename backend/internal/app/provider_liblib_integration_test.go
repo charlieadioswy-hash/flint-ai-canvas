@@ -193,11 +193,11 @@ func testLiblibControlledTaskRecovery(t *testing.T, inpaint bool) {
 	const accessKey, secretKey = "fixture-access", "fixture-secret"
 	const policySecret, signatureSecret, credentialSecret = "fixture-oss-policy", "fixture-oss-signature", "fixture-oss-credential"
 	const mainPrompt = "A wooden music box interior."
-	composition := DefaultScreen3DPrompt
+	const frozenComposition = "Keep the dancers in front of the center fold."
+	wantPrompt := mainPrompt
 	if inpaint {
-		composition = "Keep the dancers in front of the center fold."
+		wantPrompt += "\n\n" + frozenComposition
 	}
-	wantPrompt := mainPrompt + "\n\n" + composition
 	var signatures, uploads, creates, polls, downloads atomic.Int32
 	var server *httptest.Server
 	generated := image.NewNRGBA(image.Rect(0, 0, 6, 2))
@@ -377,14 +377,11 @@ func testLiblibControlledTaskRecovery(t *testing.T, inpaint bool) {
 	input.Prompt = mainPrompt
 	input.Metadata = map[string]any{"source": "irregular-screen", "providerOptions": map[string]any{protocol.LiblibImageProtocolID: map[string]any{"family": "sd", "templateUuid": "0123456789abcdef0123456789abcdef", "steps": 20, "sampler": 0, "cfgScale": 7}}}
 	if inpaint {
-		input.Metadata[screen3DPromptKey] = composition
+		input.Metadata[legacyScreen3DPromptKey] = frozenComposition
 		maskBytes := outputMaskPNG(t, outputMaskRow(color.NRGBA{A: 255}, color.NRGBA{}, color.NRGBA{A: 255}))
 		input.ReferenceImages = []providerMedia{{DataURL: dataURL("image/png", controlBytes)}}
 		input.Mask = &providerMedia{DataURL: dataURL("image/png", maskBytes)}
 		input.Metadata["providerOptions"].(map[string]any)[protocol.LiblibImageProtocolID].(map[string]any)["denoisingStrength"] = 0.75
-	}
-	if err := prepareScreen3DPrompt(map[string]any{}, &input); err != nil {
-		t.Fatal(err)
 	}
 	encoded, _ := json.Marshal(input)
 	task.InputJSON = string(encoded)

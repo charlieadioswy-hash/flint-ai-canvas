@@ -4,6 +4,11 @@
     gap: var(--space-5);
     align-items: start;
 }
+.screen-wizard-side {
+    display: grid;
+    gap: var(--space-5);
+    min-width: 0;
+}
 .screen-wizard-panel,
 .screen-wizard-preview {
     min-width: 0;
@@ -54,6 +59,13 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
+}
+.screen-wizard-generation-options {
+    align-items: start;
+}
+.screen-wizard-generation-options > .screen-creation-hint {
+    grid-column: 1 / -1;
+    margin: 0;
 }
 .screen-wizard-fields select {
     min-width: 0;
@@ -143,6 +155,10 @@
     aspect-ratio: 4/3;
     font-size: var(--fs-label);
 }
+.screen-wizard-preview.is-generation .screen-wizard-image {
+    width: 100%;
+    max-height: 128px;
+}
 button.screen-wizard-image {
     width: 100%;
     cursor: zoom-in;
@@ -201,6 +217,28 @@ button.screen-wizard-image {
 .screen-wizard-details[open] > :not(summary) {
     margin-top: 12px;
 }
+.screen-wizard-prompt-disclosure > summary {
+    cursor: pointer;
+    color: var(--foreground);
+    font-size: var(--fs-body);
+    font-weight: 650;
+}
+.screen-wizard-prompt-disclosure > .screen-wizard-fields {
+    margin-top: var(--space-4);
+    gap: 12px;
+}
+.screen-wizard-prompt-field-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.screen-wizard-prompt-field-header > button {
+    margin-inline-start: auto;
+}
+.screen-wizard-prompt-restore {
+    justify-self: end;
+}
 .screen-wizard-prompt {
     white-space: pre-wrap;
     overflow-wrap: anywhere;
@@ -247,7 +285,8 @@ button.screen-wizard-image {
     }
 }
 @media (max-width: 440px) {
-    .screen-wizard-layout {
+    .screen-wizard-layout,
+    .screen-wizard-side {
         gap: 12px;
     }
     .screen-wizard-duo {

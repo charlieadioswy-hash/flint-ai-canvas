@@ -1,6 +1,6 @@
 import { Button, Popover } from "antd";
 import { ChevronDown } from "lucide-react";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { ImageSizePicker } from "@/components/image-size-picker";
 import { LiblibLoraFields } from "@/components/liblib-lora-fields";
 import { ModelPicker } from "@/components/model-picker";
@@ -8,7 +8,6 @@ import { Callout } from "@/components/ui/product/callout";
 import { parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
 import { screenWizardPrompt, screenWizardStructuredPrompt } from "@/lib/canvas/irregular-screen-fields";
 import { screenModelDefaults, screenModelError, screenUsesImageReferences } from "@/lib/canvas/irregular-screen-model";
-import { Screen3DPromptEditor } from "./screen-3d-prompt-editor";
 import { ImageUpload, ScreenCreationGenerationMode, WizardText } from "./screen-creation-inputs";
 import { ScreenCreationAdvanced } from "./screen-creation-advanced";
 import type { ScreenWizardProps } from "./screen-wizard";
@@ -22,11 +21,7 @@ const lights = [
 
 export function ScreenWizardGeneration({ fields, onChange, controls, subject, originalUV, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
     const [sizeOpen, setSizeOpen] = useState(false);
-    const promptDisclosure = useRef<HTMLDetailsElement>(null);
-    const revealPrompt = controls.translatedPromptSections?.scene;
-    useLayoutEffect(() => {
-        if (revealPrompt && promptDisclosure.current) promptDisclosure.current.open = true;
-    }, [revealPrompt]);
+    const referenceHintId = useId();
     const disabled = controls.busy || controls.uploading || controls.loading;
     const joint = Boolean(subject && fields.useSubject && fields.referenceMode === "joint");
     const { protocol } = screenModelDefaults(controls.config, controls.model);
@@ -42,15 +37,6 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
         const scale = value / Math.max(source.width, source.height);
         return Math.max(1, Math.round(source.width * scale)) + " × " + Math.max(1, Math.round(source.height * scale));
     };
-    const triggerWords = (controls.advanced.additionalNetwork || []).flatMap((selection) => controls.profile?.lora?.models.find((entry) => entry.id.toLowerCase() === selection.modelId.toLowerCase())?.triggerWords || []);
-    const prompt = screenWizardPrompt(fields);
-    const sourcePrompt = screenWizardStructuredPrompt(fields);
-    const editPrompt = (value: string) => {
-        if (value === prompt) return;
-        const manualPrompt = value !== sourcePrompt;
-        onChange({ promptOverride: manualPrompt ? value : "", manualPrompt });
-    };
-    const triggers = [...new Set(triggerWords)].filter((word) => !prompt.includes(word));
     return (
         <>
             <div className="screen-creation-field">
@@ -88,21 +74,20 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
             </div>
             <WizardText label="光照方向与氛围" required value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="选择预设或自行填写" />
             <WizardText label="表面材质" required value={fields.finish} setValue={(finish) => onChange({ finish })} placeholder="例如，木纹清晰，金属装饰保留柔和反射" />
-            <div className="screen-wizard-duo">
+            <div className="screen-wizard-duo screen-wizard-generation-options">
                 <label className="screen-creation-field">
                     <span>参考方式</span>
-                    <select aria-label="参考方式" value={joint ? "joint" : "structure"} onChange={(e) => onChange(e.target.value === "joint" ? { referenceMode: "joint", useSubject: true } : { referenceMode: "structure" })}>
+                    <select
+                        aria-label="参考方式"
+                        aria-describedby={standard ? referenceHintId : undefined}
+                        value={joint ? "joint" : "structure"}
+                        onChange={(e) => onChange(e.target.value === "joint" ? { referenceMode: "joint", useSubject: true } : { referenceMode: "structure" })}
+                    >
                         <option value="joint" disabled={!subject}>
                             结构＋主体参考
                         </option>
                         <option value="structure">{standard ? "仅 UV 参考" : "仅结构控制"}</option>
                     </select>
-                    {standard && (
-                        <small>
-                            {joint ? "UV 和主体作为两张参考图传入模型。" : "UV 作为参考图传入模型。"}
-                            {hasDisplayMask ? "成图按显示范围蒙版遮黑屏外区域。" : "成图保留模型返回的画面。"}
-                        </small>
-                    )}
                 </label>
                 <label className="screen-creation-field">
                     <span>交付尺寸</span>
@@ -114,6 +99,12 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
                         ))}
                     </select>
                 </label>
+                {standard && (
+                    <p id={referenceHintId} className="screen-creation-hint">
+                        {joint ? "UV 和主体作为两张参考图传入模型。" : "UV 作为参考图传入模型。"}
+                        {hasDisplayMask ? "成图按显示范围蒙版遮黑屏外区域。" : "成图保留模型返回的画面。"}
+                    </p>
+                )}
             </div>
             <div className="screen-creation-field">
                 <span>模型生成尺寸</span>
@@ -173,53 +164,63 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
                 )}
             </details>
             {!standard && <ScreenCreationAdvanced {...controls} disabled={disabled} subjectControls={joint} />}
-            {controls.translatedPromptSections && (
-                <p className="screen-creation-hint" role="status">
-                    中文提示词已译为英文并回填。
-                </p>
-            )}
-            <details className="screen-wizard-details" ref={promptDisclosure}>
-                <summary>画面提示词</summary>
-                {controls.applyExample && (
-                    <Button size="small" disabled={disabled} onClick={controls.applyExample}>
-                        使用科幻跑车示例
-                    </Button>
-                )}
-                {controls.automaticPrompt && (
-                    <div className="screen-creation-field">
-                        <span>自动加入的结构约束</span>
-                        <div className="screen-wizard-prompt" lang="en">
-                            {controls.automaticPrompt}
-                        </div>
-                    </div>
-                )}
-                <ScreenWizardPromptEditor
-                    sourcePrompt={sourcePrompt}
-                    prompt={prompt}
-                    negativePrompt={protocol === "liblib-image" ? controls.advanced.negativePrompt : ""}
-                    disabled={disabled}
-                    onOptimize={controls.promptOptimization?.run}
-                    optimizationContext={controls.promptOptimization?.context}
-                    optimizationHint={controls.promptOptimization?.hint}
-                    optimizationUnavailableReason={controls.promptOptimization ? undefined : controls.promptOptimizationUnavailableReason || "暂无可用的文本模型，可直接编辑提示词。"}
-                    showNegative={protocol === "liblib-image"}
-                    onChange={(positive, negative) => {
-                        editPrompt(positive);
-                        if (protocol === "liblib-image" && negative !== controls.advanced.negativePrompt) controls.setAdvanced({ negativePrompt: negative });
-                    }}
-                />
-                {triggers.length > 0 && <p className="screen-wizard-prompt">LoRA 触发词　{triggers.join("、")}</p>}
-            </details>
-            <Screen3DPromptEditor
-                value={fields.screen3DPrompt}
-                defaultPrompt={controls.screen3DDefaults.prompt}
-                loading={controls.screen3DDefaults.loading}
-                error={controls.screen3DDefaults.error}
-                reveal={controls.translatedPromptSections?.composition}
-                disabled={disabled}
-                onRetry={controls.screen3DDefaults.retry}
-                onChange={(screen3DPrompt) => onChange({ screen3DPrompt })}
-            />
         </>
+    );
+}
+
+export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pick<ScreenWizardProps, "fields" | "onChange" | "controls">) {
+    const promptDisclosure = useRef<HTMLDetailsElement>(null);
+    const { promptTranslated } = controls;
+    useLayoutEffect(() => {
+        if (promptTranslated && promptDisclosure.current) promptDisclosure.current.open = true;
+    }, [promptTranslated]);
+    const disabled = controls.busy || controls.uploading || controls.loading;
+    const { protocol } = screenModelDefaults(controls.config, controls.model);
+    const prompt = screenWizardPrompt(fields);
+    const sourcePrompt = screenWizardStructuredPrompt(fields);
+    const triggerWords = (controls.advanced.additionalNetwork || []).flatMap((selection) => controls.profile?.lora?.models.find((entry) => entry.id.toLowerCase() === selection.modelId.toLowerCase())?.triggerWords || []);
+    const triggers = [...new Set(triggerWords)].filter((word) => !prompt.includes(word));
+    const editPrompt = (value: string) => {
+        if (value === prompt) return;
+        const manualPrompt = value !== sourcePrompt;
+        onChange({ promptOverride: manualPrompt ? value : "", manualPrompt });
+    };
+    return (
+        <section className="screen-wizard-panel" aria-label="画面提示词">
+            <details className="screen-wizard-prompt-disclosure" ref={promptDisclosure} open>
+                <summary>画面提示词</summary>
+                <fieldset disabled={disabled} className="screen-wizard-fields">
+                    {promptTranslated && (
+                        <p className="screen-creation-hint" role="status">
+                            中文提示词已译为英文并回填。
+                        </p>
+                    )}
+                    <ScreenWizardPromptEditor
+                        sourcePrompt={sourcePrompt}
+                        prompt={prompt}
+                        negativePrompt={protocol === "liblib-image" ? controls.advanced.negativePrompt : ""}
+                        disabled={disabled}
+                        onOptimize={controls.promptOptimization?.run}
+                        optimizationContext={controls.promptOptimization?.context}
+                        optimizationHint={controls.promptOptimization?.hint}
+                        optimizationUnavailableReason={controls.promptOptimization ? undefined : controls.promptOptimizationUnavailableReason || "暂无可用的文本模型，可直接编辑提示词。"}
+                        showNegative={protocol === "liblib-image"}
+                        onChange={(positive, negative) => {
+                            editPrompt(positive);
+                            if (protocol === "liblib-image" && negative !== controls.advanced.negativePrompt) controls.setAdvanced({ negativePrompt: negative });
+                        }}
+                    />
+                    {triggers.length > 0 && <p className="screen-wizard-prompt">LoRA 触发词　{triggers.join("、")}</p>}
+                    {controls.automaticPrompt && (
+                        <div className="screen-creation-field">
+                            <span>自动加入的结构约束</span>
+                            <div className="screen-wizard-prompt" lang="en">
+                                {controls.automaticPrompt}
+                            </div>
+                        </div>
+                    )}
+                </fieldset>
+            </details>
+        </section>
     );
 }

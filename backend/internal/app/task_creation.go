@@ -82,6 +82,11 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (result *mode
 	if metadata, ok := normalizedInput["metadata"].(map[string]any); ok {
 		// Upload checkpoints are issued by the worker, never by the caller.
 		delete(metadata, liblibPreparedMetadataKey)
+		if normalizedInput["mode"] == "image" && metadataString(metadata, "source") == "irregular-screen" {
+			// Older clients may still send the retired separate composition fields.
+			delete(metadata, legacyScreen3DPromptKey)
+			delete(metadata, "screen3DSkillOptimized")
+		}
 	}
 	delete(normalizedInput, channelProviderDefaultsSnapshotKey)
 	delete(normalizedInput, liblibLoRASnapshotKey)

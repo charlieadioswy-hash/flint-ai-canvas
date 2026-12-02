@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { optimizeScreenWizardPrompts, screenPromptOptimizationModel, translateScreenWizardPrompts } from "../src/pages/screen-creation/screen-wizard-prompt-task";
+import { optimizeScreenWizardPrompts, screenPromptOptimizationModel, translateScreenWizardPrompts, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
 import { hasScreenPromptChinese, screenPromptMinimumText } from "../src/pages/screen-creation/screen-wizard-prompt-translation";
 import { runBackendGenerationTask } from "../src/services/api/generation-task";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
@@ -12,8 +12,8 @@ const channel = createModelChannel({
     baseUrl: "https://provider.example",
     apiKey: "system",
     interfaceType: "chat-completion",
-    models: ["screen-plain", "screen-vision"],
-    modelCosts: ["screen-plain", "screen-vision"].map((model, index) => ({
+    models: ["screen-plain", "screen-vision", "screen-vision-pair", "screen-vision-triple"],
+    modelCosts: ["screen-plain", "screen-vision", "screen-vision-pair", "screen-vision-triple"].map((model, index) => ({
         model,
         capability: "text",
         protocol: "chat-completion",
@@ -36,11 +36,20 @@ const vision = encodeChannelModel(channel.id, "screen-vision");
 const config = { ...defaultConfig, channels: [channel], textModel: plain };
 
 test("prefers a text model that can inspect the structure and falls back to text-only inputs", () => {
-    expect(screenPromptOptimizationModel(config, true)).toEqual({ model: vision, attachStructure: true });
-    expect(screenPromptOptimizationModel(config, false)).toEqual({ model: plain, attachStructure: false });
+    expect(screenPromptOptimizationModel(config, ["structure"])).toMatchObject({ model: vision, referenceRoles: ["structure"] });
+    expect(screenPromptOptimizationModel(config, [])).toMatchObject({ model: plain, referenceRoles: [] });
     const textOnly = { ...config, channels: [{ ...channel, models: ["screen-plain"] }] };
-    expect(screenPromptOptimizationModel(textOnly, true)).toEqual({ model: plain, attachStructure: false });
-    expect(screenPromptOptimizationModel({ ...config, channels: [] }, true)).toBeUndefined();
+    expect(screenPromptOptimizationModel(textOnly, ["structure"])).toMatchObject({ model: plain, referenceRoles: [] });
+    expect(screenPromptOptimizationModel({ ...config, channels: [] }, ["structure"])).toBeUndefined();
+});
+
+test("keeps the structural guide first when a vision model accepts only part of the references", () => {
+    const roles = ["content", "subject", "structure"] as const;
+    const choose = (maxImages: number) => screenPromptOptimizationModel({ ...config, textModel: vision, channels: [{ ...channel, models: channel.models.slice(0, maxImages + 1) }] }, roles);
+    expect(choose(3)).toMatchObject({ model: encodeChannelModel(channel.id, "screen-vision-triple"), referenceRoles: ["structure", "subject", "content"] });
+    expect(choose(2)).toMatchObject({ model: encodeChannelModel(channel.id, "screen-vision-pair"), referenceRoles: ["structure", "subject"] });
+    expect(choose(1)).toMatchObject({ model: vision, referenceRoles: ["structure"] });
+    expect(choose(0)).toMatchObject({ model: plain, referenceRoles: [] });
 });
 
 test("submits the optimizer as a backend text task with the existing screen image resource", async () => {
@@ -51,8 +60,8 @@ test("submits the optimizer as a backend text task with the existing screen imag
     const result = await optimizeScreenWizardPrompts(
         config,
         vision,
-        { positive: "圆台中央双人木雕\nWood grain", negative: "模糊", structure: "mask", structureSize: { width: 1280, height: 720 } },
-        { storageKey: "resource:screen-mask", url: "", name: "屏幕蒙版", mimeType: "image/png", width: 1280, height: 720 },
+        { positive: "圆台中央双人木雕\nWood grain", negative: "模糊", structure: "mask", geometry: { width: 1280, height: 720, hasMask: true } },
+        [{ role: "structure", image: { storageKey: "resource:screen-mask", url: "", name: "屏幕蒙版", mimeType: "image/png", width: 1280, height: 720 } }],
         signal,
         (options) =>
             runBackendGenerationTask(options, {
@@ -82,11 +91,25 @@ test("submits the optimizer as a backend text task with the existing screen imag
     expect(result).toEqual(response);
 });
 
+test("submits the UV, subject and active content image in the same order as their prompt roles", async () => {
+    const references = (["content", "subject", "structure"] as const).map((role): ScreenPromptReference => ({ role, image: { storageKey: "resource:" + role, url: "", width: 1280, height: 720 } }));
+    const model = encodeChannelModel(channel.id, "screen-vision-triple");
+    const positive = "The pedestal’s front lip overlaps the center fold.";
+    const result = await optimizeScreenWizardPrompts(config, model, { positive, negative: "", structure: "uv", supportsNegative: false }, references, new AbortController().signal, async (options) => {
+        expect(options.referenceImages?.map(({ storageKey }) => storageKey)).toEqual(["resource:structure", "resource:subject", "resource:content"]);
+        expect(options.prompt).toContain("Image 1 is the UV projection guide");
+        expect(options.prompt).toContain("Image 2 is the subject reference");
+        expect(options.prompt).toContain("Image 3 is the content base image");
+        return { text: JSON.stringify({ positive, negative: "" }) };
+    });
+    expect(result).toEqual({ positive, negative: "" });
+});
+
 test("translates the supplied prompt fields together in one text-only backend task", async () => {
     const submitted: CreateTaskInput[] = [];
     const originalEnglish = "Warm brass accents, F.1, 4K <lora:wood_dancer:0.75> @[tool:style:7:木纹:Wrench]";
-    const input = { positive: `两位木雕舞者\n${originalEnglish}`, negative: "避免过曝", composition: "让@图片1遮挡折线" };
-    const fragments = { positive: ["Two carved wooden dancers"], negative: ["Avoid overexposure"], composition: ["Let", "cover the fold line"] };
+    const input = { positive: `两位木雕舞者\n${originalEnglish}\n让@图片1遮挡折线`, negative: "避免过曝" };
+    const fragments = { positive: ["Two carved wooden dancers", "Let", "cover the fold line"], negative: ["Avoid overexposure"] };
     const completed: GenerationTask = {
         id: "translation-task",
         type: "canvas_text",
@@ -122,13 +145,13 @@ test("translates the supplied prompt fields together in one text-only backend ta
             metadata: { source: "irregular-screen-prompt-translate" },
         },
     });
-    expect(JSON.parse(submitted[0].prompt)).toEqual({ positive: ["两位木雕舞者"], negative: ["避免过曝"], composition: ["让", "遮挡折线"] });
-    expect(result).toEqual({ positive: `Two carved wooden dancers\n${originalEnglish}`, negative: "Avoid overexposure", composition: "Let @图片1 cover the fold line" });
+    expect(JSON.parse(submitted[0].prompt)).toEqual({ positive: ["两位木雕舞者", "让", "遮挡折线"], negative: ["避免过曝"] });
+    expect(result).toEqual({ positive: `Two carved wooden dancers\n${originalEnglish}\nLet @图片1 cover the fold line`, negative: "Avoid overexposure" });
 });
 
 test("leaves English prompts and canvas or model syntax untouched without a text task", async () => {
     const positive = "Match @图片1, @图2, @参考图3, @区域4, @角色12, @[node:木雕], @[asset:舞台], @[skill:结构], @[attachment:参考] @[tool:style:7:木纹:Wrench] <LoRA:木雕:0.75>.";
-    const input = { positive, composition: "Follow the UV layout." };
+    const input = { positive };
     expect(hasScreenPromptChinese(positive)).toBe(false);
     expect(hasScreenPromptChinese("图2中有木雕舞者")).toBe(true);
     expect(screenPromptMinimumText(positive)).toBe(positive);
@@ -154,12 +177,12 @@ test.each([
     ["The translated prompt", "结果格式无效"],
     ['{"positive":["English","English"]}', "未返回对应的提示词字段"],
     ['{"positive":["English","English"],"composition":["English"],"negative":["extra"]}', "未返回对应的提示词字段"],
-    ['{"positive":"English","composition":["English"]}', "未返回对应的提示词片段"],
-    ['{"positive":["English"],"composition":["English"]}', "未返回对应的提示词片段"],
-    ['{"positive":["English"," "],"composition":["English"]}', "未返回对应的提示词片段"],
-    ['{"positive":["English","English"],"composition":["仍有中文"]}', "仍包含中文"],
+    ['{"positive":"English","negative":["English"]}', "未返回对应的提示词片段"],
+    ['{"positive":["English"],"negative":["English"]}', "未返回对应的提示词片段"],
+    ['{"positive":["English"," "],"negative":["English"]}', "未返回对应的提示词片段"],
+    ['{"positive":["English","English"],"negative":["仍有中文"]}', "仍包含中文"],
 ])("rejects invalid translation output %s", async (text, error) => {
     const signal = new AbortController().signal;
-    const translate = () => translateScreenWizardPrompts(config, plain, { positive: "木雕舞者 at the center 圆台", composition: "保持折角" }, signal, async () => ({ text, media: [] }));
+    const translate = () => translateScreenWizardPrompts(config, plain, { positive: "木雕舞者 at the center 圆台", negative: "避免过曝" }, signal, async () => ({ text, media: [] }));
     await expect(translate()).rejects.toThrow(error);
 });

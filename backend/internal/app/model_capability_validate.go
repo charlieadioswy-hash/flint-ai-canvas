@@ -336,9 +336,6 @@ func (s *Service) validateTaskCapability(input map[string]any, fallbackPrompt st
 	if err := validateControlledImageExecutor(withProtocolRegistry(context.Background(), s.protocolRegistry()), taskInput); err != nil {
 		return err
 	}
-	if err := prepareScreen3DPrompt(input, &taskInput); err != nil {
-		return err
-	}
 	if taskInput.Config.InterfaceType == protocol.LiblibImageProtocolID {
 		request := protocolRequestFromInput(taskInput)
 		request.Model = firstNonEmpty(taskInput.Config.ProviderModelKey, taskInput.Config.Model)
@@ -565,8 +562,8 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 	if profile == nil {
 		return nil
 	}
-	prompt := screenImageProviderPrompt(input)
-	if prompt != input.Prompt {
+	prompt := legacyScreenImageProviderPrompt(input)
+	if isScreenImageGeneration(input) {
 		maxChars := profile.References.PromptMaxChars
 		if input.Config.InterfaceType == protocol.LiblibImageProtocolID {
 			const liblibScreenMaxChars = 2000
@@ -575,8 +572,8 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 			}
 			prompt = liblibLoRAPrompt(input, prompt)
 		}
-		if chars := utf8.RuneCountInString(prompt); maxChars > 0 && chars > maxChars {
-			return BadAuthRequest(fmt.Sprintf("包含 3D 构图的完整提示词有 %d 个字符，当前模型最多支持 %d 个字符。请精简画面提示词或 3D 构图提示词", chars, maxChars))
+		if err := validateModelPromptLength("异形屏图片", prompt, maxChars); err != nil {
+			return err
 		}
 	}
 	if profile.Parameters != nil {

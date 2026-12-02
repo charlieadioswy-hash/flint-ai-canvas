@@ -34,6 +34,8 @@ type mediaCheckpoint struct {
 const (
 	refundedBillingCharge = "charge"
 	refundedBillingWaive  = "waive"
+	// Non-negative upload slots are reserved for canonical generation outputs.
+	screenRawMediaIndex = -1
 )
 
 type mediaCheckpointItem struct {
@@ -76,6 +78,8 @@ func mediaStageLabel(stage string) string {
 		return "保存本地文件失败"
 	case "output_mask":
 		return "应用输出蒙版失败"
+	case "raw_save":
+		return "保存蒙版裁切前的原图失败"
 	case "register":
 		return "登记作品失败"
 	case "local_fallback":
@@ -224,20 +228,35 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 			return nil, &mediaRecoveryError{stage: "register", retryable: true, cause: err}
 		}
 		if resource == nil || resource.Status != model.ResourceStatusReady {
+			// The wizard displays the first result and its matching raw comparison.
+			keepRawScreenImage := index == 0 && outputMask != nil && checkpoint.ScreenGeneration != nil
+			var raw *model.Resource
+			if keepRawScreenImage {
+				raw, err = s.resourceForUploadKey(task.UserID, mediaUploadKey(task.ID, screenRawMediaIndex))
+				if err != nil {
+					return nil, &mediaRecoveryError{stage: "register", retryable: true, cause: err}
+				}
+			}
 			path := s.mediaTempPath(item.TempName)
 			info, statErr := os.Lstat(path)
 			if path == "" || statErr != nil || !info.Mode().IsRegular() {
-				if item.Reference.URL == "" {
+				canRestoreRaw := raw != nil && raw.Status == model.ResourceStatusReady
+				if !canRestoreRaw && item.Reference.URL == "" {
 					return nil, &mediaRecoveryError{stage: "download", cause: errors.New("暂存结果已过期且上游没有可重新下载的地址")}
 				}
 				if err := s.saveMediaCheckpoint(task, checkpoint, "download"); err != nil {
 					return nil, err
 				}
-				config, err = s.resolveProviderConfig(config, task)
-				if err != nil {
-					return nil, &mediaRecoveryError{stage: "download", cause: err}
+				if canRestoreRaw {
+					item.TempName, err = s.stageScreenRawImage(task.UserID, raw)
+					item.MIMEType = raw.MimeType
+				} else {
+					config, err = s.resolveProviderConfig(config, task)
+					if err != nil {
+						return nil, &mediaRecoveryError{stage: "download", cause: err}
+					}
+					item.TempName, item.MIMEType, err = s.downloadTaskMedia(ctx, config, item.Reference.URL, checkpoint.Mode)
 				}
-				item.TempName, item.MIMEType, err = s.downloadTaskMedia(ctx, config, item.Reference.URL, checkpoint.Mode)
 				if err != nil {
 					return nil, &mediaRecoveryError{stage: "download", retryable: retryableMediaRecovery(err), cause: err}
 				}
@@ -261,12 +280,31 @@ func (s *Service) materializeTaskMedia(ctx context.Context, task *model.Task, co
 				if err != nil {
 					return nil, &mediaRecoveryError{stage: "output_mask", cause: err}
 				}
-				previous := *item
+				previous, previousScreen := *item, checkpoint.ScreenGeneration
+				if keepRawScreenImage {
+					if raw == nil || raw.Status != model.ResourceStatusReady {
+						started := time.Now()
+						var fallbackCause error
+						raw, fallbackCause, err = s.storeTaskMediaFile(task, screenRawMediaIndex, path, item.MIMEType, checkpoint.Mode, raw)
+						s.logMediaStage(*task, "raw_save", started, errors.Join(fallbackCause, err))
+						if fallbackCause != nil {
+							s.logMediaStage(*task, "local_fallback", started, nil)
+						}
+						if err != nil {
+							_ = os.Remove(s.mediaTempPath(maskedName))
+							return nil, &mediaRecoveryError{stage: "raw_save", retryable: retryableMediaRecovery(err), cause: err}
+						}
+					}
+					screen := *previousScreen
+					screen.RawImage = &screenGenerationRawImage{StorageKey: "resource:" + raw.ID}
+					checkpoint.ScreenGeneration = &screen
+				}
 				item.TempName, item.MIMEType, item.OutputMaskApplied = maskedName, "image/png", true
 				// The original remains intact until the new PNG and its marker
 				// are durable together. Restores never multiply a feather twice.
 				if err := s.saveMediaCheckpoint(task, checkpoint, "output_mask"); err != nil {
 					*item = previous
+					checkpoint.ScreenGeneration = previousScreen
 					_ = os.Remove(s.mediaTempPath(maskedName))
 					return nil, err
 				}

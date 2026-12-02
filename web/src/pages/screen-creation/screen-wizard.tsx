@@ -8,7 +8,7 @@ import { ImageUpload, WizardText } from "./screen-creation-inputs";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { ScreenCreationMaskGuide } from "./screen-creation-mask-guide";
 import type { ScreenCreationImage, ScreenCreationWorkspaceProps } from "./screen-creation-types";
-import { ScreenWizardGeneration } from "./screen-wizard-generation";
+import { ScreenWizardGeneration, ScreenWizardGenerationPrompt } from "./screen-wizard-generation";
 import "./screen-wizard.css";
 
 export type ScreenWizardProps = {
@@ -66,7 +66,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
     const { preview, icon: Icon } = stepContent[step - 1];
     const current = step === 1 && hasMask ? view : "uv";
     return (
-        <section className="screen-wizard-preview" aria-label={preview}>
+        <section className={"screen-wizard-preview" + (step === 4 ? " is-generation" : "")} aria-label={preview}>
             <div className="screen-wizard-panel-head">
                 <h2>
                     <Icon aria-hidden size={17} />
@@ -259,7 +259,10 @@ export function ScreenWizard(props: ScreenWizardProps) {
                     {step === 4 && <ScreenWizardGeneration {...props} />}
                 </fieldset>
             </section>
-            <WizardPreview {...props} />
+            <div className="screen-wizard-side">
+                <WizardPreview {...props} />
+                {step === 4 && <ScreenWizardGenerationPrompt fields={fields} onChange={onChange} controls={controls} />}
+            </div>
         </div>
     );
 }

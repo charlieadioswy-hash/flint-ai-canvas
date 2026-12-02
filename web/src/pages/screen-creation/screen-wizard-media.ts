@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { deriveIrregularScreenMask, type IrregularScreenPixels } from "@/lib/canvas/irregular-screen-mask";
+import { extractScreenDisplayArea } from "@/lib/canvas/irregular-screen-mask";
 import type { ScreenImage } from "@/services/irregular-screen-media";
 
 type Dimensions = { width: number; height: number };
@@ -13,58 +13,6 @@ export function screenWorkSize({ width, height }: Dimensions): Dimensions {
 
 export function screenDisplayAspectMatches(image: Dimensions, uv: Dimensions) {
     return uv.width >= uv.height ? image.height === Math.max(1, Math.round((image.width * uv.height) / uv.width)) : image.width === Math.max(1, Math.round((image.height * uv.width) / uv.height));
-}
-
-/** Black areas inside a closed screen outline stay visible, including internal UV guides. */
-export function extractScreenDisplayArea(pixels: IrregularScreenPixels) {
-    const { width, height, data } = pixels;
-    const count = width * height;
-    let transparent = false;
-    for (let offset = 3; offset < data.length; offset += 4) {
-        if (data[offset] <= 16) {
-            transparent = true;
-            break;
-        }
-    }
-    if (transparent) {
-        const result = deriveIrregularScreenMask(pixels, "alpha");
-        return result.valid ? { data: result.data, source: "alpha" as const } : null;
-    }
-    const outside = new Uint8Array(count);
-    const queue = new Uint32Array(count);
-    let start = 0,
-        end = 0;
-    function include(index: number) {
-        if (outside[index]) return;
-        const i = index * 4;
-        if (Math.max(data[i], data[i + 1], data[i + 2]) * data[i + 3] > 16 * 255) return;
-        outside[index] = 1;
-        queue[end++] = index;
-    }
-    for (let x = 0; x < width; x++) {
-        include(x);
-        include((height - 1) * width + x);
-    }
-    for (let y = 1; y < height - 1; y++) {
-        include(y * width);
-        include((y + 1) * width - 1);
-    }
-    while (start < end) {
-        const index = queue[start++],
-            x = index % width;
-        if (x > 0) include(index - 1);
-        if (x < width - 1) include(index + 1);
-        if (index >= width) include(index - width);
-        if (index < count - width) include(index + width);
-    }
-    if (!end || end === count) return null;
-    const output = new Uint8ClampedArray(data.length);
-    for (let i = 0; i < count; i++) {
-        const value = outside[i] ? 0 : 255;
-        output[i * 4] = output[i * 4 + 1] = output[i * 4 + 2] = value;
-        output[i * 4 + 3] = 255;
-    }
-    return { data: output, source: "black-background" as const };
 }
 
 async function decode(file: File, mask = false) {

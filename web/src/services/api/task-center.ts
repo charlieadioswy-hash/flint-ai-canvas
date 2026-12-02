@@ -33,7 +33,7 @@ export type GenerationTask = {
     progress?: number;
     providerProgress?: number;
     stage?: string;
-    mediaStage?: "download" | "upload" | "local_save" | "register" | "completed" | "checkpoint";
+    mediaStage?: "download" | "output_mask" | "raw_save" | "upload" | "local_save" | "register" | "completed" | "checkpoint";
     canRecoverMedia?: boolean;
     prompt: string;
     operation?: string;

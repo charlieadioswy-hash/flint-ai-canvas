@@ -31,9 +31,8 @@ func TestWorkbenchKindFromTaskInputRequiresWorkbenchMetadataAndMatchingTaskType(
 }
 
 func TestCreateTaskValidatesEffectiveScreenPromptBeforeBilling(t *testing.T) {
-	limit := 2000 - len(DefaultScreen3DPrompt) - len("\n\n")
-	atLimit := strings.Repeat("a", limit)
-	overLimit := atLimit + "a"
+	atLimit := strings.Repeat("木", 2000)
+	overLimit := atLimit + "木"
 	for _, tc := range []struct {
 		name        string
 		topPrompt   string
@@ -55,7 +54,9 @@ func TestCreateTaskValidatesEffectiveScreenPromptBeforeBilling(t *testing.T) {
 			req := liblibProjectStyleTestRequest(cm, "")
 			req.ProjectID = canvas.ID
 			req.Prompt = tc.topPrompt
-			req.Input["metadata"] = map[string]any{"source": "irregular-screen"}
+			req.Input["metadata"] = map[string]any{
+				"source": "irregular-screen", legacyScreen3DPromptKey: "Old client composition rules.", "screen3DSkillOptimized": true,
+			}
 			delete(req.Input, "prompt")
 			if tc.inputPrompt != nil {
 				req.Input["prompt"] = tc.inputPrompt
@@ -65,9 +66,26 @@ func TestCreateTaskValidatesEffectiveScreenPromptBeforeBilling(t *testing.T) {
 				if err != nil || task == nil {
 					t.Fatalf("valid prompt did not queue: task created=%t, error=%v", task != nil, err)
 				}
+				stored, err := svc.repo.Task(task.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				raw, err := svc.decryptTaskInputJSON(stored.InputJSON)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var input canvasGenerationInput
+				if err := json.Unmarshal([]byte(raw), &input); err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range []string{legacyScreen3DPromptKey, "screen3DSkillOptimized"} {
+					if _, exists := input.Metadata[key]; exists {
+						t.Errorf("new task retained removed metadata key %q", key)
+					}
+				}
 				return
 			}
-			if task != nil || err == nil || !strings.Contains(err.Error(), "2001") || !strings.Contains(err.Error(), "3D 构图") {
+			if task != nil || err == nil || !strings.Contains(err.Error(), "2001") || !strings.Contains(err.Error(), "异形屏图片") {
 				t.Fatalf("expected prompt length rejection before queueing, task created=%t, error=%v", task != nil, err)
 			}
 			var orders int64

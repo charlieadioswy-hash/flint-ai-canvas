@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { App } from "antd";
+import { Window } from "happy-dom";
 import { Children, isValidElement, type ChangeEvent, type ReactElement, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
@@ -81,10 +82,7 @@ function fixture(): ScreenStudioProps {
         setGenerationMode: noop,
         inpaint: false,
         setInpaint: noop,
-        applyExample: noop,
         prompt: "",
-        screen3DDefaults: { prompt: "Use continuous perspective across the screen faces.", loading: false, retry: noop },
-        setPrompt: noop,
         advanced: { controlModel: controlId, strength: 0.9, start: 0, end: 0.9, lowThreshold: 100, highThreshold: 200, resolution: 1024, steps: 20, sampler: 15, cfgScale: 7, seed: -1, denoisingStrength: 0.75, negativePrompt: "" },
         setAdvanced: noop,
         results: [],
@@ -191,14 +189,54 @@ test("screen setup can confirm the UV without a display mask", () => {
     expect(buttonAttributes(generation, "生成一张")).not.toContain("disabled");
 });
 
-test("step four shows the automatic UV instructions separately from the editable prompt", () => {
+test("step four shows the editable picture prompt before the automatic UV instructions", () => {
     const automaticPrompt = "Align visible frame edges with the UV guide.";
     const fields = { ...emptyScreenWizardFields(), promptOverride: "A walnut music box." };
-    const markup = render({ automaticPrompt, fields });
+    const markup = render({ automaticPrompt, fields, promptTranslated: true });
+    expect(markup).toContain("画面提示词");
+    expect(markup).toContain("中文提示词已译为英文并回填。");
+    expect(markup).not.toContain("3D 构图提示词");
+    expect(markup).not.toContain("使用科幻跑车示例");
     expect(markup).toContain("自动加入的结构约束");
     expect(markup).toContain(automaticPrompt);
     expect(markup.match(/<textarea[^>]*aria-label="发送给模型的正向提示词"[^>]*>(.*?)<\/textarea>/s)?.[1]).toBe(fields.promptOverride);
+    expect(markup.indexOf('aria-label="发送给模型的正向提示词"')).toBeLessThan(markup.indexOf("自动加入的结构约束"));
     expect(render({ fields })).not.toContain("自动加入的结构约束");
+});
+
+test("the picture prompt opens below the generation input preview in step four", () => {
+    const document = new Window().document;
+    document.body.innerHTML = render({ step: 4 });
+    const selector = 'textarea[aria-label="发送给模型的正向提示词"]';
+    const prompts = document.querySelectorAll(selector);
+    expect(prompts).toHaveLength(1);
+
+    const preview = document.querySelector('section[aria-label="生成输入预览"]');
+    const promptCard = preview?.nextElementSibling;
+    expect(promptCard?.getAttribute("aria-label")).toBe("画面提示词");
+    expect(promptCard?.querySelector(selector)).toBe(prompts[0]);
+    const disclosure = prompts[0].closest("details");
+    expect(disclosure?.querySelector("summary")?.textContent).toBe("画面提示词");
+    expect(disclosure?.hasAttribute("open")).toBe(true);
+
+    for (const step of [1, 2, 3, 5] as const) {
+        expect(render({ step })).not.toContain('aria-label="发送给模型的正向提示词"');
+    }
+});
+
+test("the AI optimization button appears once beside the positive prompt label above its input", () => {
+    const document = new Window().document;
+    document.body.innerHTML = render({ step: 4 });
+    const positive = document.querySelector('textarea[aria-label="发送给模型的正向提示词"]');
+    const [optimize, ...duplicates] = [...document.querySelectorAll("button")].filter((button) => button.textContent?.trim() === "AI 优化并译为英文");
+    const header = optimize?.parentElement;
+    const label = header?.querySelector("label");
+
+    expect(duplicates).toHaveLength(0);
+    expect(label?.textContent).toBe("发送给模型的正向提示词");
+    expect(label?.htmlFor).toBe(positive?.id);
+    expect(header?.nextElementSibling?.contains(positive)).toBe(true);
+    expect(optimize?.closest("label")).toBeNull();
 });
 
 test("mask help renders opaque corner faces over a transparent SVG and explains the checkerboard", () => {
@@ -239,6 +277,29 @@ test("the generation step shows the effective reference mode after skipping the 
     expect(render({ step: 4, fields, subject: null })).toMatch(/<option value="joint" disabled="">结构＋主体参考/);
 });
 
+test("the reference hint sits below both generation options and describes the reference selector", () => {
+    const profile = defaultImageCapabilityConfig("openai-images");
+    const model = "screen-ui-test::screen";
+    const channel = createModelChannel({
+        id: "screen-ui-test",
+        name: "屏幕模型",
+        scope: "system",
+        models: ["screen"],
+        modelCosts: [{ model: "screen", capability: "image", protocol: "openai-images", billingMode: "fixed_request", unitPriceMicrocredits: 1, capabilityConfig: { version: 1, image: profile } }],
+    });
+    const config = normalizeConfigSnapshot({ config: { ...defaultConfig, channels: [channel], model, imageModel: model } }).config;
+    const fields = { ...emptyScreenWizardFields(), useSubject: true, referenceMode: "joint" as const };
+    const document = new Window().document;
+    document.body.innerHTML = render({ config, model, profile, fields, subject: { url: "blob:subject", name: "样图" } });
+
+    const reference = document.querySelector('select[aria-label="参考方式"]');
+    const options = reference?.closest(".screen-wizard-generation-options");
+    const hint = document.getElementById(reference?.getAttribute("aria-describedby") || "");
+    expect(options?.children[1].querySelector("span")?.textContent).toBe("交付尺寸");
+    expect(options?.children[2]).toBe(hint);
+    expect(hint?.textContent).toBe("UV 和主体作为两张参考图传入模型。成图保留模型返回的画面。");
+});
+
 test("version thumbnails switch the inline review between frozen settings and legacy images", () => {
     const draft = emptyScreenWorkflow().drafts.main;
     draft.uv = { storageKey: "resource:uv", width: 1200, height: 600 };
@@ -256,9 +317,18 @@ test("version thumbnails switch the inline review between frozen settings and le
     expect(review.indexOf('aria-label="历史版本"')).toBeLessThan(review.indexOf("<footer"));
     expect(review).toContain("提交提示词");
     expect(review).toContain("提交时选择的 LoRA");
-    const executed = render({ step: 5, results: [{ ...results[0], snapshot: { ...results[0].snapshot!, executionConfirmed: true, loras: [] } }], selectedResultId: "new" });
+    expect(review).toContain("此版本未保存套蒙版前的原图");
+    expect(buttonAttributes(review, "生图原图")).toContain("disabled");
+    expect(buttonAttributes(review, "遮挡区域")).toContain("disabled");
+    const executed = render({
+        step: 5,
+        results: [{ ...results[0], storageKey: "resource:result", snapshot: { ...results[0].snapshot!, rawImage: { storageKey: "resource:raw" }, executionConfirmed: true, loras: [] } }],
+        selectedResultId: "new",
+    });
     expect(executed).toContain("实际提示词");
     expect(executed).toContain("未使用");
+    expect(buttonAttributes(executed, "生图原图")).not.toContain("disabled");
+    expect(buttonAttributes(executed, "遮挡区域")).not.toContain("disabled");
     const legacy = render({ step: 5, results, selectedResultId: "old" });
     expect(legacy).toContain("未记录");
     expect(legacy).not.toContain("当时的底模");
@@ -267,6 +337,7 @@ test("version thumbnails switch the inline review between frozen settings and le
     expect(legacy).not.toContain('type="checkbox"');
     const uvOnly = render({ step: 5, results: [{ ...results[0], snapshot: { ...results[0].snapshot!, draft: { ...draft, mask: undefined } } }], selectedResultId: "new" });
     expect(buttonAttributes(uvOnly, "选定此版并导出")).not.toContain("disabled");
+    expect(uvOnly).not.toContain("此版本未保存套蒙版前的原图");
     const missing = render({ step: 5, results, selectedResultId: "removed" });
     expect(missing).toContain("未找到指定的生成版本");
     expect(missing).toContain("查看最新版本");
@@ -436,7 +507,7 @@ test("an enabled mask repaint can be turned off after switching to a model witho
     expect(markup).toMatch(/<input\b[^>]*disabled=""[^>]*aria-label="蒙版重绘"/);
 });
 
-test("mode buttons only choose a mode and the example entry respects active work", () => {
+test("mode buttons only choose a mode", () => {
     const selected: string[] = [];
     const element = ScreenCreationGenerationMode({ generationMode: "text2img", setGenerationMode: (value) => selected.push(value), disabled: false });
     const actions: (() => void)[] = [];
@@ -451,9 +522,6 @@ test("mode buttons only choose a mode and the example entry respects active work
     actions[1]();
     actions[0]();
     expect(selected).toEqual(["img2img", "text2img"]);
-    expect(buttonAttributes(render(), "使用科幻跑车示例")).not.toContain("disabled");
-    expect(buttonAttributes(render({ uploading: true }), "使用科幻跑车示例")).toContain("disabled");
-    expect(render({ applyExample: undefined })).not.toContain("使用科幻跑车示例");
 });
 
 test("unsaved UV, derived area, edit base, and independent subject have browser-ready local previews", () => {

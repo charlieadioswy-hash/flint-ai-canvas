@@ -1,19 +1,19 @@
 import { canonicalize } from "json-canonicalize";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { useQuery } from "@tanstack/react-query";
 import { useNavigate, useParams, useSearchParams } from "react-router";
 import { nanoid } from "nanoid";
 import { saveAs } from "file-saver";
 import { useEffectiveConfig, modelDisplayName, modelOptionName } from "@/stores/use-config-store";
 import { screenSubjectControls } from "@/lib/canvas/irregular-screen-model";
 import { emptyScreenWizardFields, screenWizardAutomaticPrompt, screenWizardPrompt, screenWizardStepIssue, screenWizardStructuredPrompt, type ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
+import type { ScreenUVGeometry } from "@/lib/canvas/irregular-screen-geometry";
 import { applyScreenGenerationCompletion, screenDraftImage, type ScreenProjectDraft, type ScreenProjectStep, type ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
 import { prepareScreenUV, prepareScreenSubject, prepareScreenDisplayMask, prepareScreenContentReference } from "./screen-wizard-media";
 import { forkScreenProjectDraft, switchScreenProjectDraft, setScreenProjectDelivery, updateScreenProjectDraft } from "./screen-project-storage";
 import { exportScreenVersion } from "./screen-delivery";
 import { screenWizardLiblibPromptError, screenWizardEffectivePrompt, screenWizardLiblibPromptLengthError, screenWizardLiblibTriggerError } from "./screen-wizard-prompt-optimization";
-import { optimizeScreenWizardPrompts, screenPromptOptimizationModel, translateScreenWizardPrompts } from "./screen-wizard-prompt-task";
+import { optimizeScreenWizardPrompts, screenPromptOptimizationModel, translateScreenWizardPrompts, type ScreenPromptReference } from "./screen-wizard-prompt-task";
 import { hasScreenPromptChinese, screenPromptMinimumText } from "./screen-wizard-prompt-translation";
 import { recoverableTranslateScreenWizardPrompts } from "./screen-wizard-translation-recovery";
 import { screenProjectVersionNodes } from "./screen-project-library";
@@ -50,14 +50,12 @@ import {
     screenSettingsForUVOnly,
 } from "@/lib/canvas/irregular-screen-model";
 import { liblibLoraConfigurationError, liblibLoraModelId, LIBLIB_LORA_DEFAULT_WEIGHT } from "@/lib/canvas/liblib-lora";
-import { applyScreenCarExample, screenCarExample } from "@/lib/canvas/irregular-screen-example";
 import { validateControlNetBindings } from "@/lib/canvas/controlnet";
 import { controlNetConfigurationError, controlNetType, switchControlNetPreprocessor, switchControlNetType } from "@/lib/canvas/controlnet-options";
 import { loadCanvasProjectForEditing } from "@/services/user-data-sync";
-import { fetchScreenCreationDefaults } from "@/services/api/user-data";
 import { getImageBlob } from "@/services/image-storage";
 import { persistScreenImage, screenImageFromNode, type ScreenImage } from "@/services/irregular-screen-media";
-import { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration } from "@/services/irregular-screen-generation";
+import { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration, prepareScreenWorkingStructure, persistScreenWorkingControl, type ScreenWorkingStructure } from "@/services/irregular-screen-generation";
 import { createScreenCreationSession, type ScreenCreationSession } from "./screen-creation-session";
 import type { ScreenStudioProps, ScreenCreationResult, ScreenMaskMode } from "./screen-creation-types";
 
@@ -86,10 +84,6 @@ export function useScreenCreation(): ScreenStudioProps {
     const [imageResolution, setImageResolution] = useState("auto");
     const [fields, setFields] = useState(emptyScreenWizardFields);
     const prompt = screenWizardPrompt(fields).trim();
-    const setPrompt = (text: string) => {
-        setTranslatedPromptSections(undefined);
-        setFields((value) => ({ ...value, promptOverride: text, manualPrompt: true }));
-    };
     const [step, setStep] = useState<ScreenProjectStep>(1);
     const reviewOpen = searchParams.get("review") === "1";
     const [completedSteps, setCompleted] = useState<ScreenProjectStep[]>([]);
@@ -133,7 +127,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const [error, setError] = useState("");
     const [statusText, setStatusText] = useState("");
     const [storageNotice, setStorageNotice] = useState("");
-    const [translatedPromptSections, setTranslatedPromptSections] = useState<ScreenStudioProps["translatedPromptSections"]>();
+    const [promptTranslated, setPromptTranslated] = useState(false);
     const lock = useRef<symbol | null>(null);
     const uploadEpoch = useRef(0);
     const lifetime = useRef<ScreenCreationSession | null>(null);
@@ -161,7 +155,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const size = screenWorkingSize(modelSize);
 
     const restoreDraft = (draft: ScreenProjectDraft) => {
-        setTranslatedPromptSections(undefined);
+        setPromptTranslated(false);
         const image = (value: ScreenProjectDraft["uv"]): ScreenImage | null => (value ? { ...value, url: "" } : null);
         const mode = draft.generationMode || "text2img";
         const selected = draft.model || defaultModel;
@@ -515,48 +509,76 @@ export function useScreenCreation(): ScreenStudioProps {
         return { modelId: item.modelId, name: entry?.name || item.modelId, weight: item.weight ?? LIBLIB_LORA_DEFAULT_WEIGHT, triggerWords: entry?.triggerWords || [] };
     });
     const triggerWords = chosenLoras.flatMap((l) => l.triggerWords);
-    const optimizationImage = originalUV ? mask || originalUV : outputMask || mask;
-    const hasOptimizationImage = Boolean(optimizationImage?.storageKey);
-    const optimizationModel = useMemo(() => (step === 4 ? screenPromptOptimizationModel(baseConfig, hasOptimizationImage) : undefined), [baseConfig, hasOptimizationImage, step]);
-    const automaticPrompt = mask ? screenWizardAutomaticPrompt({ hasUV: Boolean(originalUV || !outputMask), standardReferences, useSubject, hasContent: hasReference }) : "";
-    const prompts = { positive: prompt, negative: protocol === "liblib-image" ? advanced.negativePrompt || "" : "", composition: fields.screen3DPrompt?.trim() || "" };
+    // Wizard mask sources record how a display mask was derived or aligned to an existing UV.
+    const hasUV = Boolean(originalUV || maskSource || !outputMask);
+    const isGenerationStep = step === 4 && !reviewOpen;
+    const structureInput = useMemo(() => (mask && size ? { control: mask, display: outputMask, size, kind: hasUV ? ("uv" as const) : ("mask" as const) } : null), [mask, outputMask, size, hasUV]);
+    const [workingState, setWorkingState] = useState<{ input: typeof structureInput; ready?: { structure: ScreenWorkingStructure; signal: AbortSignal }; error?: string }>();
+    useLayoutEffect(() => {
+        setWorkingState(undefined);
+        if (!isGenerationStep || loading || !structureInput) return;
+        const session = lifetime.current!;
+        const controller = new AbortController();
+        const signal = AbortSignal.any([session.signal, controller.signal]);
+        void prepareScreenWorkingStructure(structureInput.control, structureInput.display, structureInput.size, structureInput.kind, signal)
+            .then((structure) => {
+                if (!signal.aborted) setWorkingState({ input: structureInput, ready: { structure, signal } });
+            })
+            .catch((failure) => {
+                if (!signal.aborted) setWorkingState({ input: structureInput, error: errorText(failure) });
+            });
+        return () => controller.abort();
+    }, [isGenerationStep, loading, structureInput, canvasId, userId]);
+    const analysis = isGenerationStep && !loading && workingState?.input === structureInput ? workingState : undefined;
+    const workingStructure = analysis?.ready?.structure;
+    const workingSignal = analysis?.ready?.signal;
+    const workingIssue = isGenerationStep && structureInput && !workingStructure ? analysis?.error || "正在分析屏幕结构工作图…" : "";
+    const optimizationReferences = useMemo(() => {
+        const images: ScreenPromptReference[] = [];
+        if (mask && workingStructure) images.push({ role: "structure", image: mask });
+        if (useSubject && subject?.storageKey) images.push({ role: "subject", image: subject });
+        if (hasReference && reference?.storageKey) images.push({ role: "content", image: reference });
+        return images;
+    }, [mask, workingStructure, useSubject, subject, hasReference, reference]);
+    const optimizationModel = useMemo(
+        () =>
+            isGenerationStep && workingStructure
+                ? screenPromptOptimizationModel(
+                      baseConfig,
+                      optimizationReferences.map(({ role }) => role),
+                  )
+                : undefined,
+        [baseConfig, optimizationReferences, isGenerationStep, workingStructure],
+    );
+    const attachedOptimizationReferences = optimizationReferences.filter(({ role }) => optimizationModel?.referenceRoles.includes(role));
+    const structurePrompt = (geometry?: ScreenUVGeometry) => (mask ? screenWizardAutomaticPrompt({ hasUV, standardReferences, useSubject, hasContent: hasReference, geometry }) : "");
+    const automaticPrompt = structurePrompt(workingStructure?.geometry);
+    const prompts = { positive: prompt, negative: protocol === "liblib-image" ? advanced.negativePrompt || "" : "" };
     const translationInput = Object.fromEntries(Object.entries(prompts).filter(([, text]) => hasScreenPromptChinese(text)));
     const needsTranslation = Object.keys(translationInput).length > 0;
-    const translationModel = useMemo(() => (step === 4 && needsTranslation ? screenPromptOptimizationModel(baseConfig, false)?.model : undefined), [baseConfig, needsTranslation, step]);
-    const screen3DDefault = useQuery({
-        queryKey: ["screen-creation-defaults", userId],
-        queryFn: ({ signal }) => fetchScreenCreationDefaults(signal),
-        enabled: step === 4 && !reviewOpen && !loading && !loadFailed,
-    });
-    const defaultComposition = screen3DDefault.data?.screen3DPrompt;
-    const compositionPrompt = prompts.composition || defaultComposition;
-    const screen3DDefaultIssue = !prompts.composition && !screen3DDefault.data ? (screen3DDefault.isError ? "默认 3D 构图提示词读取失败，请展开「3D 构图提示词」重试。" : "正在读取默认 3D 构图提示词…") : "";
-    const submissionPrompt = (positive: string) => [automaticPrompt, positive].filter(Boolean).join("\n\n");
-    const fullPrompt = (positive: string, composition?: string) => [submissionPrompt(positive), composition].filter(Boolean).join("\n\n");
-    const promptWithComposition = ({ positive, composition }: typeof prompts) => fullPrompt(positive, composition || defaultComposition);
+    const translationModel = useMemo(() => (step === 4 && needsTranslation ? screenPromptOptimizationModel(baseConfig, [])?.model : undefined), [baseConfig, needsTranslation, step]);
+    const submissionPrompt = (positive: string, constraints = automaticPrompt) => [constraints, positive].filter(Boolean).join("\n\n");
     // Canvas node and asset IDs are compiled into reference labels at submission.
-    const promptForLength = (positive: string, composition?: string) => fullPrompt(positive.replace(/@\[(?:node|asset):[^\]]+\]/g, "").trim(), composition);
+    const promptForLength = (positive: string, constraints = automaticPrompt) => submissionPrompt(positive.replace(/@\[(?:node|asset):[^\]]+\]/g, "").trim(), constraints);
     const modelLengthIssue = (positive: string) => modelPromptLengthError(baseConfig, model, "image", positive) || grokImagePromptLimitError([baseConfig.systemPrompt?.trim(), positive].filter(Boolean).join("\n\n"), protocol, modelOptionName(model)) || "";
-    const validateGenerationPrompts = (values: typeof prompts) => {
-        const complete = promptForLength(values.positive, values.composition || defaultComposition);
-        if (protocol === "liblib-image") return screenWizardLiblibPromptError(complete, values.negative, triggerWords, 0, values.composition) || modelLengthIssue(screenWizardEffectivePrompt(complete, triggerWords));
+    const validateGenerationPrompts = (values: typeof prompts, constraints = automaticPrompt) => {
+        const complete = promptForLength(values.positive, constraints);
+        if (protocol === "liblib-image") return screenWizardLiblibPromptError(complete, values.negative, triggerWords) || modelLengthIssue(screenWizardEffectivePrompt(complete, triggerWords));
         return standardReferences ? modelLengthIssue(complete) : "";
     };
-    const isGenerationStep = step === 4 && !reviewOpen;
     const preflightTranslation = () => {
-        const fixedPositive = promptForLength(screenPromptMinimumText(prompts.positive), prompts.composition ? screenPromptMinimumText(prompts.composition) : defaultComposition);
+        const fixedPositive = promptForLength(screenPromptMinimumText(prompts.positive));
         if (protocol === "liblib-image") {
-            // Until the positive fields have been translated, the result may already contain the LoRA triggers.
-            const effective = translationInput.positive || translationInput.composition ? fixedPositive : screenWizardEffectivePrompt(fixedPositive, triggerWords);
+            // The translated positive prompt may already contain the LoRA triggers.
+            const effective = translationInput.positive ? fixedPositive : screenWizardEffectivePrompt(fixedPositive, triggerWords);
             return screenWizardLiblibTriggerError(triggerWords) || screenWizardLiblibPromptLengthError(effective, screenPromptMinimumText(prompts.negative)) || modelLengthIssue(effective);
         }
         return standardReferences ? modelLengthIssue(fixedPositive) : "";
     };
     const translationModelIssue = translationModel ? "" : "没有可用的文本模型翻译中文提示词。请配置文本模型，或手动将提示词改成英文。";
     const promptIssue = isGenerationStep && needsTranslation ? preflightTranslation() || translationModelIssue : validateGenerationPrompts(prompts);
-    const reservedPositiveCharacters = protocol === "liblib-image" ? [automaticPrompt, compositionPrompt].reduce((total, text) => total + (text ? Array.from(text).length + 2 : 0), 0) : undefined;
+    const reservedPositiveCharacters = protocol === "liblib-image" && automaticPrompt ? Array.from(automaticPrompt).length + 2 : undefined;
     if (draftConflict) disabledReason = "请先处理草稿的同步冲突";
-    const optimizationUnavailableReason = optimizationModel && protocol === "liblib-image" ? screen3DDefaultIssue : "";
     const storedImage = (file: ScreenImage | null) => (file?.storageKey ? screenDraftImage(file) : undefined);
     const currentDraft: ScreenProjectDraft = {
         step,
@@ -633,9 +655,8 @@ export function useScreenCreation(): ScreenStudioProps {
         const id = canvasId || draftId.current;
         return id ? useCanvasStore.getState().openProject(id)?.creationScene?.workflow?.drafts[owner] : undefined;
     };
-    const persist = async (session: ScreenCreationSession, translated?: { draft: ScreenProjectDraft; storedDraft?: ScreenProjectDraft }) => {
+    const persist = async (session: ScreenCreationSession, working: ScreenWorkingStructure, translated?: { draft: ScreenProjectDraft; storedDraft?: ScreenProjectDraft }, signal = session.signal) => {
         session.assertActive();
-        const signal = session.signal;
         const owner = draftKey.current;
         const draft = translated?.draft ?? currentDraft;
         const storedDraft = translated ? translated.storedDraft : project?.creationScene?.workflow?.drafts[owner];
@@ -684,10 +705,11 @@ export function useScreenCreation(): ScreenStudioProps {
                 subjectReference: subjectControl && dual && "subject" in dual ? { image: subjectControl, parameters: dual.subject } : undefined,
                 standardReferences: standardReferences ? true : undefined,
                 standardSubject: standardReferences && useSubject ? subjectControl || undefined : undefined,
-                prompt: submissionPrompt(positive),
+                prompt: submissionPrompt(positive, structurePrompt(working.geometry)),
                 modelSelection: { kind: "channel", channelId: channel.id, modelKey: modelOptionName(model) },
                 controlParameters: structure,
                 fitScreenToFrame: true,
+                workingStructure: working,
                 originalUVSize: originalUV ?? undefined,
                 size,
                 modelSize: modelSize === size ? undefined : modelSize,
@@ -725,7 +747,7 @@ export function useScreenCreation(): ScreenStudioProps {
         lock.current = token;
         setBusy(true);
         setError("");
-        setTranslatedPromptSections(undefined);
+        setPromptTranslated(false);
         try {
             const existingId = canvasId || draftId.current;
             if (existingId && screenTaskNeedsRecovery(useCanvasStore.getState().openProject(existingId))) {
@@ -736,6 +758,8 @@ export function useScreenCreation(): ScreenStudioProps {
                 return;
             }
             if (generationDisabledReason) throw new Error(generationDisabledReason);
+            if (!workingStructure || !workingSignal) throw new Error("请在第 4 步确认屏幕结构工作图");
+            const signal = workingSignal;
             let values = prompts;
             let translatedDraft: { draft: ScreenProjectDraft; storedDraft?: ScreenProjectDraft } | undefined;
             if (translationModel) {
@@ -746,6 +770,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     ? await recoverableTranslateScreenWizardPrompts(baseConfig, translationModel, translationInput, { canvasId: existingId, draftId: owner }, session.signal)
                     : await translateScreenWizardPrompts(baseConfig, translationModel, translationInput, session.signal);
                 session.assertActive();
+                if (signal.aborted) throw new Error("翻译期间工作图已更新，请核对后重新生成");
                 const live = readStoredDraft(owner);
                 if (live !== before && canonicalize(live) !== canonicalize(before)) throw new Error("翻译期间草稿已更新，请核对后重新生成");
                 if (existingId && screenTaskNeedsRecovery(useCanvasStore.getState().openProject(existingId))) throw new Error("已有生图任务在处理，请先读取结果");
@@ -756,7 +781,6 @@ export function useScreenCreation(): ScreenStudioProps {
                     fields: {
                         ...fields,
                         ...(translated.positive !== undefined ? { promptOverride: translated.positive, manualPrompt: true } : {}),
-                        ...(translated.composition !== undefined ? { screen3DPrompt: translated.composition } : {}),
                     },
                     advanced: translatedAdvanced,
                 };
@@ -764,19 +788,21 @@ export function useScreenCreation(): ScreenStudioProps {
                 flushSync(() => {
                     setFields(inputDraft.fields);
                     setAdvancedValue(translatedAdvanced);
-                    setTranslatedPromptSections({ scene: translated.positive !== undefined || translated.negative !== undefined, composition: translated.composition !== undefined });
+                    setPromptTranslated(true);
                 });
                 const translatedIssue = validateGenerationPrompts(values);
                 if (translatedIssue) throw new Error(translatedIssue);
                 translatedDraft = { draft: inputDraft, storedDraft: readStoredDraft(owner) };
             }
-            const { saved, draft, owner } = await persist(session, translatedDraft);
+            const { saved, draft, owner } = await persist(session, workingStructure, translatedDraft, signal);
             session.assertActive();
+            if (signal.aborted) throw new Error("生成工作图已更新，请核对后重新生成");
             setStatusText("正在提交生成任务…");
             const snapshot: ScreenVersionSnapshot = {
                 draftId: owner,
                 draft: structuredClone(draft),
-                prompt: screenWizardEffectivePrompt(promptWithComposition(values), triggerWords),
+                prompt: screenWizardEffectivePrompt(submissionPrompt(values.positive), triggerWords),
+                uvGeometry: workingStructure.geometry,
                 modelLabel: modelDisplayName(baseConfig, model),
                 loras: chosenLoras.map(({ modelId, name, weight }) => ({ modelId, name, weight })),
                 createdAt: new Date().toISOString(),
@@ -805,7 +831,7 @@ export function useScreenCreation(): ScreenStudioProps {
     } catch (failure) {
         disabledReason ||= errorText(failure);
     }
-    const generationDisabledReason = disabledReason || (isGenerationStep && screen3DDefaultIssue) || promptIssue;
+    const generationDisabledReason = disabledReason || workingIssue || promptIssue;
     const quoteRequest = model && size && !generationDisabledReason ? modelQuoteRequest(quoteConfig, model, "image", { ...quoteRequirements, providerOptions: quoteProviderOptions }) : undefined;
     const { quote, error: quoteError, pending: quotePending, retry: retryQuote } = useCanvasModelQuote(quoteRequest, creditsEnabled && !needsRecovery && !loading);
     const credit = quote
@@ -839,7 +865,7 @@ export function useScreenCreation(): ScreenStudioProps {
         }
     };
     const changeFields = (patch: Partial<ScreenWizardFields>) => {
-        setTranslatedPromptSections(undefined);
+        setPromptTranslated(false);
         setFields((previous) => {
             const next = { ...previous, ...patch };
             if ((previous.manualPrompt || previous.promptOverride) && patch.promptOverride === undefined && screenWizardStructuredPrompt(previous) !== screenWizardStructuredPrompt(next)) {
@@ -981,24 +1007,12 @@ export function useScreenCreation(): ScreenStudioProps {
         inpaint: maskRepaint,
         setInpaint: (value) => setInpaint(!standardReferences && generationMode === "img2img" && value),
         inpaintUnavailableReason,
-        applyExample: () => {
-            setPrompt(screenCarExample.prompt);
-            setAdvancedValue(applyScreenCarExample);
-            setStorageNotice("已填入科幻超跑提示词与调试起始参数；请按当前模型生成后检查构图效果");
-        },
         prompt,
         automaticPrompt,
-        translatedPromptSections,
-        screen3DDefaults: {
-            prompt: screen3DDefault.data?.screen3DPrompt,
-            loading: screen3DDefault.isFetching && !screen3DDefault.data,
-            error: screen3DDefault.isError && !screen3DDefault.data ? errorText(screen3DDefault.error) : undefined,
-            retry: () => void screen3DDefault.refetch(),
-        },
-        setPrompt,
-        promptOptimizationUnavailableReason: optimizationUnavailableReason || undefined,
+        promptTranslated,
+        promptOptimizationUnavailableReason: workingIssue || undefined,
         promptOptimization:
-            optimizationModel && !optimizationUnavailableReason
+            optimizationModel && workingStructure && workingSignal
                 ? {
                       context: JSON.stringify([
                           userId,
@@ -1007,35 +1021,47 @@ export function useScreenCreation(): ScreenStudioProps {
                           model,
                           size,
                           optimizationModel.model,
-                          optimizationImage?.storageKey,
-                          outputMask?.storageKey,
-                          useSubject && subject?.storageKey,
-                          hasReference && reference?.storageKey,
+                          hasUV,
+                          optimizationReferences.map(({ role, image }) => [role, image.storageKey]),
+                          workingStructure.geometry,
+                          optimizationModel.referenceRoles,
                           reservedPositiveCharacters,
                           triggerWords,
                       ]),
-                      hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)}${optimizationModel.attachStructure ? "结合屏幕图" : "根据当前文字和屏幕设置"}优化。生成后可继续编辑。`,
-                      run: (input, signal) =>
-                          optimizeScreenWizardPrompts(
+                      hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => (role === "structure" ? (hasUV ? "UV 工作图" : "显示范围蒙版") : role === "subject" ? "主体参考图" : "内容原图")).join("、")}` : ""}优化。`,
+                      run: async (input, requestSignal) => {
+                          const signal = AbortSignal.any([requestSignal, workingSignal]);
+                          signal.throwIfAborted();
+                          const attachments = await Promise.all(
+                              attachedOptimizationReferences.map(async ({ role, image }) => {
+                                  const stored = await persistScreenImage(image, image.uploadKey || image.storageKey, signal);
+                                  return { role, image: role === "structure" ? await persistScreenWorkingControl(stored, workingStructure, signal) : stored };
+                              }),
+                          );
+                          signal.throwIfAborted();
+                          return optimizeScreenWizardPrompts(
                               baseConfig,
                               optimizationModel.model,
                               {
                                   ...input,
-                                  structure: originalUV || !outputMask ? "uv" : "mask",
-                                  structureSize: optimizationImage ? { width: optimizationImage.width, height: optimizationImage.height } : undefined,
+                                  structure: hasUV ? "uv" : "mask",
+                                  geometry: workingStructure.geometry,
                                   generationMode: hasReference && reference ? "img2img" : "text2img",
                                   hasSubjectReference: useSubject,
                                   reservedPositiveCharacters,
                                   triggerWords,
+                                  structuredPositive: screenWizardStructuredPrompt(fields),
+                                  supportsNegative: protocol === "liblib-image",
                               },
-                              optimizationModel.attachStructure ? optimizationImage : null,
+                              attachments,
                               signal,
-                          ),
+                          );
+                      },
                   }
                 : undefined,
         advanced,
         setAdvanced: (patch) => {
-            if (patch.negativePrompt !== undefined) setTranslatedPromptSections(undefined);
+            if (patch.negativePrompt !== undefined) setPromptTranslated(false);
             setAdvancedValue((value) => {
                 const next = { ...value, ...patch };
                 if (patch.controlType !== undefined && patch.controlType !== value.controlType)
@@ -1084,7 +1110,7 @@ export function useScreenCreation(): ScreenStudioProps {
             const path = "/canvas/" + encodeURIComponent(canvasId);
             const current = useCanvasStore.getState().openProject(canvasId);
             // Saving the first template records its mask mode even if the user later removes every node.
-            if (loadFailed || disabledReason || validateGenerationPrompts(prompts) || !current || current.nodes.length || current.creationScene?.maskMode) {
+            if (loadFailed || disabledReason || !structureInput || validateGenerationPrompts(prompts) || !current || current.nodes.length || current.creationScene?.maskMode) {
                 navigate(path);
                 return;
             }
@@ -1092,7 +1118,11 @@ export function useScreenCreation(): ScreenStudioProps {
             lock.current = token;
             setBusy(true);
             try {
-                await persist(session);
+                const signal = workingSignal || session.signal;
+                const working = workingStructure ?? (await prepareScreenWorkingStructure(structureInput.control, structureInput.display, structureInput.size, structureInput.kind, signal));
+                const issue = validateGenerationPrompts(prompts, structurePrompt(working.geometry));
+                if (issue) throw new Error(issue);
+                await persist(session, working, undefined, signal);
                 session.assertActive();
                 navigate(path);
             } catch (failure) {

@@ -165,6 +165,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         ...version,
         metadata: {
             ...version.metadata,
+            screenVersionSnapshot: { ...version.metadata!.screenVersionSnapshot!, rawImage: { storageKey: "resource:pre-mask" } },
             imageRotation: rotation,
             layerExtraction: {
                 sourceNodeId: "uv",
@@ -208,6 +209,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
     const expected = [
         "resource:old-input",
         "resource:old-result",
+        "resource:pre-mask",
         "resource:master",
         "resource:rotated-left",
         "resource:previous-master",
@@ -254,6 +256,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
             [copied, media],
             [remoteNode, remoteFiles],
         ] as const) {
+            expect(node.metadata?.screenVersionSnapshot?.rawImage?.storageKey).toBe(mapping.get("resource:pre-mask")!.storageKey);
             const state = currentImageRotation(node);
             expect(state).toBeDefined();
             const restored = applyCanvasImageRotation(node, { ...state!, quarterTurns: 0 });
@@ -287,6 +290,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         expect([...collectImageStorageKeys(imported)].sort()).toEqual([...uploaded.keys()].sort());
         const synced = await ensureRemoteResourceReferences(imported, uploaded);
         expect(JSON.stringify(synced)).not.toContain("image:guest:");
+        expect(synced.nodes[0].metadata?.screenVersionSnapshot?.rawImage).toEqual(remoteNode.metadata?.screenVersionSnapshot?.rawImage);
         expect(synced.nodes[0].metadata?.imageRotation).toEqual(remoteNode.metadata?.imageRotation);
         expect(synced.nodes[0].metadata?.layerExtraction).toEqual(remoteNode.metadata?.layerExtraction);
         expect(synced.nodes[0].metadata?.mediaVersions?.[0].media.imageRotation).toEqual(remoteNode.metadata?.mediaVersions?.[0].media.imageRotation);

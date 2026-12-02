@@ -102,3 +102,50 @@ export function deriveIrregularScreenMask(source: IrregularScreenPixels, request
     if (activePixels > 0 && activePixels / pixels < 0.001) warnings.push("有效区域小于图片的 0.1%，请确认预览中的屏幕区域。");
     return { width, height, data: output, mode, valid: !reason, reason, coverage: total / (255 * pixels), bounds: activePixels ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 } : undefined, warnings };
 }
+
+/** Black areas inside a closed screen outline stay visible, including internal UV guides. */
+export function extractScreenDisplayArea(pixels: IrregularScreenPixels) {
+    const { width, height, data } = pixels;
+    const count = width * height;
+    for (let offset = 3; offset < data.length; offset += 4) {
+        if (data[offset] <= BLACK_TOLERANCE) {
+            const result = deriveIrregularScreenMask(pixels, "alpha");
+            return result.valid ? { data: result.data, source: "alpha" as const } : null;
+        }
+    }
+    const outside = new Uint8Array(count);
+    const queue = new Uint32Array(count);
+    let start = 0,
+        end = 0;
+    function include(index: number) {
+        if (outside[index]) return;
+        const i = index * 4;
+        if (Math.max(data[i], data[i + 1], data[i + 2]) * data[i + 3] > BLACK_TOLERANCE * 255) return;
+        outside[index] = 1;
+        queue[end++] = index;
+    }
+    for (let x = 0; x < width; x++) {
+        include(x);
+        include((height - 1) * width + x);
+    }
+    for (let y = 1; y < height - 1; y++) {
+        include(y * width);
+        include((y + 1) * width - 1);
+    }
+    while (start < end) {
+        const index = queue[start++],
+            x = index % width;
+        if (x > 0) include(index - 1);
+        if (x < width - 1) include(index + 1);
+        if (index >= width) include(index - width);
+        if (index < count - width) include(index + width);
+    }
+    if (!end || end === count) return null;
+    const output = new Uint8ClampedArray(data.length);
+    for (let i = 0; i < count; i++) {
+        const value = outside[i] ? 0 : 255;
+        output[i * 4] = output[i * 4 + 1] = output[i * 4 + 2] = value;
+        output[i * 4 + 3] = 255;
+    }
+    return { data: output, source: "black-background" as const };
+}

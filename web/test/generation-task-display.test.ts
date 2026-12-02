@@ -28,6 +28,8 @@ describe("作品保存阶段", () => {
     });
     test("分别表达生成、下载、上传和登记，不把保存失败当成生成失败", () => {
         expect(mediaDeliverySummary("failed", "download")).toBe("生成成功 · 下载失败");
+        expect(mediaDeliverySummary("failed", "output_mask")).toBe("生成成功 · 下载成功 · 应用输出蒙版失败");
+        expect(mediaDeliverySummary("failed", "raw_save")).toBe("生成成功 · 下载成功 · 保存裁切前原图失败");
         expect(mediaDeliverySummary("failed", "upload")).toBe("生成成功 · 下载成功 · 上传 OSS失败");
         expect(mediaDeliverySummary("failed", "register")).toBe("生成成功 · 文件保存成功 · 登记素材失败");
         expect(mediaDeliverySummary("failed", "checkpoint")).not.toContain("下载成功");

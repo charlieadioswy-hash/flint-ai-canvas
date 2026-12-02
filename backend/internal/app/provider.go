@@ -231,7 +231,7 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 				return nil, err
 			}
 		}
-		input.Prompt = screenImageProviderPrompt(input)
+		input.Prompt = legacyScreenImageProviderPrompt(input)
 		return s.runWorkflowProviderTask(ctx, input)
 	}
 	if input.Mode == "image" && input.Metadata != nil {

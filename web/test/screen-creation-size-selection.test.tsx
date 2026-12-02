@@ -29,10 +29,9 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         import("../src/services/irregular-screen-media"),
         import("../src/components/canvas/use-canvas-model-quote"),
     ]);
-    const [{ QueryClient, QueryClientProvider, notifyManager }, userData] = await Promise.all([import("@tanstack/react-query"), import("../src/services/api/user-data")]);
+    const { QueryClient, QueryClientProvider, notifyManager } = await import("@tanstack/react-query");
+    const screenGeneration = await import("../src/services/irregular-screen-generation");
     notifyManager.setScheduler(queueMicrotask);
-    const default3DPrompt = "Use continuous perspective across the screen faces. Separate the foreground, subject, and background.";
-    const load3DDefaults = spyOn(userData, "fetchScreenCreationDefaults").mockResolvedValue({ screen3DPrompt: default3DPrompt });
     const channelId = "screen-channel";
     const modelKey = "0ea388c7eb854be3ba3c6f65aac6bfd3";
     const model = configModule.encodeChannelModel(channelId, modelKey);
@@ -68,7 +67,14 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const image = { storageKey: "", name: file.name, blob: file, url: "", width, height };
         return { original: image, control: image, mask: { ...image, name: "显示范围" }, maskSource: "alpha" };
     });
-    spyOn(media, "persistScreenImage").mockImplementation(async (image) => ({ ...image, storageKey: "resource:" + image.name }));
+    spyOn(media, "persistScreenImage").mockImplementation(async (image) => ({ ...image, storageKey: image.storageKey.startsWith("resource:") ? image.storageKey : "resource:" + image.name }));
+    const prepareWorking = spyOn(screenGeneration, "prepareScreenWorkingStructure").mockImplementation(async (control, mask, size) => {
+        const [width, height] = size.split("x").map(Number);
+        return {
+            layout: { width, height, needsPadding: false, rect: { x: 0, y: 0, width, height } },
+            geometry: { width, height, hasMask: !!mask, uv: { bounds: { left: 5, top: 8, right: 92, bottom: 93 }, turns: {} } },
+        };
+    });
 
     const { useScreenCreation } = await import("../src/pages/screen-creation/use-screen-creation");
 
@@ -110,6 +116,10 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             await act(async () => root.unmount());
             queryClient.clear();
         }
+    }
+
+    async function editPrompt(screen: () => ScreenStudioProps, text: string) {
+        await act(async () => screen().onFieldsChange({ promptOverride: text, manualPrompt: true }));
     }
 
     test("自动尺寸跟随更换后的蒙版，手动尺寸不变", async () => {
@@ -277,7 +287,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test("构图编辑器无需展开即可校验完整提示词并为 AI 优化预留空间", async () => {
+    test("Liblib 只为发送的 UV 约束和 LoRA 预留提示词空间", async () => {
         const [{ createScreenProject }, { useCanvasStore }, sync, optimization] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),
             import("../src/stores/canvas/use-canvas-store"),
@@ -285,7 +295,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             import("../src/pages/screen-creation/screen-wizard-prompt-task"),
         ]);
         const uv = { storageKey: "resource:uv", name: "UV", width: 1280, height: 720 };
-        const id = createScreenProject("构图预算");
+        const id = createScreenProject("提示词预算");
         const project = () => useCanvasStore.getState().openProject(id)!;
         const scene = structuredClone(project().creationScene!);
         const draft = scene.workflow!.drafts.main;
@@ -293,7 +303,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         draft.fields.legacyPrompt = "A music box";
         useCanvasStore.setState({ projects: [{ ...project(), creationScene: scene }] });
         spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
-        const selection = spyOn(optimization, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", attachStructure: false });
+        const selection = spyOn(optimization, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: ["structure"] });
         const optimize = spyOn(optimization, "optimizeScreenWizardPrompts").mockResolvedValue({ positive: "A music box", negative: "" });
         const translate = spyOn(optimization, "translateScreenWizardPrompts").mockRejectedValue(new Error("不应提交翻译"));
         const loraId = "11111111111111111111111111111111";
@@ -305,24 +315,16 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             models: [{ id: loraId, name: "测试 LoRA", baseModel: "sdxl", triggerWords: ["雕花"] }],
         };
         const catalog = spyOn(configModule, "useEffectiveConfig").mockReturnValue(testConfig);
-        const request = Promise.withResolvers<{ screen3DPrompt: string }>();
-        load3DDefaults.mockImplementationOnce(() => request.promise);
         try {
             await withScreen("/screen-creation/" + id, async (screen) => {
-                expect(screen().screen3DDefaults.loading).toBe(true);
-                expect(screen().canGenerate).toBe(false);
-                expect(screen().promptOptimization).toBeUndefined();
-                await act(async () => request.reject(new Error("默认提示词读取失败")));
-                expect(screen().screen3DDefaults.error).toBe("默认提示词读取失败");
-                expect(screen().disabledReason).toContain("展开「3D 构图提示词」重试");
-                await act(async () => screen().screen3DDefaults.retry());
-                expect(screen().screen3DDefaults.prompt).toBe(default3DPrompt);
+                expect(screen().promptOptimization).toBeDefined();
+                expect(screen().canGenerate, screen().disabledReason).toBe(true);
 
                 const structure = Array.from(screen().automaticPrompt!).length + 2;
-                const budget = 2000 - structure - Array.from(default3DPrompt).length - 2;
-                await act(async () => screen().setPrompt("a".repeat(budget)));
+                const budget = 2000 - structure;
+                await editPrompt(screen, "a".repeat(budget));
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
-                await act(async () => screen().setPrompt("a".repeat(budget + 1)));
+                await editPrompt(screen, "a".repeat(budget + 1));
                 expect(screen().canGenerate).toBe(false);
                 expect(screen().disabledReason).toContain("2000");
                 await act(async () => screen().setAdvanced({ negativePrompt: "模糊" }));
@@ -331,17 +333,10 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await act(async () => screen().generate());
                 expect(translate).not.toHaveBeenCalled();
                 await screen().promptOptimization!.run({ positive: screen().prompt, negative: "" }, new AbortController().signal);
-                expect(optimize.mock.calls[0][2].reservedPositiveCharacters).toBe(2000 - budget);
+                expect(optimize.mock.calls[0][2].reservedPositiveCharacters).toBe(structure);
+                expect(optimize.mock.calls[0][3]).toMatchObject([{ role: "structure", image: uv }]);
 
-                await act(async () => screen().onFieldsChange({ screen3DPrompt: "强调景深" }));
-                expect(screen().canGenerate, screen().disabledReason).toBe(true);
-                await act(async () => screen().onFieldsChange({ screen3DPrompt: "Depth." }));
-                expect(screen().canGenerate, screen().disabledReason).toBe(true);
-                await act(async () => screen().onFieldsChange({ screen3DPrompt: "  " }));
-                expect(screen().canGenerate).toBe(false);
-                expect(screen().disabledReason).toContain("2000");
-
-                await act(async () => screen().setPrompt("A music box."));
+                await editPrompt(screen, "A music box.");
                 await act(async () => screen().setAdvanced({ negativePrompt: "b".repeat(2000) + "，模糊" }));
                 expect(screen().canGenerate).toBe(false);
                 expect(screen().disabledReason).toContain("负向提示词超过 2000");
@@ -362,6 +357,62 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
+    test("尺寸或蒙版更新后只用当前工作图优化，提交和版本沿用同一份几何", async () => {
+        const [{ createScreenProject }, { useCanvasStore }, sync, optimization] = await Promise.all([
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/pages/screen-creation/screen-wizard-prompt-task"),
+        ]);
+        const uv = { storageKey: "resource:uv", name: "UV", width: 1280, height: 720 };
+        const mask = { ...uv, storageKey: "resource:display", name: "显示范围" };
+        const id = createScreenProject("工作图几何");
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const scene = structuredClone(project().creationScene!);
+        const draft = scene.workflow!.drafts.main;
+        Object.assign(draft, { model, step: 4, completedSteps: [1, 2, 3], uv, originalUV: uv, mask });
+        draft.fields.legacyPrompt = "A ceramic vase near the front of the room.";
+        useCanvasStore.setState({ projects: [{ ...project(), creationScene: scene }] });
+        spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        const selection = spyOn(optimization, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: ["structure"] });
+        const optimize = spyOn(optimization, "optimizeScreenWizardPrompts").mockResolvedValue({ positive: draft.fields.legacyPrompt, negative: "" });
+        const uploadWorking = spyOn(screenGeneration, "persistScreenWorkingControl").mockImplementation(async (image, { geometry }) => ({ ...image, storageKey: `resource:work-${geometry.width}x${geometry.height}` }));
+        const save = spyOn(screenGeneration, "saveScreenCanvas").mockImplementation(async () => project());
+        const submit = spyOn(screenGeneration, "submitScreenGeneration").mockRejectedValue(new Error("已捕获提交"));
+        try {
+            await withScreen("/screen-creation/" + id, async (screen) => {
+                expect(screen().automaticPrompt).toContain("1280×720");
+                const beforeResize = screen().promptOptimization!;
+                await act(async () => screen().setSize("1024x1024"));
+                const input = { positive: screen().prompt, negative: "" };
+                const signal = new AbortController().signal;
+                await expect(beforeResize.run(input, signal)).rejects.toThrow();
+                expect(optimize).not.toHaveBeenCalled();
+                await screen().promptOptimization!.run(input, signal);
+                expect(optimize.mock.calls[0][2].geometry).toMatchObject({ width: 1024, height: 1024, hasMask: true });
+                expect(optimize.mock.calls[0][3]).toMatchObject([{ role: "structure", image: { storageKey: "resource:work-1024x1024" } }]);
+                expect(screen().prompt).toBe(draft.fields.legacyPrompt);
+                const work = uploadWorking.mock.calls[0][1];
+                const automaticPrompt = screen().automaticPrompt;
+                await act(async () => screen().generate());
+                expect(save.mock.calls[0][1].workingStructure).toBe(work);
+                expect(save.mock.calls[0][1].prompt).toBe(automaticPrompt + "\n\n" + input.positive);
+                expect(submit.mock.calls[0][3]).toMatchObject({ uvGeometry: work.geometry, draft: { uv, mask } });
+
+                await act(async () => screen().clearDisplayMask());
+                expect(prepareWorking.mock.lastCall?.[1]).toBeNull();
+                await screen().promptOptimization!.run(input, signal);
+                expect(optimize.mock.calls[1][2].geometry).toMatchObject({ width: 1024, height: 1024, hasMask: false });
+            });
+        } finally {
+            selection.mockRestore();
+            optimize.mockRestore();
+            uploadWorking.mockRestore();
+            save.mockRestore();
+            submit.mockRestore();
+        }
+    });
+
     test("一次翻译所有中文提示词，回显后用相同文本生成，重试跳过英文", async () => {
         const [{ createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync, service, translation] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),
@@ -371,31 +422,32 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             import("../src/services/irregular-screen-generation"),
             import("../src/pages/screen-creation/screen-wizard-prompt-task"),
         ]);
-        const input = { positive: "两位木雕舞者站在圆台中央", negative: "画面模糊", composition: "让圆台前沿遮住内转角" };
-        const output = { positive: "Two wooden dancers stand at the center of the pedestal.", negative: "Blur.", composition: "Let the front of the pedestal overlap the inner fold." };
+        const input = { positive: "两位木雕舞者站在圆台中央", negative: "画面模糊" };
+        const output = { positive: "Two wooden dancers stand at the center of the pedestal.", negative: "Blur." };
         const uv = { storageKey: "resource:translation-uv", name: "translation-uv", width: 1280, height: 720 };
         const draft = emptyScreenWorkflow().drafts.main;
+        const legacyFields = { ...draft.fields, legacyPrompt: input.positive, screen3DPrompt: "让圆台前沿遮住内转角" };
         const id = createScreenProject("点击生成时翻译", {
             ...draft,
             model,
             step: 4,
             completedSteps: [1, 2, 3],
-            fields: { ...draft.fields, legacyPrompt: input.positive, screen3DPrompt: input.composition },
+            fields: legacyFields,
             uv,
             originalUV: uv,
         });
         const project = () => useCanvasStore.getState().openProject(id)!;
         spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
-        const selection = spyOn(translation, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", attachStructure: true });
+        const selection = spyOn(translation, "screenPromptOptimizationModel").mockImplementation((_config, referenceRoles) => ({ model: "text-model", referenceRoles: [...referenceRoles] }));
         const translated = Promise.withResolvers<typeof output>();
         const translate = spyOn(translation, "translateScreenWizardPrompts").mockReturnValue(translated.promise);
         const save = spyOn(service, "saveScreenCanvas").mockImplementation(async () => project());
         const submit = spyOn(service, "submitScreenGeneration").mockRejectedValue(new Error("已捕获提交"));
         try {
             await withScreen("/screen-creation/" + id, async (screen) => {
-                const promptStatesAtSubmission: Array<{ positive: string; negative: string; composition?: string }> = [];
+                const promptStatesAtSubmission: Array<{ positive: string; negative: string; translated?: boolean }> = [];
                 submit.mockImplementation(async () => {
-                    promptStatesAtSubmission.push({ positive: screen().prompt, negative: screen().advanced.negativePrompt, composition: screen().fields.screen3DPrompt });
+                    promptStatesAtSubmission.push({ positive: screen().prompt, negative: screen().advanced.negativePrompt, translated: screen().promptTranslated });
                     throw new Error("已捕获提交");
                 });
                 await act(async () => screen().setAdvanced({ negativePrompt: input.negative }));
@@ -405,7 +457,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                     generation = screen().generate();
                 });
                 expect(screen().busy).toBe(true);
-                expect(selection.mock.calls.some(([, hasStructureImage]) => hasStructureImage === false)).toBe(true);
+                expect(selection.mock.calls.some(([, referenceRoles]) => referenceRoles.length === 0)).toBe(true);
                 await act(async () => {
                     void screen().generate();
                 });
@@ -421,12 +473,12 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 });
                 const expectedPrompt = screen().automaticPrompt + "\n\n" + output.positive;
                 expect(save.mock.calls[0][1]).toMatchObject({ prompt: expectedPrompt, providerOptions: { "liblib-image": { negativePrompt: output.negative } } });
-                expect(promptStatesAtSubmission).toEqual([output]);
+                expect(promptStatesAtSubmission).toEqual([{ ...output, translated: true }]);
                 expect(submit.mock.calls[0][3]).toMatchObject({
-                    prompt: expectedPrompt + "\n\n" + output.composition,
-                    draft: { fields: { legacyPrompt: input.positive, promptOverride: output.positive, screen3DPrompt: output.composition }, advanced: { negativePrompt: output.negative } },
+                    prompt: expectedPrompt,
+                    draft: { fields: { legacyPrompt: input.positive, promptOverride: output.positive }, advanced: { negativePrompt: output.negative } },
                 });
-                expect(project().creationScene!.workflow!.drafts.main.fields).toMatchObject({ promptOverride: output.positive, screen3DPrompt: output.composition });
+                expect(project().creationScene!.workflow!.drafts.main.fields.promptOverride).toBe(output.positive);
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 await act(async () => screen().generate());
                 expect(translate).toHaveBeenCalledTimes(1);
@@ -456,13 +508,13 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             model,
             step: 4,
             completedSteps: [1, 2, 3],
-            fields: { ...draft.fields, legacyPrompt: "烛光", screen3DPrompt: "Depth." },
+            fields: { ...draft.fields, legacyPrompt: "烛光" },
             uv,
             originalUV: uv,
         });
         const project = () => useCanvasStore.getState().openProject(id)!;
         spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
-        const selection = spyOn(translation, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", attachStructure: false });
+        const selection = spyOn(translation, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: [] });
         const translate = spyOn(translation, "translateScreenWizardPrompts")
             .mockRejectedValueOnce(new Error("文本模型暂不可用"))
             .mockResolvedValueOnce({ positive: "a".repeat(2001) });
@@ -476,7 +528,6 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().error).toContain("文本模型暂不可用");
                 expect(screen().prompt).toBe("烛光");
                 expect(screen().advanced.negativePrompt).toBe("Blur.");
-                expect(screen().fields.screen3DPrompt).toBe("Depth.");
                 expect(translate.mock.calls[0][2]).toEqual({ positive: "烛光" });
                 expect(save).not.toHaveBeenCalled();
                 expect(submit).not.toHaveBeenCalled();
@@ -486,7 +537,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(save).not.toHaveBeenCalled();
                 expect(submit).not.toHaveBeenCalled();
 
-                await act(async () => screen().setPrompt("烛光下的木雕"));
+                await editPrompt(screen, "烛光下的木雕");
                 const pending = Promise.withResolvers<{ positive: string }>();
                 translate.mockReturnValueOnce(pending.promise);
                 let generation!: void | Promise<void>;
@@ -506,8 +557,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(submit).not.toHaveBeenCalled();
 
                 selection.mockReturnValue(undefined);
-                await act(async () => screen().setPrompt("An English prompt."));
-                await act(async () => screen().setPrompt("最后修改的画面"));
+                await editPrompt(screen, "An English prompt.");
+                await editPrompt(screen, "最后修改的画面");
                 expect(screen().canGenerate).toBe(false);
                 expect(screen().disabledReason).toContain("文本模型");
                 await act(async () => screen().generate());
@@ -666,11 +717,11 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         try {
             await withScreen("/screen-creation/" + id, async (screen) => {
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
-                await act(async () => screen().setPrompt("a".repeat(1990)));
+                await editPrompt(screen, "a".repeat(1990));
                 expect(screen().canGenerate).toBe(false);
                 expect(screen().disabledReason).toContain("2000");
                 const edited = "Two wooden dancers on a circular platform. Keep the rear window mullions visible.";
-                await act(async () => screen().setPrompt(edited));
+                await editPrompt(screen, edited);
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 await act(async () => screen().generate());
                 const input = save.mock.calls[0][1];
@@ -680,7 +731,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(input.prompt).not.toContain("Image 1");
                 expect(submit.mock.calls[0][3]).toMatchObject({
                     draftId: "main",
-                    prompt: input.prompt + "\n\n" + default3DPrompt,
+                    prompt: input.prompt,
                     draft: {
                         size: "1024x768",
                         sizeMode: "auto",
@@ -734,20 +785,20 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         image.references.promptMaxChars = 2000;
         Object.assign(ordinary.channels[0].modelCosts![0], { protocol: "wangsu-gemini-image", defaultOptions: {}, capabilityConfig: { version: 1, image } });
         const catalog = spyOn(configModule, "useEffectiveConfig").mockReturnValue(ordinary);
-        const selection = spyOn(translation, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", attachStructure: false });
+        const selection = spyOn(translation, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: [] });
         const translate = spyOn(translation, "translateScreenWizardPrompts").mockResolvedValue({ positive: "A music box" });
         const save = spyOn(service, "saveScreenCanvas").mockImplementation(async () => project());
         const submit = spyOn(service, "submitScreenGeneration").mockRejectedValue(new Error("已捕获提交"));
         try {
             await withScreen("/screen-creation/" + id, async (screen) => {
-                await act(async () => screen().setPrompt("a".repeat(2001) + "，八音盒"));
+                await editPrompt(screen, "a".repeat(2001) + "，八音盒");
                 expect(screen().canGenerate).toBe(false);
                 expect(screen().disabledReason).toContain("最多 2000 个字符");
                 await act(async () => screen().generate());
                 expect(translate).not.toHaveBeenCalled();
                 expect(submit).not.toHaveBeenCalled();
 
-                await act(async () => screen().setPrompt("八音盒"));
+                await editPrompt(screen, "八音盒");
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 expect(screen().modelSize).toBe("16:9");
                 expect(screen().size).toBe("1024x576");
@@ -760,16 +811,17 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(input).toMatchObject({ size: "1024x576", modelSize: "16:9", standardReferences: true, controlImage: uv, outputMask: mask, standardSubject: subject });
                 expect(input.controlParameters).toBeUndefined();
                 expect(input.prompt).toContain("Image 1 is the screen UV layout.");
+                expect(input.prompt).toContain("Its geometry overrides conflicting text and references.");
                 expect(input.prompt).toContain("Align all visible fold lines, inner-frame edges");
                 expect(input.prompt).toContain("platform boundaries");
                 expect(input.prompt).toContain("Image 2 is the subject reference.");
                 expect(input.prompt).toContain("A music box");
                 expect(input.prompt).toBe(screen().automaticPrompt + "\n\n" + screen().prompt);
                 expect(submit.mock.calls[0][1].size).toBe("16:9");
-                expect(submit.mock.calls[0][3]?.prompt).toBe(input.prompt + "\n\n" + default3DPrompt);
+                expect(submit.mock.calls[0][3]?.prompt).toBe(input.prompt);
                 expect(submit.mock.calls[0][3]?.draft).toMatchObject({ size: "1024x576", modelSize: "16:9", uv, mask, subject });
 
-                await act(async () => screen().setPrompt("Follow @图片1."));
+                await editPrompt(screen, "Follow @图片1.");
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 await act(async () => screen().generate());
                 expect(translate).toHaveBeenCalledTimes(1);

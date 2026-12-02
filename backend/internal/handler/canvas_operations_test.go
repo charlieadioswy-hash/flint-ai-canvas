@@ -58,33 +58,6 @@ func newCanvasOperationsHTTPTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 	return router, db
 }
 
-func TestScreenCreationDefaultsHTTP(t *testing.T) {
-	router, _ := newCanvasOperationsHTTPTest(t)
-	for _, authenticated := range []bool{false, true} {
-		req := httptest.NewRequest(http.MethodGet, "/api/screen-creation/defaults", nil)
-		wantStatus := http.StatusUnauthorized
-		if authenticated {
-			req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "session.test-token"})
-			wantStatus = http.StatusOK
-		}
-		out := httptest.NewRecorder()
-		router.ServeHTTP(out, req)
-		if out.Code != wantStatus {
-			t.Fatalf("status = %d, want %d: %s", out.Code, wantStatus, out.Body.String())
-		}
-		if authenticated {
-			var body struct {
-				Data struct {
-					Prompt string `json:"screen3DPrompt"`
-				} `json:"data"`
-			}
-			if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil || body.Data.Prompt != service.DefaultScreen3DPrompt {
-				t.Fatalf("default prompt response = %q, error = %v", body.Data.Prompt, err)
-			}
-		}
-	}
-}
-
 func TestCanvasOperationsHTTPCreateRenameAndReload(t *testing.T) {
 	router, db := newCanvasOperationsHTTPTest(t)
 	request := func(t *testing.T, method, path, body string) []byte {
