@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { CanvasProject } from "../src/stores/canvas/use-canvas-store";
 import type { AiConfig } from "../src/stores/use-config-store";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
+import { emptyScreenWorkflow, type ScreenVersionSnapshot } from "../src/lib/canvas/irregular-screen-workflow";
 
 // Module and store spies stay in a child process, including when the whole suite runs.
 if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
@@ -69,7 +70,7 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
         if (url !== "/tasks/screen-task") throw new Error(`Unexpected GET ${url}`);
         return polledTask as never;
     });
-    const { submitScreenGeneration, recoverScreenGeneration } = await import("../src/services/irregular-screen-generation");
+    const { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration } = await import("../src/services/irregular-screen-generation");
 
     function task(status: GenerationTask["status"]): GenerationTask {
         return { id: "screen-task", projectId: "screen-canvas", type: "canvas_image", status, stage: status, prompt: "A colorful landscape", attempts: 1, createdAt: "2026-01-01T00:00:00Z", updatedAt: "2026-01-01T00:00:00Z" };
@@ -145,6 +146,179 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
     });
 
     describe("real generation preparation", () => {
+        test("fits the original inpaint image to the same pixel rectangle as the UV and output mask before task submission", async () => {
+            const [resources, storage, assets] = await Promise.all([import("../src/services/api/resources"), import("../src/services/image-storage"), import("../src/services/project-asset-sync")]);
+            const draws: number[][] = [];
+            const raster = {
+                getContext: () => ({
+                    drawImage: (_: unknown, ...rect: number[]) => draws.push(rect),
+                    fillRect() {},
+                    getImageData: (_x: number, _y: number, width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) }),
+                    putImageData() {},
+                }),
+                toBlob: (done: (value: Blob) => void) => done(new Blob(["working image"])),
+            };
+            Object.defineProperty(globalThis, "document", { configurable: true, value: { createElement: () => ({ ...raster }) } });
+            Object.defineProperty(globalThis, "createImageBitmap", { configurable: true, value: async () => ({ close() {} }) });
+            const read = spyOn(storage, "getImageBlob").mockResolvedValue(new Blob(["original"]));
+            const upload = spyOn(resources, "uploadResourceFile").mockImplementation(async (blob, _kind, meta) => ({ id: meta!.fileName!, size: blob.size }) as Awaited<ReturnType<typeof resources.uploadResourceFile>>);
+            const asset = spyOn(assets, "ensureCanvasNodeAsset").mockImplementation(async ({ node }) => ({ assetId: "asset-" + node.id, created: true, linkedToProject: false, syncPending: false }));
+            try {
+                for (const { original, working, frame, rect, padded } of [
+                    { original: [4608, 2304], working: [2048, 1024], frame: [1024, 512], rect: [0, 0, 2048, 1024], padded: false },
+                    { original: [5983, 3368], working: [1930, 1087], frame: [1024, 1024], rect: [0, 223, 1024, 577], padded: true },
+                ]) {
+                    setup(true, true);
+                    draws.length = 0;
+                    const inputImage = (name: string, [width, height]: number[]) => ({ storageKey: "resource:" + name, name, width, height });
+                    const contentReference = inputImage("base", original);
+                    const settings = model.screenDefaultSettings(config, config.model, "img2img");
+                    const input = {
+                        fitScreenToFrame: true,
+                        originalUVSize: { width: original[0], height: original[1] },
+                        generationMode: "img2img" as const,
+                        inpaint: true,
+                        controlImage: inputImage("uv", working),
+                        outputMask: inputImage("matte", working),
+                        contentReference,
+                        size: frame.join("x"),
+                        prompt: "Repaint the screen",
+                        modelSelection: node().metadata!.generationSpec!.modelSelection,
+                        controlParameters: model.screenControlParameters(settings),
+                        providerOptions: model.screenProviderOptions(config, config.model, settings, "img2img", true),
+                    };
+                    await expect(saveScreenCanvas(project.id, { ...input, contentReference: { ...contentReference, height: contentReference.height - 1 } })).rejects.toThrow("像素尺寸一致");
+                    config.size = input.size;
+                    const prepared = await saveScreenCanvas(project.id, input);
+                    await submitScreenGeneration(prepared, config);
+                    const [width, height] = padded ? frame : working;
+                    expect(draws).toEqual(padded ? [rect, rect, rect] : [rect]);
+                    const submittedInput = submitted.at(-1)!.input!;
+                    expect(submittedInput.referenceImages).toMatchObject([{ storageKey: "resource:base-工作图.png", width, height }]);
+                    expect(submittedInput.mask).toMatchObject({ width, height });
+                    expect(submittedInput.outputMask!.image).toMatchObject({ width, height });
+                    expect(submittedInput.controlNet![0].image).toMatchObject({ width, height });
+                }
+            } finally {
+                read.mockRestore();
+                upload.mockRestore();
+                asset.mockRestore();
+                Reflect.deleteProperty(globalThis, "document");
+                Reflect.deleteProperty(globalThis, "createImageBitmap");
+            }
+        });
+        test("binds a portrait subject as a second control, preserves the UV when replacing or removing the subject", async () => {
+            const profile = config.channels[0].modelCosts![0].capabilityConfig!.image!.controlNet!;
+            profile.maxUnits = 2;
+            profile.preprocessors.push("ip-adapter_clip_sdxl_plus_vith");
+            profile.models!.push("38ee73f1d45c11ee9b5e00163e365853");
+            const settings = model.screenDefaultSettings(config, config.model);
+            const controls = model.screenSubjectControls(config, config.model, settings);
+            if ("error" in controls) throw new Error(controls.error);
+            const input = {
+                generationMode: "text2img" as const,
+                controlImage: { storageKey: "resource:uv", width: 1024, height: 576 },
+                outputMask: { storageKey: "resource:area", width: 1024, height: 576 },
+                subjectReference: { image: { storageKey: "resource:sculpture", width: 268, height: 304 }, parameters: controls.subject },
+                controlParameters: controls.structure,
+                size: "1024x576",
+                prompt: "A sculpture on the platform",
+                modelSelection: node().metadata!.generationSpec!.modelSelection,
+                providerOptions: model.screenProviderOptions(config, config.model, settings, "text2img"),
+            };
+            const template = domain.buildIrregularScreenTemplate({ ...input, existingProject: project });
+            expect(domain.isIrregularScreenScene(template.creationScene)).toBe(true);
+            const replacement = { ...input.subjectReference, image: { ...input.subjectReference.image, storageKey: "resource:horse" } };
+            const next = domain.buildIrregularScreenTemplate({ ...input, subjectReference: replacement, existingProject: template });
+            expect(next.creationScene.nodeIds).toEqual(template.creationScene.nodeIds);
+            project = { ...project, ...next };
+            config.size = input.size;
+            await submitScreenGeneration(project, config);
+            expect(submitted[0].input!.controlNet).toMatchObject([
+                { image: { storageKey: "resource:uv" }, parameters: { preprocessor: "canny" } },
+                { image: { storageKey: "resource:horse", width: 268, height: 304 }, parameters: { preprocessor: "ip-adapter_clip_sdxl_plus_vith", resizeMode: "fill" } },
+            ]);
+            expect(submitted[0].input!.referenceImages).toEqual([]);
+            expect(submitted[0].input!.outputMask).toMatchObject({ image: { storageKey: "resource:area" } });
+            const removed = domain.buildIrregularScreenTemplate({ ...input, subjectReference: undefined, existingProject: next });
+            expect(removed.creationScene.nodeIds.subjectReference).toBeUndefined();
+            expect(removed.connections).toHaveLength(2);
+            expect(removed.nodes.find((n) => n.id === removed.generationNodeId)?.metadata?.generationSpec?.options.controlNet).toHaveLength(1);
+        });
+        test("submits ordinary UV, subject and content references in order and keeps the output mask separate", async () => {
+            const channel = config.channels[0];
+            channel.interfaceType = "gemini-image";
+            const modelCost = channel.modelCosts![0];
+            modelCost.protocol = "gemini-image";
+            modelCost.defaultOptions = {};
+            modelCost.capabilityConfig = { version: 1, image: capabilities.defaultImageCapabilityConfig("gemini-image") };
+            config.size = "16:9";
+            const template = domain.buildIrregularScreenTemplate({
+                generationMode: "img2img",
+                standardReferences: true,
+                controlImage: { storageKey: "resource:uv", width: 1024, height: 576 },
+                outputMask: { storageKey: "resource:area", width: 1024, height: 576 },
+                standardSubject: { storageKey: "resource:subject", width: 268, height: 304 },
+                contentReference: { storageKey: "resource:base", width: 1024, height: 576 },
+                prompt: "A sculpture on the platform",
+                modelSelection: node().metadata!.generationSpec!.modelSelection,
+                size: "1024x576",
+                modelSize: "16:9",
+                existingProject: project,
+            });
+            project = { ...project, ...template };
+            expect(domain.irregularScreenGenerationMode(node().metadata!.generationSpec!)).toEqual({ generationMode: "img2img", inpaint: false });
+
+            project.connections = [...template.connections].reverse();
+            await expect(submitScreenGeneration(project, config)).rejects.toThrow("参考图或顺序已更改");
+            expect(submitted).toHaveLength(0);
+            expect(saved).toHaveLength(0);
+
+            project.connections = template.connections;
+            await submitScreenGeneration(project, config);
+            const input = submitted[0].input!;
+            expect(input.config).toMatchObject({ interfaceType: "gemini-image", size: "16:9" });
+            expect(input.referenceImages?.map((image) => image.storageKey)).toEqual(["resource:uv", "resource:subject", "resource:base"]);
+            expect(input.outputMask).toMatchObject({ image: { storageKey: "resource:area" }, mode: "luminance" });
+            expect(input.mask).toBeUndefined();
+            expect(input.controlNet).toBeUndefined();
+            expect(input.metadata?.providerOptions).toBeUndefined();
+        });
+
+        test("saves and submits the UV as a standard reference without a repaint or output mask", async () => {
+            const channel = config.channels[0];
+            channel.interfaceType = "openai-image";
+            const modelCost = channel.modelCosts![0];
+            modelCost.protocol = "openai-image";
+            modelCost.defaultOptions = {};
+            modelCost.capabilityConfig = { version: 1, image: capabilities.defaultImageCapabilityConfig("openai-image") };
+            config.size = "1536x1024";
+            const assets = await import("../src/services/project-asset-sync");
+            const asset = spyOn(assets, "ensureCanvasNodeAsset").mockImplementation(async ({ node }) => ({ assetId: "asset-" + node.id, created: true, linkedToProject: false, syncPending: false }));
+            try {
+                const prepared = await saveScreenCanvas(project.id, {
+                    fitScreenToFrame: true,
+                    generationMode: "text2img",
+                    standardReferences: true,
+                    controlImage: { storageKey: "resource:uv", width: 1536, height: 1024 },
+                    prompt: "Follow the UV layout",
+                    modelSelection: node().metadata!.generationSpec!.modelSelection,
+                    size: config.size,
+                });
+                expect(asset).toHaveBeenCalledTimes(1);
+                await submitScreenGeneration(prepared, config);
+            } finally {
+                asset.mockRestore();
+            }
+
+            const input = submitted[0].input!;
+            expect(input.config).toMatchObject({ interfaceType: "openai-image", size: "1536x1024" });
+            expect(input.referenceImages?.map((image) => image.storageKey)).toEqual(["resource:uv"]);
+            expect(input.outputMask).toBeUndefined();
+            expect(input.mask).toBeUndefined();
+            expect(input.controlNet).toBeUndefined();
+        });
+
         test("submits square output with a wide ControlNet Inpaint mask", async () => {
             const controls = config.channels[0].modelCosts![0].capabilityConfig!.image!.controlNet!;
             controls.preprocessors = ["canny", "inpaint_global_harmonious", "inpaint_only", "inpaint_only+lama"];
@@ -170,20 +344,22 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
             expect(input.config).toMatchObject({ size: "1024x1024" });
             expect(input.referenceImages).toEqual([]);
             expect(input.mask).toBeUndefined();
-            expect(input.controlNet).toMatchObject([{
-                image: { storageKey: "resource:control", width: 1280, height: 720 },
-                mask: { storageKey: "resource:mask", width: 1280, height: 720 },
-                parameters: {
-                    controlType: "inpaint",
-                    preprocessor: "inpaint_global_harmonious",
-                    model: "a311363995dd4f2fa42ee3fc9582d920",
-                    strength: 1,
-                    start: 0,
-                    end: 1,
-                    pixelPerfect: false,
-                    processorParameters: {},
+            expect(input.controlNet).toMatchObject([
+                {
+                    image: { storageKey: "resource:control", width: 1280, height: 720 },
+                    mask: { storageKey: "resource:mask", width: 1280, height: 720 },
+                    parameters: {
+                        controlType: "inpaint",
+                        preprocessor: "inpaint_global_harmonious",
+                        model: "a311363995dd4f2fa42ee3fc9582d920",
+                        strength: 1,
+                        start: 0,
+                        end: 1,
+                        pixelPerfect: false,
+                        processorParameters: {},
+                    },
                 },
-            }]);
+            ]);
             expect(input.controlNet![0].parameters).not.toHaveProperty("canny");
             expect(input.outputMask).toMatchObject({ image: { storageKey: "resource:mask" }, mode: "luminance", resizeMode: "stretch" });
         });
@@ -259,15 +435,76 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
             const extra = { ...project.nodes[0], id: "extra-content" };
             project.nodes.push(extra);
             project.connections.push({ id: "extra-connection", fromNodeId: extra.id, toNodeId: nodeId });
-            await expect(submitScreenGeneration(project, config)).rejects.toThrow("其他内容参考输入");
+            await expect(submitScreenGeneration(project, config)).rejects.toThrow("参考图或顺序已更改");
             expect(submitted).toHaveLength(0);
             expect(saved).toHaveLength(0);
             expect(node().metadata?.status).not.toBe("loading");
         });
 
+        for (const when of ["template", "pending"] as const) {
+            test(`keeps a concurrently changed template and rejects the outdated snapshot during ${when} save`, async () => {
+                const assets = await import("../src/services/project-asset-sync");
+                const register = spyOn(assets, "ensureCanvasNodeAsset").mockImplementation(async ({ node }) => ({ assetId: "asset-" + node.id, created: true, linkedToProject: false, syncPending: false }));
+                const settings = model.screenDefaultSettings(config, config.model);
+                const input = {
+                    generationMode: "text2img" as const,
+                    controlImage: { storageKey: "resource:uv-a", width: 1024, height: 1024 },
+                    outputMask: { storageKey: "resource:mask", width: 1024, height: 1024 },
+                    size: "1024x1024",
+                    prompt: "Generate a silver clock",
+                    modelSelection: node().metadata!.generationSpec!.modelSelection,
+                    controlParameters: model.screenControlParameters(settings),
+                    providerOptions: model.screenProviderOptions(config, config.model, settings, "text2img"),
+                };
+                const changeDuringSave = () =>
+                    spyOn(sync, "saveRemoteUserDataNow").mockImplementationOnce(async () => {
+                        project = { ...project, ...domain.buildIrregularScreenTemplate({ ...input, prompt: "Generate a red truck", controlImage: { ...input.controlImage, storageKey: "resource:uv-b" }, existingProject: project }) };
+                    });
+                try {
+                    if (when === "template") changeDuringSave();
+                    const prepared = await saveScreenCanvas(project.id, input);
+                    if (when === "pending") changeDuringSave();
+                    const snapshot = { draft: emptyScreenWorkflow().drafts.main, prompt: input.prompt, modelLabel: "Liblib", createdAt: new Date().toISOString() };
+                    await expect(submitScreenGeneration(prepared, config, undefined, snapshot)).rejects.toThrow("已在其他位置更新");
+                    expect(submitted).toHaveLength(0);
+                    expect(node().metadata?.generationSpec?.prompt).toBe("Generate a red truck");
+                } finally {
+                    register.mockRestore();
+                }
+            });
+        }
+
+        test("projects the executed prompt and automatic LoRA onto the version while keeping its editable draft", async () => {
+            const { buildGenerationTaskNodeResult } = await import("../src/lib/canvas/canvas-generation-task-sync");
+            const original = { draft: emptyScreenWorkflow().drafts.main, prompt: "clock", loras: [], modelLabel: "Liblib", createdAt: "2026-01-01" };
+            node().metadata = { ...node().metadata, taskId: "screen-task", screenVersionSnapshot: original };
+            const effective = { prompt: "clock\nproject style\ntrigger", loras: [{ modelId: "automatic", name: "项目画风", weight: 0.8 }] };
+            const completed = { ...task("succeeded"), resultJson: JSON.stringify({ mode: "image", images: [{ dataUrl: "/result.png", storageKey: "resource:result", width: 1024, height: 1024 }], screenGeneration: effective }) };
+            const storage = await import("../src/services/image-storage");
+            const resolve = spyOn(storage, "resolveImageUrl").mockResolvedValue("/result.png");
+            try {
+                const updated = await buildGenerationTaskNodeResult(node(), completed);
+                expect(updated.metadata?.screenVersionSnapshot).toEqual({ ...original, ...effective, executionConfirmed: true });
+                expect(node().metadata?.screenVersionSnapshot).toEqual(original);
+            } finally {
+                resolve.mockRestore();
+            }
+        });
+        test.each(["  Preserve the corner occlusion.  ", " ", undefined])("submits the 3D composition override independently of the main prompt (%s)", async (screen3DPrompt) => {
+            const draft = emptyScreenWorkflow().drafts.main;
+            draft.fields.screen3DPrompt = screen3DPrompt;
+            const snapshot = { draft, prompt: "A colorful landscape", modelLabel: "Liblib", createdAt: "2026-01-01" };
+            await submitScreenGeneration(project, config, undefined, snapshot);
+            const input = submitted[0].input!;
+            expect(input.prompt).toBe(snapshot.prompt);
+            expect((input.metadata as { screen3DPrompt?: string }).screen3DPrompt).toBe(screen3DPrompt?.trim() || undefined);
+            expect(node().metadata?.screenVersionSnapshot?.draft.fields.screen3DPrompt).toBe(screen3DPrompt);
+        });
         test("regeneration retains the previous result without inheriting its persistence stamp", async () => {
             const previous = node();
             const effectKeys = [`attach:previous-task:node:${nodeId}:0`];
+            const oldSnapshot: ScreenVersionSnapshot = { draft: emptyScreenWorkflow().drafts.main, prompt: "old subject", modelLabel: "Previous model", createdAt: "2026-01-01T00:00:00Z" };
+            const newSnapshot: ScreenVersionSnapshot = { ...oldSnapshot, prompt: "new subject", modelLabel: "New model", createdAt: "2026-01-02T00:00:00Z" };
             previous.metadata = {
                 ...previous.metadata,
                 status: "success",
@@ -277,14 +514,19 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
                 storageKey: "resource:previous-result",
                 assetId: "previous-asset",
                 generationEffectKeys: effectKeys,
+                screenVersionSnapshot: oldSnapshot,
             };
 
-            await submitScreenGeneration(project, config);
+            await submitScreenGeneration(project, config, undefined, newSnapshot);
 
             const retained = saved[0].nodes.find((item) => item.id !== nodeId && item.metadata?.taskId === "previous-task");
             expect(retained).toBeDefined();
             expect(retained?.metadata).toMatchObject({ status: "success", content: "/previous.png", storageKey: "resource:previous-result", assetId: "previous-asset" });
             expect(retained?.metadata?.generationEffectKeys).toBeUndefined();
+            expect(retained?.metadata?.screenVersionSnapshot).toEqual(oldSnapshot);
+            expect(node().metadata?.screenVersionSnapshot).toMatchObject(newSnapshot);
+            expect(node().metadata?.screenVersionSnapshot?.controls?.[0]).toMatchObject({ imageBindingId: "screen-control", parameters: { strength: expect.any(Number) } });
+            expect(node().metadata?.screenVersionSnapshot?.draft).not.toBe(newSnapshot.draft);
             expect(previous.metadata.generationEffectKeys).toEqual(effectKeys);
             expect(node().metadata?.generationEffectKeys).toEqual(effectKeys);
             expect(node().metadata?.taskId).toBe("screen-task");

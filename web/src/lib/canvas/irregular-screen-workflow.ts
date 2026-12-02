@@ -1,0 +1,88 @@
+import { canonicalize } from "json-canonicalize";
+import type { CanvasNodeData } from "@/types/canvas";
+import type { IrregularScreenImage, IrregularScreenScene, ScreenGenerationMode, ScreenOutputSizeMode } from "./irregular-screen-domain";
+import { emptyScreenWizardFields, type ScreenWizardFields } from "./irregular-screen-fields";
+import type { IrregularScreenMaskMode } from "./irregular-screen-mask";
+import type { ScreenGenerationSettings } from "./irregular-screen-model";
+import type { ControlNetBinding } from "./generation-contract.generated";
+
+export type ScreenProjectStep = 1 | 2 | 3 | 4 | 5;
+export type ScreenReviewCheck = "outline" | "overlap" | "seam";
+export type ScreenProjectDraft = {
+    step: ScreenProjectStep;
+    fields: ScreenWizardFields;
+    completedSteps?: ScreenProjectStep[];
+    model: string;
+    size?: string;
+    /** Provider size when it differs from the working raster, such as a native aspect ratio. */
+    modelSize?: string;
+    sizeMode?: ScreenOutputSizeMode;
+    quality?: string;
+    imageResolution?: string;
+    advanced?: ScreenGenerationSettings;
+    generationMode?: ScreenGenerationMode;
+    inpaint?: boolean;
+    maskMode?: IrregularScreenMaskMode;
+    maskSource?: "alpha" | "black-background" | "uploaded";
+    originalUV?: IrregularScreenImage;
+    uv?: IrregularScreenImage;
+    mask?: IrregularScreenImage;
+    subject?: IrregularScreenImage;
+    subjectOriginal?: IrregularScreenImage;
+    contentReference?: IrregularScreenImage;
+    deliveryWidth?: number;
+    sourceVersionId?: string;
+    selectedVersionId?: string;
+};
+
+export type ScreenProjectWorkflow = {
+    activeDraftId: string;
+    drafts: Record<string, ScreenProjectDraft>;
+    lastCompletedTaskId?: string;
+    deliveryId?: string;
+    reviewChecks?: Record<string, ScreenReviewCheck[]>;
+};
+
+export type ScreenVersionSnapshot = {
+    draftId?: string;
+    draft: ScreenProjectDraft;
+    prompt: string;
+    modelLabel: string;
+    standardReferences?: true;
+    controls?: ControlNetBinding[];
+    loras?: { modelId: string; name: string; weight: number }[];
+    executionConfirmed?: boolean;
+    createdAt: string;
+};
+
+export function emptyScreenWorkflow(): ScreenProjectWorkflow {
+    return { activeDraftId: "main", drafts: { main: { step: 1, fields: emptyScreenWizardFields(), model: "" } } };
+}
+
+/** Record the result and its owning draft in the same project update, whoever materialized the task. */
+export function applyScreenGenerationCompletion(scene: IrregularScreenScene, nodes: CanvasNodeData[], previousNodes?: CanvasNodeData[]): IrregularScreenScene {
+    const workflow = scene.workflow;
+    if (!workflow) return scene;
+    const metadata = nodes.find((node) => node.id === scene.nodeIds.generation)?.metadata;
+    const snapshot = metadata?.screenVersionSnapshot;
+    const taskId = metadata?.taskId;
+    if (!taskId || workflow.lastCompletedTaskId === taskId || !snapshot || metadata.status !== "success" || !metadata.assetId || !metadata.storageKey) return scene;
+    const owner = snapshot.draftId || (snapshot.draft.sourceVersionId ? "from-" + snapshot.draft.sourceVersionId : "main");
+    const draft = workflow.drafts[owner];
+    if (!draft) return scene;
+    const before = previousNodes?.find((node) => node.id === scene.nodeIds.generation)?.metadata;
+    const finishing = before?.taskId === taskId && (before.status !== "success" || !before.assetId || !before.storageKey);
+    // Older documents saved the image and draft separately. Recover an unchanged submitted draft,
+    // while keeping a later manual return to editing or a different version selection intact.
+    const advance = draft.step === 4 && (finishing || canonicalize(draft) === canonicalize(snapshot.draft));
+    const drafts = advance ? { ...workflow.drafts, [owner]: { ...draft, step: 5 as const, selectedVersionId: taskId, completedSteps: [...new Set<ScreenProjectStep>([...(draft.completedSteps || []), 4])] } } : workflow.drafts;
+    return { ...scene, workflow: { ...workflow, lastCompletedTaskId: taskId, drafts } };
+}
+
+/** Keep immutable resources, not an upload Blob or a per-tab object URL, in project documents. */
+export function screenDraftImage(image: IrregularScreenImage | null | undefined): IrregularScreenImage | undefined {
+    if (!image) return undefined;
+    if (!image.storageKey.startsWith("resource:") && !image.storageKey.startsWith("image:")) throw new Error("请等待图片上传完成后保存草稿");
+    const { storageKey, width, height, name, mimeType, bytes, assetId } = image;
+    return { storageKey, width, height, name, mimeType, bytes, assetId };
+}

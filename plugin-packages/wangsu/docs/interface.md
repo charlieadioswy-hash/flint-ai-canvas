@@ -37,7 +37,7 @@ Chat 的 `messages`、Responses 的 `input/instructions`、Anthropic 的 `messag
 
 ## 图片
 
-Images 文生图以 JSON 发送 `model/prompt/n/size/quality` 等字段。兼容和 OpenAI 直连的编辑接口都通过 multipart 的 `image` 字段上传源图文件，蒙版通过 `mask` 字段上传。宿主可以直接读取本地存储的图片并上传。
+Images 文生图以 JSON 发送 `model/prompt/n/size/quality` 等字段。兼容和 OpenAI 直连的编辑接口都通过 multipart 上传图片，单张源图使用 `image`，多张源图依次使用 `image[]`，蒙版使用 `mask`。宿主可以直接读取本地存储的图片并上传。
 
 结果解析 `data[].url` 或 `data[].b64_json`。`size` 保留宿主已解析的像素尺寸，普通 `quality` 原样发送（`auto` 省略），不把 `1K/2K/4K` 转成 `low/medium/high`，也不发送额外 `resolution` 字段。GPT Image 2.5 支持更高质量档位，按后台模型能力展示；Qwen Image/Plus 仅配置文生图，不发送其文档未声明的编辑、质量和输出格式参数。
 
@@ -95,7 +95,7 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
   "apiVersion": "yingce.plugin/v2",
   "id": "wangsu",
   "name": "Wangsu 网宿 AI 网关",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "Wangsu / 影策",
   "description": "网宿系统渠道专用的文本、图片、视频和语音合成协议。",
   "documentation": "<当前插件的完整 documentation，由 README.md 与 docs/interface.md 拼接而成；为避免 JSON 递归，此处不重复展开正文。>",
@@ -2333,23 +2333,113 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
             {
               "name": "image",
               "source": {
-                "$filter": {
-                  "from": {
-                    "$sortByOrder": {
-                      "$ref": "request.images"
-                    }
+                "$if": {
+                  "condition": {
+                    "$gt": [
+                      {
+                        "$len": {
+                          "$filter": {
+                            "from": {
+                              "$sortByOrder": {
+                                "$ref": "request.images"
+                              }
+                            },
+                            "as": "media",
+                            "where": {
+                              "$not": {
+                                "$eq": [
+                                  {
+                                    "$ref": "media.role"
+                                  },
+                                  "mask"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      },
+                      1
+                    ]
                   },
-                  "as": "media",
-                  "where": {
-                    "$not": {
-                      "$eq": [
-                        {
-                          "$ref": "media.role"
+                  "then": null,
+                  "else": {
+                    "$first": {
+                      "$filter": {
+                        "from": {
+                          "$sortByOrder": {
+                            "$ref": "request.images"
+                          }
                         },
-                        "mask"
-                      ]
+                        "as": "media",
+                        "where": {
+                          "$not": {
+                            "$eq": [
+                              {
+                                "$ref": "media.role"
+                              },
+                              "mask"
+                            ]
+                          }
+                        }
+                      }
                     }
                   }
+                }
+              },
+              "filename": "source.png"
+            },
+            {
+              "name": "image[]",
+              "source": {
+                "$if": {
+                  "condition": {
+                    "$gt": [
+                      {
+                        "$len": {
+                          "$filter": {
+                            "from": {
+                              "$sortByOrder": {
+                                "$ref": "request.images"
+                              }
+                            },
+                            "as": "media",
+                            "where": {
+                              "$not": {
+                                "$eq": [
+                                  {
+                                    "$ref": "media.role"
+                                  },
+                                  "mask"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      },
+                      1
+                    ]
+                  },
+                  "then": {
+                    "$filter": {
+                      "from": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      },
+                      "as": "media",
+                      "where": {
+                        "$not": {
+                          "$eq": [
+                            {
+                              "$ref": "media.role"
+                            },
+                            "mask"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "else": null
                 }
               },
               "filename": "source.png"
@@ -2963,23 +3053,113 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
             {
               "name": "image",
               "source": {
-                "$filter": {
-                  "from": {
-                    "$sortByOrder": {
-                      "$ref": "request.images"
-                    }
+                "$if": {
+                  "condition": {
+                    "$gt": [
+                      {
+                        "$len": {
+                          "$filter": {
+                            "from": {
+                              "$sortByOrder": {
+                                "$ref": "request.images"
+                              }
+                            },
+                            "as": "media",
+                            "where": {
+                              "$not": {
+                                "$eq": [
+                                  {
+                                    "$ref": "media.role"
+                                  },
+                                  "mask"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      },
+                      1
+                    ]
                   },
-                  "as": "media",
-                  "where": {
-                    "$not": {
-                      "$eq": [
-                        {
-                          "$ref": "media.role"
+                  "then": null,
+                  "else": {
+                    "$first": {
+                      "$filter": {
+                        "from": {
+                          "$sortByOrder": {
+                            "$ref": "request.images"
+                          }
                         },
-                        "mask"
-                      ]
+                        "as": "media",
+                        "where": {
+                          "$not": {
+                            "$eq": [
+                              {
+                                "$ref": "media.role"
+                              },
+                              "mask"
+                            ]
+                          }
+                        }
+                      }
                     }
                   }
+                }
+              },
+              "filename": "source.png"
+            },
+            {
+              "name": "image[]",
+              "source": {
+                "$if": {
+                  "condition": {
+                    "$gt": [
+                      {
+                        "$len": {
+                          "$filter": {
+                            "from": {
+                              "$sortByOrder": {
+                                "$ref": "request.images"
+                              }
+                            },
+                            "as": "media",
+                            "where": {
+                              "$not": {
+                                "$eq": [
+                                  {
+                                    "$ref": "media.role"
+                                  },
+                                  "mask"
+                                ]
+                              }
+                            }
+                          }
+                        }
+                      },
+                      1
+                    ]
+                  },
+                  "then": {
+                    "$filter": {
+                      "from": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      },
+                      "as": "media",
+                      "where": {
+                        "$not": {
+                          "$eq": [
+                            {
+                              "$ref": "media.role"
+                            },
+                            "mask"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "else": null
                 }
               },
               "filename": "source.png"

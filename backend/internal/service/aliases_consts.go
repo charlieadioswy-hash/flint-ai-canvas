@@ -29,6 +29,7 @@ const (
 	CreditScale                        = app.CreditScale
 	CustomRelayHeadersHeader           = app.CustomRelayHeadersHeader
 	DefaultOutboundUserAgent           = app.DefaultOutboundUserAgent
+	DefaultScreen3DPrompt              = app.DefaultScreen3DPrompt
 	DrawingEngineExcalidraw            = app.DrawingEngineExcalidraw
 	DrawingEngineTldraw                = app.DrawingEngineTldraw
 	ErrCodeInvalidModelSelection       = app.ErrCodeInvalidModelSelection

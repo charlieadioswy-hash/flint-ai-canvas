@@ -306,6 +306,10 @@ func validateVideoDuration(value VideoDurationConfig) error {
 }
 
 func (s *Service) ValidateTaskCapability(input map[string]any) error {
+	return s.validateTaskCapability(input, "")
+}
+
+func (s *Service) validateTaskCapability(input map[string]any, fallbackPrompt string) error {
 	switch input["mode"] {
 	case "text", "image", "video", "audio":
 	default:
@@ -319,6 +323,7 @@ func (s *Service) ValidateTaskCapability(input map[string]any) error {
 	if err := json.Unmarshal(encoded, &taskInput); err != nil {
 		return BadAuthRequest("任务输入格式无效")
 	}
+	taskInput.Prompt = canvasGenerationPrompt(taskInput.Prompt, fallbackPrompt)
 	if taskInput.Mode == "text" {
 		if err := ValidateThinkingLevelRequest(taskInput.TextOptions.ThinkingLevel); err != nil {
 			return newModelCapabilityArgumentError("thinkingLevel", "unsupported_value", err)
@@ -329,6 +334,9 @@ func (s *Service) ValidateTaskCapability(input map[string]any) error {
 		return nil
 	}
 	if err := validateControlledImageExecutor(withProtocolRegistry(context.Background(), s.protocolRegistry()), taskInput); err != nil {
+		return err
+	}
+	if err := prepareScreen3DPrompt(input, &taskInput); err != nil {
 		return err
 	}
 	if taskInput.Config.InterfaceType == protocol.LiblibImageProtocolID {
@@ -557,6 +565,20 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 	if profile == nil {
 		return nil
 	}
+	prompt := screenImageProviderPrompt(input)
+	if prompt != input.Prompt {
+		maxChars := profile.References.PromptMaxChars
+		if input.Config.InterfaceType == protocol.LiblibImageProtocolID {
+			const liblibScreenMaxChars = 2000
+			if maxChars <= 0 || maxChars > liblibScreenMaxChars {
+				maxChars = liblibScreenMaxChars
+			}
+			prompt = liblibLoRAPrompt(input, prompt)
+		}
+		if chars := utf8.RuneCountInString(prompt); maxChars > 0 && chars > maxChars {
+			return BadAuthRequest(fmt.Sprintf("包含 3D 构图的完整提示词有 %d 个字符，当前模型最多支持 %d 个字符。请精简画面提示词或 3D 构图提示词", chars, maxChars))
+		}
+	}
 	if profile.Parameters != nil {
 		if _, err := resolveImageParameterValues(profile.Parameters, input.Config.ImageParameters); err != nil {
 			return err
@@ -565,7 +587,7 @@ func validateImageTask(profile *ImageCapabilityConfig, input canvasGenerationInp
 	modelName := strings.TrimPrefix(strings.ToLower(strings.TrimSpace(input.Config.Model)), "models/")
 	if input.Config.InterfaceType == string(model.ChannelInterfaceGrokImage) && modelName == "grok-imagine-image-quality" {
 		const maxPromptBytes = 8000
-		promptBytes := len(withSystemPrompt(input.Config, input.Prompt))
+		promptBytes := len(withSystemPrompt(input.Config, prompt))
 		if promptBytes > maxPromptBytes {
 			return BadAuthRequest(fmt.Sprintf("Grok 图片完整提示词为 %d UTF-8 字节，超过上游 %d 字节限制。系统不会自动删改；请精简当前输入、连线文本、角色卡、画风或模板内容后重试", promptBytes, maxPromptBytes))
 		}

@@ -54,6 +54,7 @@ func TestCanvasLibrarySceneFilter(t *testing.T) {
 		}
 		query := parsed.Query()
 		query.Set("search_path", schema)
+		query.Set("timezone", "America/Los_Angeles")
 		parsed.RawQuery = query.Encode()
 		db, err := gorm.Open(postgres.Open(parsed.String()), config)
 		if err != nil {
@@ -177,4 +178,54 @@ func testCanvasLibrarySceneFilter(t *testing.T, db *gorm.DB) {
 	if _, err := svc.UserCanvasProject("other", "internal-a"); !errors.Is(err, gorm.ErrRecordNotFound) {
 		t.Fatalf("another user must not read the internal canvas: %v", err)
 	}
+	t.Run("recent screen generations across pages", func(t *testing.T) {
+		const scene = `{"creationScene":{"kind":"irregular-screen","nodeIds":{"generation":"gen"}},"nodes":[%s]}`
+		const image = `{"id":%q,"type":"image","updatedAt":%q,"metadata":{"storageKey":"resource:image","status":%q,"taskId":%q,"assetId":"asset"%s}}`
+		rows := []model.CanvasProject{}
+		add := func(id, owner, nodes string, updated time.Time) {
+			rows = append(rows, model.CanvasProject{ID: id, UserID: owner, Title: id, UpdatedAt: updated, PayloadJSON: fmt.Sprintf(scene, nodes)})
+		}
+		for i := 0; i < 41; i++ {
+			add(fmt.Sprintf("empty-%d", i), "recent-owner", "", now)
+		}
+		add("screen-old", "recent-owner", fmt.Sprintf(image, "gen", "2026-10-23", "success", "first", ""), now.Add(-72*time.Hour))
+		add("screen-new", "recent-owner", fmt.Sprintf(image, "archived", "2026-01-01T00:00:00Z", "success", "", `,"screenVersionId":"imported-version","taskCompletedAt":"2026-10-23T01:00:00Z"`), now.Add(-96*time.Hour))
+		add("screen-legacy-mask", "recent-owner", fmt.Sprintf(image, "previous", "2026-10-21T10:00:00Z", "success", "masked", `,"generationSpec":{"options":{"outputMask":null}},"outputMask":{"bindingId":"screen-output-mask"}`), now.Add(-96*time.Hour))
+		add("unrelated-image", "recent-owner", fmt.Sprintf(image, "upload", "2026-12-01T10:00:00Z", "success", "other", ""), now)
+		add("failed-generation", "recent-owner", fmt.Sprintf(image, "gen", "2026-12-01T10:00:00Z", "error", "failed", ""), now)
+		add("other-workspace", "different-owner", fmt.Sprintf(image, "gen", "2026-12-02T10:00:00Z", "success", "foreign", ""), now)
+		if err := db.Create(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		first, err := svc.UserCanvasProjectsPage("recent-owner", 1, 40, "", "", "updated", "irregular-screen")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, project := range first.Projects {
+			if project.Screen.VersionCount != 0 {
+				t.Fatalf("fixture should put all completed images beyond page one: %s", project.ID)
+			}
+		}
+		recent, err := svc.UserCanvasProjectsPage("recent-owner", 1, 3, "", "", "recent-generation", "irregular-screen")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recent.Projects) != 3 || recent.Projects[0].ID != "screen-new" || recent.Projects[1].ID != "screen-old" || recent.Projects[2].ID != "screen-legacy-mask" || recent.Projects[2].Screen.VersionCount != 1 {
+			t.Fatalf("wrong recent generation order: %+v", recent.Projects)
+		}
+		rows = nil
+		for _, id := range []string{"a-copy", "D-copy", "C-copy", "B-copy"} {
+			add(id, "recent-owner", fmt.Sprintf(image, "gen", "2026-12-01T10:00:00Z", "success", "shared-version", ""), now)
+		}
+		if err := db.Create(&rows).Error; err != nil {
+			t.Fatal(err)
+		}
+		tied, err := svc.UserCanvasProjectsPage("recent-owner", 1, 3, "", "", "recent-generation", "irregular-screen")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(tied.Projects) != 3 || tied.Projects[0].ID != "B-copy" || tied.Projects[1].ID != "C-copy" || tied.Projects[2].ID != "D-copy" {
+			t.Fatalf("imported copies with the same completion time must sort by project ID: %+v", tied.Projects)
+		}
+	})
 }

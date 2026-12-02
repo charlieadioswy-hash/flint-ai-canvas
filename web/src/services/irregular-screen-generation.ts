@@ -1,7 +1,20 @@
+import { canonicalize } from "json-canonicalize";
 import { nanoid } from "nanoid";
 import type { SetStateAction } from "react";
 import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
-import { buildIrregularScreenTemplate, isIrregularScreenScene, type IrregularScreenTemplateInput } from "@/lib/canvas/irregular-screen-domain";
+import {
+    buildIrregularScreenTemplate,
+    irregularScreenContentRect,
+    isIrregularScreenScene,
+    MAX_SCREEN_WORKING_DIMENSION,
+    parseIrregularScreenOutputSize,
+    retainScreenResultBeforeReplace,
+    screenContentReferenceError,
+    usesStandardScreenReferences,
+    type IrregularScreenImage,
+    type IrregularScreenTemplateInput,
+} from "@/lib/canvas/irregular-screen-domain";
+import type { ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
 import { controlImageReference, resolveCanvasControlNetInputs } from "@/lib/canvas/controlnet";
 import { readNodeGenerationSpec } from "@/lib/canvas/generation-contract";
 import { generationTaskMetadata } from "@/lib/canvas/canvas-project-generation";
@@ -19,18 +32,85 @@ import { ensureCanvasNodeAsset, consumeGenerationTaskNode, projectGenerationTask
 import { applyCanvasGenerationTaskNodeEffect } from "@/services/canvas-generation-consumer";
 import { attachNodeEffectKey } from "@/services/generation-task-materializer";
 import { saveRemoteUserDataNow } from "@/services/user-data-sync";
+import { getImageBlob } from "@/services/image-storage";
+import { drawFramedScreenUV } from "@/services/irregular-screen-media";
+import { resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 import type { CanvasNodeData } from "@/types/canvas";
 
 function assertScope(scope: string, signal?: AbortSignal) {
     if (signal?.aborted || scope !== getActiveUserScope()) throw new DOMException("Aborted", "AbortError");
 }
 
-export async function saveScreenCanvas(id: string, input: Omit<IrregularScreenTemplateInput, "existingProject">, signal?: AbortSignal) {
+type ScreenCanvasInput = Omit<IrregularScreenTemplateInput, "existingProject"> & { fitScreenToFrame?: boolean; originalUVSize?: Pick<IrregularScreenImage, "width" | "height"> };
+
+async function frameScreenInputs(input: ScreenCanvasInput, scope: string, signal?: AbortSignal): Promise<ScreenCanvasInput> {
+    const frame = parseIrregularScreenOutputSize(input.size);
+    if (!frame || Math.max(frame.width, frame.height) > MAX_SCREEN_WORKING_DIMENSION) throw new Error(`生成工作图的宽高须在 1 至 ${MAX_SCREEN_WORKING_DIMENSION} 像素之间`);
+    const uv = input.controlImage;
+    const region = input.outputMask;
+    const base = input.generationMode === "img2img" && input.inpaint ? input.contentReference : undefined;
+    if (region && (region.width !== uv.width || region.height !== uv.height)) throw new Error("结构原图和输出蒙版必须使用完全相同的像素尺寸与坐标");
+    if (input.generationMode === "img2img" && input.contentReference) {
+        const issue = screenContentReferenceError(input.contentReference, !!base, uv, input.originalUVSize);
+        if (issue) throw new Error(issue);
+    }
+    const needsPadding = frame.width * uv.height !== frame.height * uv.width;
+    // For equal aspect ratios the provider already scales the controls to its output.
+    // In that case only the full-size inpaint source must be resized to the working matte.
+    const { width, height } = needsPadding ? frame : uv;
+    const rect = irregularScreenContentRect(uv, { width, height });
+    async function frameImage(source: IrregularScreenImage, role: "uv" | "mask" | "image"): Promise<IrregularScreenImage> {
+        assertScope(scope, signal);
+        const blob = await getImageBlob(source.storageKey);
+        if (!blob) throw new Error("工作图资源不可用，请重新上传");
+        const bitmap = await createImageBitmap(blob);
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        try {
+            const ctx = canvas.getContext("2d");
+            if (!ctx) throw new Error("浏览器无法对齐工作图");
+            ctx.imageSmoothingEnabled = role !== "mask";
+            if (role === "uv") drawFramedScreenUV(ctx, bitmap, rect);
+            else ctx.drawImage(bitmap, rect.x, rect.y, rect.width, rect.height);
+            if (needsPadding) {
+                ctx.globalCompositeOperation = "destination-over";
+                ctx.fillStyle = "#000";
+                ctx.fillRect(0, 0, canvas.width, canvas.height);
+            }
+        } finally {
+            bitmap.close();
+        }
+        const result = await new Promise<Blob>((resolve, reject) => canvas.toBlob((value) => (value ? resolve(value) : reject(new Error("无法保存工作图"))), "image/png"));
+        if (result.size > 10 * 1024 * 1024) throw new Error("补边后的控制图超过 10 MB，请使用较小的生成尺寸");
+        assertScope(scope, signal);
+        const fileName = (source.name?.replace(/\.[^.]+$/, "") || "异形屏") + "-工作图.png";
+        const resource = await uploadResourceFile(result, "image", {
+            width,
+            height,
+            fileName,
+            expectedUserId: scope,
+            signal,
+            idempotencyKey: `screen-fit-v2-${source.storageKey}-${role}-${width}x${height}-${rect.width}x${rect.height}`,
+        });
+        assertScope(scope, signal);
+        return { storageKey: resourceStorageKey(resource.id), width: canvas.width, height: canvas.height, name: fileName, mimeType: "image/png", bytes: resource.size };
+    }
+    const controlImage = needsPadding ? await frameImage(uv, "uv") : uv;
+    const outputMask = needsPadding && region ? await frameImage(region, "mask") : region;
+    const resizeBase = base && (needsPadding || base.width !== width || base.height !== height || (base.bytes ?? 0) > 10 * 1024 * 1024);
+    const contentReference = resizeBase ? await frameImage(base, "image") : input.contentReference;
+    return { ...input, controlImage, outputMask, contentReference };
+}
+
+export async function saveScreenCanvas(id: string, input: ScreenCanvasInput, signal?: AbortSignal) {
     const scope = getActiveUserScope();
     const existing = useCanvasStore.getState().openProject(id);
     if (!existing) throw new Error("画布不存在，请重新打开");
     assertScope(scope, signal);
-    const template = buildIrregularScreenTemplate({ ...input, existingProject: existing });
+    const prepared = input.fitScreenToFrame ? await frameScreenInputs(input, scope, signal) : input;
+    assertScope(scope, signal);
+    const template = buildIrregularScreenTemplate({ ...prepared, existingProject: existing });
     const sources = Object.values(template.creationScene.nodeIds).filter((nodeId) => nodeId !== template.generationNodeId);
     // 素材先完成服务端登记，再把引用写入画布；避免仅有 resource 的节点保存失败。
     for (const nodeId of sources) {
@@ -40,42 +120,72 @@ export async function saveScreenCanvas(id: string, input: Omit<IrregularScreenTe
         node.metadata = { ...node.metadata, assetId: asset.assetId };
     }
     const current = useCanvasStore.getState().openProject(id);
-    if (current !== existing && current && JSON.stringify(current.nodes) !== JSON.stringify(existing.nodes)) throw new Error("画布已在其他位置更新，请重新打开后继续");
+    if (!current || (current !== existing && (JSON.stringify(current.nodes) !== JSON.stringify(existing.nodes) || JSON.stringify(current.connections) !== JSON.stringify(existing.connections)))) throw new Error("画布已在其他位置更新，请重新打开后继续");
+    if (isIrregularScreenScene(current.creationScene)) template.creationScene.workflow = current.creationScene.workflow;
     useCanvasStore.getState().updateProject(id, { nodes: template.nodes, connections: template.connections, creationScene: template.creationScene });
+    const saved = useCanvasStore.getState().openProject(id)!;
     await saveRemoteUserDataNow(id);
     assertScope(scope, signal);
-    return useCanvasStore.getState().openProject(id)!;
+    return saved;
 }
 
-export async function submitScreenGeneration(project: CanvasProject, config: AiConfig, signal?: AbortSignal) {
-    const scope = getActiveUserScope();
+function screenGenerationInputs(project: CanvasProject) {
     if (!isIrregularScreenScene(project.creationScene)) throw new Error("画布不是异形屏场景");
-    const nodeId = project.creationScene.nodeIds.generation;
+    const nodeIds = project.creationScene.nodeIds;
+    const nodeId = nodeIds.generation;
     const node = project.nodes.find((item) => item.id === nodeId);
     if (!node) throw new Error("生成节点已移除，请在画布中恢复");
-    if (node.metadata?.status === "loading") throw new Error("当前任务尚未完成，请等待结果");
-    if (node.metadata?.taskStage === "submission_unconfirmed") throw new Error("上次提交状态尚未确认，请重新打开此场景读取原任务，勿重复提交");
     const spec = readNodeGenerationSpec(node);
     if (!spec?.prompt.trim()) throw new Error("请输入画面描述");
     const context = buildNodeGenerationContext(nodeId, project.nodes, project.connections, spec.prompt, useAssetStore.getState().assets, true);
-    const expectedReferences = project.creationScene.nodeIds.contentReference ? 1 : 0;
-    if (context.referenceImages.length !== expectedReferences) throw new Error("画布增加了其他内容参考输入，请在完整画布生成，或移除额外连线后使用快捷设置");
+    const expectedReferences = [...(usesStandardScreenReferences(spec) ? [nodeIds.controlImage, nodeIds.subjectReference] : []), nodeIds.contentReference].filter(Boolean);
+    if (context.referenceImages.length !== expectedReferences.length || context.referenceImages.some((image, index) => image.id !== expectedReferences[index])) {
+        throw new Error("画布的参考图或顺序已更改，请在完整画布生成，或恢复异形屏参考图连线");
+    }
     const controls = resolveCanvasControlNetInputs(node, project.nodes);
+    let referenceImages = context.referenceImages;
     if (controls.mask) {
-        const sourceNode = project.nodes.find((item) => item.id === context.referenceImages[0]?.id);
+        const sourceNode = project.nodes.find((item) => item.id === referenceImages[0]?.id);
         const source = sourceNode ? controlImageReference(sourceNode) : null;
         if (!source) throw new Error("蒙版重绘需要先添加内容原图");
         if (source.width !== controls.mask.width || source.height !== controls.mask.height) throw new Error("蒙版重绘内容原图和屏幕蒙版必须使用完全相同的像素尺寸");
+        referenceImages = [{ ...referenceImages[0], width: source.width, height: source.height }];
     }
+    return { nodeId, spec, prompt: context.prompt, referenceImages, controls, providerOptions: node.metadata?.providerOptions };
+}
+
+export async function submitScreenGeneration(project: CanvasProject, config: AiConfig, signal?: AbortSignal, snapshot?: ScreenVersionSnapshot) {
+    const scope = getActiveUserScope();
+    const inputs = screenGenerationInputs(project);
+    const { nodeId, spec, prompt, referenceImages, controls, providerOptions } = inputs;
+    const conflict = "画布生成配置已在其他位置更新，请核对后重新提交";
+    const currentInputs = () => {
+        const current = useCanvasStore.getState().openProject(project.id);
+        if (!current || (current !== project && canonicalize(screenGenerationInputs(current)) !== canonicalize(inputs))) throw new Error(conflict);
+        return current;
+    };
+    const current = currentInputs();
+    const node = current.nodes.find((item) => item.id === nodeId)!;
+    const screen3DPrompt = snapshot?.draft.fields.screen3DPrompt?.trim();
+    if (node.metadata?.status === "loading") throw new Error("当前任务尚未完成，请等待结果");
+    if (node.metadata?.taskStage === "submission_unconfirmed") throw new Error("上次提交状态尚未确认，请重新打开此场景读取原任务，勿重复提交");
     const operationId = nanoid();
-    const oldResult =
-        node.metadata?.assetId && node.metadata?.storageKey && node.metadata?.status === "success"
-            ? { ...node, id: nanoid(), title: `${node.title} · 上次结果`, position: { x: node.position.x + node.width + 80, y: node.position.y }, metadata: { ...node.metadata } }
-            : undefined;
-    // 原节点的提交标记不属于新副本，保留会使普通持久化过滤掉上次结果。
-    if (oldResult) delete oldResult.metadata.generationEffectKeys;
-    const pending: CanvasNodeData = { ...node, metadata: { ...node.metadata, status: "loading", errorDetails: undefined, taskId: undefined, taskClientOperationId: operationId, taskStatus: "queued", taskStage: "submission_unconfirmed" } };
-    useCanvasStore.getState().updateProject(project.id, { nodes: [...project.nodes.map((item) => (item.id === nodeId ? pending : item)), ...(oldResult ? [oldResult] : [])] });
+    const oldResult = retainScreenResultBeforeReplace(node);
+    const pending: CanvasNodeData = {
+        ...node,
+        metadata: {
+            ...node.metadata,
+            screenVersionId: undefined,
+            screenVersionSnapshot: snapshot && structuredClone({ ...snapshot, ...(usesStandardScreenReferences(spec) ? { standardReferences: true } : {}), controls: spec.options.controlNet }),
+            status: "loading",
+            errorDetails: undefined,
+            taskId: undefined,
+            taskClientOperationId: operationId,
+            taskStatus: "queued",
+            taskStage: "submission_unconfirmed",
+        },
+    };
+    useCanvasStore.getState().updateProject(project.id, { nodes: [...current.nodes.map((item) => (item.id === nodeId ? pending : item)), ...(oldResult ? [oldResult] : [])] });
     let dispatched = false;
     let accepted = false;
     try {
@@ -85,19 +195,21 @@ export async function submitScreenGeneration(project: CanvasProject, config: AiC
             {
                 projectId: project.id,
                 mode: "image",
-                prompt: context.prompt,
+                prompt,
                 config,
-                referenceImages: context.referenceImages,
+                referenceImages,
                 ...controls,
+                controlNet: controls.controlNet.length ? controls.controlNet : undefined,
                 clientOperationId: operationId,
                 signal,
-                metadata: { nodeId, source: "irregular-screen", providerOptions: node.metadata?.providerOptions },
+                metadata: { nodeId, source: "irregular-screen", providerOptions, ...(screen3DPrompt ? { screen3DPrompt } : {}) },
             },
             {
                 createId: nanoid,
                 waitTask: waitForGenerationTask,
                 createTask: (input) => {
                     assertScope(scope, signal);
+                    if (currentInputs().nodes.find((item) => item.id === nodeId)?.metadata?.taskClientOperationId !== operationId) throw new Error(conflict);
                     dispatched = true;
                     return createGenerationTask(input);
                 },
@@ -135,11 +247,12 @@ export async function submitScreenGeneration(project: CanvasProject, config: AiC
 
 export function bindScreenTask(projectId: string, nodeId: string, task: GenerationTask) {
     const project = useCanvasStore.getState().openProject(projectId);
-    if (!project) return;
+    const target = project?.nodes.find((item) => item.id === nodeId);
+    const taskMetadata = generationTaskMetadata(task);
+    const operation = taskMetadata.taskClientOperationId;
+    if (!project || !target || !(target.metadata?.taskId === task.id || (operation && target.metadata?.taskClientOperationId === operation))) return;
     useCanvasStore.getState().updateProject(projectId, {
-        nodes: project.nodes.map((node) =>
-            node.id !== nodeId ? node : { ...node, metadata: { ...node.metadata, ...generationTaskMetadata(task), status: task.status === "failed" || task.status === "cancelled" ? "error" : "loading", errorDetails: task.error } },
-        ),
+        nodes: project.nodes.map((node) => (node.id !== nodeId ? node : { ...node, metadata: { ...node.metadata, ...taskMetadata, status: task.status === "failed" || task.status === "cancelled" ? "error" : "loading", errorDetails: task.error } })),
     });
 }
 

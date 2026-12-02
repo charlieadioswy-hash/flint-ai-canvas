@@ -122,6 +122,11 @@ func TestLiblibLoRAProjectStyleAdmissionAndRecoveryUseOneServerRevision(t *testi
 			if err != nil || len(networks) != 1 || networks[0].ModelID != strings.Repeat("b", 32) {
 				t.Fatalf("recovery changed the frozen LoRA: %#v %v", networks, err)
 			}
+			input.Metadata["source"] = "irregular-screen"
+			screen := effectiveScreenGeneration(input)
+			if screen == nil || screen.Prompt != request.Prompt || len(screen.LoRAs) != 1 || screen.LoRAs[0].LiblibAdditionalNetwork != networks[0] || screen.LoRAs[0].Name == "" {
+				t.Fatalf("screen history differed from the provider request: %#v", screen)
+			}
 			// A new task resolves the next server revision instead of reusing B.
 			next, err := svc.CreateTask("user", liblibProjectStyleTestRequest(cm, stale))
 			if err != nil {

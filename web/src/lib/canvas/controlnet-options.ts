@@ -35,7 +35,8 @@ export function controlNetBaseModelError(profile?: ControlNetProfile, defaults: 
     const base = resolveControlNetBaseModel(profile, defaults);
     if (defaults.family === "f1" && base && base !== "f1") return "ControlNet 基础算法与生成家族 F.1 不一致，请联系管理员配置";
     if (defaults.family === "sd" && base === "f1") return "ControlNet 基础算法 F.1 与生成家族 SD 不一致，请联系管理员配置";
-    if (defaults.family !== "f1" && typeof defaults.checkPointId === "string" && controlNetModelId(defaults.checkPointId) === "0ea388c7eb854be3ba3c6f65aac6bfd3" && base && base !== "sdxl") return "ControlNet 基础算法与当前 SDXL Checkpoint 不一致，请联系管理员配置";
+    if (defaults.family !== "f1" && typeof defaults.checkPointId === "string" && controlNetModelId(defaults.checkPointId) === "0ea388c7eb854be3ba3c6f65aac6bfd3" && base && base !== "sdxl")
+        return "ControlNet 基础算法与当前 SDXL Checkpoint 不一致，请联系管理员配置";
     return "";
 }
 
@@ -45,6 +46,15 @@ export function controlNetBaseModel(profile?: ControlNetProfile, defaults: Recor
 
 export function controlNetPreprocessor(id: string) {
     return CONTROLNET_PREPROCESSORS.find((processor) => processor.id === id);
+}
+
+export const screenSubjectPreprocessors = { f1: "ip-adapter-siglip", sdxl: "ip-adapter_clip_sdxl_plus_vith" } as const;
+
+export function isIndependentSubjectControl(protocol: string, unit: { parameters: ControlNetParameters; maskBindingId?: string }) {
+    if (protocol !== "liblib-image" || unit.maskBindingId) return false;
+    const { preprocessor, model } = unit.parameters;
+    if (!Object.values(screenSubjectPreprocessors).some((id) => id === preprocessor)) return false;
+    return Boolean(controlNetPreprocessor(preprocessor)?.recommendedModels?.includes(controlNetModelId(model)));
 }
 
 export function controlNetPreprocessorSupportsType(id: string, type: string) {
@@ -74,8 +84,19 @@ export function controlNetModels(profile: ControlNetProfile | undefined, type: s
     if (!base) return [];
     const recommended = (preprocessor ? controlNetPreprocessor(preprocessor)?.recommendedModels || [] : []).map(controlNetModelId);
     const allowed = profile?.models?.map(controlNetModelId);
-    const rank = (id: string) => { const index = recommended.indexOf(controlNetModelId(id)); return index < 0 ? recommended.length : index; };
-    return controlNetModelCatalog(profile).filter((model) => model.baseModel === base && model.controlTypes.includes(type) && (!preprocessor || !model.preprocessors?.length || model.preprocessors.includes(preprocessor)) && ((type === "reference" && model.id === "") || !allowed?.length || allowed.includes(controlNetModelId(model.id)))).sort((left, right) => rank(left.id) - rank(right.id));
+    const rank = (id: string) => {
+        const index = recommended.indexOf(controlNetModelId(id));
+        return index < 0 ? recommended.length : index;
+    };
+    return controlNetModelCatalog(profile)
+        .filter(
+            (model) =>
+                model.baseModel === base &&
+                model.controlTypes.includes(type) &&
+                (!preprocessor || !model.preprocessors?.length || model.preprocessors.includes(preprocessor)) &&
+                ((type === "reference" && model.id === "") || !allowed?.length || allowed.includes(controlNetModelId(model.id))),
+        )
+        .sort((left, right) => rank(left.id) - rank(right.id));
 }
 
 export function controlNetTypeUnavailableReason(type: string, profile?: ControlNetProfile, defaults: Record<string, unknown> = {}) {
@@ -102,7 +123,12 @@ export function controlNetDefaultModel(profile: ControlNetProfile | undefined, t
 export function controlNetDefaultPreprocessor(profile: ControlNetProfile | undefined, type: string, defaults: Record<string, unknown> = {}) {
     const processors = controlNetPreprocessors(profile, type);
     const preferred = typeof defaults.controlNetModel === "string" ? controlNetModelId(defaults.controlNetModel) : "";
-    return processors.find((processor) => processor.recommendedModels?.some((id) => controlNetModelId(id) === preferred) && controlNetModels(profile, type, defaults, processor.id).some((model) => controlNetModelId(model.id) === preferred)) || processors.find((processor) => controlNetModels(profile, type, defaults, processor.id).some((model) => controlNetModelId(model.id) === preferred)) || processors.find((processor) => controlNetModels(profile, type, defaults, processor.id).length) || processors[0];
+    return (
+        processors.find((processor) => processor.recommendedModels?.some((id) => controlNetModelId(id) === preferred) && controlNetModels(profile, type, defaults, processor.id).some((model) => controlNetModelId(model.id) === preferred)) ||
+        processors.find((processor) => controlNetModels(profile, type, defaults, processor.id).some((model) => controlNetModelId(model.id) === preferred)) ||
+        processors.find((processor) => controlNetModels(profile, type, defaults, processor.id).length) ||
+        processors[0]
+    );
 }
 
 export function controlNetDefaultType(profile?: ControlNetProfile, defaults: Record<string, unknown> = {}) {

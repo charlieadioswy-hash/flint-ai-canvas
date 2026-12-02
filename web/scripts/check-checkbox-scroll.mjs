@@ -7,6 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities.ts";
+import { emptyScreenWizardFields } from "../src/lib/canvas/irregular-screen-fields.ts";
 
 const root = resolve(import.meta.dir, "../..");
 const output = join(root, ".local/cache/checkbox-scroll");
@@ -40,11 +41,42 @@ const channels = [
 ];
 const features = { welcomeEnabled: false, shortDramaEnabled: true, taskCenterEnabled: true, creditsEnabled: false, customChannelsEnabled: true, frontendModelsEnabled: false, pluginCenterEnabled: false, systemPluginsVisibleToUsers: false };
 const writes = [];
+const project = {
+    id: "checkbox-layout",
+    title: "异形屏控件回归",
+    revision: 1,
+    createdAt: "2026-12-01T00:00:00Z",
+    updatedAt: "2026-12-01T00:00:00Z",
+    nodes: [],
+    connections: [],
+    chatSessions: [],
+    activeChatId: null,
+    previsScenes: [],
+    viewport: { x: 0, y: 0, k: 1 },
+    backgroundMode: "dots",
+    showImageInfo: true,
+    creationScene: {
+        kind: "irregular-screen",
+        version: 1,
+        nodeIds: { controlImage: "uv", outputMask: "mask", generation: "output" },
+        workflow: { activeDraftId: "main", drafts: { main: { step: 4, model: "", fields: emptyScreenWizardFields() } } },
+    },
+};
 const api = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
+    async fetch(request) {
         const path = new URL(request.url).pathname;
+        // Checkbox changes save the current workflow draft. Only this fixture is writable.
+        if (request.method === "PATCH" && path === "/api/canvas-projects/" + project.id + "/operations") {
+            const input = await request.json();
+            if (input.operations.length && input.operations.every((op) => op.type === "set_field" && op.field === "creationScene")) {
+                project.creationScene = input.operations.at(-1).value;
+                project.revision++;
+                project.updatedAt = new Date().toISOString();
+                return Response.json({ code: 0, data: { project: { id: project.id, title: project.title, createdAt: project.createdAt, updatedAt: project.updatedAt, revision: project.revision }, mutationId: input.mutationId } });
+            }
+        }
         if (!["GET", "HEAD"].includes(request.method)) {
             writes.push({ method: request.method, path });
             return Response.json({ code: 403, msg: "Writes disabled in layout check" }, { status: 403 });
@@ -54,7 +86,8 @@ const api = Bun.serve({
         else if (path === "/api/model-catalog") data = { source: "system", channels };
         else if (path === "/api/channels/system") data = { channels: [] };
         else if (path === "/api/canvas-projects") data = { projects: [], total: 0, hasMore: false, page: 1, pageSize: 40 };
-        else if (path === "/api/user-data/snapshot") data = { projects: [], assets: [] };
+        else if (path === "/api/user-data/snapshot") data = { projects: [project], assets: [] };
+        else if (path === "/api/canvas-projects/" + project.id) data = { project };
         else if (path === "/api/features") data = { features };
         else if (path === "/api/plugins") data = { plugins: [], states: {} };
         else if (path === "/api/plugins/status") data = { statuses: {}, states: {} };
@@ -166,6 +199,8 @@ try {
     };
     await call("Runtime.enable");
     await call("Page.enable");
+    await call("Page.navigate", { url: `http://127.0.0.1:${port}/screen-creation/${project.id}` });
+    await until(() => evaluate(`Boolean(${input}) && document.querySelector('.screen-creation-advanced').textContent.includes('Inpaint')`), "screen creation route with configured model");
     for (const [name, width, height, theme] of [
         ["desktop-light", 1600, 1000, "light"],
         ["desktop-dark", 1600, 1000, "dark"],
@@ -173,8 +208,7 @@ try {
         ["narrow-dark", 390, 844, "dark"],
     ]) {
         await call("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
-        await call("Page.navigate", { url: `http://127.0.0.1:${port}/screen-creation?new=1` });
-        await until(() => evaluate(`Boolean(${input}) && document.querySelector('.screen-creation-advanced').textContent.includes('Inpaint')`), "screen creation route with configured model");
+        await evaluate("document.querySelector('.screen-creation-advanced').open = false");
         await evaluate(`import('/src/stores/use-theme-store.ts').then(m => m.useThemeStore.getState().setTheme('${theme}'))`);
         await evaluate("document.fonts.ready.then(() => true)");
         await centerInMain("document.querySelector('.screen-creation-advanced > summary')");
@@ -210,7 +244,7 @@ try {
         console.log(`PASS ${name}: label, Space and glyph preserve the workspace layout`);
     }
     assert.deepEqual(errors, [], "No uncaught browser errors");
-    assert.deepEqual(writes, [], "No application writes or generation requests");
+    assert.deepEqual(writes, [], "No writes outside fixture draft updates or generation requests");
 } finally {
     await writeFile(join(output, "result.json"), JSON.stringify({ records, errors, writes }, null, 2));
     socket?.close();

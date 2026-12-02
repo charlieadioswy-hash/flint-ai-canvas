@@ -203,6 +203,8 @@ func (r *Repository) UserCanvasProjectsPage(userID string, page int, pageSize in
 	order := "updated_at desc, id asc"
 	if sort == "name" {
 		order = "title asc, id asc"
+	} else if sort == "recent-generation" && scene.Kind == "irregular-screen" && !scene.Exclude {
+		order = r.recentScreenGenerationOrder()
 	} else if sort == "nodes" {
 		order = "COALESCE(json_array_length(payload_json, '$.nodes'), 0) desc, id asc"
 		if r.db.Dialector.Name() == "postgres" {
@@ -211,6 +213,36 @@ func (r *Repository) UserCanvasProjectsPage(userID string, page int, pageSize in
 	}
 	err := query.Order(order).Offset((page - 1) * pageSize).Limit(pageSize).Find(&projects).Error
 	return projects, total, err
+}
+
+// A project's place in the recent-images shelf depends on its newest successful screen
+// version. Editing an unfinished draft must not move it ahead of a completed image.
+func (r *Repository) recentScreenGenerationOrder() string {
+	doc := "payload_json"
+	nodes := "json_each(payload_json, '$.nodes') AS n"
+	completed := "COALESCE(NULLIF(n.value->'metadata'->>'taskCompletedAt', ''), n.value->>'updatedAt')"
+	stamp := "COALESCE(julianday(" + completed + "), 0)"
+	snapshotType := "json_type(n.value, '$.metadata.screenVersionSnapshot')"
+	idOrder := "id ASC"
+	if r.db.Dialector.Name() == "postgres" {
+		doc = "payload_json::jsonb"
+		nodes = "jsonb_array_elements(NULLIF(" + doc + "->'nodes', 'null'::jsonb)) AS n(value)"
+		// JSON dates without a time mean midnight UTC, even if the database session uses another zone.
+		completed = `CASE WHEN ` + completed + ` LIKE '____-__-__' THEN ` + completed + ` || 'T00:00:00Z' ELSE ` + completed + ` END`
+		stamp = "CASE WHEN pg_input_is_valid(" + completed + ", 'timestamptz') THEN (" + completed + ")::timestamptz ELSE '-infinity'::timestamptz END"
+		snapshotType = "jsonb_typeof(n.value->'metadata'->'screenVersionSnapshot')"
+		idOrder = `id COLLATE "C" ASC`
+	}
+	return `(SELECT MAX(` + stamp + `) FROM ` + nodes + `
+		WHERE n.value->>'type' = 'image' AND n.value->'metadata'->>'status' = 'success'
+		  AND length(n.value->'metadata'->>'storageKey') BETWEEN 1 AND 512
+		  AND (COALESCE(n.value->'metadata'->>'screenVersionId', '') <> '' OR
+		       (COALESCE(n.value->'metadata'->>'taskId', '') <> '' AND COALESCE(n.value->'metadata'->>'assetId', '') <> ''))
+		  AND (n.value->>'id' = ` + doc + `->'creationScene'->'nodeIds'->>'generation'
+		       OR COALESCE(n.value->'metadata'->>'screenVersionId', '') <> ''
+		       OR ` + snapshotType + ` = 'object'
+		       OR COALESCE(NULLIF(n.value->'metadata'->'generationSpec'->'options'->'outputMask', 'null'), n.value->'metadata'->'outputMask')->>'bindingId' = 'screen-output-mask')
+	) DESC NULLS LAST, ` + idOrder
 }
 
 func (r *Repository) ProjectCanvasUnitLinksForCanvases(projectID string, canvasIDs []string) ([]model.CanvasUnitLink, error) {

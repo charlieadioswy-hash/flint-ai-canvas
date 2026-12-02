@@ -12,6 +12,7 @@ import { getActiveUserScope } from "@/lib/user-scope";
 import { DEFAULT_CANVAS_COLOR_THEME, type CanvasBackgroundMode } from "@/lib/canvas-theme";
 import type { CanvasStarterMode } from "@/lib/canvas/canvas-starter";
 import type { IrregularScreenScene } from "@/lib/canvas/irregular-screen-domain";
+import { applyScreenGenerationCompletion } from "@/lib/canvas/irregular-screen-workflow";
 import type { CanvasAssistantSession, CanvasConnection, CanvasNodeData, ViewportTransform } from "@/types/canvas";
 import type { PrevisScene } from "@/types/previs";
 import type { TimelineProject } from "@/types/timeline";
@@ -881,6 +882,7 @@ export const useCanvasStore = create<CanvasStore>()(
                     const current = state.projects.find((project) => project.id === id);
                     if (!current) return state;
                     const next = { ...current, ...patch };
+                    if (patch.nodes && next.creationScene?.workflow) next.creationScene = applyScreenGenerationCompletion(next.creationScene, patch.nodes, current.nodes);
                     if (Object.keys(patch).every((key) => key === "viewport")) {
                         if (samePersistenceValue(current.viewport, next.viewport)) return state;
                         return { projects: state.projects.map((project) => (project === current ? next : project)) };

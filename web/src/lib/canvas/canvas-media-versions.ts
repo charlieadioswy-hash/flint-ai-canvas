@@ -3,6 +3,7 @@ import { nanoid } from "nanoid";
 import { nextCanvasVersionLabel } from "@/lib/canvas/canvas-layout";
 import { batchOutputResultPending } from "@/lib/canvas/canvas-batch-references";
 import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
+import { isScreenGenerationNode, retainScreenResultBeforeReplace, type IrregularScreenScene } from "@/lib/canvas/irregular-screen-domain";
 import { CanvasNodeType, type CanvasMediaVersion, type CanvasMediaVersionGeneration, type CanvasMediaVersionMedia, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 
 /** 每个节点保留最近的版本数；超出时丢弃最早的非当前版本，资源回收仍由引用检查兜底。 */
@@ -180,11 +181,24 @@ export function adoptMediaVersion(node: CanvasNodeData, versionId: string): Canv
     if (!version || !hasMedia(version.media)) return null;
     // 旧任务绑定会让任务同步把节点重新标成失败或生成中，切换后解除绑定。
     const metadata: CanvasNodeMetadata = resetGenerationTaskMetadata(ensureCurrentMediaVersion(node).metadata, "success");
+    delete metadata.screenVersionId;
+    delete metadata.screenVersionSnapshot;
     for (const key of MEDIA_KEYS) Object.assign(metadata, { [key]: version.media[key] });
     metadata.producedModel = version.generation?.producedModel;
     metadata.taskDurationMs = version.generation?.taskDurationMs;
     metadata.currentMediaVersionId = version.id;
     return { ...node, ...adoptedGeometry(node, version.media), metadata };
+}
+
+/** 采用历史图片时，同一次画布更新保留制作台仍可选择的生成结果。 */
+export function adoptMediaVersionInCanvas(nodes: CanvasNodeData[], source: CanvasNodeData, versionId: string, scene?: IrregularScreenScene): CanvasNodeData[] | null {
+    if (currentMediaVersion(source)?.id === versionId) return nodes;
+    const adopted = adoptMediaVersion(source, versionId);
+    if (!adopted) return null;
+    const next = nodes.map((node) => (node.id === source.id ? adopted : node));
+    const archive = isScreenGenerationNode(source, scene) ? retainScreenResultBeforeReplace(source) : undefined;
+    if (archive) next.push(archive);
+    return next;
 }
 
 /** 删除非当前版本；当前版本不能删除。 */
@@ -249,6 +263,8 @@ export function createNodeFromMediaVersion(node: CanvasNodeData, versionId: stri
     for (const key of MEDIA_KEYS) Object.assign(metadata, { [key]: version.media[key] });
     delete metadata.mediaVersions;
     delete metadata.currentMediaVersionId;
+    delete metadata.screenVersionId;
+    delete metadata.screenVersionSnapshot;
     delete metadata.versionOfNodeId;
     delete metadata.versionLabel;
     delete metadata.versionPrimary;

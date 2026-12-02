@@ -143,14 +143,19 @@ type imageResponse struct {
 	Msg   string                   `json:"msg"`
 }
 
+func canvasGenerationPrompt(inputPrompt, fallbackPrompt string) string {
+	if strings.TrimSpace(inputPrompt) == "" {
+		return fallbackPrompt
+	}
+	return inputPrompt
+}
+
 func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string, taskProjectID string, taskType string, fallbackPrompt string, rawInput string) (map[string]interface{}, error) {
 	var input canvasGenerationInput
 	if err := json.Unmarshal([]byte(rawInput), &input); err != nil {
 		return nil, fmt.Errorf("任务输入解析失败：%w", err)
 	}
-	if strings.TrimSpace(input.Prompt) == "" {
-		input.Prompt = fallbackPrompt
-	}
+	input.Prompt = canvasGenerationPrompt(input.Prompt, fallbackPrompt)
 	if input.Mode == "" && strings.HasPrefix(taskType, "video_") {
 		input.Mode = "video"
 	}
@@ -226,6 +231,7 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 				return nil, err
 			}
 		}
+		input.Prompt = screenImageProviderPrompt(input)
 		return s.runWorkflowProviderTask(ctx, input)
 	}
 	if input.Mode == "image" && input.Metadata != nil {

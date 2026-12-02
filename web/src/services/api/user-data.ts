@@ -39,7 +39,19 @@ export type RemoteUserDataSnapshot = {
 export type CanvasLibrarySummary = Pick<CanvasProject, "id" | "projectId" | "title" | "revision" | "createdAt" | "updatedAt"> & {
     nodeCount: number;
     previewNodes: CanvasProject["nodes"];
+    screen?: ScreenLibrarySummary;
 };
+
+export type ScreenLibrarySummary = {
+    step?: number;
+    coverKey?: string;
+    versionCount: number;
+    recentVersions: { taskId: string; storageKey: string; createdAt?: string; number: number }[];
+};
+
+export function fetchScreenCreationDefaults(signal?: AbortSignal) {
+    return http.get<{ screen3DPrompt: string }>("/screen-creation/defaults", { signal });
+}
 
 export type CanvasOperation =
     | { type: "create_canvas"; id: string; patch?: Record<string, unknown> }

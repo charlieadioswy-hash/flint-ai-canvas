@@ -1,7 +1,23 @@
 import { describe, expect, test } from "bun:test";
-import { screenControlParameters, screenDefaultSettings, screenInpaintError, screenModelError, screenModels, screenPickerConfig, screenProviderOptions, screenSettingsForGenerationMode, screenSettingsForModel, screenSettingsFromControl, screenSettingsFromControlSelection } from "../src/lib/canvas/irregular-screen-model";
+import {
+    screenControlParameters,
+    screenDefaultSettings,
+    screenInpaintError,
+    screenModelError,
+    screenModelRequirements,
+    screenModels,
+    screenPickerConfig,
+    screenProviderOptions,
+    screenSettingsForGenerationMode,
+    screenSettingsForModel,
+    screenSettingsForUVOnly,
+    screenSettingsFromControl,
+    screenSettingsFromControlSelection,
+    screenSubjectControls,
+    screenWorkingSize,
+} from "../src/lib/canvas/irregular-screen-model";
 import { applyScreenCarExample, screenCarExample } from "../src/lib/canvas/irregular-screen-example";
-import { controlNetConfigurationError, switchControlNetType } from "../src/lib/canvas/controlnet-options";
+import { controlNetConfigurationError, isIndependentSubjectControl, switchControlNetType } from "../src/lib/canvas/controlnet-options";
 import { liblibLoraConfigurationError } from "../src/lib/canvas/liblib-lora";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
 import { createModelChannel, defaultConfig, encodeChannelModel, selectableModelsByCapability, type AiConfig } from "../src/stores/use-config-store";
@@ -33,7 +49,14 @@ function setup(options: { id?: string; scope?: "system" | "user"; enabled?: bool
                     image: {
                         ...profile,
                         references: { ...profile.references, maxImages: options.maxImages ?? 1 },
-                        controlNet: { supported: options.supported ?? true, maxUnits: 1, baseModel: "sdxl", preprocessors: options.preprocessors || ["canny"], models: options.controlModels || ["canny-model"], modelCatalog: (options.controlModels || ["canny-model"]).map((id) => ({ id, name: id, baseModel: "sdxl", controlTypes: ["canny"] })) },
+                        controlNet: {
+                            supported: options.supported ?? true,
+                            maxUnits: 1,
+                            baseModel: "sdxl",
+                            preprocessors: options.preprocessors || ["canny"],
+                            models: options.controlModels || ["canny-model"],
+                            modelCatalog: (options.controlModels || ["canny-model"]).map((id) => ({ id, name: id, baseModel: "sdxl", controlTypes: ["canny"] })),
+                        },
                     },
                 },
             },
@@ -49,11 +72,20 @@ const randomInpaintXL = "3161fc68c59847b0ad826a9fb18c857f";
 const unionF1 = "13c1e1b96ba64f9cbb2b54f89b5fe873";
 const inpaintF1 = "31df01fc271d484ca4d496179d69a665";
 function inpaintSetup() {
-    return setup({ preprocessors: ["canny", "inpaint_global_harmonious", "inpaint_only", "inpaint_only+lama"], controlModels: [cannyXL, inpaintXL, randomInpaintXL], defaults: { family: "sd", controlNetModel: cannyXL, textToImageTemplateUuid: "text-template", imageToImageTemplateUuid: "image-template" } });
+    return setup({
+        preprocessors: ["canny", "inpaint_global_harmonious", "inpaint_only", "inpaint_only+lama"],
+        controlModels: [cannyXL, inpaintXL, randomInpaintXL],
+        defaults: { family: "sd", controlNetModel: cannyXL, textToImageTemplateUuid: "text-template", imageToImageTemplateUuid: "image-template" },
+    });
 }
 
 function f1Setup() {
-    const entry = setup({ id: "f1-channel", preprocessors: ["canny", "depth_midas", "inpaint_global_harmonious"], controlModels: [unionF1, inpaintF1], defaults: { family: "f1", controlNetModel: unionF1, textToImageTemplateUuid: "f1-text-template", imageToImageTemplateUuid: "f1-image-template", sampler: 1, cfgScale: 3.5 } });
+    const entry = setup({
+        id: "f1-channel",
+        preprocessors: ["canny", "depth_midas", "inpaint_global_harmonious"],
+        controlModels: [unionF1, inpaintF1],
+        defaults: { family: "f1", controlNetModel: unionF1, textToImageTemplateUuid: "f1-text-template", imageToImageTemplateUuid: "f1-image-template", sampler: 1, cfgScale: 3.5 },
+    });
     const controls = entry.channel.modelCosts![0].capabilityConfig!.image!.controlNet!;
     controls.baseModel = "f1";
     controls.modelCatalog = [];
@@ -61,6 +93,55 @@ function f1Setup() {
 }
 
 describe("irregular screen model settings", () => {
+    test("admits ordinary models according to actual reference counts and preserves native ratios", () => {
+        const { channel, config, model } = setup();
+        const cost = channel.modelCosts![0];
+        const image = defaultImageCapabilityConfig("wangsu-gemini-image");
+        image.size = { parameter: "aspect_ratio", default: "1:1", values: ["1:1", "16:9"], allowCustom: false };
+        image.references.maxImages = 2;
+        cost.protocol = "wangsu-gemini-image";
+        cost.capabilityConfig = { version: 1, image };
+
+        expect(screenPickerConfig(config).models).toEqual([model]);
+        expect(screenModelError(config, model, { subject: true })).toBe("");
+        expect(screenModelRequirements(config, model, { subject: true })).toMatchObject({ input: { imageCount: 2 } });
+        expect(screenModelRequirements(config, model, { subject: true })).not.toHaveProperty("controlNetUnits");
+        expect(screenModelError(config, model, { subject: true, content: true })).toContain("最多支持 2 张参考图");
+        expect(screenWorkingSize("16:9")).toBe("1024x576");
+        expect(screenWorkingSize("21:9")).toBe("1008x432");
+
+        image.references.maxImages = 1;
+        expect(screenModelError(config, model)).toBe("");
+        expect(screenModelError(config, model, { subject: true })).toContain("最多支持 1 张参考图");
+        image.references.maxImages = 0;
+        expect(screenPickerConfig(config).models).toEqual([]);
+    });
+
+    test.each([
+        [inpaintSetup, "ip-adapter_clip_sdxl_plus_vith", "38ee73f1d45c11ee9b5e00163e365853", cannyXL],
+        [f1Setup, "ip-adapter-siglip", "c6ed70879cf011ef96d600163e37ec70", unionF1],
+    ] as const)("subject guidance requires two enabled, compatible control units", (setupFamily, preprocessor, appearanceModel, structureModel) => {
+        const { config, model, channel } = setupFamily();
+        const controls = channel.modelCosts![0].capabilityConfig!.image!.controlNet!;
+        const settings = { ...screenDefaultSettings(config, model), strength: 0.55, seed: 1231 };
+        const choose = () => screenSubjectControls(config, model, settings);
+        expect(choose()).toHaveProperty("error");
+        controls.maxUnits = 2;
+        controls.models?.push(appearanceModel);
+        expect(choose()).toHaveProperty("error");
+        controls.preprocessors.push(preprocessor);
+        const selected = choose();
+        expect(selected).toMatchObject({ structure: { model: structureModel, preprocessor: "canny", strength: 0.55 }, subject: { model: appearanceModel, preprocessor, resizeMode: "fill" } });
+        if ("error" in selected) throw new Error(selected.error);
+        expect(isIndependentSubjectControl("liblib-image", { parameters: selected.subject })).toBe(true);
+        expect(isIndependentSubjectControl("liblib-image", { parameters: selected.structure })).toBe(false);
+        expect(isIndependentSubjectControl("liblib-image", { parameters: selected.subject, maskBindingId: "region" })).toBe(false);
+        expect(isIndependentSubjectControl("other", { parameters: selected.subject })).toBe(false);
+        controls.models = [appearanceModel];
+        expect(choose()).toHaveProperty("error");
+        controls.models = [structureModel];
+        expect(choose()).toHaveProperty("error");
+    });
     test("F.1 becomes selectable in the real screen picker only after compatible ControlNet configuration is enabled", () => {
         const { config, channel, model } = f1Setup();
         const controls = channel.modelCosts![0].capabilityConfig!.image!.controlNet!;
@@ -69,7 +150,7 @@ describe("irregular screen model settings", () => {
         expect(screenPickerConfig(config).channels).toEqual([]);
         controls.supported = true;
         expect(screenModelError(config, model)).toBe("");
-        expect(screenModelError(config, model, true)).toBe("");
+        expect(screenModelError(config, model, { content: true })).toBe("");
         expect(selectableModelsByCapability(screenPickerConfig(config), "image")).toEqual([model]);
         controls.models = [cannyXL, inpaintXL];
         expect(screenModelError(config, model)).toContain("未配置兼容");
@@ -102,7 +183,10 @@ describe("irregular screen model settings", () => {
         const config = { ...sd.config, channels: [sd.channel, f1.channel] };
         const sdLora = "11111111111111111111111111111111";
         const f1Lora = "22222222222222222222222222222222";
-        const models = [{ id: sdLora, name: "SDXL 画风", baseModel: "sdxl" as const }, { id: f1Lora, name: "F.1 画风", baseModel: "f1" as const }];
+        const models = [
+            { id: sdLora, name: "SDXL 画风", baseModel: "sdxl" as const },
+            { id: f1Lora, name: "F.1 画风", baseModel: "f1" as const },
+        ];
         sd.channel.modelCosts![0].capabilityConfig!.image!.lora = { supported: true, maxNetworks: 5, baseModel: "sdxl", models };
         f1.channel.modelCosts![0].capabilityConfig!.image!.lora = { supported: true, maxNetworks: 5, baseModel: "f1", models };
         const [source, target] = base === "sdxl" ? [sd, f1] : [f1, sd];
@@ -127,6 +211,33 @@ describe("irregular screen model settings", () => {
         expect(parameters).toMatchObject({ processorParameters: {}, pixelPerfect: false, controlMode: "balanced", resizeMode: "stretch" });
         expect(parameters).not.toHaveProperty("canny");
         expect(screenDefaultSettings(config, model, "img2img")).toMatchObject({ controlType: "canny", controlModel: cannyXL, strength: 0.9, end: 0.9, pixelPerfect: true });
+    });
+
+    test("UV-only mode replaces default Inpaint while keeping manual non-Inpaint and sampling settings", () => {
+        const { config, model, channel } = inpaintSetup();
+        const cost = channel.modelCosts![0];
+        const controls = cost.capabilityConfig!.image!.controlNet!;
+        cost.defaultOptions!.controlNetModel = inpaintXL;
+        const defaults = { ...screenDefaultSettings(config, model), steps: 33, seed: 921 };
+        const replacement = screenSettingsForUVOnly(config, model, defaults, "text2img");
+        expect(replacement).toMatchObject({ controlType: "canny", preprocessor: "canny", controlModel: cannyXL, strength: 0.9, pixelPerfect: true, steps: 33, seed: 921 });
+        expect(controlNetConfigurationError(screenControlParameters(replacement), controls, cost.defaultOptions, "text2img")).toBe("");
+        const manual = { ...replacement, strength: 0.38, resolution: 768 };
+        expect(screenSettingsForUVOnly(config, model, manual, "text2img")).toBe(manual);
+
+        controls.preprocessors = ["inpaint_only"];
+        expect(screenSettingsForUVOnly(config, model, defaults, "text2img")).toBe(defaults);
+    });
+
+    test("UV-only mode picks a compatible depth control when Canny is unavailable", () => {
+        const { config, model, channel } = f1Setup();
+        const cost = channel.modelCosts![0];
+        const controls = cost.capabilityConfig!.image!.controlNet!;
+        controls.preprocessors = ["depth_midas", "inpaint_global_harmonious"];
+        const defaults = screenDefaultSettings(config, model);
+        const replacement = screenSettingsForUVOnly(config, model, defaults, "text2img");
+        expect(replacement).toMatchObject({ controlType: "depth", preprocessor: "depth_midas", controlModel: unionF1 });
+        expect(controlNetConfigurationError(screenControlParameters(replacement), controls, cost.defaultOptions, "text2img")).toBe("");
     });
 
     test("Liblib default inference selects Inpaint from a registered SDXL Canny default without an explicit base or allowlist", () => {
@@ -321,10 +432,10 @@ describe("irregular screen model settings", () => {
     test("requires the correct operation template and content-reference capacity", () => {
         const noImageTemplate = setup({ defaults: { family: "sd", controlNetModel: "canny-model", textToImageTemplateUuid: "text-only" } });
         expect(screenModelError(noImageTemplate.config, noImageTemplate.model)).toBe("");
-        expect(screenModelError(noImageTemplate.config, noImageTemplate.model, true)).toContain("模板");
+        expect(screenModelError(noImageTemplate.config, noImageTemplate.model, { content: true })).toContain("模板");
         const noReferences = setup({ maxImages: 0 });
         expect(screenModelError(noReferences.config, noReferences.model)).toBe("");
-        expect(screenModelError(noReferences.config, noReferences.model, true)).toContain("参考图");
+        expect(screenModelError(noReferences.config, noReferences.model, { content: true })).toContain("参考图");
     });
 
     test("maps Canny settings with full-frame coordinates and no crop", () => {

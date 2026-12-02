@@ -10,7 +10,7 @@ import { systemModelQuoteRequest as modelQuoteRequest } from "../src/lib/model-p
 import { applyNodeConfigPatch } from "../src/lib/canvas/canvas-project-domain";
 import { buildNodeConfig } from "../src/components/canvas/canvas-node-prompt-config";
 import { runBackendCanvasGenerationTask } from "../src/lib/canvas/canvas-project-generation";
-import { backendProviderConfig } from "../src/services/api/generation-task";
+import { backendProviderConfig, prepareBackendGenerationTask } from "../src/services/api/generation-task";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 
 function videoConfig() {
@@ -217,6 +217,31 @@ describe("媒体模型切换兼容设置", () => {
         expect(preserveImageSettings(profile, { size: "21:9" }).size).toBe("1024x1024");
         expect(imageSettingIssues(profile, { size: "21:9" })).toEqual([]);
         expect(JSON.parse(preserveImageSettings(profile, { imageParameters: '{"seed":101}' }).imageParameters!)).toEqual({ seed: 1 });
+    });
+
+    test("像素尺寸保留所选档位，报价与多次规范化后的任务一致", async () => {
+        const protocol = "volcengine-ark-image";
+        const capabilityConfig = defaultModelCapabilityConfig(protocol);
+        const profile = projectImageParameters(capabilityConfig.image!, [{ name: "size", label: "尺寸", type: "string", default: "2048x2048", encoding: "pixels" }]);
+        profile.size.presets = [
+            { tier: "1k", ratio: "16:9", size: "1824x1024", width: 1824, height: 1024 },
+            { tier: "2k", ratio: "16:9", size: "2752x1536", width: 2752, height: 1536 },
+        ];
+        capabilityConfig.image = profile;
+        const channel = createModelChannel({
+            id: "seedream",
+            scope: "system",
+            interfaceType: protocol,
+            models: ["seedream-image"],
+            modelCosts: [{ model: "seedream-image", capability: "image", protocol, capabilityConfig, billingMode: "fixed_request", unitPriceMicrocredits: 1 }],
+        });
+        const config = { ...defaultConfig, channels: [channel], model: encodeChannelModel(channel.id, "seedream-image"), size: "2752x1536", imageResolution: "auto", count: "1" };
+        const quote = modelQuoteRequest(config, config.model, "image");
+        const task = await prepareBackendGenerationTask({ config, mode: "image", prompt: "木雕八音盒" });
+
+        expect(preserveImageSettings(profile, { size: config.size, imageResolution: "1k" }).size).toBe("1824x1024");
+        expect(quote?.intent.options?.size).toBe("2752x1536");
+        expect(task.input?.config).toMatchObject({ size: "2752x1536", imageParameters: { size: "2752x1536" } });
     });
 
     test("画布保存重开保留原媒体、产出模型、提示词、扩展参数和同批显式值", () => {

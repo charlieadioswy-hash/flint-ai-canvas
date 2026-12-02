@@ -293,7 +293,7 @@ func finishDeclarativeTextCreate(ctx context.Context, input canvasGenerationInpu
 	}
 	// 流式由宿主解析器直接给出文本结果；创建即完成，立即归一。
 	if streamedResult != nil {
-		return finishProtocolResult(ctx, input.Config, input.Mode, "", streamedResult, policy)
+		return finishProtocolResult(ctx, input, "", streamedResult, policy)
 	}
 	var created protocol.CreateResult
 	if parser, ok := adapter.(protocol.RequestAwareCreateParser); ok {
@@ -317,7 +317,7 @@ func finishDeclarativeTextCreate(ctx context.Context, input canvasGenerationInpu
 	}
 	// 文本任务创建即完成：Succeeded、或状态未识别但已解析出正文，直接归一结果。
 	if created.Status == protocol.StatusSucceeded || (created.Result != nil && strings.TrimSpace(created.Result.Text) != "") {
-		return finishProtocolResult(ctx, input.Config, input.Mode, taskID, created.Result, policy)
+		return finishProtocolResult(ctx, input, taskID, created.Result, policy)
 	}
 	if taskID == "" {
 		return nil, errors.New("声明式协议创建请求没有返回任务 ID")

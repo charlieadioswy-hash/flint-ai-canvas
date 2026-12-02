@@ -21,6 +21,9 @@ export function collectLocalMediaKeys(value: unknown, set = new Set<string>()): 
         return [...set];
     }
     const record = value as Record<string, unknown>;
+    if (Array.isArray(record.references)) {
+        for (const ref of record.references) if (typeof ref === "string" && isLocalStorageKey(ref)) set.add(ref);
+    }
     const storageKey = typeof record.storageKey === "string" ? record.storageKey : "";
     if (isLocalStorageKey(storageKey) && !resourceIdFromStorageKey(storageKey)) {
         set.add(storageKey);
@@ -89,7 +92,21 @@ async function ensureRemoteResourceReferencesValue<T>(value: T, uploaded: Map<st
 
     const next: Record<string, unknown> = {};
     for (const [key, child] of Object.entries(value)) {
-        next[key] = await ensureRemoteResourceReferencesValue(child, uploaded, onUploaded, currentPreserveTextContent);
+        if (key === "references" && Array.isArray(child)) {
+            // Canvas generation and media-version records store their reference keys as strings.
+            const references: unknown[] = [];
+            for (const reference of child) {
+                if (typeof reference === "string" && isLocalStorageKey(reference)) {
+                    const file = await ensureRemoteResourceReferencesValue({ storageKey: reference }, uploaded, onUploaded);
+                    references.push(file.storageKey);
+                } else {
+                    references.push(await ensureRemoteResourceReferencesValue(reference, uploaded, onUploaded, currentPreserveTextContent));
+                }
+            }
+            next[key] = references;
+        } else {
+            next[key] = await ensureRemoteResourceReferencesValue(child, uploaded, onUploaded, currentPreserveTextContent);
+        }
     }
 
     const storageKey = typeof next.storageKey === "string" ? next.storageKey : "";

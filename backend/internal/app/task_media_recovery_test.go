@@ -79,7 +79,8 @@ func TestMediaRecoveryDownloadFailureResumesSameTaskAfterRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.WithValue(withProviderAnalytics(context.Background(), s, *task), mediaExecutionTaskKey{}, *task)
-	_, handled, failure := recoverProtocolMedia(ctx, config, "image", []protocol.MediaReference{{URL: server.URL + "/result?token=private-test-token"}})
+	screen := &screenGenerationParameters{Prompt: "frozen project style", LoRAs: []screenGenerationLoRA{}}
+	_, handled, failure := recoverProtocolMedia(ctx, config, "image", []protocol.MediaReference{{URL: server.URL + "/result?token=private-test-token"}}, screen)
 	if !handled || failure == nil {
 		t.Fatalf("handled=%v failure=%v", handled, failure)
 	}
@@ -115,6 +116,12 @@ func TestMediaRecoveryDownloadFailureResumesSameTaskAfterRestart(t *testing.T) {
 	completed, _ := s.repo.Task(task.ID)
 	if completed.Status != model.TaskStatusSucceeded || completed.MediaStage != "completed" {
 		t.Fatalf("not delivered: %s %s", completed.Status, completed.MediaStage)
+	}
+	var delivered struct {
+		ScreenGeneration *screenGenerationParameters `json:"screenGeneration"`
+	}
+	if err := json.Unmarshal([]byte(completed.ResultJSON), &delivered); err != nil || delivered.ScreenGeneration == nil || delivered.ScreenGeneration.Prompt != screen.Prompt {
+		t.Fatalf("media recovery lost generation parameters: %s", completed.ResultJSON)
 	}
 	if downloads.Load() != 2 {
 		t.Fatalf("downloads=%d", downloads.Load())
@@ -445,7 +452,7 @@ func TestMediaRecoveryAudioKeepsAllReturnedResults(t *testing.T) {
 	result, handled, recoveryErr := recoverProtocolMedia(ctx, providerConfig{BaseURL: server.URL}, "audio", []protocol.MediaReference{
 		{URL: server.URL + "/voice.wav", MIMEType: "audio/mpeg"},
 		{URL: server.URL + "/emotion.wav", MIMEType: "audio/mpeg"},
-	})
+	}, nil)
 	if !handled || recoveryErr != nil {
 		t.Fatalf("handled=%v err=%v", handled, recoveryErr)
 	}

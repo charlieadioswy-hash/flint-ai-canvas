@@ -91,6 +91,11 @@ func validateControlNetTask(profile *ImageCapabilityConfig, input canvasGenerati
 			return err
 		}
 		for _, unit := range input.ControlNet {
+			// These unmasked Liblib IP-Adapters encode appearance independently of
+			// screen coordinates. Spatial controls and region masks stay aligned.
+			if input.Config.InterfaceType == protocol.LiblibImageProtocolID && unit.Mask == nil && isLiblibSubjectControl(unit.Parameters) {
+				continue
+			}
 			if unit.Parameters.ResizeMode != "stretch" {
 				return BadAuthRequest("使用输出蒙版时请选择直接缩放，避免控制图与输出范围错位")
 			}
@@ -100,6 +105,15 @@ func validateControlNetTask(profile *ImageCapabilityConfig, input canvasGenerati
 		}
 	}
 	return nil
+}
+
+func isLiblibSubjectControl(parameters protocol.ControlNetParameters) bool {
+	switch parameters.Preprocessor {
+	case "ip-adapter_clip_sdxl_plus_vith", "ip-adapter-siglip":
+		processor, _ := protocol.ControlNetPreprocessor(parameters.Preprocessor)
+		return containsCapabilityString(processor.RecommendedModels, protocol.CanonicalLiblibModelID(parameters.Model))
+	}
+	return false
 }
 
 func validateControlMedia(media generation.Media) error {

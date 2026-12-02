@@ -19,7 +19,7 @@ func TestLiblibCannyBlackBackgroundPreservesVisibleColorsAndOpaqueBytes(t *testi
 	source.SetNRGBA(1, 1, color.NRGBA{B: 255, A: 128})
 	raw := outputMaskPNG(t, source)
 	original := append([]byte(nil), raw...)
-	converted, changed, err := liblibCannyImagePNG(raw)
+	converted, changed, err := liblibCannyImagePNG(raw, false)
 	if err != nil || !changed || !bytes.Equal(raw, original) {
 		t.Fatalf("control conversion failed or modified the input bytes: changed=%v err=%v", changed, err)
 	}
@@ -33,7 +33,7 @@ func TestLiblibCannyBlackBackgroundPreservesVisibleColorsAndOpaqueBytes(t *testi
 		}
 	}
 	opaque := outputMaskPNG(t, outputMaskRow(color.NRGBA{R: 13, G: 61, B: 155, A: 255}))
-	unchanged, changed, err := liblibCannyImagePNG(opaque)
+	unchanged, changed, err := liblibCannyImagePNG(opaque, false)
 	if err != nil || changed || !bytes.Equal(unchanged, opaque) {
 		t.Fatalf("opaque input must retain its original encoding: changed=%v err=%v", changed, err)
 	}
@@ -42,7 +42,7 @@ func TestLiblibCannyBlackBackgroundPreservesVisibleColorsAndOpaqueBytes(t *testi
 	deep := image.NewNRGBA64(image.Rect(0, 0, 2, 1))
 	want := color.NRGBA64{R: 12345, G: 23456, B: 34567, A: 0xffff}
 	deep.SetNRGBA64(1, 0, want)
-	converted, changed, err = liblibCannyImagePNG(outputMaskPNG(t, deep))
+	converted, changed, err = liblibCannyImagePNG(outputMaskPNG(t, deep), false)
 	if err != nil || !changed {
 		t.Fatalf("16-bit conversion failed: %v", err)
 	}

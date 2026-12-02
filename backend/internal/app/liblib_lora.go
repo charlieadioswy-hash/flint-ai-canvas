@@ -407,3 +407,39 @@ func liblibLoRAPrompt(input canvasGenerationInput, prompt string) string {
 	}
 	return result
 }
+
+// Result parameters come from the executed input after style and tool expansion.
+// Keep the task's private route and credentials out of the canvas history.
+type screenGenerationParameters struct {
+	Prompt string                 `json:"prompt"`
+	LoRAs  []screenGenerationLoRA `json:"loras"`
+}
+
+type screenGenerationLoRA struct {
+	protocol.LiblibAdditionalNetwork
+	Name string `json:"name"`
+}
+
+func effectiveScreenGeneration(input canvasGenerationInput) *screenGenerationParameters {
+	if !isScreenImageGeneration(input) {
+		return nil
+	}
+	result := &screenGenerationParameters{Prompt: input.Prompt, LoRAs: []screenGenerationLoRA{}}
+	if input.Config.InterfaceType != protocol.LiblibImageProtocolID || input.LiblibLoRA == nil {
+		return result
+	}
+	result.Prompt = liblibLoRAPrompt(input, input.Prompt)
+	for _, network := range input.LiblibLoRA.Networks {
+		name := network.ModelID
+		if input.ImageCapability != nil && input.ImageCapability.LoRA != nil {
+			for _, entry := range input.ImageCapability.LoRA.Models {
+				if protocol.CanonicalLiblibModelID(entry.ID) == network.ModelID {
+					name = firstNonEmpty(entry.Name, name)
+					break
+				}
+			}
+		}
+		result.LoRAs = append(result.LoRAs, screenGenerationLoRA{LiblibAdditionalNetwork: network, Name: name})
+	}
+	return result
+}

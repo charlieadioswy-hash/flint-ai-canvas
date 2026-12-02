@@ -20,6 +20,17 @@ import (
 )
 
 func runImageTask(ctx context.Context, input canvasGenerationInput) (map[string]interface{}, error) {
+	input.Prompt = screenImageProviderPrompt(input)
+	result, err := executeImageTask(ctx, input)
+	if err == nil && result != nil && result["screenGeneration"] == nil {
+		if screen := effectiveScreenGeneration(input); screen != nil {
+			result["screenGeneration"] = screen
+		}
+	}
+	return result, err
+}
+
+func executeImageTask(ctx context.Context, input canvasGenerationInput) (map[string]interface{}, error) {
 	if err := validateControlledImageExecutor(ctx, input); err != nil {
 		return nil, err
 	}

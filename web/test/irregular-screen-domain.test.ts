@@ -4,11 +4,19 @@ import { buildNodeGenerationContext } from "../src/components/canvas/canvas-node
 import { resolveCanvasControlNetInputs } from "../src/lib/canvas/controlnet";
 import { switchControlNetPreprocessor } from "../src/lib/canvas/controlnet-options";
 import { readNodeGenerationSpec } from "../src/lib/canvas/generation-contract";
-import { buildIrregularScreenTemplate, irregularScreenGenerationMode, isIrregularScreenScene, resolveIrregularScreenOutputSize, type IrregularScreenTemplateInput } from "../src/lib/canvas/irregular-screen-domain";
+import {
+    buildIrregularScreenTemplate,
+    irregularScreenContentRect,
+    irregularScreenGenerationMode,
+    isIrregularScreenScene,
+    resolveIrregularScreenOutputSize,
+    screenContentReferenceError,
+    type IrregularScreenTemplateInput,
+} from "../src/lib/canvas/irregular-screen-domain";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 
-function input(): IrregularScreenTemplateInput {
+function input() {
     return {
         generationMode: "text2img",
         controlImage: { storageKey: "resource:control", width: 1600, height: 900, assetId: "asset-control" },
@@ -18,10 +26,20 @@ function input(): IrregularScreenTemplateInput {
         controlParameters: { ...defaultControlNetBinding("unit").parameters, model: "canny-model", resizeMode: "stretch" },
         size: "1600x900",
         maskMode: "color",
-    };
+    } satisfies IrregularScreenTemplateInput;
 }
 
 describe("irregular screen canvas template", () => {
+    test("accepts aligned inpaint masters and older working images, retaining whole-image repaint limits", () => {
+        const original = { width: 5983, height: 3368, storageKey: "resource:master" };
+        const working = { width: 1930, height: 1087, storageKey: "resource:working" };
+        expect(screenContentReferenceError(original, true, working, original)).toBe("");
+        expect(screenContentReferenceError(working, true, working)).toBe("");
+        expect(screenContentReferenceError({ ...working, height: 1086 }, true, working, original)).toContain("像素尺寸一致");
+        expect(screenContentReferenceError(original, false, working, original)).toContain("4096");
+        expect(screenContentReferenceError({ ...working, bytes: 10 * 1024 * 1024 + 1 }, false, working)).toContain("10 MB");
+        expect(screenContentReferenceError({ ...working, width: 800, height: 1200 }, false, working)).toBe("");
+    });
     test("ControlNet Inpaint binds its own region without enabling local repaint", () => {
         const controlParameters = switchControlNetPreprocessor(input().controlParameters, "inpaint_only");
         const template = buildIrregularScreenTemplate({ ...input(), controlParameters });
@@ -30,6 +48,7 @@ describe("irregular screen canvas template", () => {
         expect(spec.options.controlNet?.[0].maskBindingId).toBe("screen-control-mask");
         expect(spec.options.outputMask?.bindingId).toBe("screen-output-mask");
         expect(spec.referenceBindings.some((binding) => binding.role === "mask")).toBe(false);
+        expect(() => buildIrregularScreenTemplate({ ...input(), outputMask: undefined, controlParameters })).toThrow("添加输出蒙版");
     });
     test("persists independent image resolution without changing ordinary quality", () => {
         const template = buildIrregularScreenTemplate({ ...input(), imageResolution: "4k", quality: "auto" });
@@ -67,6 +86,32 @@ describe("irregular screen canvas template", () => {
         expect(generator.metadata?.providerOptions).toEqual(providerOptions);
     });
 
+    test("switches a screen to ordinary UV and subject references without carrying over ControlNet", () => {
+        const first = buildIrregularScreenTemplate({
+            ...input(),
+            subjectReference: { image: { storageKey: "resource:subject", width: 600, height: 800 }, parameters: input().controlParameters },
+            providerOptions: { "liblib-image": { steps: 20 } },
+        });
+        const result = buildIrregularScreenTemplate({
+            ...input(),
+            standardReferences: true,
+            standardSubject: { storageKey: "resource:subject", width: 600, height: 800 },
+            controlParameters: undefined,
+            modelSize: "16:9",
+            existingProject: first,
+        });
+        expect(result.creationScene.nodeIds).toEqual(first.creationScene.nodeIds);
+        const generator = result.nodes.find((node) => node.id === result.generationNodeId)!;
+        const spec = readNodeGenerationSpec(generator)!;
+        expect(spec.options.size).toBe("16:9");
+        expect(spec.options.controlNet).toBeUndefined();
+        expect(generator.metadata?.structureControl).toBeUndefined();
+        expect(generator.metadata?.providerOptions).toBeUndefined();
+        expect(irregularScreenGenerationMode(spec)).toEqual({ generationMode: "text2img", inpaint: false });
+        expect(buildNodeGenerationContext(result.generationNodeId, result.nodes, result.connections, spec.prompt, [], true).referenceImages.map((image) => image.storageKey)).toEqual(["resource:control", "resource:subject"]);
+        expect(resolveCanvasControlNetInputs(generator, result.nodes)).toMatchObject({ controlNet: [], outputMask: { image: { storageKey: "resource:mask" } } });
+    });
+
     test("persists inpainting as a separate mask binding while reusing the screen mask node", () => {
         const contentReference = { storageKey: "resource:reference", width: 1600, height: 900 };
         const first = buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", contentReference, inpaint: true });
@@ -102,6 +147,35 @@ describe("irregular screen canvas template", () => {
         expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img" })).toThrow("内容原图");
         expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", inpaint: true })).toThrow("内容原图");
         expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", inpaint: true, contentReference: { storageKey: "resource:reference", width: 800, height: 450 } })).toThrow("相同的像素尺寸");
+        expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", inpaint: true, outputMask: undefined, contentReference: input().controlImage })).toThrow("添加输出蒙版");
+    });
+
+    test("creates a UV-only scene and can disconnect and restore an existing mask", () => {
+        const uvOnly = { ...input(), outputMask: undefined };
+        const fresh = buildIrregularScreenTemplate(uvOnly);
+        expect(isIrregularScreenScene(fresh.creationScene)).toBe(true);
+        expect(fresh.nodes).toHaveLength(2);
+        expect(fresh.connections).toHaveLength(1);
+
+        const first = buildIrregularScreenTemplate(input());
+        const maskId = first.creationScene.nodeIds.outputMask!;
+        const otherEdge = { id: "manual", fromNodeId: maskId, toNodeId: first.creationScene.nodeIds.controlImage };
+        const placement = { x: 140, y: 920 };
+        const nodes = first.nodes.map((node) => (node.id === maskId ? { ...node, position: placement } : node));
+        const disabled = buildIrregularScreenTemplate({ ...uvOnly, existingProject: { ...first, nodes, connections: [...first.connections, otherEdge] } });
+        const generator = disabled.nodes.find((node) => node.id === disabled.generationNodeId)!;
+        expect(isIrregularScreenScene(disabled.creationScene)).toBe(true);
+        expect(disabled.creationScene.nodeIds.outputMask).toBeUndefined();
+        expect(disabled.connections.filter((edge) => edge.fromNodeId === maskId)).toEqual([otherEdge]);
+        expect(readNodeGenerationSpec(generator)?.referenceBindings.map((binding) => binding.role)).toEqual(["control-image"]);
+        expect(generator.metadata?.outputMask).toBeUndefined();
+        expect(resolveCanvasControlNetInputs(generator, disabled.nodes).outputMask).toBeUndefined();
+
+        const restored = buildIrregularScreenTemplate({ ...input(), existingProject: structuredClone(disabled) });
+        expect(restored.creationScene.nodeIds.outputMask).toBe(maskId);
+        expect(restored.nodes).toHaveLength(3);
+        expect(restored.nodes.find((node) => node.id === maskId)?.position).toEqual(placement);
+        expect(restored.connections.filter((edge) => edge.fromNodeId === maskId)).toHaveLength(2);
     });
 
     test("updating inputs retains node IDs, previous results, user placement and unrelated nodes/edges", () => {
@@ -132,6 +206,73 @@ describe("irregular screen canvas template", () => {
         expect(second.generationNodeId).toBe(first.generationNodeId);
     });
 
+    test("toggling joint reference reuses the positioned subject node and its other canvas connections", () => {
+        const subjectReference = { image: { storageKey: "resource:subject", width: 640, height: 960 }, parameters: defaultControlNetBinding("subject").parameters };
+        const first = buildIrregularScreenTemplate({ ...input(), subjectReference });
+        const subjectId = first.creationScene.nodeIds.subjectReference!;
+        const placement = { title: "展厅主体", position: { x: -90, y: 340 } };
+        const otherEdge = { id: "manual", fromNodeId: subjectId, toNodeId: first.creationScene.nodeIds.outputMask! };
+        let project = { ...first, nodes: first.nodes.map((node) => (node.id === subjectId ? { ...node, ...placement } : node)), connections: [...first.connections, otherEdge] };
+        for (let i = 0; i < 2; i++) {
+            const disabled = buildIrregularScreenTemplate({ ...input(), existingProject: project });
+            expect(isIrregularScreenScene(disabled.creationScene)).toBe(true);
+            expect(disabled.creationScene.nodeIds.subjectReference).toBeUndefined();
+            expect(disabled.nodes).toHaveLength(4);
+            expect(disabled.connections.filter((edge) => edge.fromNodeId === subjectId)).toEqual([otherEdge]);
+            project = buildIrregularScreenTemplate({ ...input(), subjectReference, existingProject: JSON.parse(JSON.stringify(disabled)) });
+            expect(project.creationScene.nodeIds.subjectReference).toBe(subjectId);
+            expect(project.nodes).toHaveLength(4);
+            expect(project.nodes.find((node) => node.id === subjectId)).toMatchObject(placement);
+            expect(project.connections).toContainEqual(otherEdge);
+            expect(project.connections.filter((edge) => edge.fromNodeId === subjectId && edge.toNodeId === project.generationNodeId)).toHaveLength(1);
+            const spec = readNodeGenerationSpec(project.nodes.find((node) => node.id === project.generationNodeId)!);
+            expect(spec?.referenceBindings.filter((binding) => binding.nodeId === subjectId)).toHaveLength(1);
+        }
+        const disabled = buildIrregularScreenTemplate({ ...input(), existingProject: project });
+        const deletedSubject = { ...disabled, nodes: disabled.nodes.filter((node) => node.id !== subjectId), connections: disabled.connections.filter((edge) => edge.fromNodeId !== subjectId) };
+        const rebuilt = buildIrregularScreenTemplate({ ...input(), subjectReference, existingProject: deletedSubject });
+        expect(rebuilt.creationScene.nodeIds.subjectReference).not.toBe(subjectId);
+        expect(rebuilt.nodes).toHaveLength(4);
+    });
+
+    test("adding content beside a joint reference avoids occupied slots and reuses it across mode switches", () => {
+        const subjectReference = { image: { storageKey: "resource:subject", width: 640, height: 960 }, parameters: defaultControlNetBinding("subject").parameters };
+        const textInput = { ...input(), subjectReference };
+        const imgInput = { ...textInput, generationMode: "img2img" as const, contentReference: { storageKey: "resource:content", width: 800, height: 450 } };
+        const first = buildIrregularScreenTemplate(textInput);
+        const subjectId = first.creationScene.nodeIds.subjectReference!;
+        const defaultPosition = first.nodes.find((node) => node.id === subjectId)!.position;
+        // Older projects placed a subject without a content reference in the current content slot.
+        for (const position of [defaultPosition, { x: 200, y: 1040 }]) {
+            const existing = { ...first, nodes: first.nodes.map((node) => (node.id === subjectId ? { ...node, position } : node)) };
+            const next = buildIrregularScreenTemplate({ ...imgInput, existingProject: existing });
+            const contentId = next.creationScene.nodeIds.contentReference!;
+            const content = next.nodes.find((node) => node.id === contentId)!;
+            const subject = next.nodes.find((node) => node.id === subjectId)!;
+            expect(subject.position).toEqual(position);
+            expect(
+                content.position.x + content.width <= subject.position.x || subject.position.x + subject.width <= content.position.x || content.position.y + content.height <= subject.position.y || subject.position.y + subject.height <= content.position.y,
+            ).toBe(true);
+            const manualPosition = { x: 950, y: 1500 };
+            const otherEdge = { id: "content-manual", fromNodeId: contentId, toNodeId: subjectId };
+            const edited = { ...next, nodes: next.nodes.map((node) => (node.id === contentId ? { ...node, position: manualPosition } : node)), connections: [...next.connections, otherEdge] };
+            const disabled = buildIrregularScreenTemplate({ ...textInput, existingProject: edited });
+            expect(disabled.creationScene.nodeIds.contentReference).toBeUndefined();
+            expect(disabled.creationScene.inactiveContentNodeId).toBe(contentId);
+            expect(disabled.connections.filter((edge) => edge.fromNodeId === contentId)).toEqual([otherEdge]);
+            const restored = buildIrregularScreenTemplate({ ...imgInput, existingProject: JSON.parse(JSON.stringify(disabled)) });
+            expect(restored.nodes).toHaveLength(next.nodes.length);
+            expect(restored.creationScene.nodeIds.contentReference).toBe(contentId);
+            expect(restored.nodes.find((node) => node.id === contentId)?.position).toEqual(manualPosition);
+            expect(restored.connections).toContainEqual(otherEdge);
+            expect(restored.connections.filter((edge) => edge.fromNodeId === contentId && edge.toNodeId === restored.generationNodeId)).toHaveLength(1);
+            const deleted = { ...disabled, nodes: disabled.nodes.filter((node) => node.id !== contentId), connections: disabled.connections.filter((edge) => edge.fromNodeId !== contentId) };
+            const rebuilt = buildIrregularScreenTemplate({ ...imgInput, existingProject: deleted });
+            expect(rebuilt.creationScene.nodeIds.contentReference).not.toBe(contentId);
+            expect(rebuilt.nodes).toHaveLength(next.nodes.length);
+        }
+    });
+
     test("allows a different output ratio while requiring valid dimensions and aligned inputs", () => {
         const template = buildIrregularScreenTemplate({ ...input(), size: "720x1280" });
         const generator = template.nodes.find((node) => node.id === template.generationNodeId)!;
@@ -158,12 +299,18 @@ describe("irregular screen canvas template", () => {
         expect(resolveIrregularScreenOutputSize({ width: 3840, height: 2160 }, profile)).toBe("2048x1152");
     });
 
-    test("falls back to the configured output size when the model has no preset matching the mask ratio", () => {
+    test("uses a supported size with the least padding when the UV ratio has no preset", () => {
         const profile = defaultImageCapabilityConfig("liblib-image");
-        profile.size = { ...profile.size, allowCustom: false, values: ["1024x1024", "1280x720"], default: "1280x720" };
-        expect(resolveIrregularScreenOutputSize({ width: 720, height: 1280 }, profile)).toBe("1280x720");
-        profile.size.default = "auto";
-        expect(resolveIrregularScreenOutputSize({ width: 720, height: 1280 }, profile)).toBe("1024x1024");
+        profile.size = { ...profile.size, allowCustom: false, values: ["1024x1024", "768x1024", "1024x768", "7680x4320"], default: "1024x1024" };
+        expect(resolveIrregularScreenOutputSize({ width: 1920, height: 1080 }, profile)).toBe("1024x768");
+        expect(resolveIrregularScreenOutputSize({ width: 1080, height: 1920 }, profile)).toBe("768x1024");
+        expect(irregularScreenContentRect({ width: 1920, height: 1080 }, { width: 1024, height: 768 })).toEqual({ x: 0, y: 96, width: 1024, height: 576 });
+        profile.size.values = ["1024x1024", "1280x720"];
+        profile.size.default = "1280x720";
+        profile.size.allowCustom = true;
+        expect(resolveIrregularScreenOutputSize({ width: 3000, height: 4000 }, profile)).toBe("960x1280");
+        expect(irregularScreenContentRect({ width: 5983, height: 3368 }, { width: 1024, height: 576 })).toEqual({ x: 0, y: 0, width: 1023, height: 576 });
+        expect(irregularScreenContentRect({ width: 720, height: 1280 }, { width: 1024, height: 1024 })).toEqual({ x: 224, y: 0, width: 576, height: 1024 });
     });
 
     test("rejects corrupt scene identities", () => {

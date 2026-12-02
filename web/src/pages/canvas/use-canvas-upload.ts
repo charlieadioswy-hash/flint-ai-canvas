@@ -17,6 +17,8 @@ import { isAudioFile } from "@/lib/canvas/canvas-project-generation";
 import { fitImageNodeSize, fitNodeSize, VIDEO_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
 import { CANVAS_UPLOAD_ACCEPT, createFileUploadPlaceholder, uploadNodeType, uploadPercent } from "@/lib/canvas/canvas-file-upload";
 import { recordReplacedMediaVersion } from "@/lib/canvas/canvas-media-versions";
+import { isScreenGenerationNode, retainScreenResultBeforeReplace, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
+import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
 import { resourceIdFromStorageKey, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 import { uploadMediaFile } from "@/services/file-storage";
 import { resolveImageUrl, uploadImage } from "@/services/image-storage";
@@ -26,6 +28,7 @@ import { acquireCachedResourceObjectUrl } from "@/services/resource-blob-cache";
 import { getProjectUnit } from "@/services/api/projects";
 import { ensureCanvasNodeAsset } from "@/services/project-asset-sync";
 import { useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasNodeData, type ContextMenuState, type Position } from "@/types/canvas";
 import type { CanvasUploadStatus } from "./canvas-project-feedback";
 
@@ -154,7 +157,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
         async (node: CanvasNodeData, options: { refreshProject?: boolean } = {}) => {
             try {
                 const result = await ensureCanvasNodeAsset({ canvasId, domainProjectId, node, source: "canvas-upload" });
-                setNodes((current) => current.map((item) => (item.id === node.id ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item)));
+                setNodes((current) => current.map((item) => (item.id === node.id && item.metadata?.storageKey === node.metadata?.storageKey ? { ...item, metadata: { ...item.metadata, assetId: result.assetId } } : item)));
                 if (domainProjectId && options.refreshProject !== false) await queryClient.invalidateQueries({ queryKey: ["project", domainProjectId] });
                 return { persisted: true, syncPending: result.syncPending };
             } catch (error) {
@@ -173,6 +176,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
             const isCurrent = () => session.active && scope === getActiveUserScope();
             const original = replaceId ? nodesRef.current.find((node) => node.id === replaceId) : undefined;
             if (replaceId && (!original || activeUploadsRef.current.has(replaceId))) return null;
+            const screenResult = original && isScreenGenerationNode(original, useCanvasStore.getState().openProject(canvasId)?.creationScene) ? retainScreenResultBeforeReplace(original) : undefined;
             const id = replaceId || options.quiet?.nodeId || `upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             const batch = options.batch;
             const silent = Boolean(batch || options.quiet);
@@ -184,20 +188,21 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
             try {
                 const placeholder = await createFileUploadPlaceholder(id, file, position);
                 if (!isCurrent()) return null;
-                setNodes((current) =>
-                    replaceId
-                        ? current.map((item) =>
-                              item.id === id
-                                  ? {
-                                        ...item,
-                                        width: placeholder.width,
-                                        height: placeholder.height,
-                                        metadata: { ...item.metadata, fileUpload: "uploading", fileUploadProgress: undefined, status: undefined, size: undefined, errorDetails: undefined },
-                                    }
-                                  : item,
-                          )
-                        : [...current, placeholder],
-                );
+                // An upload can fail or outlive this page. Keep the generated screen version visible and saved until its replacement is ready.
+                if (!replaceId) setNodes((current) => [...current, placeholder]);
+                else if (!screenResult)
+                    setNodes((current) =>
+                        current.map((item) =>
+                            item.id === id
+                                ? {
+                                      ...item,
+                                      width: placeholder.width,
+                                      height: placeholder.height,
+                                      metadata: { ...item.metadata, fileUpload: "uploading", fileUploadProgress: undefined, status: undefined, size: undefined, errorDetails: undefined },
+                                  }
+                                : item,
+                        ),
+                    );
                 if (!silent && !options.preserveSelection) selectInsertedNode(id, "close");
                 let lastPercent: number | undefined;
                 let lastPaintAt = 0;
@@ -209,7 +214,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                     if (percent < 100 && now - lastPaintAt < UPLOAD_PROGRESS_PAINT_MS) return;
                     lastPercent = percent;
                     lastPaintAt = now;
-                    setNodes((current) => current.map((item) => (item.id === id ? { ...item, metadata: { ...item.metadata, fileUploadProgress: percent } } : item)));
+                    if (!screenResult) setNodes((current) => current.map((item) => (item.id === id ? { ...item, metadata: { ...item.metadata, fileUploadProgress: percent } } : item)));
                     progress.update(percent === 100 ? translate("canvasPage.upload.transferred") : translate("canvasPage.upload.uploadedPercent", { percent }), 2);
                 };
                 progress.update(translate("canvasPage.upload.uploadingAndSyncing"), 2);
@@ -234,6 +239,9 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                     progress.done(translate("canvasPage.upload.placeholderRemoved"));
                     return null;
                 }
+                if (screenResult && (currentNode.metadata?.status !== "success" || screenVersionId(currentNode) !== screenVersionId(screenResult) || currentNode.metadata.storageKey !== screenResult.metadata!.storageKey)) {
+                    throw new Error("上传期间画布成图已更新，请重新选择要替换的文件");
+                }
                 const originalFileName = original?.metadata?.originalFileName;
                 const hasOriginalFileTitle = typeof originalFileName === "string" && originalFileName.length > 0 && (currentNode.title === originalFileName || currentNode.title === audioUploadTitleFromFileName(originalFileName));
                 const useUploadedTitle = replaceId && currentNode.title === original?.title && (placeholder.type !== CanvasNodeType.Audio || hasOriginalFileTitle);
@@ -242,7 +250,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                     type: placeholder.type,
                     title: useUploadedTitle ? placeholder.title : currentNode.title,
                     metadata: {
-                        ...currentNode.metadata,
+                        ...(screenResult ? resetGenerationTaskMetadata(currentNode.metadata) : currentNode.metadata),
                         ...metadata,
                         originalFileName: file.name,
                         fileUpload: undefined,
@@ -250,6 +258,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                         errorDetails: undefined,
                         producedModel: undefined,
                         producedModelCandidate: undefined,
+                        ...(screenResult && { screenVersionId: undefined, screenVersionSnapshot: undefined, generationEffectKeys: undefined, previewContent: undefined, imageRotation: undefined }),
                         ...(replaceId
                             ? {
                                   assetId: undefined,
@@ -281,7 +290,10 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                 };
                 // 替换文件保留旧媒体为历史版本，可在版本面板切回。
                 const node = replaceId ? recordReplacedMediaVersion(original, uploadedNode, "upload") : uploadedNode;
-                setNodes((current) => current.map((item) => (item.id === id ? { ...item, title: node.title, type: node.type, metadata: node.metadata } : item)));
+                setNodes((current) => {
+                    const replaced = current.map((item) => (item.id === id ? { ...item, ...(screenResult && { width: placeholder.width, height: placeholder.height }), title: node.title, type: node.type, metadata: node.metadata } : item));
+                    return screenResult ? [...replaced, screenResult] : replaced;
+                });
                 if (domainProjectId) progress.update(translate("canvasPage.upload.writingProjectAssets"), 4);
                 const persisted = await persistMediaNode(node, { refreshProject: !batch });
                 const localOnly = metadata.storageKey && !resourceIdFromStorageKey(metadata.storageKey);
@@ -303,20 +315,21 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
             } catch (error) {
                 if (!isCurrent()) return null;
                 const details = error instanceof Error ? error.message : translate("canvasPage.upload.uploadFailed");
-                setNodes((current) =>
-                    current.map((item) =>
-                        item.id !== id
-                            ? item
-                            : original?.metadata?.content
-                              ? {
-                                    ...item,
-                                    width: original.width,
-                                    height: original.height,
-                                    metadata: original.metadata,
-                                }
-                              : { ...item, metadata: { ...item.metadata, fileUpload: "error", fileUploadProgress: undefined, errorDetails: details } },
-                    ),
-                );
+                if (!screenResult)
+                    setNodes((current) =>
+                        current.map((item) =>
+                            item.id !== id
+                                ? item
+                                : original?.metadata?.content
+                                  ? {
+                                        ...item,
+                                        width: original.width,
+                                        height: original.height,
+                                        metadata: original.metadata,
+                                    }
+                                  : { ...item, metadata: { ...item.metadata, fileUpload: "error", fileUploadProgress: undefined, errorDetails: details } },
+                        ),
+                    );
                 progress.fail(details);
                 // 批量上传的失败原因留在各自节点上，并由批量汇总提示数量，避免逐个弹错。
                 if (!silent) message.error(details);
@@ -327,7 +340,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                 releaseUploadPreview(id);
             }
         },
-        [domainProjectId, message, nodesRef, persistMediaNode, selectInsertedNode, setNodes, startUploadStatus],
+        [canvasId, domainProjectId, message, nodesRef, persistMediaNode, selectInsertedNode, setNodes, startUploadStatus],
     );
 
     // quiet：Agent 输入框拖入素材时不改选区；返回新节点 ID，失败返回 null。

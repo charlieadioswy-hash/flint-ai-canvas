@@ -1,6 +1,8 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
 import type { CanvasNodeData } from "@/types/canvas";
+import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
+import type { IrregularScreenScene } from "@/lib/canvas/irregular-screen-domain";
 
 const dom = new Window({ url: "http://localhost/" });
 for (const [key, value] of Object.entries({
@@ -51,6 +53,8 @@ const { setActiveUserScope } = await import("@/lib/user-scope");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { CanvasNodeType } = await import("@/types/canvas");
 const { canvasNodeToAsset } = await import("@/lib/canvas/canvas-node-asset");
+const { emptyScreenWorkflow } = await import("@/lib/canvas/irregular-screen-workflow");
+const { screenProjectVersionNodes } = await import("@/pages/screen-creation/screen-project-library");
 const silent = () => {};
 const persisted: CanvasNodeData[] = [];
 const pending = new Map<string, { resolve: (value: any) => void; reject: (reason: unknown) => void }>();
@@ -145,6 +149,73 @@ afterAll(() => {
     dom.happyDOM.abort();
 });
 const options = { quiet: { nodeId: "upload" } };
+
+const screenScene: IrregularScreenScene = { kind: "irregular-screen", version: 1, nodeIds: { generation: "result", controlImage: "uv", outputMask: "mask" } };
+function screenOutput(imported: boolean): CanvasNodeData {
+    return {
+        id: "result",
+        type: CanvasNodeType.Image,
+        title: "异形屏画面",
+        position: { x: 120, y: 40 },
+        width: 320,
+        height: 240,
+        metadata: {
+            status: "success",
+            storageKey: "resource:actual-result",
+            previewContent: "/api/resources/actual-result/file",
+            ...(imported ? { screenVersionId: "v1" } : { assetId: "asset-result", taskId: "v1", generationEffectKeys: ["attach:v1"] }),
+            screenVersionSnapshot: { prompt: "original settings", draft: emptyScreenWorkflow().drafts.main, modelLabel: "test", createdAt: "2026-01-02" },
+        },
+    };
+}
+const screenVersions = () => screenProjectVersionNodes({ nodes: nodesRef.current, creationScene: screenScene } as CanvasProject);
+
+test("在完整画布替换原生或导入的成图，制作台仍保留原图和原始参数", async () => {
+    for (const imported of [false, true]) {
+        const original = screenOutput(imported);
+        nodesRef.current = [original];
+        await act(async () => {
+            expect(await api.replaceNodeMedia(original.id, new File(["replacement"], "upload.png", { type: "image/png" }))).toBe(true);
+        });
+        const [replacement, archive] = nodesRef.current;
+        expect(replacement.metadata?.storageKey).toBe("resource:upload.png");
+        expect(replacement.metadata?.screenVersionSnapshot).toBeUndefined();
+        expect(replacement.metadata?.screenVersionId).toBeUndefined();
+        expect(replacement.metadata?.generationEffectKeys).toBeUndefined();
+        expect(replacement.metadata?.previewContent).toBeUndefined();
+        expect(screenVersions()).toEqual([archive!]);
+        expect(archive?.metadata).toMatchObject({ screenVersionId: "v1", storageKey: original.metadata!.storageKey, screenVersionSnapshot: original.metadata!.screenVersionSnapshot });
+    }
+});
+
+test("替换上传失败或期间成图已更新时保留当下版本，重复点击不会另行归档", async () => {
+    const original = screenOutput(false);
+    const file = new File(["replacement"], "waiting.png", { type: "image/png" });
+    nodesRef.current = [original];
+    failure = new Error("无法上传");
+    await act(async () => {
+        expect(await api.replaceNodeMedia(original.id, file)).toBe(false);
+    });
+    expect(nodesRef.current).toEqual([original]);
+    failure = undefined;
+    deferUploads = true;
+    let first!: Promise<boolean>;
+    await act(async () => {
+        first = api.replaceNodeMedia(original.id, file);
+    });
+    expect(screenVersions()).toEqual([original]);
+    await act(async () => {
+        expect(await api.replaceNodeMedia(original.id, file)).toBe(false);
+    });
+    const newer = { ...original, metadata: { ...original.metadata, taskId: "v2", storageKey: "resource:new-result" } };
+    nodesRef.current = [newer];
+    await act(async () => {
+        pending.get(file.name)!.resolve(uploaded(file.name));
+        expect(await first).toBe(false);
+    });
+    expect(nodesRef.current).toEqual([newer]);
+    expect(persisted).toEqual([]);
+});
 
 test("复刻面板选择文件填入原槽位，拖入替换素材会得到独立节点，两次上传均保持草稿选中", async () => {
     const video: CanvasNodeData = { id: "video", title: "样片", type: CanvasNodeType.Video, position: { x: 0, y: 0 }, width: 320, height: 180, metadata: { content: "clip.mp4" } };

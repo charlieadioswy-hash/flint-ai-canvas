@@ -10,6 +10,9 @@ import { queryGenerationTask, waitForGenerationTask, type GenerationTask } from 
 import { CanvasGenerationDurableAckError } from "../src/services/canvas-generation-consumer";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
 import { useUserStore } from "../src/stores/use-user-store";
+import { emptyScreenWorkflow } from "../src/lib/canvas/irregular-screen-workflow";
+import { useCanvasStore } from "../src/stores/canvas/use-canvas-store";
+import { screenProjectVersionNodes } from "../src/pages/screen-creation/screen-project-library";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 import type { CanvasGenerationExecution } from "../src/pages/canvas/canvas-generation-executor-types";
 import { recoverCanvasGenerationTaskNode } from "../src/pages/canvas/use-canvas-generation";
@@ -34,7 +37,7 @@ afterEach(() => {
 
 type Outcome = "succeeded" | "queued-disconnected" | "running-disconnected" | "failed" | "cancelled" | "submission-failed" | "ack-after-result" | "ack-before-result";
 
-async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] = CanvasNodeType.Text) {
+async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] = CanvasNodeType.Text, sourceMetadata: CanvasNodeData["metadata"] = {}, projectId = "") {
     Object.defineProperty(globalThis, "window", { configurable: true, value: Object.assign(new EventTarget(), { setTimeout, clearTimeout, localStorage: { getItem: () => null } }) });
     const channel = createModelChannel({
         id: "fixture",
@@ -46,7 +49,7 @@ async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] =
         modelCosts: [{ model: "image-model", capability: "image", protocol: "openai-images", billingMode: "fixed_request", unitPriceMicrocredits: 1, capabilityConfig: { version: 1, image: defaultImageCapabilityConfig() } }],
     });
     const model = encodeChannelModel(channel.id, "image-model");
-    const source: CanvasNodeData = { id: "source", type: sourceType, title: "source", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: {} };
+    const source: CanvasNodeData = { id: "source", type: sourceType, title: "source", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: sourceMetadata };
     let nodes = [source];
     let connections: CanvasGenerationExecution["canvasConnections"] = [];
     const tasks: GenerationTask[] = [];
@@ -138,7 +141,7 @@ async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] =
             audioCount: 0,
         },
         controller: new AbortController(),
-        projectId: "",
+        projectId,
         editingTextNode: false,
         styleMetadata: {},
         skillMetadata: { skillIds: [], skillVersions: [], skillFiles: [] },
@@ -163,6 +166,7 @@ async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] =
         queries,
         submittedNodeIds,
         tasks,
+        nodes: () => nodes,
         node: (index: number) => nodes.find((node) => node.id === submittedNodeIds[index])!,
         source: () => nodes.find((node) => node.id === source.id)!,
         failed: () => failedImageBatchChildren(root(), nodes),
@@ -198,6 +202,32 @@ async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] =
         },
     };
 }
+
+test("full canvas regeneration keeps the original screen version and never attaches its settings to the new task", async () => {
+    const snapshot = { draft: emptyScreenWorkflow().drafts.main, modelLabel: "Previous model", prompt: "Silver sculpture", createdAt: "2026-01-01" };
+    const original = { status: "success" as const, taskId: "screen-task", storageKey: "resource:old-screen", assetId: "old-screen", generationEffectKeys: ["attach:screen-task:node:source:0"], screenVersionSnapshot: snapshot };
+    const h = await harness(["succeeded"], CanvasNodeType.Image, original);
+    expect(h.submittedNodeIds).toEqual(["source"]);
+    expect(h.node(0).metadata).toMatchObject({ status: "success", taskId: "task-0", storageKey: "resource:task-0" });
+    expect(h.node(0).metadata?.screenVersionSnapshot).toBeUndefined();
+    const retained = h.nodes().filter((node) => node.metadata?.taskId === "screen-task");
+    expect(retained).toHaveLength(1);
+    expect(retained[0].id).not.toBe("source");
+    expect(retained[0].metadata).toMatchObject({ screenVersionSnapshot: snapshot, status: "success", assetId: "old-screen", storageKey: "resource:old-screen" });
+    expect(retained[0].metadata?.generationEffectKeys).toBeUndefined();
+});
+
+test("a second full-canvas regeneration keeps its preceding unsnapshotted result in the screen project history", async () => {
+    const projectId = useCanvasStore.getState().importProject({ title: "异形屏", creationScene: { kind: "irregular-screen", version: 1, nodeIds: { generation: "source", controlImage: "uv", outputMask: "mask" } } });
+    const v1 = { ...emptyScreenWorkflow().drafts.main };
+    const v2 = { status: "success" as const, taskId: "full-canvas-task", assetId: "v2", storageKey: "resource:v2" };
+    const h = await harness(["succeeded"], CanvasNodeType.Image, v2, projectId);
+    const project = useCanvasStore.getState().openProject(projectId)!;
+    const archivedV1 = { ...h.node(0), id: "v1", metadata: { ...v2, taskId: "v1", screenVersionSnapshot: { draft: v1, prompt: "first", modelLabel: "XL", createdAt: "2026-01-01" } } };
+    const versions = screenProjectVersionNodes({ ...project, nodes: [archivedV1, ...h.nodes()] });
+    expect(versions.map((node) => node.metadata!.taskId).sort()).toEqual(["full-canvas-task", "task-0", "v1"]);
+    expect(versions.find((node) => node.metadata!.taskId === "full-canvas-task")?.metadata?.screenVersionSnapshot).toBeUndefined();
+});
 
 test("nine images keep a disconnected running task pending without adding it to failed-image retries", async () => {
     const runtimeLimits = useUserStore.getState().runtimeLimits;

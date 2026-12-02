@@ -58,6 +58,33 @@ func newCanvasOperationsHTTPTest(t *testing.T) (*gin.Engine, *gorm.DB) {
 	return router, db
 }
 
+func TestScreenCreationDefaultsHTTP(t *testing.T) {
+	router, _ := newCanvasOperationsHTTPTest(t)
+	for _, authenticated := range []bool{false, true} {
+		req := httptest.NewRequest(http.MethodGet, "/api/screen-creation/defaults", nil)
+		wantStatus := http.StatusUnauthorized
+		if authenticated {
+			req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "session.test-token"})
+			wantStatus = http.StatusOK
+		}
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != wantStatus {
+			t.Fatalf("status = %d, want %d: %s", out.Code, wantStatus, out.Body.String())
+		}
+		if authenticated {
+			var body struct {
+				Data struct {
+					Prompt string `json:"screen3DPrompt"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal(out.Body.Bytes(), &body); err != nil || body.Data.Prompt != service.DefaultScreen3DPrompt {
+				t.Fatalf("default prompt response = %q, error = %v", body.Data.Prompt, err)
+			}
+		}
+	}
+}
+
 func TestCanvasOperationsHTTPCreateRenameAndReload(t *testing.T) {
 	router, db := newCanvasOperationsHTTPTest(t)
 	request := func(t *testing.T, method, path, body string) []byte {
@@ -129,6 +156,73 @@ func TestCanvasOperationsHTTPCreateRenameAndReload(t *testing.T) {
 			request(t, http.MethodGet, "/api/agent/profile?canvasId="+id, "")
 			request(t, http.MethodGet, "/api/agent/conversations?canvasId="+id, "")
 		})
+	}
+}
+
+func TestScreenWorkflowAndVersionResourceRoundTripHTTP(t *testing.T) {
+	router, db := newCanvasOperationsHTTPTest(t)
+	for _, id := range []string{"screen-uv", "screen-subject", "imported-result"} {
+		if err := db.Create(&model.Resource{ID: id, UserID: "user", Status: model.ResourceStatusReady, ObjectKey: id}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	asset := model.Asset{ID: "imported-asset", UserID: "user", PayloadJSON: `{"data":{"storageKey":"resource:imported-result"}}`}
+	if err := db.Create(&asset).Error; err != nil {
+		t.Fatal(err)
+	}
+	const path = "/api/canvas-projects/workflow"
+	request := func(method, body string, status int) string {
+		t.Helper()
+		url := path
+		if method == http.MethodPatch {
+			url += "/operations"
+		}
+		req := httptest.NewRequest(method, url, strings.NewReader(body))
+		req.AddCookie(&http.Cookie{Name: service.SessionCookieName, Value: "session.test-token"})
+		req.Header.Set("Content-Type", "application/json")
+		out := httptest.NewRecorder()
+		router.ServeHTTP(out, req)
+		if out.Code != status {
+			t.Fatalf("%s status = %d, want %d: %s", method, out.Code, status, out.Body.String())
+		}
+		return out.Body.String()
+	}
+	const draft = `{"step":4,"originalUV":{"storageKey":"resource:screen-uv","width":600,"height":300}}`
+	const scene = `{"kind":"irregular-screen","version":1,"nodeIds":{"generation":"generation","controlImage":"control","outputMask":"mask"},"workflow":{"activeDraftId":"main","drafts":{"main":` + draft + `}}}`
+	const snapshot = `{"draftId":"main","modelLabel":"SDXL","prompt":"Blue sculpture","draft":{"subject":{"storageKey":"resource:screen-subject"},"size":"1024x576"}}`
+	request(http.MethodPatch, `{"mutationId":"create","operations":[{"type":"create_canvas","id":"workflow","patch":{"title":"Screen","creationScene":`+scene+`}}]}`, http.StatusOK)
+	request(http.MethodPatch, `{"mutationId":"version","operations":[{"type":"create_node","node":{"id":"generation","type":"image","metadata":{"status":"success","storageKey":"resource:imported-result","assetId":"imported-asset","screenVersionId":"source-workspace-version","screenVersionSnapshot":`+snapshot+`}}}]}`, http.StatusOK)
+	var got struct {
+		Data struct {
+			Project struct {
+				CreationScene json.RawMessage `json:"creationScene"`
+				Nodes         []struct {
+					Metadata struct {
+						Snapshot  json.RawMessage `json:"screenVersionSnapshot"`
+						VersionID string          `json:"screenVersionId"`
+						TaskID    string          `json:"taskId"`
+					} `json:"metadata"`
+				} `json:"nodes"`
+			} `json:"project"`
+		} `json:"data"`
+	}
+	read := request(http.MethodGet, "", http.StatusOK)
+	if err := json.Unmarshal([]byte(read), &got); err != nil {
+		t.Fatal(err)
+	}
+	project := got.Data.Project
+	if len(project.Nodes) != 1 || !strings.Contains(string(project.Nodes[0].Metadata.Snapshot), "resource:screen-subject") || !strings.Contains(string(project.CreationScene), "resource:screen-uv") {
+		t.Fatalf("workflow or snapshot lost from project %s", read)
+	}
+	version := project.Nodes[0].Metadata
+	if version.VersionID != "source-workspace-version" || version.TaskID != "" {
+		t.Fatalf("imported archive identity changed or became an active task: %+v", version)
+	}
+	// A resource referenced solely inside version metadata must still be owned and available.
+	invalid := `{"mutationId":"unknown-resource","operations":[{"type":"patch_node","id":"generation","patch":{"metadata.screenVersionSnapshot.draft.subject.storageKey":"resource:missing-subject"},"before":{"metadata.screenVersionSnapshot.draft.subject.storageKey":"resource:screen-subject"}}]}`
+	refused := request(http.MethodPatch, invalid, http.StatusConflict)
+	if !strings.Contains(refused, "missing-subject") {
+		t.Fatalf("missing snapshot resource was not identified: %s", refused)
 	}
 }
 

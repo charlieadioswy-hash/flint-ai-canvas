@@ -151,6 +151,9 @@ export async function cleanupUnusedImages(usedData: unknown, scope = getActiveUs
 export function collectImageStorageKeys(value: unknown, keys = new Set<string>()) {
     if (!value || typeof value !== "object") return keys;
     if ("storageKey" in value && typeof value.storageKey === "string" && (value.storageKey.startsWith("image:") || value.storageKey.startsWith("generation-image:") || resourceIdFromStorageKey(value.storageKey))) keys.add(value.storageKey);
+    if ("references" in value && Array.isArray(value.references)) {
+        for (const ref of value.references) if (typeof ref === "string" && ref.startsWith("image:")) keys.add(ref);
+    }
     Object.values(value).forEach((item) => (Array.isArray(item) ? item.forEach((child) => collectImageStorageKeys(child, keys)) : collectImageStorageKeys(item, keys)));
     return keys;
 }

@@ -199,7 +199,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (result *mode
 	if err := s.requireCustomChannelsForTaskInput(normalizedInput); err != nil {
 		return nil, err
 	}
-	if err := s.ValidateTaskCapability(normalizedInput); err != nil {
+	if err := s.validateTaskCapability(normalizedInput, prompt); err != nil {
 		return nil, err
 	}
 	if containsInlineMediaDataURL(normalizedInput) {

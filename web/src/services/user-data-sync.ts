@@ -1814,6 +1814,10 @@ async function syncRemoteAssetBatch(dirtyAssets: Asset[], uploaded: Map<string, 
     }
 }
 
+export function hasUnsyncedCanvasChanges(project: CanvasProject) {
+    return !remoteDeletedProjects.has(project.id) && (pendingCanvasMutations.has(project.id) || !sameCanvasContent(acknowledgedProjects.get(project.id), project));
+}
+
 async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: { projectId?: string | readonly string[] } = {}) {
     const epoch = sessionEpoch;
     const requireCurrentSession = () => {
@@ -1825,17 +1829,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: {
     const selectedProjectIds = options.projectId === undefined ? undefined : new Set(typeof options.projectId === "string" ? [options.projectId] : options.projectId);
     if (selectedProjectIds && [...selectedProjectIds].some((id) => remoteDeletedProjects.has(id))) throw new ApiError("云端画布已删除，无法保存", { status: 404 });
     const syncProjectIds = selectedProjectIds === undefined ? undefined : new Set([...selectedProjectIds].filter((id) => projectsBeforeRepair.some((project) => project.id === id)));
-    const changedProjectIds = new Set(
-        projectsBeforeRepair
-            .filter(
-                (project) =>
-                    !remoteDeletedProjects.has(project.id) &&
-                    !hasCanvasSyncConflictDraft(project.id) &&
-                    (syncProjectIds === undefined || syncProjectIds.has(project.id)) &&
-                    (pendingCanvasMutations.has(project.id) || !sameCanvasContent(acknowledgedProjects.get(project.id), project)),
-            )
-            .map((project) => project.id),
-    );
+    const changedProjectIds = new Set(projectsBeforeRepair.filter((project) => !hasCanvasSyncConflictDraft(project.id) && (syncProjectIds === undefined || syncProjectIds.has(project.id)) && hasUnsyncedCanvasChanges(project)).map((project) => project.id));
     const repair = repairMissingCanvasAssets(changedProjectIds, incrementalSession);
     const currentProjects = useCanvasStore.getState().projects;
     if (repair.updatedProjects) {
@@ -1849,7 +1843,7 @@ async function saveRemoteUserDataBatch(uploaded: Map<string, string>, options: {
     }
     const currentAssets = useAssetStore.getState().assets;
     const dirtyProjects = currentProjects.filter((project) => {
-        const dirty = !remoteDeletedProjects.has(project.id) && (pendingCanvasMutations.has(project.id) || !sameCanvasContent(acknowledgedProjects.get(project.id), project));
+        const dirty = hasUnsyncedCanvasChanges(project);
         const selected = selectedProjectIds === undefined || selectedProjectIds.has(project.id);
         return selected && dirty;
     });

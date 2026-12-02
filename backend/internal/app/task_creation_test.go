@@ -30,6 +30,54 @@ func TestWorkbenchKindFromTaskInputRequiresWorkbenchMetadataAndMatchingTaskType(
 	}
 }
 
+func TestCreateTaskValidatesEffectiveScreenPromptBeforeBilling(t *testing.T) {
+	limit := 2000 - len(DefaultScreen3DPrompt) - len("\n\n")
+	atLimit := strings.Repeat("a", limit)
+	overLimit := atLimit + "a"
+	for _, tc := range []struct {
+		name        string
+		topPrompt   string
+		inputPrompt any
+		wantReject  bool
+	}{
+		{name: "omitted input falls back to the top level", topPrompt: overLimit, wantReject: true},
+		{name: "blank input falls back to the top level", topPrompt: overLimit, inputPrompt: " \t", wantReject: true},
+		{name: "explicit input is validated before the top level", topPrompt: "subject", inputPrompt: overLimit, wantReject: true},
+		{name: "fallback at the limit is accepted", topPrompt: atLimit},
+		{name: "explicit input takes precedence over an oversized fallback", topPrompt: overLimit, inputPrompt: "subject"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc, db, cm := liblibProjectStyleTestService(t, "")
+			canvas := model.CanvasProject{ID: "independent-screen", UserID: "user", PayloadJSON: `{"nodes":[],"connections":[]}`}
+			if err := db.Create(&canvas).Error; err != nil {
+				t.Fatal(err)
+			}
+			req := liblibProjectStyleTestRequest(cm, "")
+			req.ProjectID = canvas.ID
+			req.Prompt = tc.topPrompt
+			req.Input["metadata"] = map[string]any{"source": "irregular-screen"}
+			delete(req.Input, "prompt")
+			if tc.inputPrompt != nil {
+				req.Input["prompt"] = tc.inputPrompt
+			}
+			task, err := svc.CreateTask("user", req)
+			if !tc.wantReject {
+				if err != nil || task == nil {
+					t.Fatalf("valid prompt did not queue: task created=%t, error=%v", task != nil, err)
+				}
+				return
+			}
+			if task != nil || err == nil || !strings.Contains(err.Error(), "2001") || !strings.Contains(err.Error(), "3D 构图") {
+				t.Fatalf("expected prompt length rejection before queueing, task created=%t, error=%v", task != nil, err)
+			}
+			var orders int64
+			if err := db.Model(&model.BillingOrder{}).Count(&orders).Error; err != nil || orders != 0 {
+				t.Fatalf("invalid prompt wrote billing orders: count=%d, error=%v", orders, err)
+			}
+		})
+	}
+}
+
 func TestTaskInputUsesWorkflowProvider(t *testing.T) {
 	tests := []struct {
 		name  string

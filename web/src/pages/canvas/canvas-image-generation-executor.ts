@@ -14,6 +14,7 @@ import { isStructureControlNode, nodeControlNet, nodeOutputMask, resolveCanvasCo
 import { generationSpecMetadata, readNodeGenerationSpec, specFromConfig } from "@/lib/canvas/generation-contract";
 import { batchOutputResultPending } from "@/lib/canvas/canvas-batch-references";
 import { mediaVersionFieldsBeforeReplace } from "@/lib/canvas/canvas-media-versions";
+import { isScreenGenerationNode, retainScreenResultBeforeReplace } from "@/lib/canvas/irregular-screen-domain";
 import { commitProducedModel } from "@/lib/canvas/produced-model";
 import { CONTENT_MODERATION_ERROR_CODE, generationFailureMetadata, type GenerationFailureMetadata } from "@/lib/generation-error";
 import { markCanvasTaskRecoveryUnconfirmed } from "@/lib/canvas/canvas-task-state";
@@ -76,6 +77,8 @@ export async function executeImageGeneration(
     const isImageNode = sourceNode?.type === CanvasNodeType.Image;
     const isExistingImageNode = isImageNode && hasImageBatchResult(sourceNode);
     const reuseSourceNode = canGenerateImageInPlace(sourceNode, count);
+    const scene = projectId ? useCanvasStore.getState().openProject(projectId)?.creationScene : undefined;
+    const oldScreenResult = reuseSourceNode && sourceNode && isScreenGenerationNode(sourceNode, scene) ? retainScreenResultBeforeReplace(sourceNode) : undefined;
     const keepBatchResult = reuseSourceNode && batchOutputResultPending(sourceNode?.metadata);
     const retired = reuseSourceNode && sourceNode ? retireImageBatchChildren(sourceNode, canvasNodes, canvasConnections) : { nodes: canvasNodes, connections: canvasConnections, removedIds: [] as string[] };
     const workingNodes = retired.nodes;
@@ -138,6 +141,8 @@ export async function executeImageGeneration(
         height: rootHeight,
         metadata: {
             ...resetGenerationTaskMetadata(reuseSourceNode ? sourceNode?.metadata : undefined, NODE_STATUS_LOADING),
+            screenVersionSnapshot: undefined,
+            screenVersionId: undefined,
             manualTitle: Boolean(keptTitle),
             // 原位生成会清空旧图，先把它登记进版本历史，失败时也能从版本面板恢复。
             ...(reuseSourceNode && count <= 1 ? mediaVersionFieldsBeforeReplace(sourceNode) : {}),
@@ -217,6 +222,7 @@ export async function executeImageGeneration(
             };
         }),
         ...(reuseSourceNode ? [] : [rootNode]),
+        ...(oldScreenResult ? [oldScreenResult] : []),
         ...childNodes,
     ];
 

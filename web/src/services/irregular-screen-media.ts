@@ -6,6 +6,28 @@ import { getActiveUserScope } from "@/lib/user-scope";
 
 export type ScreenImage = IrregularScreenImage & { url: string; blob?: Blob; uploadKey?: string };
 
+/** Render alpha boundaries into the RGB control image before it is composited over black padding. */
+export function drawFramedScreenUV(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, rect: { x: number; y: number; width: number; height: number }) {
+    const { x, y, width, height } = rect;
+    ctx.drawImage(bitmap, x, y, width, height);
+    const pixels = ctx.getImageData(x, y, width, height);
+    const data = pixels.data;
+    for (let row = 0; row < height; row++) {
+        for (let column = 0; column < width; column++) {
+            const p = (row * width + column) * 4;
+            const alpha = data[p + 3];
+            const right = column + 1 < width ? data[p + 7] : alpha;
+            const below = row + 1 < height ? data[p + 4 * width + 3] : alpha;
+            const edge = Math.max(Math.abs(alpha - right), Math.abs(alpha - below));
+            if (alpha === 255 && edge === 0) continue;
+            // A black line on transparency otherwise disappears completely in an RGB preprocessor.
+            for (let c = 0; c < 3; c++) data[p + c] = Math.max(edge, (data[p + c] * alpha) / 255);
+            data[p + 3] = 255;
+        }
+    }
+    ctx.putImageData(pixels, x, y);
+}
+
 export async function readScreenImage(blob: Blob) {
     if (!["image/png", "image/jpeg"].includes(blob.type)) throw new Error("请上传 PNG 或 JPEG 图片");
     if (blob.size > 10 * 1024 * 1024) throw new Error("图片不能超过 10 MB");
@@ -62,10 +84,13 @@ export async function deriveScreenOutputMask(image: ScreenImage, mode: Irregular
 
 export async function persistScreenImage(image: ScreenImage, idempotencyKey: string, signal?: AbortSignal): Promise<ScreenImage> {
     if (image.storageKey.startsWith("resource:")) return image;
-    if (!image.blob) throw new Error("图片尚未准备好，请重新上传");
     const scope = getActiveUserScope();
+    // Offline ZIP imports have a scoped IndexedDB key. Reuse the same upload identity as cloud sync.
+    const local = image.storageKey.startsWith("image:");
+    const blob = image.blob || (local ? await getImageBlob(image.storageKey) : undefined);
+    if (!blob) throw new Error("图片尚未准备好，请重新上传");
     if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
-    const resource = await uploadResourceFile(image.blob, "image", { fileName: image.name, width: image.width, height: image.height, idempotencyKey });
+    const resource = await uploadResourceFile(blob, "image", { fileName: image.name, width: image.width, height: image.height, idempotencyKey: local ? image.storageKey : idempotencyKey, expectedUserId: scope, signal });
     if (scope !== getActiveUserScope() || signal?.aborted) throw new DOMException("Aborted", "AbortError");
     return { ...image, storageKey: resourceStorageKey(resource.id), bytes: resource.size, mimeType: resource.mimeType };
 }

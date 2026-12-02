@@ -23,7 +23,8 @@ import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { canvasDraftNavigationState, flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
-import { remapImportedCanvasNode } from "@/lib/canvas/canvas-import";
+import { remapImportedCanvasNode, remapImportedScreenScene } from "@/lib/canvas/canvas-import";
+import { resolveMissingScreenArchiveFiles, remapScreenResourceBindings } from "@/lib/canvas/irregular-screen-archive";
 import { bindCanvasNodeAsset, isCanvasMediaNodeType } from "@/lib/canvas/canvas-node-asset";
 import { saveCanvasDrawing, type CanvasDrawingRenderDraft } from "@/lib/canvas/canvas-drawing-storage";
 import { hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow, scheduleRemoteUserDataSync } from "@/services/user-data-sync";
@@ -219,10 +220,11 @@ export default function CanvasPage() {
                 const mediaImportId = nanoid();
                 let importedProjectId = "";
                 let remappedNodes: CanvasNodeData[] = [];
+                let remappedConnections = item.project.connections || [];
                 let remappedTimeline = item.project.timeline;
 
                 try {
-                    const storageKeyMap = new Map<string, { storageKey: string; url: string }>();
+                    const storageKeyMap = await resolveMissingScreenArchiveFiles(item.project, item.files);
                     const concurrency = 4;
                     let fileIndex = 0;
                     const workers = new Array(Math.min(item.files.length, concurrency)).fill(null).map(async () => {
@@ -256,7 +258,7 @@ export default function CanvasPage() {
 
                     const drawingEngineById = new Map((item.drawingDocuments || []).map((document) => [document.drawingId, document.engine || "tldraw"]));
                     const remapNodeMedia = (node: CanvasNodeData): CanvasNodeData => {
-                        const remapped = remapImportedCanvasNode(node, storageKeyMap);
+                        const remapped = remapImportedCanvasNode(node, storageKeyMap, item.project.creationScene);
                         return {
                             ...remapped,
                             metadata: {
@@ -267,6 +269,11 @@ export default function CanvasPage() {
                     };
 
                     remappedNodes = (item.project.nodes || []).map(remapNodeMedia);
+                    if (item.project.creationScene) {
+                        const graph = remapScreenResourceBindings(remappedNodes, remappedConnections, storageKeyMap);
+                        remappedNodes = graph.nodes;
+                        remappedConnections = graph.connections;
+                    }
                     remappedTimeline = item.project.timeline
                         ? {
                               ...item.project.timeline,
@@ -292,7 +299,14 @@ export default function CanvasPage() {
                           }
                         : undefined;
                     // 媒体可恢复后才创建画布；登记素材会触发远端同步，因此先持久化完整草稿。
-                    importedProjectId = importProject({ ...item.project, projectId: domainProjectId, title: item.project.title || "导入画布", nodes: [...remappedNodes], connections: item.project.connections || [] });
+                    importedProjectId = importProject({
+                        ...item.project,
+                        creationScene: remapImportedScreenScene(item.project.creationScene, storageKeyMap),
+                        projectId: domainProjectId,
+                        title: item.project.title || "导入画布",
+                        nodes: [...remappedNodes],
+                        connections: remappedConnections,
+                    });
                     updateProject(importedProjectId, { timeline: remappedTimeline });
                     await Promise.all(
                         (item.drawingDocuments || []).map((document) => {
@@ -374,7 +388,7 @@ export default function CanvasPage() {
                         }
                         remappedTimeline = { ...remappedTimeline, clips };
                     }
-                    updateProject(importedProjectId, { nodes: remappedNodes, connections: item.project.connections || [], timeline: remappedTimeline });
+                    updateProject(importedProjectId, { nodes: remappedNodes, connections: remappedConnections, timeline: remappedTimeline });
 
                     useSyncProgressStore.getState().setProjectProgress(importedProjectId, {
                         phase: "saving",
@@ -392,7 +406,7 @@ export default function CanvasPage() {
                     }
                 } catch (error) {
                     if (!importedProjectId) throw error;
-                    updateProject(importedProjectId, { nodes: remappedNodes, connections: item.project.connections || [], timeline: remappedTimeline });
+                    updateProject(importedProjectId, { nodes: remappedNodes, connections: remappedConnections, timeline: remappedTimeline });
                     await flushCanvasStorePersistence();
                     useSyncProgressStore.getState().setProjectProgress(importedProjectId, {
                         phase: "error",

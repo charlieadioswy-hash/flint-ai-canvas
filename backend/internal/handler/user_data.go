@@ -105,6 +105,13 @@ func registerWorkspaceAssetBatchRoutes(r *gin.RouterGroup, svc *service.Service)
 }
 
 func registerAccountDataRoutes(r *gin.RouterGroup, svc *service.Service) {
+	r.GET("/screen-creation/defaults", func(c *gin.Context) {
+		if _, err := currentUser(c, svc); err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"screen3DPrompt": service.DefaultScreen3DPrompt})
+	})
 	r.GET("/settings/prompt-templates", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {

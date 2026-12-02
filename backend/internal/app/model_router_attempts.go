@@ -276,7 +276,7 @@ func (s *Service) switchTaskToNextRoute(task *model.Task, attempts []model.Route
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ValidateTaskCapability(nextInput); err != nil {
+	if err := s.validateTaskCapability(nextInput, task.Prompt); err != nil {
 		return nil, err
 	}
 	if err := s.protectTaskSecrets(nextInput); err != nil {
@@ -413,7 +413,7 @@ func (s *Service) prepareLogicalTaskRetry(task *model.Task, input map[string]any
 	if err != nil {
 		return err
 	}
-	if err := s.ValidateTaskCapability(input); err != nil {
+	if err := s.validateTaskCapability(input, task.Prompt); err != nil {
 		return err
 	}
 	if err := s.protectTaskSecrets(input); err != nil {

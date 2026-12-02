@@ -97,11 +97,13 @@ for (const [id, label, prefix, pkg, source] of [
 for (const [id, label, prefix] of [["wangsu-images", "Images 兼容", ""], ["wangsu-openai-images", "OpenAI Images 直连", "/openai"]]) {
   const provider = cloneProvider("openai-images", "openai-image", id, label, prefix);
   const hasImages = gt(len(sourceImages), 0);
+  const hasMultipleImages = gt(len(sourceImages), 1);
   Object.assign(provider.create, {
     pathTemplate: iff(hasImages, `${prefix}/images/edits`, `${prefix}/images/generations`),
     contentTypeTemplate: iff(hasImages, "multipart/form-data", "application/json"),
     files: [
-      { name: "image", source: sourceImages, filename: "source.png" },
+      { name: "image", source: iff(hasMultipleImages, null, first(sourceImages)), filename: "source.png" },
+      { name: "image[]", source: iff(hasMultipleImages, sourceImages), filename: "source.png" },
       { name: "mask", source: mask, filename: "mask.png" },
     ],
   });
@@ -232,7 +234,7 @@ cloneProvider("openai-audio", "openai-audio", "wangsu-audio", "语音合成兼�
 cloneProvider("openai-audio", "openai-audio", "wangsu-openai-audio", "OpenAI 语音合成直连", "/openai");
 
 const manifest = {
-  apiVersion: "yingce.plugin/v2", id: "wangsu", name: "Wangsu 网宿 AI 网关", version: "1.0.3", author: "Wangsu / 影策",
+  apiVersion: "yingce.plugin/v2", id: "wangsu", name: "Wangsu 网宿 AI 网关", version: "1.0.4", author: "Wangsu / 影策",
   description: "网宿系统渠道专用的文本、图片、视频和语音合成协议。",
   documentation: "接口说明见 README.md 与 docs/interface.md。",
   permissions: ["generation.run", "media.read"],

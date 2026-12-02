@@ -1,8 +1,27 @@
-import { expect, test } from "bun:test";
-import { readScreenImage, readScreenMask } from "../src/services/irregular-screen-media";
+import { expect, spyOn, test } from "bun:test";
+import { persistScreenImage, readScreenImage, readScreenMask } from "../src/services/irregular-screen-media";
+import * as storage from "../src/services/image-storage";
+import * as resources from "../src/services/api/resources";
+import { getActiveUserScope } from "../src/lib/user-scope";
 
 const pngSignature = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const png = () => new Blob([pngSignature], { type: "image/png" });
+
+test("an offline ZIP image can be uploaded using its cloud-sync identity after reopening the draft", async () => {
+    const key = "image:guest:canvas-import:session:3";
+    const blob = png();
+    const read = spyOn(storage, "getImageBlob").mockResolvedValue(blob);
+    const upload = spyOn(resources, "uploadResourceFile").mockResolvedValue({ id: "imported-uv", mimeType: "image/png", size: blob.size } as resources.RemoteResource);
+    try {
+        const image = await persistScreenImage({ storageKey: key, width: 64, height: 64, url: "blob:local", name: "屏幕.png" }, "screen-ref-upload");
+        expect(read).toHaveBeenCalledWith(key);
+        expect(upload).toHaveBeenCalledWith(blob, "image", expect.objectContaining({ idempotencyKey: key, expectedUserId: getActiveUserScope() }));
+        expect(image.storageKey).toBe("resource:imported-uv");
+    } finally {
+        read.mockRestore();
+        upload.mockRestore();
+    }
+});
 
 async function withDecodedImage(pixels: { width: number; height: number; data: Uint8ClampedArray }, run: (counts: { decoded: number; closed: number; drawn: number }) => Promise<void>) {
     const originals = new Map<string, PropertyDescriptor | undefined>();

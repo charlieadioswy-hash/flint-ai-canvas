@@ -112,6 +112,8 @@ export function isolateCopiedNodeMetadata(node: CanvasNodeData, idMap: ReadonlyM
     }
     // 原节点的提交标记不能证明副本已保存；继承后，普通保存会把新副本误判为未确认结果并排除。
     delete metadata.generationEffectKeys;
+    delete metadata.screenVersionId;
+    delete metadata.screenVersionSnapshot;
     delete metadata.generationBatches;
     delete metadata.imageGenerationRootId;
     delete metadata.batchInputSignature;
@@ -176,8 +178,13 @@ export function isolateCopiedNodeMetadata(node: CanvasNodeData, idMap: ReadonlyM
     metadata.previsNormalNodeId = remapOwnedNodeId(node.metadata?.previsNormalNodeId, idMap);
     if (node.metadata?.model3d) {
         const state = node.metadata.model3d;
-        const remapImage = (image: typeof state.draft.image) => image ? { ...image, sourceNodeId: remapReferenceId(image.sourceNodeId, idMap) } : undefined;
-        metadata.model3d = { ...state, run: undefined, draft: { ...state.draft, parameters: { ...state.draft.parameters }, image: remapImage(state.draft.image), views: Object.fromEntries(Object.entries(state.draft.views).map(([view, image]) => [view, remapImage(image)])) }, result: state.result ? { ...state.result } : undefined };
+        const remapImage = (image: typeof state.draft.image) => (image ? { ...image, sourceNodeId: remapReferenceId(image.sourceNodeId, idMap) } : undefined);
+        metadata.model3d = {
+            ...state,
+            run: undefined,
+            draft: { ...state.draft, parameters: { ...state.draft.parameters }, image: remapImage(state.draft.image), views: Object.fromEntries(Object.entries(state.draft.views).map(([view, image]) => [view, remapImage(image)])) },
+            result: state.result ? { ...state.result } : undefined,
+        };
     }
 
     const characterViewNodeIds = node.metadata?.characterViewNodeIds;

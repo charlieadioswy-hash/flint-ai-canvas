@@ -8,7 +8,7 @@ import { ControlNetParameterFields } from "@/components/controlnet-parameter-fie
 import { screenControlParameters, screenModelDefaults, screenSettingsFromControlSelection } from "@/lib/canvas/irregular-screen-model";
 import type { ScreenAdvancedSettings, ScreenCreationWorkspaceProps } from "./screen-creation-types";
 
-type Props = Pick<ScreenCreationWorkspaceProps, "advanced" | "setAdvanced" | "profile" | "config" | "model" | "generationMode" | "inpaint" | "setInpaint" | "inpaintUnavailableReason"> & { disabled: boolean };
+type Props = Pick<ScreenCreationWorkspaceProps, "advanced" | "setAdvanced" | "profile" | "config" | "model" | "generationMode" | "inpaint" | "setInpaint" | "inpaintUnavailableReason"> & { disabled: boolean; subjectControls?: boolean };
 type NumericSetting = Exclude<keyof ScreenAdvancedSettings, "controlModel" | "negativePrompt" | "controlType" | "preprocessor" | "processorParameters" | "pixelPerfect" | "additionalNetwork">;
 
 const settingHelp: Record<NumericSetting, string> = {
@@ -44,7 +44,7 @@ function SettingField({ label, children, hint, help }: { label: string; children
     );
 }
 
-export function ScreenCreationAdvanced({ advanced, setAdvanced, profile, config, model, generationMode, inpaint, setInpaint, inpaintUnavailableReason, disabled }: Props) {
+export function ScreenCreationAdvanced({ advanced, setAdvanced, profile, config, model, generationMode, inpaint, setInpaint, inpaintUnavailableReason, disabled, subjectControls = false }: Props) {
     const { defaults } = screenModelDefaults(config, model);
     const numberField = (key: NumericSetting, label: string, min: number, max?: number, step = 1, hint?: string) => (
         <SettingField label={label} hint={hint} help={settingHelp[key]}>
@@ -79,7 +79,7 @@ export function ScreenCreationAdvanced({ advanced, setAdvanced, profile, config,
                         <Checkbox aria-label="蒙版重绘" checked={inpaint} disabled={disabled || (!inpaint && Boolean(inpaintUnavailableReason))} onChange={(event) => setInpaint(event.target.checked)}>
                             蒙版重绘
                         </Checkbox>
-                        <p className="screen-creation-hint">开启后仅重绘屏幕有效区域内的内容原图，原图尺寸必须与屏幕蒙版完全一致；最终屏外保持黑色。</p>
+                        <p className="screen-creation-hint">上传与 UV 原稿或工作蒙版同尺寸的底图，系统会对齐像素并重绘屏内区域。最终屏外保持黑色。</p>
                         {inpaintUnavailableReason ? (
                             <p className="screen-creation-hint" role="status">
                                 {inpaintUnavailableReason}
@@ -90,16 +90,24 @@ export function ScreenCreationAdvanced({ advanced, setAdvanced, profile, config,
                 <section className="screen-creation-settings-section" aria-label="ControlNet 设置">
                     <div>
                         <h3>ControlNet 结构控制</h3>
-                        <p className="screen-creation-hint">按控制类型提取轮廓、深度、姿态或其他画面信息。</p>
+                        <p className="screen-creation-hint">{subjectControls ? "本次使用 Canny 引导 UV 结构，IP-Adapter 引导主体外观。" : "按控制类型提取轮廓、深度、姿态或其他画面信息。"}</p>
                     </div>
-                    <ControlNetParameterFields
-                        parameters={screenControlParameters(advanced)}
-                        profile={profile?.controlNet}
-                        defaults={defaults}
-                        disabled={disabled}
-                        onChange={(parameters) => setAdvanced(screenSettingsFromControlSelection(advanced, parameters))}
-                    />
-                    {advanced.controlType === "inpaint" ? <p className="screen-creation-hint">屏幕有效区域同时作为 ControlNet Inpaint 的控制区域蒙版。</p> : null}
+                    {subjectControls ? (
+                        <div className="screen-creation-settings-grid">
+                            {numberField("resolution", "边缘检测分辨率", 64, 2048)}
+                            {numberField("lowThreshold", "边缘低阈值", 1, 255)}
+                            {numberField("highThreshold", "边缘高阈值", 1, 255)}
+                        </div>
+                    ) : (
+                        <ControlNetParameterFields
+                            parameters={screenControlParameters(advanced)}
+                            profile={profile?.controlNet}
+                            defaults={defaults}
+                            disabled={disabled}
+                            onChange={(parameters) => setAdvanced(screenSettingsFromControlSelection(advanced, parameters))}
+                        />
+                    )}
+                    {!subjectControls && advanced.controlType === "inpaint" ? <p className="screen-creation-hint">屏幕有效区域同时作为 ControlNet Inpaint 的控制区域蒙版。</p> : null}
                     <Checkbox aria-label="完美像素（Pixel Perfect）" checked={advanced.pixelPerfect ?? true} disabled={disabled} onChange={(event) => setAdvanced({ pixelPerfect: event.target.checked })}>
                         完美像素（Pixel Perfect）
                     </Checkbox>

@@ -66,10 +66,12 @@ export function preserveVideoBoolean(supported: boolean, initial: boolean, raw?:
 
 function imageSizeForSelection(profile: ImageCapabilityConfig, size: string, resolution?: string) {
     if (profile.size.values.includes(size)) return size;
-    const declaredRatio = profile.size.presets?.find((preset) => preset.size === size)?.ratio;
+    const declaredPreset = profile.size.presets?.find((preset) => preset.size === size);
+    // Open pixel parameters can declare presets without a separate list of size values.
+    if (profile.size.parameter === "size" && profile.size.allowCustom && declaredPreset && neutral(resolution)) return size;
     const pixels = /^(\d+)x(\d+)$/i.exec(size);
     const ratioMatches = (ratio: string) => {
-        if (ratio === size || ratio === declaredRatio) return true;
+        if (ratio === size || ratio === declaredPreset?.ratio) return true;
         const pair = /^(\d+):(\d+)$/.exec(ratio);
         return Boolean(pixels && pair && Number(pixels[1]) * Number(pair[2]) === Number(pixels[2]) * Number(pair[1]));
     };

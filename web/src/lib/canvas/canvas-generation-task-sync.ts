@@ -207,6 +207,10 @@ export async function buildGenerationTaskNodeResult(node: CanvasNodeData, task: 
     const mode = generationTaskMode(task, node.type === CanvasNodeType.Text ? "text" : node.type === CanvasNodeType.Video ? "video" : node.type === CanvasNodeType.Audio ? "audio" : "image");
     const prompt = node.metadata?.prompt || task.prompt;
     const result = parseBackendGenerationResult(task);
+    const submittedSnapshot = node.metadata?.screenVersionSnapshot;
+    if (submittedSnapshot && result.screenGeneration && (node.metadata?.taskId === task.id || (node.metadata?.taskClientOperationId && node.metadata.taskClientOperationId === generationTaskOperationId(task)))) {
+        node = { ...node, metadata: { ...node.metadata, screenVersionSnapshot: { ...submittedSnapshot, ...result.screenGeneration, executionConfirmed: true } } };
+    }
     const layerRegeneration = isCanvasImageLayerRegeneration(node);
     const storedKey = mode === "image" && (result.images?.length || 0) <= 1 ? result.images?.[outputIndex]?.storageKey : mode === "video" ? result.video?.storageKey : mode === "audio" ? result.audio?.storageKey : undefined;
     const registeredAssetId = generationTaskAssetId(task, storedKey, outputIndex);

@@ -1,0 +1,259 @@
+.screen-wizard-layout {
+    display: grid;
+    grid-template-columns: minmax(320px, 0.9fr) minmax(0, 1.25fr);
+    gap: var(--space-5);
+    align-items: start;
+}
+.screen-wizard-panel,
+.screen-wizard-preview {
+    min-width: 0;
+    padding: clamp(16px, 2vw, 28px);
+    border: 1px solid var(--border);
+    border-radius: var(--r-3xl);
+    background: var(--surface);
+}
+.screen-wizard-panel-head {
+    margin-bottom: var(--space-4);
+}
+.screen-wizard-panel-head h2 {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 0;
+    color: var(--foreground);
+    font-size: var(--fs-body);
+    font-weight: 650;
+}
+.screen-wizard-panel-head p,
+.screen-wizard-preview > p {
+    margin: 8px 0 0;
+    color: var(--muted-foreground);
+    font-size: var(--fs-caption);
+    line-height: 1.65;
+}
+.screen-wizard-fields {
+    display: grid;
+    gap: 18px;
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.screen-wizard-fields .screen-creation-field label,
+.screen-wizard-fields .screen-creation-field > span {
+    font-weight: 550;
+}
+.screen-wizard-required {
+    margin-left: 8px;
+    color: var(--muted-foreground);
+    font-size: var(--fs-label);
+    font-weight: 400;
+}
+.screen-wizard-duo,
+.screen-wizard-summary {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.screen-wizard-fields select {
+    min-width: 0;
+    width: 100%;
+    min-height: 34px;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    background: var(--background);
+    color: var(--foreground);
+    font: inherit;
+}
+.screen-wizard-tabs,
+.screen-wizard-choices {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+.screen-wizard-tabs {
+    margin-bottom: 12px;
+}
+.screen-wizard-tabs button {
+    padding: 6px 11px;
+    border-radius: var(--r-md);
+    color: var(--muted-foreground);
+    background: var(--surface-card);
+    font-size: var(--fs-caption);
+    cursor: pointer;
+}
+.screen-wizard-tabs button[aria-pressed="true"],
+.screen-wizard-choices button[aria-pressed="true"] {
+    background: var(--control-selected-bg);
+    color: var(--control-selected-fg);
+    box-shadow: inset 0 0 0 1px var(--border);
+}
+.screen-wizard-tabs button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+.screen-wizard-stage,
+.screen-wizard-image {
+    display: grid;
+    place-items: center;
+    position: relative;
+    overflow: hidden;
+    background: #17191c;
+    color: #e3e4e5;
+    border-radius: var(--r-lg);
+    text-align: center;
+}
+.screen-wizard-stage {
+    min-height: 230px;
+    aspect-ratio: 16/10;
+    padding: 12px;
+}
+.screen-wizard-fit {
+    position: absolute;
+    inset: 12px;
+    display: grid;
+    place-items: center;
+}
+.screen-wizard-fit img,
+.screen-wizard-image img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+.screen-wizard-fit .screen-wizard-mask-overlay {
+    opacity: 0.42;
+    mix-blend-mode: screen;
+    pointer-events: none;
+}
+.screen-wizard-empty {
+    display: grid;
+    place-items: center;
+    gap: 12px;
+    font-size: var(--fs-caption);
+}
+.screen-wizard-figure {
+    min-width: 0;
+    margin: 0;
+}
+.screen-wizard-image {
+    aspect-ratio: 4/3;
+    font-size: var(--fs-label);
+}
+button.screen-wizard-image {
+    width: 100%;
+    cursor: zoom-in;
+}
+.screen-wizard-expand {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    padding: 5px;
+    border-radius: var(--r-sm);
+    color: white;
+    background: rgb(0 0 0 / 64%);
+}
+.screen-wizard-figure figcaption {
+    margin-top: 6px;
+    color: var(--muted-foreground);
+    font-size: var(--fs-caption);
+}
+.screen-wizard-image-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+}
+.screen-wizard-image-grid.is-inputs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.screen-wizard-summary {
+    margin: 18px 0 0;
+}
+.screen-wizard-summary div {
+    min-width: 0;
+    padding: 10px 12px;
+    background: var(--surface-card);
+    border-radius: var(--r-lg);
+}
+.screen-wizard-summary dt {
+    color: var(--muted-foreground);
+    font-size: var(--fs-label);
+}
+.screen-wizard-summary dd {
+    margin: 4px 0 0;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-caption);
+}
+.screen-wizard-details {
+    min-width: 0;
+    border-top: 1px solid var(--border);
+    padding-top: 14px;
+}
+.screen-wizard-details > summary {
+    cursor: pointer;
+    color: var(--foreground);
+    font-size: var(--fs-caption);
+    font-weight: 600;
+}
+.screen-wizard-details[open] > :not(summary) {
+    margin-top: 12px;
+}
+.screen-wizard-prompt {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--fs-caption);
+}
+.screen-wizard-lights {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+.screen-wizard-lights button {
+    min-width: 0;
+    padding: 4px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--surface-card);
+    color: var(--foreground);
+    text-align: left;
+    cursor: pointer;
+}
+.screen-wizard-lights button[aria-pressed="true"] {
+    outline: 2px solid var(--ring);
+    outline-offset: -2px;
+    background: var(--control-selected-bg);
+}
+.screen-wizard-lights img {
+    display: block;
+    width: 100%;
+    height: 43px;
+    object-fit: cover;
+    border-radius: var(--r-md);
+}
+.screen-wizard-lights span {
+    display: block;
+    padding: 5px 2px 0;
+    font-size: var(--fs-label);
+}
+@media (max-width: 800px) {
+    .screen-wizard-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .screen-wizard-stage {
+        min-height: 165px;
+    }
+}
+@media (max-width: 440px) {
+    .screen-wizard-layout {
+        gap: 12px;
+    }
+    .screen-wizard-duo {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .screen-wizard-image-grid {
+        gap: 6px;
+    }
+}

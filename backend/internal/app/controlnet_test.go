@@ -18,6 +18,66 @@ func controlNetTestInput() canvasGenerationInput {
 	return canvasGenerationInput{Mode: "image", Prompt: "panda", Config: providerConfig{InterfaceType: "liblib-image", Model: verifiedLiblibSDCheckpoint, Size: "1024x1024"}, ControlNet: []generation.ControlNetUnit{{ID: "unit1", Image: media, Parameters: generation.ControlNetParameters{Preprocessor: "canny", Model: "b6806516962f4e1599a93ac4483c3d23", Strength: .6, End: .6, ControlMode: "balanced", ResizeMode: "stretch", Canny: &generation.CannyParameters{Resolution: 512, LowThreshold: 100, HighThreshold: 200}}}}, OutputMask: &generation.OutputMask{Image: media, Mode: "non-black", ResizeMode: "stretch"}}
 }
 
+func TestScreenSubjectControlsPreserveIndependentAppearanceGeometry(t *testing.T) {
+	for _, tc := range []struct {
+		family, base, checkpoint, template, structural, processor, appearance string
+		wire                                                                  int
+	}{
+		{"sd", "sdxl", verifiedLiblibSDCheckpoint, "e10adc3949ba59abbe56e057f20f883e", "b6806516962f4e1599a93ac4483c3d23", "ip-adapter_clip_sdxl_plus_vith", "38ee73f1d45c11ee9b5e00163e365853", 61},
+		{"f1", "f1", "412b427ddb674b4dbab9e5abd5ae6057", "6f7c4652458d4802969f8d089cf5b91f", "13c1e1b96ba64f9cbb2b54f89b5fe873", "ip-adapter-siglip", "c6ed70879cf011ef96d600163e37ec70", 66},
+	} {
+		t.Run(tc.base, func(t *testing.T) {
+			input := controlNetTestInput()
+			input.Config.Model, input.Config.Size = tc.checkpoint, "1024x576"
+			input.Metadata = map[string]any{"providerOptions": map[string]any{protocol.LiblibImageProtocolID: map[string]any{"family": tc.family, "templateUuid": tc.template, "steps": 20, "sampler": 15, "cfgScale": 7.0}}}
+			uv := &input.ControlNet[0]
+			uv.Parameters.Model = tc.structural
+			uv.Image.Width, uv.Image.Height, uv.Image.URL = 1024, 576, "https://cdn.example.com/uv.png"
+			input.OutputMask.Image.Width, input.OutputMask.Image.Height = 1024, 576
+			subject := generation.ControlNetUnit{
+				ID: "subject", Image: generation.Media{StorageKey: "resource:subject", Width: 268, Height: 304, Bytes: 1400, MimeType: "image/png", URL: "https://cdn.example.com/subject.png"},
+				Parameters: generation.ControlNetParameters{ControlType: "ip-adapter", Preprocessor: tc.processor, Model: tc.appearance, Strength: .7, End: 1, ControlMode: "balanced", ResizeMode: "fill"},
+			}
+			if tc.family == "f1" {
+				subject.Parameters.ProcessorParameters = map[string]float64{"resolution": 512}
+			}
+			input.ControlNet = append(input.ControlNet, subject)
+			profile := DefaultImageCapabilityConfig(protocol.LiblibImageProtocolID, tc.checkpoint)
+			profile.ControlNet.BaseModel, profile.ControlNet.Models = tc.base, []string{tc.structural, tc.appearance}
+			if err := validateImageTask(profile, input); err != nil {
+				t.Fatal(err)
+			}
+			spec, err := protocol.LiblibImageAdapter().BuildCreate(context.Background(), protocol.RequestContext{Request: protocolRequestFromInput(input)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			params := spec.Body.(map[string]any)["generateParams"].(map[string]any)
+			units := params["controlNet"].([]any)
+			if spec.Path != "/api/generate/webui/text2img" || params["sourceImage"] != nil || len(units) != 2 {
+				t.Fatalf("incorrect double-control request: %+v", spec)
+			}
+			for i, unit := range input.ControlNet {
+				w := units[i].(map[string]any)
+				if w["unitOrder"] != i+1 || w["model"] != unit.Parameters.Model || w["sourceImage"] != unit.Image.URL || w["width"] != unit.Image.Width || w["height"] != unit.Image.Height {
+					t.Fatalf("unit %d lost model or image geometry: %+v", i, w)
+				}
+			}
+			if units[1].(map[string]any)["preprocessor"] != tc.wire {
+				t.Fatalf("incorrect subject preprocessor: %+v", units[1])
+			}
+			input.ControlNet[1].Mask = &subject.Image
+			if err := validateImageTask(profile, input); err == nil {
+				t.Fatal("a spatial region mask used an unrelated screen frame")
+			}
+			input.ControlNet[1].Mask = nil
+			input.ControlNet[0].Image.Height++
+			if err := validateImageTask(profile, input); err == nil {
+				t.Fatal("misaligned UV accepted alongside appearance reference")
+			}
+		})
+	}
+}
+
 func TestControlNetCapabilityAndGeometryValidation(t *testing.T) {
 	for name, change := range map[string]func(*canvasGenerationInput, *ImageCapabilityConfig){
 		"unsupported":   func(_ *canvasGenerationInput, p *ImageCapabilityConfig) { p.ControlNet = nil },

@@ -1,0 +1,332 @@
+import { Button } from "antd";
+import { useEffect, useState, type CSSProperties } from "react";
+import { Check, Download, Expand, History, Image as ImageIcon } from "lucide-react";
+import { Checkbox } from "@/components/ui/base/checkbox";
+import { AppModal } from "@/components/ui/product/app-modal";
+import { irregularScreenContentRect, parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
+import type { ScreenReviewCheck } from "@/lib/canvas/irregular-screen-workflow";
+import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
+import type { ScreenCreationResult } from "./screen-creation-types";
+import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
+import { screenDeliverySize, screenUVOutline } from "./screen-delivery";
+import { setScreenVersionReviewCheck } from "./screen-project-storage";
+
+type ReviewMode = "合成图" | "UV 叠加" | "显示蒙版" | "并排对比";
+type Props = {
+    projectId?: string;
+    results: ScreenCreationResult[];
+    selected: string;
+    onSelect: (id: string) => void;
+    onEdit: (id: string) => void;
+    onDownload: (id: string) => void;
+    delivered?: string;
+    busy: boolean;
+};
+function Picture({ item, label, thumbnail }: { item: ScreenCreationResult; label: string; thumbnail?: boolean }) {
+    return <ScreenCreationPreviewImage src={item.url} storageKey={item.storageKey} variant={thumbnail ? "thumbnail" : "original"} alt={label} fallback={<span>图片暂时无法显示</span>} />;
+}
+const labelFor = (index: number, count: number) => "V" + String(count - index).padStart(2, "0");
+
+const checkLabels: Record<ScreenReviewCheck, string> = {
+    outline: "外轮廓与折角贴合",
+    overlap: "主体和边框的前后遮挡自然",
+    seam: "接缝干净",
+};
+
+function ReviewChecks({ projectId, versionId, busy, usesMask }: { projectId?: string; versionId: string; busy: boolean; usesMask: boolean }) {
+    const checks = useCanvasStore((state) => state.projects.find((project) => project.id === projectId)?.creationScene?.workflow?.reviewChecks?.[versionId]);
+    const [error, setError] = useState("");
+    return (
+        <fieldset className="screen-review-checks" disabled={busy}>
+            <legend>校对要点</legend>
+            {(Object.entries(checkLabels) as [ScreenReviewCheck, string][]).map(([key, label]) => (
+                <Checkbox
+                    key={key}
+                    checked={!!checks?.includes(key)}
+                    disabled={busy || !projectId}
+                    onChange={(e) => {
+                        if (!projectId) return;
+                        try {
+                            setScreenVersionReviewCheck(projectId, versionId, key, e.target.checked);
+                            setError("");
+                        } catch (cause) {
+                            setError(cause instanceof Error ? cause.message : "保存校对记录失败");
+                        }
+                    }}
+                >
+                    {key === "seam" && usesMask ? "屏外纯黑，" + label : label}
+                </Checkbox>
+            ))}
+            {error && <p role="alert">{error}</p>}
+        </fieldset>
+    );
+}
+
+export function ScreenVersionReview({ projectId, results, selected, onSelect, onEdit, onDownload, delivered, busy }: Props) {
+    const [view, setView] = useState<ReviewMode>("合成图");
+    const [opacity, setOpacity] = useState(65);
+    const [compareId, setCompareId] = useState("");
+    const item = results.find((r) => r.id === selected);
+    const other = results.find((r) => r.id === compareId && r.id !== item?.id) || results.find((r) => r.id !== item?.id);
+    if (!item)
+        return (
+            <section className="screen-step-empty">
+                <ImageIcon aria-hidden="true" />
+                {selected || results.length ? (
+                    <>
+                        <h2>未找到指定的生成版本</h2>
+                        <p>该版本已移除，或此链接指向其他项目。</p>
+                        {results[0] && (
+                            <Button disabled={busy} onClick={() => onSelect(results[0].id)}>
+                                查看最新版本
+                            </Button>
+                        )}
+                    </>
+                ) : (
+                    <>
+                        <h2>还没有生成版本</h2>
+                        <p>在第 4 步生成第一张图后，可以在这里校对和交付。</p>
+                    </>
+                )}
+            </section>
+        );
+    const version = (r: ScreenCreationResult) => labelFor(results.indexOf(r), results.length);
+    const snapshot = item.snapshot;
+    const draft = snapshot?.draft;
+    const parent = results.find((r) => r.id === draft?.sourceVersionId);
+    const actualView: ReviewMode = (!draft?.uv && view === "UV 叠加") || (!draft?.mask && view === "显示蒙版") || (!other && view === "并排对比") ? "合成图" : view;
+    const frame = parseIrregularScreenOutputSize(draft?.size || "");
+    const original = draft?.originalUV || draft?.uv;
+    const size = original && frame ? screenDeliverySize(original, draft?.deliveryWidth || Math.max(frame.width, frame.height)) : undefined;
+    return (
+        <>
+            <div className="screen-proof-grid">
+                <section className="screen-proof-card screen-proof-info">
+                    <h2>
+                        此版交付素材 <small>{version(item)}</small>
+                    </h2>
+                    <p>合成 PNG{size ? " · " + size.width + " × " + size.height : ""}</p>
+                    {draft?.uv && <p>UV 对位图{draft.mask ? "、显示范围蒙版" : " · 仅使用 UV"}</p>}
+                    {snapshot ? (
+                        <ReviewChecks key={item.id} projectId={projectId} versionId={item.id} busy={busy} usesMask={Boolean(draft?.mask)} />
+                    ) : (
+                        <>
+                            <h3>校对要点</h3>
+                            <ul>
+                                {Object.values(checkLabels).map((label) => (
+                                    <li key={label}>{label}</li>
+                                ))}
+                            </ul>
+                        </>
+                    )}
+                    {actualView === "UV 叠加" && (
+                        <label className="screen-proof-opacity">
+                            叠加强度 <input type="range" min="0" max="100" value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} /> {opacity}%
+                        </label>
+                    )}
+                    <details>
+                        <summary>生成时的图片与参数</summary>
+                        {snapshot && draft ? (
+                            <div className="screen-version-facts">
+                                <div className="screen-version-images">
+                                    {[draft.uv, draft.mask, draft.fields.useSubject && draft.fields.referenceMode === "joint" ? draft.subject : undefined, draft.generationMode === "img2img" ? draft.contentReference : undefined].map(
+                                        (file, i) =>
+                                            file && (
+                                                <figure key={i}>
+                                                    <ScreenCreationPreviewImage src="" storageKey={file.storageKey} alt={file.name || "输入素材"} fallback={<span>素材暂时无法读取</span>} />
+                                                    <figcaption>{["UV 结构", "显示范围", "主体参考", "内容原图"][i]}</figcaption>
+                                                </figure>
+                                            ),
+                                    )}
+                                </div>
+                                <p>
+                                    <b>生图模型</b> {snapshot.modelLabel}
+                                </p>
+                                {!snapshot.standardReferences && (
+                                    <p>
+                                        <b>{snapshot.executionConfirmed ? "LoRA" : "提交时选择的 LoRA"}</b> {snapshot.loras?.map((l) => l.name + "（权重 " + l.weight + "）").join("、") || (snapshot.executionConfirmed ? "未使用" : "未记录生效的 LoRA")}
+                                    </p>
+                                )}
+                                <p>
+                                    <b>生成尺寸</b> {draft.modelSize || draft.size}
+                                </p>
+                                {snapshot.controls?.map(({ id, imageBindingId, parameters }) => (
+                                    <p key={id}>
+                                        <b>{imageBindingId === "screen-subject" ? "主体参考控制" : "屏幕结构控制"}</b> {parameters.preprocessor} · 强度 {parameters.strength}
+                                    </p>
+                                ))}
+                                {!snapshot.standardReferences && (
+                                    <p>
+                                        <b>随机种子</b> {draft.advanced?.seed === -1 ? "随机" : (draft.advanced?.seed ?? "未记录")}
+                                    </p>
+                                )}
+                                <p>
+                                    <b>{snapshot.executionConfirmed ? "实际提示词" : "提交提示词"}</b> {snapshot.prompt}
+                                </p>
+                                {!snapshot.standardReferences && draft.advanced?.negativePrompt && (
+                                    <p>
+                                        <b>负面提示词</b> {draft.advanced.negativePrompt}
+                                    </p>
+                                )}
+                                {parent && (
+                                    <p>
+                                        <b>版本来源</b> {version(parent)}
+                                    </p>
+                                )}
+                            </div>
+                        ) : (
+                            <p>此历史版本未记录生成时的输入与参数。可以下载原图，或从当前项目草稿继续制作。</p>
+                        )}
+                    </details>
+                    <div className="screen-review-actions">
+                        <Button icon={<Download size={15} />} disabled={busy} onClick={() => onDownload(item.id)}>
+                            下载成图
+                        </Button>
+                        {snapshot && (
+                            <Button disabled={busy} onClick={() => onEdit(item.id)}>
+                                基于 {version(item)} 修改
+                            </Button>
+                        )}
+                    </div>
+                </section>
+                <section className="screen-proof-card screen-proof-preview">
+                    <div className="screen-proof-heading">
+                        <h2>版本校对</h2>
+                        <div role="group" aria-label="预览模式">
+                            {(["合成图", "UV 叠加", "显示蒙版", "并排对比"] as const).map((mode) => (
+                                <button key={mode} type="button" aria-pressed={actualView === mode} disabled={(mode === "UV 叠加" && !draft?.uv) || (mode === "显示蒙版" && !draft?.mask) || (mode === "并排对比" && !other)} onClick={() => setView(mode)}>
+                                    {mode}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                    <div className={actualView === "并排对比" ? "screen-review-pair" : ""}>
+                        <figure>
+                            <Projection item={item} label={version(item) + " 合成图"} mode={actualView} opacity={opacity} />
+                            <figcaption>
+                                {version(item)} {item.createdAt && new Date(item.createdAt).toLocaleString("zh-CN")}
+                            </figcaption>
+                        </figure>
+                        {actualView === "并排对比" && other && (
+                            <figure>
+                                <Projection item={other} label={version(other) + " 对比图"} mode="合成图" opacity={0} />
+                                <figcaption>
+                                    <label>
+                                        对比版本{" "}
+                                        <select value={other.id} onChange={(e) => setCompareId(e.target.value)}>
+                                            {results
+                                                .filter((r) => r.id !== item.id)
+                                                .map((r) => (
+                                                    <option key={r.id} value={r.id}>
+                                                        {version(r)}
+                                                    </option>
+                                                ))}
+                                        </select>
+                                    </label>
+                                </figcaption>
+                            </figure>
+                        )}
+                    </div>
+                </section>
+            </div>
+            <section className="screen-version-strip" aria-label="历史版本">
+                <h2>
+                    <History size={17} />
+                    历史版本 <small>{results.length}</small>
+                </h2>
+                <div className="screen-version-rail">
+                    {results.map((r, i) => (
+                        <button key={r.id} type="button" aria-label={"查看 " + labelFor(i, results.length)} aria-pressed={r.id === item.id} onClick={() => onSelect(r.id)} disabled={busy}>
+                            <Picture item={r} label="" thumbnail />
+                            <span>
+                                {labelFor(i, results.length)} {r.id === delivered && " · 已选交付"}
+                                {r.id === item.id && <Check size={14} />}
+                            </span>
+                        </button>
+                    ))}
+                </div>
+            </section>
+        </>
+    );
+}
+
+function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult; mode: ReviewMode; opacity: number; label: string }) {
+    const draft = item.snapshot?.draft;
+    const key = mode === "UV 叠加" ? draft?.uv?.storageKey : undefined;
+    const [outline, setOutline] = useState<{ key: string; url?: string; error?: string }>();
+    const [enlarged, setEnlarged] = useState(false);
+    const [zoom, setZoom] = useState(1);
+    useEffect(() => {
+        if (!key) return;
+        const controller = new AbortController();
+        let url = "";
+        setOutline(undefined);
+        void screenUVOutline(key, controller.signal).then(
+            (blob) => {
+                if (!controller.signal.aborted) {
+                    url = URL.createObjectURL(blob);
+                    setOutline({ key, url });
+                }
+            },
+            (error) => {
+                if (!controller.signal.aborted) setOutline({ key, error: error instanceof Error ? error.message : "UV 对位线读取失败" });
+            },
+        );
+        return () => {
+            controller.abort();
+            if (url) URL.revokeObjectURL(url);
+        };
+    }, [key]);
+    const frame = parseIrregularScreenOutputSize(draft?.size || "") || (item.width && item.height ? { width: item.width, height: item.height } : undefined);
+    const rect = frame && draft?.uv ? irregularScreenContentRect(draft.uv, frame) : undefined;
+    const elementStyle: CSSProperties | undefined =
+        rect && frame ? { left: (100 * rect.x) / frame.width + "%", top: (100 * rect.y) / frame.height + "%", width: (100 * rect.width) / frame.width + "%", height: (100 * rect.height) / frame.height + "%" } : undefined;
+    const composition = (
+        <div className="screen-review-frame" style={{ "--screen-review-ratio": frame ? frame.width / frame.height : 16 / 9 } as CSSProperties}>
+            {mode === "显示蒙版" && draft?.mask ? (
+                <div className="screen-review-layer" style={elementStyle}>
+                    <ScreenCreationPreviewImage eager src="" storageKey={draft.mask.storageKey} alt="生成时的显示范围蒙版" fallback={<span>蒙版暂时无法显示</span>} />
+                </div>
+            ) : (
+                <Picture item={item} label={label} />
+            )}
+            {mode === "UV 叠加" && outline?.key === key && outline?.url && <img className="screen-review-layer" style={{ ...elementStyle, opacity: opacity / 100 }} alt="生成时的 UV 对位线" src={outline.url} />}
+            {mode === "UV 叠加" && key && (outline?.key !== key || !outline.url) && (
+                <span className="screen-review-status" role="status">
+                    {(outline?.key === key && outline.error) || "正在读取 UV 对位线…"}
+                </span>
+            )}
+        </div>
+    );
+    const title = mode === "UV 叠加" || mode === "显示蒙版" ? label + " · " + mode : label;
+    return (
+        <>
+            <div className="screen-review-stage">
+                {composition}
+                <Button
+                    className="screen-review-expand"
+                    size="small"
+                    icon={<Expand size={15} />}
+                    aria-label={"放大" + title}
+                    onClick={() => {
+                        setZoom(1);
+                        setEnlarged(true);
+                    }}
+                >
+                    放大
+                </Button>
+            </div>
+            {enlarged && (
+                <AppModal open centered width="min(1200px, 96vw)" title={title} onCancel={() => setEnlarged(false)} footer={null}>
+                    <div className="screen-review-enlarged" style={{ "--screen-review-zoom": zoom } as CSSProperties}>
+                        {composition}
+                    </div>
+                    <label className="screen-proof-opacity">
+                        缩放 <input aria-label="校对图缩放" type="range" min="1" max="4" step=".25" value={zoom} onChange={(e) => setZoom(Number(e.target.value))} />
+                        {Math.round(zoom * 100)}%
+                    </label>
+                </AppModal>
+            )}
+        </>
+    );
+}

@@ -93,7 +93,7 @@ func prepareLiblibProtocolRequest(ctx context.Context, input canvasGenerationInp
 		}
 		return analytics.Service.repo.SaveTaskProviderPreparation(task, string(encoded))
 	}
-	prepare := func(media protocol.MediaReference, canny bool) (protocol.MediaReference, error) {
+	prepare := func(media protocol.MediaReference, unit *protocol.ControlNetUnit) (protocol.MediaReference, error) {
 		value := strings.TrimSpace(media.URL)
 		publicURL := strings.HasPrefix(value, "https://") || strings.HasPrefix(value, "http://")
 		if publicURL {
@@ -118,15 +118,16 @@ func prepareLiblibProtocolRequest(ctx context.Context, input canvasGenerationInp
 		}
 		media.Metadata = cloneLiblibMetadata(media.Metadata)
 		media.Metadata["width"], media.Metadata["height"] = config.Width, config.Height
-		if canny && media.Role == "control_image" && format == "png" {
+		if unit != nil && unit.Parameters.Preprocessor == "canny" && format == "png" {
 			var changed bool
-			data, changed, err = liblibCannyImagePNG(data)
+			// The screen template binds its UV and final display mask separately from subject references.
+			outlineAlpha := unit.ID == "screen-control-unit" && input.OutputMask != nil
+			data, changed, err = liblibCannyImagePNG(data, outlineAlpha)
 			if err != nil {
 				return media, err
 			}
 			if changed {
-				// Canny receives visible RGB on black, never hidden RGB from alpha.
-				// Only this provider upload changes; the owned resource is untouched.
+				// Only the provider upload changes; the owned resource retains its transparency.
 				publicURL = false
 				media.MIMEType = "image/png"
 				media.Metadata["bytes"] = len(data)
@@ -174,7 +175,7 @@ func prepareLiblibProtocolRequest(ctx context.Context, input canvasGenerationInp
 	}
 	request.Images = append([]protocol.MediaReference(nil), request.Images...)
 	for i, media := range request.Images {
-		prepared, err := prepare(media, false)
+		prepared, err := prepare(media, nil)
 		if err != nil {
 			return request, err
 		}
@@ -182,13 +183,13 @@ func prepareLiblibProtocolRequest(ctx context.Context, input canvasGenerationInp
 	}
 	request.ControlNet = append([]protocol.ControlNetUnit(nil), request.ControlNet...)
 	for i, unit := range request.ControlNet {
-		prepared, err := prepare(unit.Image, unit.Parameters.Preprocessor == "canny")
+		prepared, err := prepare(unit.Image, &unit)
 		if err != nil {
 			return request, err
 		}
 		request.ControlNet[i].Image = prepared
 		if unit.Mask != nil {
-			prepared, err := prepare(*unit.Mask, false)
+			prepared, err := prepare(*unit.Mask, nil)
 			if err != nil {
 				return request, err
 			}
@@ -198,7 +199,7 @@ func prepareLiblibProtocolRequest(ctx context.Context, input canvasGenerationInp
 	return request, nil
 }
 
-func liblibCannyImagePNG(data []byte) ([]byte, bool, error) {
+func liblibCannyImagePNG(data []byte, outlineAlpha bool) ([]byte, bool, error) {
 	source, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, false, errors.New("Liblib Canny 控制图不是有效 PNG 图片")
@@ -207,13 +208,31 @@ func liblibCannyImagePNG(data []byte) ([]byte, bool, error) {
 		return data, false, nil
 	}
 	bounds := source.Bounds()
-	var result draw.Image = image.NewRGBA(bounds)
+	var result draw.RGBA64Image
 	switch source.(type) {
 	case *image.NRGBA64, *image.RGBA64, *image.Gray16:
 		result = image.NewRGBA64(bounds)
+	default:
+		result = image.NewRGBA(bounds)
 	}
-	draw.Draw(result, bounds, image.NewUniform(color.Black), image.Point{}, draw.Src)
-	draw.Draw(result, bounds, source, bounds.Min, draw.Over)
+	if outlineAlpha {
+		// PNG decodes to a standard image type. Premultiplied RGB puts visible colors on black;
+		// alpha differences preserve UV edges drawn in black on a transparent background.
+		pixels := source.(image.RGBA64Image)
+		for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+			pixel := pixels.RGBA64At(bounds.Min.X, y)
+			for x := bounds.Min.X; x < bounds.Max.X; x++ {
+				right := pixels.RGBA64At(min(x+1, bounds.Max.X-1), y)
+				below := pixels.RGBA64At(x, min(y+1, bounds.Max.Y-1)).A
+				edge := max(max(pixel.A, right.A)-min(pixel.A, right.A), max(pixel.A, below)-min(pixel.A, below))
+				result.SetRGBA64(x, y, color.RGBA64{R: max(edge, pixel.R), G: max(edge, pixel.G), B: max(edge, pixel.B), A: 0xffff})
+				pixel = right
+			}
+		}
+	} else {
+		draw.Draw(result, bounds, image.NewUniform(color.Black), image.Point{}, draw.Src)
+		draw.Draw(result, bounds, source, bounds.Min, draw.Over)
+	}
 	var encoded bytes.Buffer
 	if err := png.Encode(&encoded, result); err != nil {
 		return nil, false, err

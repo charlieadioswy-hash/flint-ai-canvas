@@ -70,10 +70,12 @@ func TestLiblibInpaintTaskResumesWithIndependentOutputMask(t *testing.T) {
 }
 
 func TestLiblibCannyPreparationChangesOnlyTransparentControlUploads(t *testing.T) {
-	for _, remote := range []bool{false, true} {
-		t.Run(fmt.Sprintf("remote=%v", remote), func(t *testing.T) {
+	for _, test := range []struct {
+		remote, screen bool
+	}{{false, false}, {true, false}, {false, true}, {true, true}} {
+		t.Run(fmt.Sprintf("remote=%v/screen=%v", test.remote, test.screen), func(t *testing.T) {
 			t.Setenv("CANVAS_ALLOWED_PRIVATE_UPSTREAM_HOSTS", "127.0.0.1")
-			transparent := outputMaskPNG(t, outputMaskRow(color.NRGBA{R: 255, G: 255, B: 255}, color.NRGBA{R: 255, A: 255}, color.NRGBA{G: 255, A: 255}))
+			transparent := outputMaskPNG(t, outputMaskRow(color.NRGBA{R: 255, G: 255, B: 255}, color.NRGBA{A: 255}, color.NRGBA{R: 255, A: 255}, color.NRGBA{G: 255, A: 255}))
 			opaque := outputMaskPNG(t, outputMaskRow(color.NRGBA{R: 8, G: 51, B: 219, A: 255}))
 			uploads := make(chan []byte, 4)
 			var signatures atomic.Int32
@@ -117,7 +119,7 @@ func TestLiblibCannyPreparationChangesOnlyTransparentControlUploads(t *testing.T
 			transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 			t.Cleanup(func() { transport.CloseIdleConnections(); transport.TLSClientConfig = originalTLS })
 			media := func(name string, data []byte) generation.Media {
-				if remote {
+				if test.remote {
 					return generation.Media{URL: server.URL + "/" + name + ".png"}
 				}
 				return generation.Media{DataURL: dataURL("image/png", data)}
@@ -131,6 +133,9 @@ func TestLiblibCannyPreparationChangesOnlyTransparentControlUploads(t *testing.T
 				OutputMask:      &generation.OutputMask{Image: control, Mode: "non-black", ResizeMode: "stretch"},
 				Metadata:        map[string]any{"providerOptions": map[string]any{protocol.LiblibImageProtocolID: map[string]any{"family": "sd", "templateUuid": "0123456789abcdef0123456789abcdef", "steps": 20, "sampler": 0, "cfgScale": 7, "denoisingStrength": .75}}},
 			}
+			if test.screen {
+				input.ControlNet[0].ID = "screen-control-unit"
+			}
 			original, _ := json.Marshal(input)
 			request := protocolRequestFromInput(input)
 			before, _ := json.Marshal(request)
@@ -143,10 +148,10 @@ func TestLiblibCannyPreparationChangesOnlyTransparentControlUploads(t *testing.T
 			if !bytes.Equal(before, after) || !bytes.Equal(original, current) {
 				t.Fatal("preparation mutated source, output mask, or original request references")
 			}
-			if prepared.ControlNet[0].Image.URL == prepared.Images[0].URL || prepared.ControlNet[0].Mask.URL != prepared.Images[0].URL || prepared.ControlNet[0].Image.Metadata["width"] != 3 || prepared.ControlNet[0].Image.Metadata["height"] != 1 {
+			if prepared.ControlNet[0].Image.URL == prepared.Images[0].URL || prepared.ControlNet[0].Mask.URL != prepared.Images[0].URL || prepared.ControlNet[0].Image.Metadata["width"] != 4 || prepared.ControlNet[0].Image.Metadata["height"] != 1 {
 				t.Fatal("Canny control was not isolated from content and control mask")
 			}
-			if remote {
+			if test.remote {
 				if signatures.Load() != 1 || prepared.Images[0].URL != control.URL || prepared.ControlNet[1].Image.URL != controlOpaque.URL {
 					t.Fatal("remote transparent control must be uploaded, while source and opaque control retain their addresses")
 				}
@@ -159,12 +164,16 @@ func TestLiblibCannyPreparationChangesOnlyTransparentControlUploads(t *testing.T
 			if err != nil {
 				t.Fatal(err)
 			}
-			for x, want := range []color.NRGBA{{A: 255}, {R: 255, A: 255}, {G: 255, A: 255}} {
+			edge := color.NRGBA{A: 255}
+			if test.screen {
+				edge = color.NRGBA{R: 255, G: 255, B: 255, A: 255}
+			}
+			for x, want := range []color.NRGBA{edge, {A: 255}, {R: 255, A: 255}, {G: 255, A: 255}} {
 				if color.NRGBAModel.Convert(flattened.At(x, 0)).(color.NRGBA) != want {
 					t.Fatalf("Canny pixel %d has hidden RGB or lost its visible color", x)
 				}
 			}
-			if !remote && !bytes.Equal(<-uploads, opaque) {
+			if !test.remote && !bytes.Equal(<-uploads, opaque) {
 				t.Fatal("opaque control upload was re-encoded")
 			}
 		})
@@ -183,6 +192,12 @@ func testLiblibControlledTaskRecovery(t *testing.T, inpaint bool) {
 	}
 	const accessKey, secretKey = "fixture-access", "fixture-secret"
 	const policySecret, signatureSecret, credentialSecret = "fixture-oss-policy", "fixture-oss-signature", "fixture-oss-credential"
+	const mainPrompt = "A wooden music box interior."
+	composition := DefaultScreen3DPrompt
+	if inpaint {
+		composition = "Keep the dancers in front of the center fold."
+	}
+	wantPrompt := mainPrompt + "\n\n" + composition
 	var signatures, uploads, creates, polls, downloads atomic.Int32
 	var server *httptest.Server
 	generated := image.NewNRGBA(image.Rect(0, 0, 6, 2))
@@ -275,6 +290,7 @@ func testLiblibControlledTaskRecovery(t *testing.T, inpaint bool) {
 			creates.Add(1)
 			var body struct {
 				GenerateParams struct {
+					Prompt       string `json:"prompt"`
 					SourceImage  string `json:"sourceImage"`
 					Mode         int    `json:"mode"`
 					InpaintParam *struct {
@@ -291,6 +307,9 @@ func testLiblibControlledTaskRecovery(t *testing.T, inpaint bool) {
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 				t.Error(err)
+			}
+			if body.GenerateParams.Prompt != wantPrompt {
+				t.Errorf("Liblib prompt = %q, want %q", body.GenerateParams.Prompt, wantPrompt)
 			}
 			if inpaint {
 				params := body.GenerateParams
@@ -355,12 +374,17 @@ func testLiblibControlledTaskRecovery(t *testing.T, inpaint bool) {
 	}
 	control := generation.Media{StorageKey: "resource:" + resource.ID, Width: 3, Height: 1, MimeType: "image/png"}
 	input.ControlNet = []generation.ControlNetUnit{{ID: "screen", Image: control, Mask: &control, Parameters: generation.ControlNetParameters{Preprocessor: "canny", Model: "abcdef0123456789abcdef0123456789", Strength: .6, End: .6, ControlMode: "balanced", ResizeMode: "stretch", Canny: &generation.CannyParameters{Resolution: 512, LowThreshold: 100, HighThreshold: 200}}}}
-	input.Metadata = map[string]any{"providerOptions": map[string]any{protocol.LiblibImageProtocolID: map[string]any{"family": "sd", "templateUuid": "0123456789abcdef0123456789abcdef", "steps": 20, "sampler": 0, "cfgScale": 7}}}
+	input.Prompt = mainPrompt
+	input.Metadata = map[string]any{"source": "irregular-screen", "providerOptions": map[string]any{protocol.LiblibImageProtocolID: map[string]any{"family": "sd", "templateUuid": "0123456789abcdef0123456789abcdef", "steps": 20, "sampler": 0, "cfgScale": 7}}}
 	if inpaint {
+		input.Metadata[screen3DPromptKey] = composition
 		maskBytes := outputMaskPNG(t, outputMaskRow(color.NRGBA{A: 255}, color.NRGBA{}, color.NRGBA{A: 255}))
 		input.ReferenceImages = []providerMedia{{DataURL: dataURL("image/png", controlBytes)}}
 		input.Mask = &providerMedia{DataURL: dataURL("image/png", maskBytes)}
 		input.Metadata["providerOptions"].(map[string]any)[protocol.LiblibImageProtocolID].(map[string]any)["denoisingStrength"] = 0.75
+	}
+	if err := prepareScreen3DPrompt(map[string]any{}, &input); err != nil {
+		t.Fatal(err)
 	}
 	encoded, _ := json.Marshal(input)
 	task.InputJSON = string(encoded)
@@ -407,6 +431,12 @@ func testLiblibControlledTaskRecovery(t *testing.T, inpaint bool) {
 	completed, _ := restarted.repo.Task(task.ID)
 	if completed.Status != model.TaskStatusSucceeded || strings.Contains(completed.ResultJSON, "/generated.png") {
 		t.Fatal("task did not complete with a formal local resource")
+	}
+	var version struct {
+		ScreenGeneration screenGenerationParameters `json:"screenGeneration"`
+	}
+	if err := json.Unmarshal([]byte(completed.ResultJSON), &version); err != nil || version.ScreenGeneration.Prompt != wantPrompt {
+		t.Fatalf("recovered version prompt = %q, error = %v", version.ScreenGeneration.Prompt, err)
 	}
 	output, err := restarted.resourceForUploadKey(task.UserID, mediaUploadKey(task.ID, 0))
 	if err != nil || output == nil || output.MimeType != "image/png" || output.Width != 6 || output.Height != 2 {

@@ -2,6 +2,9 @@ import type { ImageCapabilityConfig } from "@/lib/model-capabilities";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ScreenGenerationSettings } from "@/lib/canvas/irregular-screen-model";
 import type { ScreenGenerationMode } from "@/lib/canvas/irregular-screen-domain";
+import type { ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
+import type { ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
+import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 
 export type ScreenAdvancedSettings = ScreenGenerationSettings;
 
@@ -20,9 +23,36 @@ export type ScreenCreationResult = {
     width?: number;
     height?: number;
     createdAt?: string;
+    snapshot?: ScreenVersionSnapshot;
 };
 
-export type ScreenCreationScene = { id: string; name: string; updatedAt?: string };
+export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
+    step: ScreenProjectStep;
+    completedSteps: ScreenProjectStep[];
+    fields: ScreenWizardFields;
+    onFieldsChange: (patch: Partial<ScreenWizardFields>) => void;
+    originalUV: ScreenCreationImage | null;
+    subject: ScreenCreationImage | null;
+    maskSource?: string;
+    uploadUV: (file: File) => Promise<void>;
+    uploadDisplayMask: (file: File) => Promise<void>;
+    clearDisplayMask: () => void;
+    uploadSubject: (file: File) => Promise<void>;
+    clearSubject: () => void;
+    deliveryWidth: number;
+    setDeliveryWidth: (value: number) => void;
+    openHistory: () => void;
+    resumeDraft?: () => void;
+    goStep: (step: ScreenProjectStep) => void;
+    advance: (skip?: boolean) => void;
+    editVersion: (id: string) => void;
+    exportSelected: () => Promise<void>;
+    deliveryId?: string;
+    drafts: { id: string; label: string }[];
+    activeDraft: string;
+    switchDraft: (id: string) => void;
+    loadFailed: boolean;
+};
 export type ScreenMaskMode = "auto" | "color" | "luminance" | "alpha";
 
 export type ScreenCreationWorkspaceProps = {
@@ -31,12 +61,12 @@ export type ScreenCreationWorkspaceProps = {
     setModel: (model: string) => void;
     profile: ImageCapabilityConfig | undefined;
     size: string;
+    modelSize?: string;
     quality?: string;
     imageResolution?: string;
     setSize: (size: string, quality?: string, imageResolution?: string) => void;
     mask: ScreenCreationImage | null;
     reference: ScreenCreationImage | null;
-    uploadMask: (file: File) => void | Promise<void>;
     uploadReference: (file: File) => void | Promise<void>;
     clearMask: () => void;
     clearReference: () => void;
@@ -49,7 +79,21 @@ export type ScreenCreationWorkspaceProps = {
     inpaintUnavailableReason?: string;
     applyExample?: () => void;
     prompt: string;
+    automaticPrompt?: string;
+    translatedPromptSections?: { scene: boolean; composition: boolean };
+    screen3DDefaults: {
+        prompt?: string;
+        loading: boolean;
+        error?: string;
+        retry: () => void;
+    };
     setPrompt: (prompt: string) => void;
+    promptOptimization?: {
+        run: (input: { positive: string; negative: string }, signal: AbortSignal) => Promise<{ positive: string; negative: string }>;
+        context: string;
+        hint: string;
+    };
+    promptOptimizationUnavailableReason?: string;
     advanced: ScreenAdvancedSettings;
     setAdvanced: (patch: Partial<ScreenAdvancedSettings>) => void;
     effectiveMaskUrl?: string;
@@ -71,15 +115,6 @@ export type ScreenCreationWorkspaceProps = {
     quotePending?: boolean;
     canvasId?: string;
     sceneName?: string;
-    recentScenes: ScreenCreationScene[];
-    recentLoading?: boolean;
-    recentError?: string;
-    recentHasMore?: boolean;
-    recentLoadingMore?: boolean;
-    loadMoreScenes?: () => void;
-    retryRecentScenes?: () => void;
-    openScene: (id: string) => void;
-    newScene: () => void;
     openCanvas: () => void;
     downloadResult: (id: string) => void | Promise<void>;
 };

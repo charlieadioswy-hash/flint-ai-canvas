@@ -1,4 +1,5 @@
 import type { CanvasColorGrade } from "@/lib/canvas/canvas-color-grade";
+import type { ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
 import type { MediaConversionNodeState } from "@/lib/media-conversion/contracts";
 import type { AssetCategory } from "@/lib/asset-category";
 import type { PortraitTextureSettings } from "@/lib/canvas/canvas-portrait-texture";
@@ -301,6 +302,9 @@ export type CanvasImageLayer = {
 };
 
 export type CanvasNodeMetadata = {
+    /** Stable archive identity, including imported versions with no runnable task in this account. */
+    screenVersionId?: string;
+    screenVersionSnapshot?: ScreenVersionSnapshot;
     /** Credential-free editable generation contract; submitted recipes live with tasks. */
     generationSpec?: GenerationSpec;
     structureControl?: boolean;
