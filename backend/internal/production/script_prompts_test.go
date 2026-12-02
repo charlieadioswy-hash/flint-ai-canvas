@@ -77,3 +77,55 @@ func TestScriptSystemPromptKeepsSingleRootAndOriginalSourceRules(t *testing.T) {
 		}
 	}
 }
+
+func TestScriptPromptAllocatesShotsForTheSourceDialogue(t *testing.T) {
+	longLine := strings.Repeat("话", 91)
+	chapters := []Chapter{{Text: "甲：" + longLine + "\n乙：门开了。"}, {Text: "甲：快进来。\n乙：别出声。\n甲：没事了，睡吧。"}}
+	ctx := ScriptContext{
+		SourceFormat: SourceScript, SourceChapters: chapters, SourceDialogue: NewScriptDialoguePlan(chapters, SourceScript),
+		Settings: Settings{EpisodeSeconds: 30, Storyboard: StoryboardSettings{Dialogue: DialogueDense}},
+	}
+	prompt := ScriptPrompt(ctx)
+	for _, want := range []string{"第 1 条约 21 秒", "〔台词1〕甲：" + longLine, "〔台词3〕甲：快进来。", "〔台词5〕甲：没事了，睡吧。", "5 条台词须全部落入镜头 dialogue"} {
+		if !strings.Contains(prompt, want) {
+			t.Errorf("dialogue plan is missing %q", want)
+		}
+	}
+	if strings.Count(prompt, longLine) != 1 || strings.Contains(prompt, "全集约 6 句") {
+		t.Error("the full source must appear once, without a duration-based line quota")
+	}
+	ctx.Settings.Storyboard.ShotCountMode, ctx.Settings.Storyboard.TargetShotCount = ShotCountFixed, 5
+	if prompt := ScriptPrompt(ctx); !strings.Contains(prompt, "必须恰好输出 5 镜") || !strings.Contains(prompt, "单集参考时长：约 30 秒") ||
+		!strings.Contains(prompt, "保留完整台词并填写实际朗读时长") || strings.Contains(prompt, "单镜不得超过") || strings.Contains(prompt, "每镜最多一句") {
+		t.Error("a fixed initial count must allow complete dialogue to reach the overlong-shot retry")
+	}
+}
+
+func TestScriptShotLimitKeepsLastSpokenLineOrReturnsError(t *testing.T) {
+	shots := make([]ScriptShot, MaxScriptShots)
+	for i := range shots {
+		shots[i].Action = "抬头"
+	}
+	parse := func(items []ScriptShot) ([]ScriptShot, error) {
+		raw, err := json.Marshal(map[string]any{"shots": items})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ParseScript(string(raw))
+	}
+	if parsed, err := parse(append(shots, ScriptShot{})); err != nil || len(parsed) != MaxScriptShots {
+		t.Fatalf("empty rows must not count towards the limit: %d, %v", len(parsed), err)
+	}
+	if parsed, err := parse(append(shots, ScriptShot{Dialogue: "最后一句。"})); err == nil || !strings.Contains(err.Error(), "241") || len(parsed) != 0 {
+		t.Fatalf("oversized storyboards must not silently adopt the first %d shots: %v", len(parsed), err)
+	}
+}
+
+func TestScriptPromptPreservesOriginalStoryboardSource(t *testing.T) {
+	const table = "动作\t角色台词\n他开门\t小林：快回家！"
+	chapters := []Chapter{{Text: table}}
+	prompt := ScriptPrompt(ScriptContext{SourceFormat: SourceStoryboard, SourceChapters: chapters, SourceDialogue: NewScriptDialoguePlan(chapters, SourceStoryboard)})
+	if !strings.Contains(prompt, table) || strings.Contains(prompt, "〔台词") {
+		t.Fatal("transcribing an existing storyboard must preserve its source format")
+	}
+}

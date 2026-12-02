@@ -141,6 +141,9 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 	if _, err := dramaSceneSourceScenes(group); err != nil {
 		return plan, err
 	}
+	if minimum := len(dramaSceneDialogue(group)); req.TargetShotCount < minimum {
+		return plan, BadAuthRequest(fmt.Sprintf("保留所选镜头的说话顺序至少需要 %d 镜，请增加本段目标镜数", minimum))
+	}
 	if len(shots)-len(group)+req.TargetShotCount > production.MaxScriptShots {
 		return plan, BadAuthRequest("重拆后单集镜头总数不能超过240")
 	}
@@ -188,19 +191,31 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 	if err != nil {
 		return plan, err
 	}
-	castJSON, _ := json.Marshal(cast)
-	// The selected saved shots are the bounded source. No unrelated chapter is
-	// supplied, and the model cannot expand the operation into a whole episode.
-	source, _ := json.Marshal(group)
-	prompt := production.ScriptPrompt(production.ScriptContext{Title: "本段分镜重拆", EpisodeNumber: episode.Number, EpisodeTitle: episode.Title, Settings: dramaPromptSettings(settings), SourceFormat: production.SourceScript, Skill: skill, CastSummary: string(castJSON), SourceChapters: []production.Chapter{{Title: group[0].SegmentTitle, Text: string(source)}}})
+	castJSON, err := json.Marshal(cast)
+	if err != nil {
+		return plan, err
+	}
+	source, err := json.Marshal(group)
+	if err != nil {
+		return plan, err
+	}
+	var speeches []production.SourceSpeech
 	scenes := []string{}
 	for _, shot := range group {
+		if strings.TrimSpace(shot.Dialogue) != "" {
+			speeches = append(speeches, production.SourceSpeech{Text: shot.Dialogue, Speaker: shot.Speaker, Start: -1})
+		}
 		if !containsString(scenes, shot.Scene) {
 			scenes = append(scenes, shot.Scene)
 		}
 	}
+	prompt := production.ScriptPrompt(production.ScriptContext{
+		Title: "本段分镜重拆", EpisodeNumber: episode.Number, EpisodeTitle: episode.Title, Settings: dramaPromptSettings(settings),
+		SourceFormat: production.SourceScript, SceneSplit: true, Skill: skill, CastSummary: string(castJSON),
+		SourceChapters: []production.Chapter{{Title: group[0].SegmentTitle, Text: string(source)}}, SourceDialogue: production.ScriptDialoguePlan{speeches},
+	})
 	sceneJSON, _ := json.Marshal(scenes)
-	prompt += fmt.Sprintf("\n【本段重拆的优先约束】\n仅重拆上述原第%d段的全部镜头，恰好%d镜，所有输出仍属于该原段。每镜以%d秒为目标，画面和台词所需时长均不得超过%d秒。优先分配镜头给长台词，在原文停顿处拆到同一说话人的连续镜头。scene只能使用源段已有场景%s，保留本段场景转换，不能引入其他段场景。角色、造型、道具仅能引用已存在名称，不得新增或猜测资产。不得改写、遗漏或新增台词及说话人，不得将其他段剧情或台词移入。段边界与其他段镜头保持不变。用户要求：%s\n", sourceSegment.SegmentIndex+1, req.TargetShotCount, production.GeneratedShotTargetMs/1000, production.GeneratedShotMaxMs/1000, sceneJSON, strings.TrimSpace(req.Instruction))
+	prompt += fmt.Sprintf("\n【本段重拆的优先约束】\n仅重拆上述原第%d段的全部镜头，恰好%d镜，所有输出仍属于该原段。scene只能使用源段已有场景%s，保留本段场景转换，不能引入其他段场景。角色、造型、道具仅能引用已存在名称，不得新增或猜测资产。不得改写、遗漏或新增台词及说话人，不得将其他段剧情或台词移入。段边界与其他段镜头保持不变。用户要求：%s\n", sourceSegment.SegmentIndex+1, req.TargetShotCount, sceneJSON, strings.TrimSpace(req.Instruction))
 	config := map[string]any{}
 	if req.Model.ChannelID != "" {
 		config["channelId"], config["model"], config["channelModelKey"] = req.Model.ChannelID, req.Model.ModelKey, req.Model.ModelKey

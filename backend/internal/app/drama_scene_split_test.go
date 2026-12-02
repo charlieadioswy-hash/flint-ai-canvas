@@ -70,6 +70,74 @@ func sceneSplitResultJSON(shots []production.ScriptShot) []byte {
 	return result
 }
 
+func TestDramaSceneSplitPromptUsesOnlySelectedShotDialogue(t *testing.T) {
+	for _, name := range []string{"spoken", "silent"} {
+		t.Run(name, func(t *testing.T) {
+			s, db, req := sceneSplitFixture(t)
+			const lastLine = "最后一镜也要保留。"
+			const lastQuote = "末镜的原文引用"
+			if name == "silent" {
+				if err := db.Model(&model.DramaShot{}).Where("id = ?", req.ShotIDs[0]).Updates(map[string]any{"dialogue": "", "speaker": "", "source_quote": lastLine}).Error; err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// 三个正常大小的镜头合计可超过剧本单章的 12000 字上限。
+				if err := db.Model(&model.DramaShot{}).Where("episode_id = ?", "scene-episode").Updates(map[string]any{
+					"image_prompt": strings.Repeat("画", 2000), "video_prompt": strings.Repeat("动", 2000), "action": strings.Repeat("看", 1000),
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Model(&model.DramaShot{}).Where("id = ?", "scene-outside").Updates(map[string]any{
+					"segment_index": 0, "speaker": "秦子武", "dialogue": lastLine, "source_quote": lastQuote,
+				}).Error; err != nil {
+					t.Fatal(err)
+				}
+				req.ShotIDs = append(req.ShotIDs, "scene-outside")
+			}
+			task := sceneSplitSubmit(t, s, req)
+			rules, source, ok := strings.Cut(task.Prompt, "【对应原文】\n")
+			if !ok || !strings.Contains(rules, "必须恰好输出 3 镜") {
+				t.Fatal("the split must retain its requested shot count")
+			}
+			if strings.Contains(rules, "单集参考时长") || strings.Contains(rules, "全集约") {
+				t.Error("the split inherited the whole episode duration or dialogue target")
+			}
+			if name == "silent" {
+				if !strings.Contains(rules, "本段没有台词") || strings.Contains(rules, "单镜台词建议") || strings.Contains(rules, lastLine) {
+					t.Error("a silent segment must keep dialogue empty even when sourceQuote contains words")
+				}
+			} else {
+				if !strings.Contains(rules, "所选镜头的 2 条台词") || !strings.Contains(source, "走吧。") || !strings.Contains(source, lastLine) {
+					t.Error("the split did not plan all selected dialogue")
+				}
+				if !strings.Contains(source, lastQuote) {
+					t.Error("the last selected shot was cut off at the chapter limit")
+				}
+			}
+		})
+	}
+}
+
+func TestDramaSceneSplitTargetMustFitSpeakerChanges(t *testing.T) {
+	s, db, req := sceneSplitFixture(t)
+	req.TargetShotCount = 1
+	for _, speaker := range []string{"秦子文", "秦子武"} {
+		if err := db.Model(&model.DramaShot{}).Where("id = ?", req.ShotIDs[1]).Updates(map[string]any{
+			"speaker": speaker, "dialogue": strings.Repeat("还有一件事。", 20),
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		preflight, err := s.PreflightDramaSceneSplit("user", "scene-project", "scene-episode", req)
+		if speaker == "秦子文" {
+			if err != nil || !preflight.Ready {
+				t.Fatalf("one speaker may continue across shots and use the duration retry: %+v %v", preflight, err)
+			}
+		} else if !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), "至少需要 2 镜") {
+			t.Fatalf("one output shot cannot preserve two speakers: %+v %v", preflight, err)
+		}
+	}
+}
+
 func sceneSplitStart(t *testing.T, s *Service, db *gorm.DB, req DramaSceneSplitRequest) *model.Task {
 	t.Helper()
 	task := sceneSplitSubmit(t, s, req)

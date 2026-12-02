@@ -12,7 +12,7 @@ func (s StoryboardSettings) ValidateDirector() error {
 		return fmt.Errorf("不支持的分镜生成模式")
 	}
 	if s.TargetShotCount < 0 || s.TargetShotCount > MaxScriptShots {
-		return fmt.Errorf("镜头数需为 1 到 %d，0 表示自动估算", MaxScriptShots)
+		return fmt.Errorf("镜头数需为 1 到 %d，智能模式填 0 表示按原文拆镜", MaxScriptShots)
 	}
 	switch s.ShotCountMode {
 	case "", ShotCountSmart:

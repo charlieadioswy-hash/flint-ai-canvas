@@ -68,7 +68,7 @@ func TestSmartShotCountIsOnlyAReferenceInScriptPrompt(t *testing.T) {
 				}}
 				prompt := ScriptPrompt(ScriptContext{Settings: settings, SourceFormat: format})
 				exact := strings.Contains(prompt, "必须恰好输出 27 镜")
-				reference := strings.Contains(prompt, "镜头数仅作参考，不是强制数量")
+				reference := strings.Contains(prompt, "27 个镜头仅作参考")
 				if format == SourceStoryboard {
 					if exact || reference || !strings.Contains(prompt, "镜头数与原分镜一致") {
 						t.Fatal("imported storyboard must retain source shot count in every mode")
@@ -81,16 +81,21 @@ func TestSmartShotCountIsOnlyAReferenceInScriptPrompt(t *testing.T) {
 					}
 					return
 				}
-				if exact || !reference || !strings.Contains(prompt, "27 个") || !strings.Contains(prompt, "不为凑数删减情节、台词或新增内容") {
+				if exact || !reference || !strings.Contains(prompt, "不为凑数删减情节、台词或新增内容") {
 					t.Fatal("smart mode must preserve the numeric reference without forcing the output count")
 				}
 			})
 		}
 	}
 
-	settings := Settings{EpisodeSeconds: 60, Storyboard: StoryboardSettings{ShotCountMode: ShotCountSmart, Pacing: PacingFast}}
-	prompt := ScriptPrompt(ScriptContext{Settings: settings})
-	if !strings.Contains(prompt, "约 12 个镜头") || !strings.Contains(prompt, "镜头数仅作参考，不是强制数量") {
-		t.Fatal("smart mode without a reference must estimate shots using the 5-second target")
+	for _, source := range []string{"夜深了。", "甲：没事了，睡吧。"} {
+		chapters := []Chapter{{Text: source}}
+		ctx := ScriptContext{Settings: Settings{EpisodeSeconds: 90}, SourceFormat: SourceScript, SourceChapters: chapters, SourceDialogue: NewScriptDialoguePlan(chapters, SourceScript)}
+		prompt := ScriptPrompt(ctx)
+		ctx.Settings.EpisodeSeconds = 300
+		if ScriptPrompt(ctx) != prompt || strings.Contains(prompt, "90 秒") || strings.Contains(prompt, "18 个镜头") ||
+			strings.Contains(prompt, "全集约") || !strings.Contains(prompt, "确定镜头数量和全片时长") {
+			t.Fatal("smart generation must depend on the source, independently of the budget duration")
+		}
 	}
 }

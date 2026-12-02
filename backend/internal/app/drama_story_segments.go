@@ -78,15 +78,22 @@ func dramaDraftDialogueIssue(repo *repository.Repository, episode *model.DramaEp
 	return dramaMissingDialogueError(check), err
 }
 
-func readDramaStoryboardSource(episode *model.DramaEpisode, chapters []production.Chapter) ([]production.ScriptShot, bool) {
+func readDramaStoryboardSource(episode *model.DramaEpisode, chapters []production.Chapter) ([]production.ScriptShot, error) {
 	if production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard {
-		return nil, false
+		return nil, nil
 	}
 	texts := make([]string, 0, len(chapters))
 	for _, chapter := range chapters {
 		texts = append(texts, chapter.Text)
 	}
-	return production.ParseStoryboardSource(strings.Join(texts, "\n"))
+	shots, ok := production.ParseStoryboardSource(strings.Join(texts, "\n"))
+	if !ok {
+		return nil, nil
+	}
+	if err := production.ValidateScriptShotLimit(len(shots)); err != nil {
+		return nil, BadAuthRequest(err.Error())
+	}
+	return shots, nil
 }
 
 func dramaStoryboardDurations(settings production.StoryboardSettings, shots []production.ScriptShot, imported bool) []int64 {
@@ -228,15 +235,19 @@ type dramaStoryboardChapterSnapshot struct {
 }
 
 func dramaStoryboardSnapshot(repo *repository.Repository, episode *model.DramaEpisode) (string, error) {
+	units, err := repo.DramaChaptersByIDs(episode.ProjectID, decodeStringList(episode.ChapterIDsJSON))
+	if err != nil {
+		return "", err
+	}
+	return dramaStoryboardSnapshotWithChapters(repo, episode, units)
+}
+
+func dramaStoryboardSnapshotWithChapters(repo *repository.Repository, episode *model.DramaEpisode, units []model.ProjectUnit) (string, error) {
 	shots, err := repo.DramaShots(episode.ID)
 	if err != nil {
 		return "", err
 	}
 	segments, err := repo.DramaSegments(episode.ID)
-	if err != nil {
-		return "", err
-	}
-	units, err := repo.DramaChaptersByIDs(episode.ProjectID, decodeStringList(episode.ChapterIDsJSON))
 	if err != nil {
 		return "", err
 	}
@@ -267,7 +278,7 @@ func checkDramaStoryEdit(shots []model.DramaShot, index int, delta int64) error 
 	return nil
 }
 
-func queueDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode) error {
+func queueDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode, source dramaStoryboardSource) error {
 	jobs, err := tx.DramaJobsByStatus(episode.ProjectID, model.DramaJobQueued, model.DramaJobRunning)
 	if err != nil {
 		return err
@@ -277,35 +288,25 @@ func queueDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProducti
 			return nil
 		}
 	}
-	snapshot, err := dramaStoryboardSnapshot(tx, episode)
+	snapshot, err := dramaStoryboardSnapshotWithChapters(tx, episode, source.chapters)
 	if err != nil {
 		return err
 	}
 	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
 	storyMode := settings.Storyboard.SegmentMode == production.SegmentStory
-	if !storyMode && production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard {
-		units, err := tx.DramaChaptersByIDs(episode.ProjectID, decodeStringList(episode.ChapterIDsJSON))
+	if !storyMode && source.imported != nil {
+		encoded, err := json.Marshal(dramaStoryboardDraft{ID: newID(), Revision: episode.Revision, Snapshot: snapshot, Story: false, Shots: source.imported, Groups: []production.StorySegment{}, Imported: true})
 		if err != nil {
 			return err
 		}
-		chapters := make([]production.Chapter, 0, len(units))
-		for _, unit := range units {
-			chapters = append(chapters, production.Chapter{ID: unit.ID, Index: unit.Position + 1, Title: unit.Title, Text: unit.SourceText})
+		applied, err := tx.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"storyboard_draft_json": string(encoded)})
+		if err != nil {
+			return err
 		}
-		if scripted, ok := readDramaStoryboardSource(episode, chapters); ok {
-			encoded, err := json.Marshal(dramaStoryboardDraft{ID: newID(), Revision: episode.Revision, Snapshot: snapshot, Story: false, Shots: scripted, Groups: []production.StorySegment{}, Imported: true})
-			if err != nil {
-				return err
-			}
-			applied, err := tx.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"storyboard_draft_json": string(encoded)})
-			if err != nil {
-				return err
-			}
-			if !applied {
-				return repository.ErrDramaGuideChanged
-			}
-			return nil
+		if !applied {
+			return repository.ErrDramaGuideChanged
 		}
+		return nil
 	}
 	encoded, err := json.Marshal(dramaRevisionPayload{Preview: true, Story: storyMode, Revision: episode.Revision, Snapshot: snapshot})
 	if err != nil {

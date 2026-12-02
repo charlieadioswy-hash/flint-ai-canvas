@@ -167,6 +167,13 @@ type ScriptShot struct {
 // MaxScriptShots 是单集镜头数上限；长集（如 10 分钟）按 3 秒一镜也在范围内。
 const MaxScriptShots = 240
 
+func ValidateScriptShotLimit(count int) error {
+	if count > MaxScriptShots {
+		return fmt.Errorf("分镜包含 %d 个有效镜头，单集最多 %d 镜，请拆分剧集或调整分镜", count, MaxScriptShots)
+	}
+	return nil
+}
+
 var ErrNoJSON = errors.New("模型没有返回可解析的 JSON")
 
 // ExtractJSONObject 容忍模型在 JSON 前后附带代码块或说明文字。
@@ -465,7 +472,14 @@ func parseScript(raw string, preserveDialogueWhitespace bool) ([]ScriptShot, err
 	if err := json.Unmarshal([]byte(text), &payload); err != nil {
 		return nil, err
 	}
-	return normalizeScriptShots(payload.Shots, preserveDialogueWhitespace)
+	shots, err := normalizeScriptShots(payload.Shots, preserveDialogueWhitespace)
+	if err != nil {
+		return nil, err
+	}
+	if err := ValidateScriptShotLimit(len(shots)); err != nil {
+		return nil, err
+	}
+	return shots, nil
 }
 
 // normalizeScriptShots 清理镜头字段。只有台词的镜头必须保留，否则台词会被静默丢掉。
@@ -492,9 +506,6 @@ func normalizeScriptShots(items []ScriptShot, preserveDialogueWhitespace bool) (
 			shot.Speaker = ""
 		}
 		shots = append(shots, shot)
-		if len(shots) >= MaxScriptShots {
-			break
-		}
 	}
 	if len(shots) == 0 {
 		return nil, errors.New("分镜脚本没有可用镜头")

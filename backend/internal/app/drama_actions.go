@@ -404,8 +404,10 @@ func (s *Service) rescriptDramaEpisode(userID, projectID, episodeID string, prev
 		if err != nil {
 			return err
 		}
-		if current.Stage == model.DramaEpisodeDraft || preview {
-			if err := validateDramaEpisodeStoryboardSource(tx, project.ID, current); err != nil {
+		var source dramaStoryboardSource
+		if current.Stage == model.DramaEpisodeDraft || preview || production.NormalizeSourceFormat(current.SourceFormat) == production.SourceStoryboard {
+			source, err = validateDramaEpisodeStoryboardSource(tx, project.ID, current)
+			if err != nil {
 				return err
 			}
 		}
@@ -413,7 +415,7 @@ func (s *Service) rescriptDramaEpisode(userID, projectID, episodeID string, prev
 			return err
 		}
 		if preview && current.ShotCount > 0 {
-			if err := queueDramaStoryboardDraft(tx, currentProduction, current); err != nil {
+			if err := queueDramaStoryboardDraft(tx, currentProduction, current, source); err != nil {
 				return err
 			}
 		} else {

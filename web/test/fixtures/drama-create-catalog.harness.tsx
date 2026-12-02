@@ -63,7 +63,7 @@ const catalog = { defaults: { text: model, image: model, video: model }, options
 mock.module("@/pages/projects/drama-model-picker", () => ({ DramaModelPicker: () => null, useDramaModelCatalog: () => ({ data: catalog }) }));
 mock.module("@/pages/projects/step-settings", () => ({ DramaAssetImageModels: () => null, DramaTextSteps: () => null, VideoResolutionField: () => null }));
 mock.module("@/pages/projects/storyboard-rules", () => ({
-    EpisodeDurationInput: ({ value, onChange }: { value: number; onChange: (seconds: number) => void }) => <button type="button" aria-label="测试修改单集时长" onClick={() => onChange(value + 30)} />,
+    EpisodeDurationInput: ({ label, value, onChange }: { label: string; value: number; onChange: (seconds: number) => void }) => <button type="button" aria-label={label} onClick={() => onChange(value + 30)} />,
     StoryboardRules: () => null,
 }));
 mock.module("@/lib/drama/model-choice", () => ({
@@ -181,7 +181,7 @@ test("自动预算随报价更新，手动预算按输入提交", async () => {
     try {
         await flushQueries();
         const budget = view.host.querySelector<HTMLInputElement>("input[aria-label='预算上限']")!;
-        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='测试修改单集时长']")!;
+        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='分集与预算参考时长']")!;
         expect(budget.value).toBe("9");
         await act(() => duration.click());
         await flushQueries();
@@ -215,7 +215,7 @@ test("更改配置后立即保存使用该配置的自动预算估价", async ()
     const view = await mount(<DramaCreatePage />, [{ pathname: "/projects/new", state: { prefill: { name: "即时保存", sourceFormat: "script", text: sourceText } } }]);
     try {
         await flushQueries();
-        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='测试修改单集时长']")!;
+        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='分集与预算参考时长']")!;
         await act(() => duration.click());
         await act(() => saveButton(view.host).click());
         expect(saves).toHaveLength(0);
@@ -242,7 +242,7 @@ test("当前配置估价失败时须修复报价或明确输入预算，清空�
     const view = await mount(<DramaCreatePage />, [{ pathname: "/projects/new", state: { prefill: { name: "估价失败", sourceFormat: "script", text: sourceText } } }]);
     try {
         await flushQueries();
-        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='测试修改单集时长']")!;
+        const duration = view.host.querySelector<HTMLButtonElement>("button[aria-label='分集与预算参考时长']")!;
         await act(() => duration.click());
         await flushQueries();
         const budget = view.host.querySelector<HTMLInputElement>("input[aria-label='预算上限']")!;

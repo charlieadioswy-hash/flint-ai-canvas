@@ -272,7 +272,7 @@ func (s StoryboardSettings) dialogue() dialogueRule {
 // CharsPerSecond 是计算台词时长的语速（每秒字数）。
 func (s StoryboardSettings) CharsPerSecond() float64 { return s.dialogue().charsPerSecond }
 
-// LineEverySeconds 是对白密度：平均每隔多少秒至少一句台词或旁白。
+// LineEverySeconds 是所选对白密度下两句台词的参考间隔。
 func (s StoryboardSettings) LineEverySeconds() float64 {
 	return max(s.dialogue().lineSeconds, float64(GeneratedShotTargetMs)/1000)
 }
@@ -283,7 +283,7 @@ func (s StoryboardSettings) MaxLineRunes() int { return s.dialogue().maxRunes }
 // DialoguePauseMs 是台词说完后保留的气口，计入镜头时长。
 func (s StoryboardSettings) DialoguePauseMs() int64 { return s.dialogue().pauseMs }
 
-// ShotTarget 按单集时长与平均镜头长度估算镜头数，供剧本提示词与预估使用。
+// ShotTarget 供制作预算按单集时长与平均镜头长度估算用量。
 func (s StoryboardSettings) ShotTarget(episodeSeconds int) int {
 	if s.TargetShotCount > 0 && s.TargetShotCount <= MaxScriptShots {
 		return s.TargetShotCount
@@ -296,7 +296,7 @@ func (s StoryboardSettings) HasFixedShotCount() bool {
 	return s.ShotCountMode == ShotCountFixed && s.TargetShotCount > 0
 }
 
-// LineTarget 是一集至少应有的台词与旁白条数。
+// LineTarget 依据参考时长和对白密度估算台词条数。
 func (s StoryboardSettings) LineTarget(episodeSeconds int) int {
 	return max(1, int(math.Round(float64(episodeSeconds)/s.LineEverySeconds())))
 }
@@ -408,12 +408,19 @@ func CameraMotionRule(level int) string {
 }
 
 // PromptRules 把镜头与剧情段规则写入剧本提示词。
-func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimits, sourceFormat string) string {
+func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimits, sourceFormat string, sourceLineCount int, sceneSplit bool) string {
 	s = s.Normalized()
 	generated := sourceFormat != SourceStoryboard
+	fixedCount := s.HasFixedShotCount()
 	var b strings.Builder
 	if generated {
-		fmt.Fprintf(&b, "自动拆镜以每镜约 %d 秒为目标，单镜不得超过 %d 秒。按每镜能拍完的动作、对白和反应划分镜头，必要时拆成连续镜头。镜头节奏：%s。\n", GeneratedShotTargetMs/1000, GeneratedShotMaxMs/1000, pacingRules[s.Pacing].label)
+		fmt.Fprintf(&b, "自动拆镜以每镜约 %d 秒为目标，", GeneratedShotTargetMs/1000)
+		if fixedCount {
+			fmt.Fprintf(&b, "优先在 %d 秒以内拍完每镜。", GeneratedShotMaxMs/1000)
+		} else {
+			fmt.Fprintf(&b, "单镜不得超过 %d 秒。", GeneratedShotMaxMs/1000)
+		}
+		fmt.Fprintf(&b, "按每镜能拍完的动作、对白和反应划分镜头。镜头节奏：%s。\n", pacingRules[s.Pacing].label)
 	}
 	const unit = "一段一次生成视频，段内多个镜头连续切换"
 	switch {
@@ -428,15 +435,35 @@ func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimit
 	case segment.MaxMs > 0:
 		fmt.Fprintf(&b, "剧情段：按剧情节拍切段（%s），在场景切换或冲突转折处断开，单段不超过 %d 秒。\n", unit, segment.MaxMs/1000)
 	}
-	if generated {
-		fmt.Fprintf(&b, "对白密度（%s）以每 %s 秒一句台词或旁白为参考（全集约 %d 句）。台词与旁白只能逐字取自原文，原文对白不足时用动作和反应承接。\n", dialogueLabels[s.Dialogue], formatDecimal(s.LineEverySeconds()), s.LineTarget(episodeSeconds))
-		b.WriteString("每镜最多一句台词或旁白，对手戏可用正反打。")
-		if s.Dialogue == DialogueCustom {
+	if generated && sceneSplit && sourceLineCount == 0 {
+		b.WriteString("本段没有台词或旁白，所有输出镜头的 dialogue 和 speaker 留空。画面文字与原文引用只用于视觉表现。\n")
+	} else if generated {
+		switch {
+		case sceneSplit:
+			fmt.Fprintf(&b, "按原说话人和顺序完整保留所选镜头的 %d 条台词。对白只取自所选镜头的 dialogue，画面文字和原文引用只用于视觉表现。\n", sourceLineCount)
+		case sourceLineCount > 0:
+			fmt.Fprintf(&b, "对白密度（%s）用于安排节奏。原文清单中的 %d 条台词须全部落入镜头 dialogue，原文其他对白也按原顺序保留。\n", dialogueLabels[s.Dialogue], sourceLineCount)
+		case fixedCount:
+			fmt.Fprintf(&b, "对白密度（%s）以每 %s 秒一句台词或旁白为参考（全集约 %d 句）。台词与旁白只能逐字取自原文，原文对白不足时用动作和反应承接。\n", dialogueLabels[s.Dialogue], formatDecimal(s.LineEverySeconds()), s.LineTarget(episodeSeconds))
+		default:
+			fmt.Fprintf(&b, "对白密度（%s）以每 %s 秒一句为节奏参考。台词与旁白逐字取自原文，原文对白不足时用动作和反应承接。\n", dialogueLabels[s.Dialogue], formatDecimal(s.LineEverySeconds()))
+		}
+		if fixedCount {
+			b.WriteString("每镜一位说话人，镜数有限时同一人的连续对白可放在一镜。")
+		} else {
+			b.WriteString("每镜最多一句台词或旁白，对手戏可用正反打。")
+		}
+		if s.Dialogue == DialogueCustom && !fixedCount {
 			fmt.Fprintf(&b, "按自定义设置，每镜台词不超过 %d 字。", s.MaxLineRunes())
 		} else {
 			fmt.Fprintf(&b, "单镜台词建议约 %d 字。", s.MaxLineRunes())
 		}
-		fmt.Fprintf(&b, "按每秒 %s 个字符加 %s 秒气口估算朗读时长。如果一句台词预计超过 %d 秒，须拆到同一说话人的连续镜头，优先在原文标点或语义停顿处拆开。按顺序拼接须与原文逐字一致。逐镜检查 durationSeconds 足够说完台词且不超过 %d 秒。\n", formatDecimal(s.CharsPerSecond()), formatDecimal(float64(s.DialoguePauseMs())/1000), GeneratedShotMaxMs/1000, GeneratedShotMaxMs/1000)
+		fmt.Fprintf(&b, "按每秒 %s 个字符加 %s 秒气口估算朗读时长。长句优先在原文停顿处拆到同一说话人的连续镜头，按顺序拼接须与原文逐字一致。", formatDecimal(s.CharsPerSecond()), formatDecimal(float64(s.DialoguePauseMs())/1000))
+		if fixedCount {
+			b.WriteString("若固定初稿镜数不足以拆开长句，保留完整台词并填写实际朗读时长，供随后重拆。\n")
+		} else {
+			fmt.Fprintf(&b, "单镜预计超过 %d 秒时须继续拆镜，逐镜检查 durationSeconds 足够说完台词。\n", GeneratedShotMaxMs/1000)
+		}
 	}
 	fmt.Fprintf(&b, "表演：%saction 与 videoPrompt 写清本镜人物的表情、眼神与肢体反应，说话的人写出语气，不说话的人也要有反应。\n", PerformanceRule(s.Performance))
 	fmt.Fprintf(&b, "运镜：%s%s。\n", CameraMotionRule(s.CameraMotion), cameraScriptHints[directionBand(s.CameraMotion)])

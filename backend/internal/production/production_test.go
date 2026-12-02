@@ -21,6 +21,44 @@ func TestSourceDialogueLinesDistinguishesWrittenText(t *testing.T) {
 	}
 }
 
+func TestScriptDialogueKeepsVoiceoverAndItsBracketedContinuation(t *testing.T) {
+	const monologue = "我叫秦子文，他是我弟，秦子武。三天前，我们整个小区都穿越到这个诡异的地方。"
+	const complaint = "哥，我他妈真受够了，这鬼日子什么时候是个头！"
+	const goodnight = "没事了，睡吧。"
+	const score = "你成功在荒野安全生存了一天，今日表现综合评分:3分"
+	const reward = "你获得奖励:打火石*1、简易陷阱制作图纸(残页)*1"
+	source := strings.Join([]string{
+		"秦子文os：我叫秦子文，（转头）他是我弟，秦子武。（闪回开始）三天前，我们整个小区都穿越到这个诡异的地方。",
+		"她听见门外有人喊，“大家快进来！”",
+		"秦子武（崩溃）：" + complaint, "秦子文：" + goodnight,
+		"系统vo：「" + score + "」", "[" + reward + "」",
+		"[字幕：稍后返回]", "△秦子文看向屏幕。", "[屏幕:剩余时间三分钟]",
+	}, "\n")
+	lines := SourceDialogueLines(source, SourceScript)
+	want := []string{monologue, "大家快进来！", complaint, goodnight, score, reward}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("source dialogue = %q, want %q", lines, want)
+	}
+	shots := []string{"我叫秦子文，", "他是我弟，秦子武。", "大家快进来！", "「" + score + "」[" + reward + "」"}
+	if missing := MissingDialogue(lines, shots); !slices.Equal(missing, []string{monologue, complaint, goodnight}) {
+		t.Fatalf("draft with only the opening of the monologue and no bedside exchange: %q", missing)
+	}
+	shots = append(shots[:1], "他是我弟，秦子武。三天前，", "我们整个小区都穿越到这个诡异的地方。", "大家快进来！", complaint, goodnight, score, reward)
+	if missing := MissingDialogue(lines, shots); len(missing) != 0 {
+		t.Fatalf("complete dialogue split across shots: %q", missing)
+	}
+	shots[len(shots)-1] = strings.Replace(reward, "(残页)", "", 1)
+	if missing := MissingDialogue(lines, shots); !slices.Equal(missing, []string{reward}) {
+		t.Fatalf("omitting the spoken item qualifier must be reported: %q", missing)
+	}
+	if lines := SourceDialogueLines("系统VO：「"+reward+"」", SourceScript); !slices.Equal(lines, []string{reward}) {
+		t.Fatalf("a quoted announcement on the speaker line must retain its item qualifier: %q", lines)
+	}
+	if lines := SourceDialogueLines("旁白：["+score+"]\n["+reward+"]\n[闪回结束]\n[屏幕:清单关闭]", SourceScript); !slices.Equal(lines, []string{score, reward}) {
+		t.Fatalf("bracketed announcements and stage directions: %q", lines)
+	}
+}
+
 func TestExtractJSONObjectToleratesFences(t *testing.T) {
 	raw := "好的，结果如下：\n```json\n{\"a\":1}\n```"
 	got, err := ExtractJSONObject(raw)
@@ -180,7 +218,7 @@ func TestGeneratedShotDurationScriptPrompt(t *testing.T) {
 	for _, pacing := range []string{PacingFiveSeconds, PacingFast, PacingSlow} {
 		ctx.Settings.Storyboard.Pacing = pacing
 		prompt := ScriptPrompt(ctx)
-		for _, want := range []string{"输出约 12 个镜头", "每镜约 5 秒为目标", "单镜不得超过 10 秒", `"durationSeconds":5`, "预计超过 10 秒", "单镜台词建议约 12 字", "按顺序拼接须与原文逐字一致"} {
+		for _, want := range []string{"确定镜头数量和全片时长", "每镜约 5 秒为目标", "单镜不得超过 10 秒", `"durationSeconds":5`, "预计超过 10 秒", "单镜台词建议约 12 字", "按顺序拼接须与原文逐字一致"} {
 			if !strings.Contains(prompt, want) {
 				t.Fatalf("%s script prompt is missing %q:\n%s", pacing, want, prompt)
 			}
@@ -233,11 +271,11 @@ func TestStoryboardRules(t *testing.T) {
 	if got := (StoryboardSettings{SegmentMode: SegmentRange, SegmentMinSeconds: 4, SegmentMaxSeconds: 4}).SegmentLimits(DurationOptions{Min: 5, Max: 30, Step: 1}); got != (SegmentLimits{Mode: SegmentRange, MinMs: 5000, MaxMs: 5000}) {
 		t.Fatalf("range below the model min becomes the model min: %+v", got)
 	}
-	if auto := (StoryboardSettings{SegmentMode: SegmentAuto}).PromptRules(300, (StoryboardSettings{SegmentMode: SegmentAuto}).SegmentLimits(fiveToTen), SourceScript); !strings.Contains(auto, "单段 5–10 秒") || !strings.Contains(auto, "最短 5 秒") {
+	if auto := (StoryboardSettings{SegmentMode: SegmentAuto}).PromptRules(300, (StoryboardSettings{SegmentMode: SegmentAuto}).SegmentLimits(fiveToTen), SourceScript, 0, false); !strings.Contains(auto, "单段 5–10 秒") || !strings.Contains(auto, "最短 5 秒") {
 		t.Fatalf("auto prompt rules must state the model minimum:\n%s", auto)
 	}
-	rules := fast.PromptRules(300, fast.SegmentLimits(upTo15), SourceScript)
-	for _, want := range []string{"每 10 秒一个剧情段", "单镜不得超过 10 秒", "每 5 秒一句", "全集约 60 句", "逐字取自原文"} {
+	rules := fast.PromptRules(300, fast.SegmentLimits(upTo15), SourceScript, 0, false)
+	for _, want := range []string{"每 10 秒一个剧情段", "单镜不得超过 10 秒", "每 5 秒一句", "逐字取自原文"} {
 		if !strings.Contains(rules, want) {
 			t.Fatalf("prompt rules missing %q:\n%s", want, rules)
 		}
@@ -249,8 +287,8 @@ func TestStoryboardRules(t *testing.T) {
 	if (StoryboardSettings{}).EffectiveTransition("闪白", false) != TransitionWhite {
 		t.Fatalf("auto mode keeps the script transition")
 	}
-	if !strings.Contains(ScriptPrompt(ScriptContext{Segment: fast.SegmentLimits(upTo15), Settings: Settings{EpisodeSeconds: 300, Storyboard: fast}}), "输出约 60 个镜头") {
-		t.Fatalf("script prompt must use the storyboard shot target")
+	if strings.Contains(rules, "全集约") {
+		t.Fatal("smart pacing must not impose a duration-based total number of lines")
 	}
 }
 

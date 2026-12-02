@@ -11,6 +11,188 @@ import (
 	"yingce/backend/internal/production"
 )
 
+func TestDramaStoryboardChecksSpeakerTurnsBeforeSubmitting(t *testing.T) {
+	for _, tc := range []struct {
+		name, source string
+		fixed        int
+		wantError    string
+	}{
+		{"over 240 alternating turns", strings.Repeat("甲：走吧。\n乙：别走。\n", 120) + "甲：走吧。", 0, "至少需要 241 镜"},
+		{"fixed below speaker turns", "甲：走吧。\n乙：别走。\n甲：走吧。", 2, "至少需要 3 镜"},
+		{"same speaker can continue", "甲：慢慢走。\n甲：我等你。", 1, ""},
+		{"unattributed quotation", "甲：慢慢走。\n门外传来声音，“我等你。”", 1, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+			projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+			project, p, err := f.svc.dramaForUser("usr-drama", projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := f.fake.db.Model(&model.ProjectUnit{}).Where("id IN ?", decodeStringList(episode.ChapterIDsJSON)).Update("source_text", tc.source).Error; err != nil {
+				t.Fatal(err)
+			}
+			settings := parseDramaSettings(p.SettingsJSON)
+			if tc.fixed > 0 {
+				settings.Storyboard.ShotCountMode, settings.Storyboard.TargetShotCount = production.ShotCountFixed, tc.fixed
+			}
+			if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"source_format": production.SourceScript, "settings_json": encodeDramaSettings(settings), "stage": model.DramaEpisodeScript}); err != nil {
+				t.Fatal(err)
+			}
+			run := &dramaRun{s: f.svc, project: project, production: p, settings: settings}
+			_, _, err = run.submitScript(&model.DramaJob{ID: newID(), EpisodeID: episodeID, Kind: model.DramaJobScript})
+			if tc.wantError == "" {
+				if err != nil || f.fake.byKind["script"] != 1 {
+					t.Fatalf("feasible source must be submitted: tasks=%v err=%v", f.fake.byKind, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(f.fake.requests) != 0 {
+				t.Fatalf("an impossible speaker count must be rejected before creating a task: tasks=%v err=%v", f.fake.byKind, err)
+			}
+		})
+	}
+}
+
+func TestDramaImportStoryboardKeepsAllShotsOrRejectsSource(t *testing.T) {
+	episode := &model.DramaEpisode{SourceFormat: production.SourceStoryboard}
+	shots := make([]production.ScriptShot, production.MaxScriptShots)
+	for i := range shots {
+		shots[i] = production.ScriptShot{Action: "抬头", Dialogue: "走吧。"}
+	}
+	for _, count := range []int{production.MaxScriptShots, production.MaxScriptShots + 1} {
+		if count > len(shots) {
+			shots = append(shots, production.ScriptShot{Dialogue: "最后一句。"})
+		}
+		raw, err := json.Marshal(shots)
+		if err != nil {
+			t.Fatal(err)
+		}
+		table := "|画面|台词|\n|---|---|\n" + strings.Repeat("|抬头|走吧。|\n", count)
+		for _, source := range []string{string(raw), table} {
+			got, err := readDramaStoryboardSource(episode, []production.Chapter{{Text: source}})
+			if count == production.MaxScriptShots {
+				if err != nil || len(got) != count {
+					t.Fatalf("valid %d-shot import: %d shots, %v", count, len(got), err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "241") || got != nil {
+				t.Fatalf("over-limit import must produce an error instead of a partial draft: %d shots, %v", len(got), err)
+			}
+		}
+	}
+}
+
+func TestDramaStoryboardImportCanCorrectSourceBeforeReplacingShots(t *testing.T) {
+	const userID = "usr-drama"
+	valid := "|画面|台词|\n|---|---|\n" + strings.Repeat("|车站| |\n", production.MaxScriptShots-1) + "|最后一镜| |\n"
+	for _, action := range []string{"start", "replace", "preview", "automatic"} {
+		t.Run(action, func(t *testing.T) {
+			svc, fake := newDramaTestService(t)
+			summary := createGuidedDrama(t, svc, DramaChapterInput{Title: "分镜", Text: valid + "|多出一镜| |"})
+			projectID, episodeID := summary.Project.ID, summary.Episodes[0].ID
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "guide_step": model.DramaGuideStory, "plan_done": true}); err != nil {
+				t.Fatal(err)
+			}
+			settings := summary.Production.Settings
+			settings.Storyboard.SegmentMode = production.SegmentFixed
+			fields := map[string]any{"source_format": production.SourceStoryboard, "settings_json": encodeDramaSettings(settings), "stage": model.DramaEpisodeDraft}
+			start := svc.EnsureDramaEpisodeStoryboard
+			if action == "automatic" {
+				fields["stage"] = model.DramaEpisodeScript
+				start = svc.RescriptDramaEpisode
+			} else if action != "start" {
+				fields["stage"], fields["shot_count"] = model.DramaEpisodeReview, 1
+				if err := fake.db.Create(&model.DramaShot{ID: "existing", ProjectID: projectID, EpisodeID: episodeID, Action: "原镜头"}).Error; err != nil {
+					t.Fatal(err)
+				}
+				if err := fake.db.Create(&model.DramaSegment{ID: "existing-segment", ProjectID: projectID, EpisodeID: episodeID, Revision: 1}).Error; err != nil {
+					t.Fatal(err)
+				}
+				start = svc.RescriptDramaEpisode
+				if action == "preview" {
+					start = svc.PreviewDramaEpisodeStoryboard
+				}
+			}
+			if err := svc.repo.UpdateDramaEpisodeUser(episodeID, fields); err != nil {
+				t.Fatal(err)
+			}
+			before, err := svc.repo.DramaEpisode(projectID, episodeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := start(userID, projectID, episodeID); !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), "241") {
+				t.Fatalf("oversized source must be rejected on submission: %v", err)
+			}
+			after, err := svc.repo.DramaEpisode(projectID, episodeID)
+			if err != nil || after.Revision != before.Revision || after.Stage != before.Stage || after.StoryboardDraftJSON != "" {
+				t.Fatalf("rejected import changed the episode: %+v, %v", after, err)
+			}
+			saved, err := svc.repo.DramaShots(episodeID)
+			if err != nil || len(saved) != before.ShotCount || len(saved) > 0 && saved[0].ID != "existing" {
+				t.Fatalf("rejected import replaced existing shots: %+v, %v", saved, err)
+			}
+			if action == "automatic" {
+				runDramaTicks(t, svc, projectID, 1)
+				failed, err := svc.repo.DramaEpisode(projectID, episodeID)
+				if err != nil || !strings.Contains(failed.Error, "241") || !strings.Contains(failed.Error, "重新改编本集") {
+					t.Fatalf("automatic import must explain how to recover: %+v, %v", failed, err)
+				}
+				if _, err := svc.EnsureDramaEpisodeStoryboard(userID, projectID, episodeID); err == nil || !strings.Contains(err.Error(), "重新改编本集") {
+					t.Fatalf("opening a failed automatic import must point to rescripting: %v", err)
+				}
+			}
+			currentProduction, err := svc.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := svc.UpdateDramaChapter(userID, projectID, decodeStringList(before.ChapterIDsJSON)[0], UpdateDramaChapterRequest{Text: &valid, ExpectedRevision: &currentProduction.Revision}); err != nil {
+				t.Fatal(err)
+			}
+			current, err := start(userID, projectID, episodeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if action == "preview" {
+				if current.StoryboardDraft == nil || len(current.StoryboardDraft.Shots) != production.MaxScriptShots || current.StoryboardDraft.Shots[production.MaxScriptShots-1].Action != "最后一镜" || len(current.Shots) != 1 || current.Shots[0].ID != "existing" {
+					t.Fatal("corrected preview must include all 240 shots while retaining the current storyboard")
+				}
+			} else {
+				runDramaTicks(t, svc, projectID, 1)
+				saved, err = svc.repo.DramaShots(episodeID)
+				if err != nil || len(saved) != production.MaxScriptShots || saved[production.MaxScriptShots-1].Action != "最后一镜" {
+					t.Fatalf("corrected import returned %d shots: %v", len(saved), err)
+				}
+			}
+			if fake.byKind[model.DramaJobScript] != 0 {
+				t.Fatal("importing the corrected table must not submit a script generation task")
+			}
+		})
+	}
+}
+
+func TestDramaUnstructuredStoryboardPreviewQueuesTranscription(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+	settings := f.summary.Production.Settings
+	settings.Storyboard.SegmentMode = production.SegmentFixed
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"stage": model.DramaStageProduce, "status": model.DramaStatusRunning, "plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"source_format": production.SourceStoryboard, "settings_json": encodeDramaSettings(settings), "stage": model.DramaEpisodeReview, "shot_count": 1}); err != nil {
+		t.Fatal(err)
+	}
+	current, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID)
+	if err != nil || len(current.Shots) != 1 || current.Shots[0].ID != f.shot.ID || current.StoryboardDraft != nil {
+		t.Fatalf("unstructured source should queue a preview and preserve existing shots: %v", err)
+	}
+	runDramaTicks(t, f.svc, projectID, 1)
+	if f.fake.byKind[model.DramaJobScript] != 1 {
+		t.Fatal("unstructured storyboard did not reach the transcription model")
+	}
+}
+
 func TestDramaScriptShotCountUsesEpisodeMode(t *testing.T) {
 	for _, tc := range []struct {
 		name        string

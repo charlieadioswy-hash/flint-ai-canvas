@@ -384,6 +384,61 @@ func TestDramaStorySegmentsFirstCompilationIgnoresSignText(t *testing.T) {
 	}
 }
 
+func TestDramaStoryboardDialoguePlanUsesOnlyExclusiveChapterText(t *testing.T) {
+	const spoken = "没事了，睡吧。"
+	const sign = "请保持安静"
+	for _, name := range []string{"exclusive", "shared"} {
+		t.Run(name, func(t *testing.T) {
+			shared := name == "shared"
+			f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+			projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
+			episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ids := decodeStringList(episode.ChapterIDsJSON)
+			if err := f.fake.db.Model(&model.ProjectUnit{}).Where("id = ?", ids[0]).Update("source_text", "门牌上写着「"+sign+"」。\n秦子文："+spoken).Error; err != nil {
+				t.Fatal(err)
+			}
+			if shared {
+				other := model.DramaEpisode{ID: newID(), ProjectID: projectID, Number: 2, Stage: model.DramaEpisodeDraft, ChapterIDsJSON: episode.ChapterIDsJSON}
+				if err := f.fake.db.Create(&other).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := f.svc.repo.UpdateDramaEpisodeUser(episodeID, map[string]any{"source_format": production.SourceScript, "stage": model.DramaEpisodeReview, "shot_count": 1}); err != nil {
+				t.Fatal(err)
+			}
+			if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+				t.Fatal(err)
+			}
+			runDramaTicks(t, f.svc, projectID, 3)
+			var instructions, source string
+			for _, request := range f.fake.requests {
+				before, after, found := strings.Cut(request.Prompt, "【对应原文】\n")
+				if found {
+					instructions, source = before, after
+				}
+			}
+			if instructions == "" || strings.Contains(instructions, sign) || !strings.Contains(source, sign) ||
+				strings.Contains(source, "〔台词1〕秦子文："+spoken) == shared || strings.Contains(source, "〔台词2〕") || strings.Count(source, spoken) != 1 {
+				t.Fatalf("shared=%t: incorrect dialogue plan in the actual generation request", shared)
+			}
+			detail, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
+			if err != nil || detail.StoryboardDraft == nil {
+				t.Fatalf("shared=%t: missing preview: %v", shared, err)
+			}
+			check := detail.StoryboardDraft.DialogueCheck
+			if shared && check != nil || !shared && (check == nil || check.MissingCount != 1 || len(check.Missing) != 1 || check.Missing[0] != spoken) {
+				t.Fatalf("shared=%t: draft dialogue check differs from the generation plan: %+v", shared, check)
+			}
+		})
+	}
+}
+
 func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 	for _, name := range []string{"valid retry", "overlong retry", "failed retry", "failed retry with very long dialogue", "submission rejected", "omitted dialogue", "invalid story boundary"} {
 		t.Run(name, func(t *testing.T) {

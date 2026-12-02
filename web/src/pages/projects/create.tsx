@@ -16,7 +16,7 @@ import { ApiError } from "@/services/api/request";
 import { linkCanvasToDrama } from "@/services/drama-canvas";
 import { dramaChoiceKey, dramaResolutionAfterModelChange, dramaVideoOptionFits, dramaVideoRatioIssue, dramaVideoResolutionIssue, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
-import { DEFAULT_STORYBOARD } from "@/lib/drama/storyboard";
+import { DEFAULT_STORYBOARD, episodeDurationLabel } from "@/lib/drama/storyboard";
 import {
     createDrama,
     estimateDrama,
@@ -131,6 +131,7 @@ export default function DramaCreatePage() {
     // 默认先只跑文本：先看剧情、镜头、设定和段提示词对不对，再决定花钱生成参考图与视频。
     const [mediaMode, setMediaMode] = useState<DramaMediaMode>("manual");
     const [storyboard, setStoryboard] = useState<DramaStoryboardSettings>(DEFAULT_STORYBOARD);
+    const durationLabel = episodeDurationLabel(storyboard.shotCountMode);
     const [promptSkill, setPromptSkill] = useState<DramaSkillRef>();
     const [bibleSkill, setBibleSkill] = useState<DramaSkillRef>();
     const [scriptSkill, setScriptSkill] = useState<DramaSkillRef>();
@@ -703,8 +704,8 @@ export default function DramaCreatePage() {
                         </div>
                         <div className="grid grid-cols-2 gap-3">
                             <div className="block">
-                                <div className="drama-option-label">单集时长</div>
-                                <EpisodeDurationInput value={episodeSeconds} onChange={setEpisodeSeconds} />
+                                <div className="drama-option-label">{durationLabel}</div>
+                                <EpisodeDurationInput label={durationLabel} value={episodeSeconds} onChange={setEpisodeSeconds} />
                             </div>
                             <label className="block">
                                 <div className="drama-option-label">对白语言</div>

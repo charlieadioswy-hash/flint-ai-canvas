@@ -57,7 +57,7 @@ mock.module("@/pages/projects/step-settings", () => ({
         </select>
     ),
 }));
-mock.module("@/pages/projects/storyboard-rules", () => ({ EpisodeDurationInput: () => null, StoryboardRules: () => null }));
+mock.module("@/pages/projects/storyboard-rules", () => ({ EpisodeDurationInput: ({ label }: { label: string }) => <input aria-label={label} readOnly />, StoryboardRules: () => null }));
 const { WorkflowConfiguration } = await import("@/pages/projects/workflow-configuration");
 import type { WorkflowConfigurationHandle } from "@/pages/projects/workflow-configuration";
 
@@ -124,6 +124,8 @@ test("画幅错误自动展开外层但保留原焦点，用户定位后才聚�
     const view = await mount(baseSettings, { videoRatios: ["16:9"] });
     try {
         expect(parameterSections(view.host).map((item) => item.open)).toEqual([true, false]);
+        expect(view.host.textContent).toContain("分集与预算参考时长");
+        expect(view.host.querySelector("input[aria-label='分集与预算参考时长']")).not.toBeNull();
         expect(document.activeElement).toBe(view.sentinel);
         const alert = [...view.host.querySelectorAll('[role="alert"]')].find((item) => item.textContent?.includes("画幅"));
         await click(alert!.querySelector<HTMLButtonElement>("button")!);
@@ -164,6 +166,8 @@ test("本集对白语言置顶且制作参数默认收起，完整长提示词�
     const view = await mount({ ...baseSettings, stylePrompt: prompt }, {}, false, "episode");
     try {
         const [parameters] = parameterSections(view.host);
+        expect(parameters.textContent).not.toContain("分集与预算参考时长");
+        expect(parameters.textContent).not.toContain("单集参考时长");
         expect(parameterSections(view.host).map((item) => item.open)).toEqual([false, false]);
         expect(view.host.textContent).not.toContain("绘图配置（本集）");
         expect(view.host.textContent).not.toContain("绘图配置（作品）");

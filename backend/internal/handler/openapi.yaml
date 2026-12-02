@@ -543,7 +543,7 @@ paths:
                         generationMode: {type: string, enum: ["", reference_video, grid_image, smart_director, storyboard]}
                         directorTemplate: {type: string}
                         shotCountMode: {type: string, enum: [smart, fixed], default: smart, description: 智能模式镜头数仅作参考；固定模式必须填写目标数并严格匹配}
-                        targetShotCount: {type: integer, minimum: 0, maximum: 240, description: 智能模式为参考镜头数，0 表示按时长和节奏估算；固定模式需为 1 至 240}
+                        targetShotCount: {type: integer, minimum: 0, maximum: 240, description: 智能模式为 0 时按原文拆镜，正数只作镜数参考。固定模式需为 1 至 240}
       responses:
         "200": {$ref: "#/components/responses/Envelope"}
         "400": {$ref: "#/components/responses/Error"}
@@ -7561,7 +7561,7 @@ components:
             cameraMotion: { type: integer }
             directorTemplate: { type: string }
             shotCountMode: { type: string, enum: [smart, fixed], default: smart, description: 智能模式仅参考镜头数，固定模式严格匹配目标数 }
-            targetShotCount: { type: integer, minimum: 0, maximum: 240, description: 智能模式下 0 表示自动估算，正数仅参考；固定模式需为正数 }
+            targetShotCount: { type: integer, minimum: 0, maximum: 240, description: 智能模式为 0 时按原文拆镜，正数只作镜数参考。固定模式需为正数 }
         textThinking:
           type: object
           properties:

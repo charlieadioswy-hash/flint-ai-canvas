@@ -601,6 +601,17 @@ func (r *Repository) DramaEpisodes(projectID string) ([]model.DramaEpisode, erro
 	return episodes, err
 }
 
+type DramaEpisodeChapterRef struct {
+	ID             string
+	ChapterIDsJSON string
+}
+
+func (r *Repository) DramaEpisodeChapterRefs(projectID string) ([]DramaEpisodeChapterRef, error) {
+	var refs []DramaEpisodeChapterRef
+	err := r.db.Model(&model.DramaEpisode{}).Select("id", "chapter_ids_json").Where("project_id = ?", projectID).Find(&refs).Error
+	return refs, err
+}
+
 func (r *Repository) DramaEpisode(projectID string, id string) (*model.DramaEpisode, error) {
 	var episode model.DramaEpisode
 	if err := r.db.First(&episode, "id = ? AND project_id = ?", id, projectID).Error; err != nil {

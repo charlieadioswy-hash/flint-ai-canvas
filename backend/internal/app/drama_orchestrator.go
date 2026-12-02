@@ -121,9 +121,10 @@ type dramaRun struct {
 	castByID   map[string]*model.DramaCast
 	active     map[string]bool
 	// running 是各并发池（见 dramaDispatchPool）正在运行的作业数。
-	running      map[string]int
-	newJobs      []model.DramaJob
-	episodeMedia map[string]dramaEpisodeMediaSnapshot
+	running       map[string]int
+	newJobs       []model.DramaJob
+	episodeMedia  map[string]dramaEpisodeMediaSnapshot
+	chapterOwners dramaChapterOwners
 	// imageSizes 缓存本轮调度中“期望画幅 → 模型尺寸参数”的换算，避免每张参考图重复读取能力合同。
 	imageSizes map[string]dramaImageRequest
 }
@@ -708,8 +709,10 @@ func (r *dramaRun) plan() error {
 		return err
 	}
 	r.episodeMedia = make(map[string]dramaEpisodeMediaSnapshot, len(episodes))
+	r.chapterOwners = make(dramaChapterOwners, len(chapters))
 	for _, episode := range episodes {
 		r.episodeMedia[episode.ID] = dramaEpisodeMediaSnapshot{requestedOnly: episode.VideoRequestsOnly, released: episode.MediaReleased}
+		r.chapterOwners.add(episode.ID, episode.ChapterIDsJSON)
 	}
 	inFlight := 0
 	for i := range episodes {
@@ -1553,7 +1556,11 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 		if err != nil {
 			return err
 		}
-		scripted, imported = readDramaStoryboardSource(episode, chapters)
+		scripted, err = readDramaStoryboardSource(episode, chapters)
+		if err != nil {
+			return &dramaResultIssue{message: err.Error()}
+		}
+		imported = scripted != nil
 	}
 	var groups []production.StorySegment
 	if !imported {
@@ -1649,6 +1656,11 @@ func (r *dramaRun) retryScriptShots(job *model.DramaJob, sourceTaskID string, pa
 	return &dramaJobContinued{taskID: task.ID}
 }
 
+const (
+	dramaDirectStoryboardErrorPrefix = "分镜导入失败："
+	dramaDirectStoryboardRetry       = "请核对原文，修改后可点击「重新改编本集」再次导入"
+)
+
 // applyDirectStoryboard 用户上传的分镜能直接解析时跳过文本模型，镜头与台词原样入库。返回是否已处理。
 func (r *dramaRun) applyDirectStoryboard(e *model.DramaEpisode) (bool, error) {
 	if production.NormalizeSourceFormat(e.SourceFormat) != production.SourceStoryboard || dramaEpisodeSettings(r.settings, *e).Storyboard.SegmentMode == production.SegmentStory {
@@ -1658,12 +1670,15 @@ func (r *dramaRun) applyDirectStoryboard(e *model.DramaEpisode) (bool, error) {
 	if err != nil || len(chapters) == 0 {
 		return false, err
 	}
-	scripted, ok := readDramaStoryboardSource(e, chapters)
-	if !ok {
-		return false, nil
+	scripted, err := readDramaStoryboardSource(e, chapters)
+	if err == nil {
+		if scripted == nil {
+			return false, nil
+		}
+		err = r.applyScriptShots(e, scripted, nil, production.ScriptEpisode{}, true, nil)
 	}
-	if err := r.applyScriptShots(e, scripted, nil, production.ScriptEpisode{}, true, nil); err != nil {
-		return true, r.s.repo.UpdateDramaEpisodeUser(e.ID, map[string]any{"error": "分镜导入失败：" + err.Error()})
+	if err != nil {
+		return true, r.s.repo.UpdateDramaEpisodeUser(e.ID, map[string]any{"error": dramaDirectStoryboardErrorPrefix + err.Error() + "。" + dramaDirectStoryboardRetry})
 	}
 	return true, nil
 }
@@ -2490,11 +2505,15 @@ func (r *dramaRun) loadChapters(ids []string) ([]production.Chapter, error) {
 	if err != nil {
 		return nil, err
 	}
+	return dramaSourceChapters(units), nil
+}
+
+func dramaSourceChapters(units []model.ProjectUnit) []production.Chapter {
 	chapters := make([]production.Chapter, 0, len(units))
 	for _, unit := range units {
 		chapters = append(chapters, production.Chapter{ID: unit.ID, Index: unit.Position + 1, Title: unit.Title, Text: unit.SourceText})
 	}
-	return chapters, nil
+	return chapters
 }
 
 func (r *dramaRun) submitBible(job *model.DramaJob) (*model.Task, bool, error) {
@@ -2624,7 +2643,11 @@ func (r *dramaRun) submitScript(job *model.DramaJob) (*model.Task, bool, error) 
 	}
 	var videoDurations production.DurationOptions
 	if settings.Storyboard.SegmentMode == production.SegmentStory {
-		if scripted, ok := readDramaStoryboardSource(episode, chapters); ok {
+		scripted, err := readDramaStoryboardSource(episode, chapters)
+		if err != nil {
+			return nil, false, err
+		}
+		if scripted != nil {
 			prompt := production.StoryGroupingPrompt(scripted, dramaStoryboardDurations(settings.Storyboard, scripted, true))
 			task, err := r.createTaskWith(job, settings.Models.textFor(DramaStepScript), "text", "text", prompt, r.textInputWithSettings(job, "你按剧情给已定稿分镜分组。只返回符合指定结构的 JSON。", DramaStepScript, settings))
 			return task, false, err
@@ -2640,12 +2663,25 @@ func (r *dramaRun) submitScript(job *model.DramaJob) (*model.Task, bool, error) 
 	if err != nil {
 		return nil, false, err
 	}
+	var dialogue production.ScriptDialoguePlan
+	if len(chapters) > 0 && production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard {
+		if r.chapterOwners == nil {
+			r.chapterOwners, err = loadDramaChapterOwners(r.s.repo, r.project.ID)
+			if err != nil {
+				return nil, false, err
+			}
+		}
+		dialogue = r.chapterOwners.sourceDialogue(episode, chapters)
+	}
+	if err := dialogue.ValidateSpeakerTurns(settings.Storyboard); err != nil {
+		return nil, false, err
+	}
 	prompt := production.ScriptPrompt(production.ScriptContext{
 		Segment: settings.Storyboard.SegmentLimits(videoDurations),
 		Title:   r.project.Name, Settings: dramaPromptSettings(settings), VisualRules: meta.VisualRules,
 		EpisodeNumber: episode.Number, EpisodeTitle: episode.Title, Synopsis: episode.Synopsis, Hook: episode.Hook, Cliffhanger: episode.Cliffhanger,
 		CastSummary: r.castSummary("character", 30), PropSummary: r.castSummary("prop", 20), SceneSummary: r.castSummary("scene", 20), SourceChapters: chapters,
-		SourceFormat: episode.SourceFormat, Skill: skill,
+		SourceFormat: episode.SourceFormat, SourceDialogue: dialogue, Skill: skill,
 	})
 	task, err := r.createTaskWith(job, settings.Models.textFor(DramaStepScript), "text", "text", prompt, r.textInputWithSettings(job, production.ScriptSystemPrompt(), DramaStepScript, settings))
 	return task, false, err

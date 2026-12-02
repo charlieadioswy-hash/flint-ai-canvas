@@ -10,6 +10,7 @@ import {
     dialogueRule,
     DIRECTION_LEVEL_MAX,
     DIRECTION_LEVEL_MIN,
+    episodeDurationLabel,
     EPISODE_PRESETS,
     formatEpisodeSeconds,
     GENERATED_SHOT_RETRY_THRESHOLD_SECONDS,
@@ -34,7 +35,7 @@ import {
 import type { DramaDialogue, DramaPacing, DramaSegmentMode, DramaStoryboardSettings } from "@/services/api/drama";
 
 /** 单集时长：可直接输入“5分钟 / 300 / 2:30”，也可点右侧从常用时长里选。 */
-export function EpisodeDurationInput({ value, onChange }: { value: number; onChange: (seconds: number) => void }) {
+export function EpisodeDurationInput({ label, value, onChange }: { label: string; value: number; onChange: (seconds: number) => void }) {
     const [text, setText] = useState(formatEpisodeSeconds(value));
     const [error, setError] = useState("");
     const [open, setOpen] = useState(false);
@@ -47,7 +48,7 @@ export function EpisodeDurationInput({ value, onChange }: { value: number; onCha
             return;
         }
         const seconds = clampEpisodeSeconds(parsed);
-        setError(seconds !== parsed ? `单集时长需在 ${formatEpisodeSeconds(MIN_EPISODE_SECONDS)}–${formatEpisodeSeconds(MAX_EPISODE_SECONDS)} 之间，已调整` : "");
+        setError(seconds !== parsed ? `${label}需在 ${formatEpisodeSeconds(MIN_EPISODE_SECONDS)}–${formatEpisodeSeconds(MAX_EPISODE_SECONDS)} 之间，已调整` : "");
         onChange(seconds);
         setText(formatEpisodeSeconds(seconds));
     };
@@ -80,7 +81,7 @@ export function EpisodeDurationInput({ value, onChange }: { value: number; onCha
                 <Input
                     value={text}
                     placeholder="如 90、5分钟、2:30"
-                    aria-label="单集时长"
+                    aria-label={label}
                     onChange={(event) => {
                         setText(event.target.value);
                         setError("");
@@ -253,6 +254,7 @@ export function StoryboardRules({
     const rules = normalizeStoryboard(value);
     const set = (patch: Partial<DramaStoryboardSettings>) => onChange(normalizeStoryboard({ ...rules, ...patch }));
     const fixedShotCount = rules.shotCountMode === "fixed";
+    const durationLabel = episodeDurationLabel(rules.shotCountMode);
     const shotCount = shotTarget(rules, episodeSeconds);
     const dialogue = dialogueRule(rules);
     const effectiveLineSeconds = lineEverySeconds(rules);
@@ -330,23 +332,25 @@ export function StoryboardRules({
                             if (shotCountMode !== rules.shotCountMode) set({ shotCountMode, targetShotCount: shotCountMode === "fixed" ? shotCount : 0 });
                         }}
                     />
-                    <InputNumber
-                        aria-label={fixedShotCount ? "目标镜头数" : "参考镜头数"}
-                        disabled={!fixedShotCount}
-                        min={1}
-                        max={240}
-                        precision={0}
-                        value={fixedShotCount ? rules.targetShotCount || null : shotCount}
-                        onChange={fixedShotCount ? (value) => set({ targetShotCount: value ?? 1 }) : undefined}
-                    />
-                    <span className="drama-sbrules-hint">{fixedShotCount ? "初稿按指定镜数生成，超时镜头重拆后可能增加。导入已有分镜保留原镜数。" : "智能模式按剧情和台词自动拆分，显示的镜头数仅供参考。"}</span>
+                    {fixedShotCount || rules.targetShotCount ? (
+                        <InputNumber
+                            aria-label={fixedShotCount ? "目标镜头数" : "参考镜头数"}
+                            disabled={!fixedShotCount}
+                            min={1}
+                            max={240}
+                            precision={0}
+                            value={rules.targetShotCount || null}
+                            onChange={fixedShotCount ? (value) => set({ targetShotCount: value ?? 1 }) : undefined}
+                        />
+                    ) : null}
+                    <span className="drama-sbrules-hint">{fixedShotCount ? "初稿按指定镜数生成，超时镜头重拆后可能增加。导入已有分镜保留原镜数。" : "按本集原文的剧情、动作和完整台词确定镜数与总时长。"}</span>
                 </div>
             </div>
             {onEpisodeSecondsChange ? (
                 <div className="drama-sbrules-row">
-                    <span className="drama-sbrules-label">单集时长</span>
+                    <span className="drama-sbrules-label">{durationLabel}</span>
                     <div className="drama-sbrules-duration">
-                        <EpisodeDurationInput value={episodeSeconds} onChange={onEpisodeSecondsChange} />
+                        <EpisodeDurationInput label={durationLabel} value={episodeSeconds} onChange={onEpisodeSecondsChange} />
                     </div>
                 </div>
             ) : null}
@@ -426,8 +430,13 @@ export function StoryboardRules({
             <div className="drama-sbrules-summary">
                 <Film className="size-3.5" />
                 <span>
-                    每集约 <b>{shotCount}</b> 个镜头、至少 <b>{lineTarget(rules, episodeSeconds)}</b> 句台词 · {segmentRuleLabel(limits)}
-                    {target ? (
+                    {fixedShotCount ? (
+                        <>
+                            目标 <b>{shotCount}</b> 镜，按所选节奏估算约 <b>{lineTarget(rules, episodeSeconds)}</b> 句台词 ·{" "}
+                        </>
+                    ) : null}
+                    {segmentRuleLabel(limits)}
+                    {fixedShotCount && target ? (
                         <>
                             ，{limits.mode === "auto" ? "至少" : "约"} <b>{Math.max(1, Math.ceil(episodeSeconds / target))}</b> 段 · 每段约 <b>{Math.max(1, Math.round(target / GENERATED_SHOT_TARGET_SECONDS))}</b> 镜
                         </>

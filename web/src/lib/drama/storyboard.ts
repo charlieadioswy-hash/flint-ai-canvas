@@ -39,6 +39,10 @@ function directionLevel(value: unknown, fallback: number) {
 
 export const EPISODE_PRESETS = [60, 90, 120, 180, 300, 600];
 
+export function episodeDurationLabel(mode: DramaStoryboardSettings["shotCountMode"]) {
+    return mode === "fixed" ? "单集参考时长" : "分集与预算参考时长";
+}
+
 /** 一档对白：语速（字/秒）、平均每隔多少秒一句、单句字数、台词后的气口（毫秒）。 */
 export type DialogueRule = { speechRate: number; lineSeconds: number; lineMaxRunes: number; linePauseMs: number };
 /** 三档预设，与后端 production.dialogueRules 一致：语速都是每秒 4.5 字，最长一句恰好在间隔内说完。 */

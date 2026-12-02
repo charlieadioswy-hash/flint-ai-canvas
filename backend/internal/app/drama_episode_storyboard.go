@@ -106,6 +106,9 @@ func (s *Service) ensureDramaEpisodeStoryboard(tx *repository.Repository, p *mod
 		return false, nil
 	}
 	if episode.Error != "" {
+		if strings.HasPrefix(episode.Error, dramaDirectStoryboardErrorPrefix) {
+			return false, dramaGuideConflict(dramaDirectStoryboardRetry)
+		}
 		return false, dramaGuideConflict("本集分镜生成失败，请点击重试本集文字")
 	}
 	jobs, err := tx.DramaJobsByStatus(p.ProjectID, model.DramaJobQueued, model.DramaJobRunning)
@@ -133,7 +136,7 @@ func (s *Service) ensureDramaEpisodeStoryboard(tx *repository.Repository, p *mod
 	if episode.Stage != model.DramaEpisodeDraft && episode.Stage != model.DramaEpisodeDone {
 		return false, dramaGuideConflict("本集制作状态已变化，请刷新后重试")
 	}
-	if err := validateDramaEpisodeStoryboardSource(tx, p.ProjectID, episode); err != nil {
+	if _, err := validateDramaEpisodeStoryboardSource(tx, p.ProjectID, episode); err != nil {
 		return false, err
 	}
 	applied, err := tx.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{
@@ -165,7 +168,7 @@ func (s *Service) startDramaGuideStoryboard(tx *repository.Repository, p *model.
 	if err != nil {
 		return err
 	}
-	if err := validateDramaEpisodeStoryboardSource(tx, p.ProjectID, selected); err != nil {
+	if _, err := validateDramaEpisodeStoryboardSource(tx, p.ProjectID, selected); err != nil {
 		return err
 	}
 	if err := deferUnstartedDramaStoryboards(tx, p, selected.ID); err != nil {
@@ -238,23 +241,29 @@ func resetDramaEpisodeStoryboard(tx *repository.Repository, episode *model.Drama
 	return err
 }
 
-func validateDramaEpisodeStoryboardSource(tx *repository.Repository, projectID string, episode *model.DramaEpisode) error {
+type dramaStoryboardSource struct {
+	chapters []model.ProjectUnit
+	imported []production.ScriptShot
+}
+
+func validateDramaEpisodeStoryboardSource(tx *repository.Repository, projectID string, episode *model.DramaEpisode) (dramaStoryboardSource, error) {
 	chapters, err := tx.DramaChaptersByIDs(projectID, decodeStringList(episode.ChapterIDsJSON))
 	if err != nil {
-		return err
+		return dramaStoryboardSource{}, err
 	}
 	if len(chapters) == 0 {
-		return BadAuthRequest("本集没有来源正文，请先补充原文")
+		return dramaStoryboardSource{}, BadAuthRequest("本集没有来源正文，请先补充原文")
 	}
 	sourceRunes := 0
 	for _, chapter := range chapters {
 		if chapter.WordCount > production.ScriptSourceChapterRunes {
-			return BadAuthRequest(fmt.Sprintf("第 %d 章原文 %d 字，单章不超过 %d 字，请先拆分原文", chapter.Position+1, chapter.WordCount, production.ScriptSourceChapterRunes))
+			return dramaStoryboardSource{}, BadAuthRequest(fmt.Sprintf("第 %d 章原文 %d 字，单章不超过 %d 字，请先拆分原文", chapter.Position+1, chapter.WordCount, production.ScriptSourceChapterRunes))
 		}
 		sourceRunes += chapter.WordCount
 	}
 	if sourceRunes > dramaEpisodeSourceRunes {
-		return BadAuthRequest(fmt.Sprintf("本集原文合计 %d 字，每集原文不超过 %d 字，请先拆分原文", sourceRunes, dramaEpisodeSourceRunes))
+		return dramaStoryboardSource{}, BadAuthRequest(fmt.Sprintf("本集原文合计 %d 字，每集原文不超过 %d 字，请先拆分原文", sourceRunes, dramaEpisodeSourceRunes))
 	}
-	return nil
+	imported, err := readDramaStoryboardSource(episode, dramaSourceChapters(chapters))
+	return dramaStoryboardSource{chapters: chapters, imported: imported}, err
 }

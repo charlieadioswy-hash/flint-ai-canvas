@@ -798,32 +798,54 @@ func dramaDialogueCheckWithRepo(repo *repository.Repository, projectID string, e
 	if len(chapters) == 0 {
 		return nil, nil
 	}
-	episodes, err := repo.DramaEpisodes(projectID)
+	owners, err := loadDramaChapterOwners(repo, projectID)
 	if err != nil {
 		return nil, err
 	}
-	mine := map[string]bool{}
-	for _, id := range decodeStringList(episode.ChapterIDsJSON) {
-		mine[id] = true
+	plan := owners.sourceDialogue(episode, dramaSourceChapters(chapters))
+	if plan == nil {
+		return nil, nil
 	}
-	for _, other := range episodes {
-		if other.ID == episode.ID {
-			continue
-		}
-		for _, id := range decodeStringList(other.ChapterIDsJSON) {
-			if mine[id] {
-				return nil, nil
-			}
-		}
-	}
-	lines := []string{}
-	for _, chapter := range chapters {
-		lines = append(lines, production.SourceDialogueLines(truncateRunes(chapter.SourceText, production.ScriptSourceChapterRunes), episode.SourceFormat)...)
-	}
+	lines := plan.Lines()
 	missing := production.MissingDialogue(lines, dialogues)
 	check := &DramaDialogueCheck{SourceLines: len(lines), MissingCount: len(missing), Missing: missing}
 	if len(check.Missing) > 30 {
 		check.Missing = check.Missing[:30]
 	}
 	return check, nil
+}
+
+// 空的归属 ID 表示该章已被不同的集引用。
+type dramaChapterOwners map[string]string
+
+func (owners dramaChapterOwners) add(episodeID, chapterIDsJSON string) {
+	for _, id := range decodeStringList(chapterIDsJSON) {
+		if owner, exists := owners[id]; exists && owner != episodeID {
+			owners[id] = ""
+		} else {
+			owners[id] = episodeID
+		}
+	}
+}
+
+func loadDramaChapterOwners(repo *repository.Repository, projectID string) (dramaChapterOwners, error) {
+	refs, err := repo.DramaEpisodeChapterRefs(projectID)
+	if err != nil {
+		return nil, err
+	}
+	owners := make(dramaChapterOwners, len(refs))
+	for _, ref := range refs {
+		owners.add(ref.ID, ref.ChapterIDsJSON)
+	}
+	return owners, nil
+}
+
+// 生成清单和应用前校对使用同一份本集原文。章节共用时无法归属台词，返回 nil。
+func (owners dramaChapterOwners) sourceDialogue(episode *model.DramaEpisode, chapters []production.Chapter) production.ScriptDialoguePlan {
+	for _, id := range decodeStringList(episode.ChapterIDsJSON) {
+		if owner, exists := owners[id]; exists && owner != episode.ID {
+			return nil
+		}
+	}
+	return production.NewScriptDialoguePlan(chapters, episode.SourceFormat)
 }

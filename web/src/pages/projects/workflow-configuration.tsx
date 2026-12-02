@@ -8,6 +8,7 @@ import { CanvasStylePickerModal, canvasStylePresets, userStylePreset } from "@/c
 import { dramaChoiceKey, dramaResolutionAfterModelChange, dramaVideoRatioIssue, dramaVideoResolutionIssue } from "@/lib/drama/model-choice";
 import { dramaStyleTagsForType, filterDramaStylePresets, type DramaStyleTag } from "@/lib/drama/drama-styles";
 import { DRAMA_STYLE_PROMPT_MAX_LENGTH } from "@/lib/drama/style-limits";
+import { episodeDurationLabel } from "@/lib/drama/storyboard";
 import type { DramaSettings, DramaSummary } from "@/services/api/drama";
 import { listStyleProfiles } from "@/services/api/style-profiles";
 
@@ -47,6 +48,8 @@ export function WorkflowConfiguration({
     ref?: Ref<WorkflowConfigurationHandle>;
 }) {
     const catalog = useDramaModelCatalog();
+    const fixedShotCount = settings.storyboard?.shotCountMode === "fixed";
+    const durationLabel = episodeDurationLabel(settings.storyboard?.shotCountMode);
     const schemes = useAssetSchemes();
     const [libraryOpen, setLibraryOpen] = useState(false);
     const [tag, setTag] = useState<"all" | DramaStyleTag>("all");
@@ -162,10 +165,12 @@ export function WorkflowConfiguration({
                         </small>
                     ) : null}
                 </div>
-                <label>
-                    <span>单集时长</span>
-                    <EpisodeDurationInput value={settings.episodeSeconds} onChange={(episodeSeconds) => patch({ episodeSeconds })} />
-                </label>
+                {scope === "project" || fixedShotCount ? (
+                    <label>
+                        <span>{durationLabel}</span>
+                        <EpisodeDurationInput label={durationLabel} value={settings.episodeSeconds} onChange={(episodeSeconds) => patch({ episodeSeconds })} />
+                    </label>
+                ) : null}
                 {(["text", "image", "video"] as const).map((capability) => (
                     <label key={capability}>
                         <span>{capability === "text" ? "文本模型" : capability === "image" ? "图片模型" : "视频模型"}</span>

@@ -48,8 +48,9 @@ mock.module("antd", () => ({
             options.map((option) => createElement("option", { key: option.value, value: option.value }, option.label)),
         ),
     InputNumber: ({ onChange, ...props }: { onChange?: (value: number) => void }) => createElement("input", { ...props, type: "number", onInput: (event: { target: { value: string } }) => onChange?.(Number(event.target.value)) }),
-    Input: ({ onChange, autoFocus: _autoFocus, ...props }: { onChange: (event: { target: { value: string } }) => void; autoFocus?: boolean }) => createElement("input", { ...props, onInput: onChange }),
-    Dropdown: () => null,
+    Input: ({ onChange, autoFocus: _autoFocus, onPressEnter: _onPressEnter, suffix: _suffix, ...props }: { onChange: (event: { target: { value: string } }) => void; autoFocus?: boolean; onPressEnter?: unknown; suffix?: ReactNode }) =>
+        createElement("input", { ...props, onInput: onChange }),
+    Dropdown: ({ children }: { children: ReactNode }) => children,
     Slider: () => null,
 }));
 mock.module("@/components/ui/product/app-modal", () => ({
@@ -1544,21 +1545,19 @@ test("已有智能参考镜头数以只读方式回显并随确认保留", async
     }
 });
 
-test("智能分镜锁定估算数量，切到固定再切回智能恢复自动估算", async () => {
+test("智能分镜按原文拆镜，切到固定时才预填镜数", async () => {
     const saved: DramaSettings[] = [];
     const value = { ...summary, production: { ...summary.production, settings: { ...settings, episodeSeconds: 120 } } };
     const view = await mount(<WorkflowModeDialog open summary={value} onCancel={() => undefined} onConfirm={(draft) => saved.push(draft)} />);
     try {
-        const reference = view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!;
-        expect(reference.disabled).toBe(true);
-        expect(reference.value).toBe("24");
+        expect(view.host.querySelector("[aria-label='参考镜头数']")).toBeNull();
+        expect(view.host.textContent).toContain("确定镜数与总时长");
         await choose(view.host, "分镜数量方式", "fixed");
         const target = view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!;
         expect(target.disabled).toBe(false);
         expect(target.value).toBe("24");
         await choose(view.host, "分镜数量方式", "smart");
-        expect(reference.disabled).toBe(true);
-        expect(reference.value).toBe("24");
+        expect(view.host.querySelector("[aria-label='参考镜头数']")).toBeNull();
         await click(view.host, "确认并进入分镜");
         expect(saved[0].storyboard).toMatchObject({ shotCountMode: "smart", targetShotCount: 0 });
     } finally {
@@ -1569,19 +1568,21 @@ test("智能分镜锁定估算数量，切到固定再切回智能恢复自动�
 test("通用分镜规则只在固定模式允许编辑镜头数", async () => {
     const Rules = () => {
         const [storyboard, setStoryboard] = useState<DramaSettings["storyboard"]>({ ...settings.storyboard, targetShotCount: 27 });
-        return <StoryboardRules value={storyboard} episodeSeconds={120} onChange={setStoryboard} />;
+        return <StoryboardRules value={storyboard} episodeSeconds={120} onChange={setStoryboard} onEpisodeSecondsChange={() => undefined} />;
     };
     const view = await mount(<Rules />);
     try {
         const reference = view.host.querySelector<HTMLInputElement>("[aria-label='参考镜头数']")!;
+        expect(view.host.querySelector("input[aria-label='分集与预算参考时长']")).not.toBeNull();
         expect(reference.disabled).toBe(true);
         await click(view.host, "智能");
         expect(reference.value).toBe("27");
         await click(view.host, "固定");
+        expect(view.host.querySelector("input[aria-label='单集参考时长']")).not.toBeNull();
         expect(view.host.querySelector<HTMLInputElement>("[aria-label='目标镜头数']")!.disabled).toBe(false);
         await click(view.host, "智能");
-        expect(reference.disabled).toBe(true);
-        expect(reference.value).toBe("24");
+        expect(view.host.querySelector("[aria-label='参考镜头数']")).toBeNull();
+        expect(view.host.textContent).not.toContain("24 个镜头");
     } finally {
         await view.close();
     }

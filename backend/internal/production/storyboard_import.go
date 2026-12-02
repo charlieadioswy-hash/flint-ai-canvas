@@ -102,7 +102,7 @@ func storyboardHeader(cell string) storyboardColumn {
 var (
 	markdownRule   = regexp.MustCompile(`^:?-{2,}:?$`)
 	durationNumber = regexp.MustCompile(`\d+(?:\.\d+)?`)
-	speakerPrefix  = regexp.MustCompile(`^\s*([^：:“”"「」（）()\s，。！？,.!?]{1,10})\s*(?:（[^）]*）|\([^)]*\))?\s*[：:]\s*(.+)$`)
+	speakerPrefix  = regexp.MustCompile(`^\s*([^：:“”"「」（）()\s，。！？,.!?]{1,10})\s*(（[^）]*）|\([^)]*\)|(?i:vo|os))?\s*[：:]\s*((?s:.+))$`)
 	htmlBreak      = regexp.MustCompile(`(?i)<br\s*/?>`)
 	leadingCue     = regexp.MustCompile(`^\s*(?:（[^）]*）|\([^)]*\))`)
 )
@@ -169,9 +169,6 @@ func parseStoryboardTable(text string) ([]ScriptShot, bool) {
 			continue
 		}
 		shots = append(shots, storyboardRow(columns, cells)...)
-		if len(shots) >= MaxScriptShots {
-			break
-		}
 	}
 	if columns == nil || len(shots) == 0 {
 		return nil, false
@@ -245,7 +242,7 @@ func storyboardRow(columns []storyboardColumn, cells []string) []ScriptShot {
 		item.Characters = append([]string(nil), shot.Characters...)
 		item.Props = append([]string(nil), shot.Props...)
 		if match := speakerPrefix.FindStringSubmatch(line); match != nil && !isStoryboardMetaKey(match[1]) {
-			item.Speaker, line = match[1], match[2]
+			item.Speaker, line = match[1], match[3]
 		} else if item.Speaker == "" && len(item.Characters) == 1 {
 			item.Speaker = item.Characters[0]
 		}
