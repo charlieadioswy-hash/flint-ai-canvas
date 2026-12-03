@@ -52,12 +52,12 @@ describe("Liblib LoRA configuration", () => {
         const current = config();
         const settings = { ...screenDefaultSettings(current, current.model), additionalNetwork: [{ modelId: first, weight: 0 }] };
         const source = { storageKey: "resource:screen", width: 1024, height: 1024 };
-        const template = buildIrregularScreenTemplate({ generationMode: "text2img", prompt: "用户原始描述", modelSelection: { kind: "channel", channelId: "liblib", modelKey: "checkpoint" }, controlImage: source, outputMask: source, controlParameters: screenControlParameters(settings), size: "1024x1024", providerOptions: screenProviderOptions(current, current.model, settings, "text2img") });
+        const template = buildIrregularScreenTemplate({ prompt: "用户原始描述", modelSelection: { kind: "channel", channelId: "liblib", modelKey: "checkpoint" }, controlImage: source, outputMask: source, controlParameters: screenControlParameters(settings), size: "1024x1024", providerOptions: screenProviderOptions(current, current.model, settings) });
         const restored = JSON.parse(JSON.stringify(template)) as typeof template;
         const node = restored.nodes.find((item) => item.id === restored.generationNodeId)!;
         const restoredSettings = screenSettingsFromProvider(screenDefaultSettings(current, current.model), node.metadata!.providerOptions!["liblib-image"]);
         expect(restoredSettings.additionalNetwork).toEqual(settings.additionalNetwork);
-        expect(screenSettingsForModel(current, current.model, restoredSettings, "text2img").additionalNetwork).toEqual(settings.additionalNetwork);
+        expect(screenSettingsForModel(current, current.model, restoredSettings).additionalNetwork).toEqual(settings.additionalNetwork);
         const switched = applyNodeConfigPatch(node, { model: "other::model" });
         expect(switched.metadata?.providerOptions).toEqual({ "liblib-image": { additionalNetwork: settings.additionalNetwork } });
         expect(switched.metadata?.generationSpec?.prompt).toBe("用户原始描述");

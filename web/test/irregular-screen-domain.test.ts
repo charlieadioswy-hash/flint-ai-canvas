@@ -4,21 +4,12 @@ import { buildNodeGenerationContext } from "../src/components/canvas/canvas-node
 import { resolveCanvasControlNetInputs } from "../src/lib/canvas/controlnet";
 import { switchControlNetPreprocessor } from "../src/lib/canvas/controlnet-options";
 import { readNodeGenerationSpec } from "../src/lib/canvas/generation-contract";
-import {
-    buildIrregularScreenTemplate,
-    irregularScreenContentRect,
-    irregularScreenGenerationMode,
-    isIrregularScreenScene,
-    resolveIrregularScreenOutputSize,
-    screenContentReferenceError,
-    type IrregularScreenTemplateInput,
-} from "../src/lib/canvas/irregular-screen-domain";
+import { buildIrregularScreenTemplate, irregularScreenContentRect, isIrregularScreenScene, resolveIrregularScreenOutputSize, type IrregularScreenTemplateInput } from "../src/lib/canvas/irregular-screen-domain";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 
 function input() {
     return {
-        generationMode: "text2img",
         controlImage: { storageKey: "resource:control", width: 1600, height: 900, assetId: "asset-control" },
         outputMask: { storageKey: "resource:mask", width: 1600, height: 900 },
         prompt: "A colorful landscape",
@@ -30,16 +21,6 @@ function input() {
 }
 
 describe("irregular screen canvas template", () => {
-    test("accepts aligned inpaint masters and older working images, retaining whole-image repaint limits", () => {
-        const original = { width: 5983, height: 3368, storageKey: "resource:master" };
-        const working = { width: 1930, height: 1087, storageKey: "resource:working" };
-        expect(screenContentReferenceError(original, true, working, original)).toBe("");
-        expect(screenContentReferenceError(working, true, working)).toBe("");
-        expect(screenContentReferenceError({ ...working, height: 1086 }, true, working, original)).toContain("像素尺寸一致");
-        expect(screenContentReferenceError(original, false, working, original)).toContain("4096");
-        expect(screenContentReferenceError({ ...working, bytes: 10 * 1024 * 1024 + 1 }, false, working)).toContain("10 MB");
-        expect(screenContentReferenceError({ ...working, width: 800, height: 1200 }, false, working)).toBe("");
-    });
     test("ControlNet Inpaint binds its own region without enabling local repaint", () => {
         const controlParameters = switchControlNetPreprocessor(input().controlParameters, "inpaint_only");
         const template = buildIrregularScreenTemplate({ ...input(), controlParameters });
@@ -48,7 +29,7 @@ describe("irregular screen canvas template", () => {
         expect(spec.options.controlNet?.[0].maskBindingId).toBe("screen-control-mask");
         expect(spec.options.outputMask?.bindingId).toBe("screen-output-mask");
         expect(spec.referenceBindings.some((binding) => binding.role === "mask")).toBe(false);
-        expect(() => buildIrregularScreenTemplate({ ...input(), outputMask: undefined, controlParameters })).toThrow("添加输出蒙版");
+        expect(() => buildIrregularScreenTemplate({ ...input(), outputMask: undefined, controlParameters })).toThrow("需要输出蒙版");
     });
     test("persists independent image resolution without changing ordinary quality", () => {
         const template = buildIrregularScreenTemplate({ ...input(), imageResolution: "4k", quality: "auto" });
@@ -58,6 +39,29 @@ describe("irregular screen canvas template", () => {
         expect(spec.options.quality).toBe("auto");
         expect(generator.metadata?.imageResolution).toBe("4k");
     });
+    for (const standardImageModel of [true, undefined] as const) {
+        test(`reopens an archived ${standardImageModel ? "standard" : "ControlNet"} refinement and submits without its generated base`, () => {
+            const saved = buildIrregularScreenTemplate({ ...input(), standardImageModel, controlParameters: standardImageModel ? undefined : input().controlParameters });
+            const generator = saved.nodes.find((node) => node.id === saved.generationNodeId)!;
+            const control = saved.nodes.find((node) => node.id === saved.creationScene.nodeIds.controlImage)!;
+            const base = { ...control, id: "old-base", metadata: { ...control.metadata, storageKey: "resource:base" } };
+            const spec = generator.metadata!.generationSpec!;
+            spec.referenceBindings.unshift({ id: "screen-structure-base", nodeId: base.id, mediaType: "image", role: "reference", order: 0, resolution: "latest" });
+            const controlBinding = spec.referenceBindings.find((binding) => binding.id === "screen-control");
+            if (controlBinding) controlBinding.order = 3;
+            saved.nodes.push(base);
+            const manualEdge = { id: "manual", fromNodeId: base.id, toNodeId: control.id };
+            saved.connections.push({ id: "base-to-result", fromNodeId: base.id, toNodeId: generator.id }, manualEdge);
+            const existingProject = { ...saved, creationScene: { ...saved.creationScene, nodeIds: { ...saved.creationScene.nodeIds, structureBase: base.id } } };
+
+            const next = buildIrregularScreenTemplate({ ...input(), standardImageModel, controlParameters: standardImageModel ? undefined : input().controlParameters, existingProject });
+            expect(next.nodes).toContain(base);
+            expect(next.connections.filter((edge) => edge.fromNodeId === base.id)).toEqual([manualEdge]);
+            expect(next.creationScene.nodeIds).not.toHaveProperty("structureBase");
+            const request = buildNodeGenerationContext(next.generationNodeId, next.nodes, next.connections, spec.prompt, [], true);
+            expect(request.referenceImages.map((image) => image.storageKey)).toEqual([]);
+        });
+    }
     test("builds three standard image nodes with separate control and output-mask bindings", () => {
         const template = buildIrregularScreenTemplate(input());
         expect(template.nodes).toHaveLength(3);
@@ -76,78 +80,19 @@ describe("irregular screen canvas template", () => {
         expect(generator.width / generator.height).toBeCloseTo(16 / 9);
     });
 
-    test("image-to-image binds its required original as ordinary reference rather than structural control", () => {
-        const providerOptions = { "liblib-image": { steps: 20 } };
-        const template = buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", contentReference: { storageKey: "resource:reference", width: 800, height: 1200 }, providerOptions });
-        expect(template.nodes).toHaveLength(4);
-        const generator = template.nodes.find((node) => node.id === template.generationNodeId)!;
-        const spec = readNodeGenerationSpec(generator)!;
-        expect(spec.referenceBindings.find((binding) => binding.nodeId === template.creationScene.nodeIds.contentReference)?.role).toBe("reference");
-        expect(generator.metadata?.providerOptions).toEqual(providerOptions);
-    });
-
-    test("switches a screen to ordinary UV and subject references without carrying over ControlNet", () => {
-        const first = buildIrregularScreenTemplate({
-            ...input(),
-            subjectReference: { image: { storageKey: "resource:subject", width: 600, height: 800 }, parameters: input().controlParameters },
-            providerOptions: { "liblib-image": { steps: 20 } },
-        });
-        const result = buildIrregularScreenTemplate({
-            ...input(),
-            standardReferences: true,
-            standardSubject: { storageKey: "resource:subject", width: 600, height: 800 },
-            controlParameters: undefined,
-            modelSize: "16:9",
-            existingProject: first,
-        });
+    test("switches to an ordinary model while keeping the UV and output mask for editing", () => {
+        const first = buildIrregularScreenTemplate({ ...input(), providerOptions: { "liblib-image": { steps: 20 } } });
+        const result = buildIrregularScreenTemplate({ ...input(), standardImageModel: true, controlParameters: undefined, modelSize: "16:9", existingProject: first });
         expect(result.creationScene.nodeIds).toEqual(first.creationScene.nodeIds);
         const generator = result.nodes.find((node) => node.id === result.generationNodeId)!;
         const spec = readNodeGenerationSpec(generator)!;
         expect(spec.options.size).toBe("16:9");
+        expect(spec.referenceBindings.map((binding) => binding.role)).toEqual(["output-mask"]);
         expect(spec.options.controlNet).toBeUndefined();
         expect(generator.metadata?.structureControl).toBeUndefined();
         expect(generator.metadata?.providerOptions).toBeUndefined();
-        expect(irregularScreenGenerationMode(spec)).toEqual({ generationMode: "text2img", inpaint: false });
-        expect(buildNodeGenerationContext(result.generationNodeId, result.nodes, result.connections, spec.prompt, [], true).referenceImages.map((image) => image.storageKey)).toEqual(["resource:control", "resource:subject"]);
+        expect(buildNodeGenerationContext(result.generationNodeId, result.nodes, result.connections, spec.prompt, [], true).referenceImages).toEqual([]);
         expect(resolveCanvasControlNetInputs(generator, result.nodes)).toMatchObject({ controlNet: [], outputMask: { image: { storageKey: "resource:mask" } } });
-    });
-
-    test("persists inpainting as a separate mask binding while reusing the screen mask node", () => {
-        const contentReference = { storageKey: "resource:reference", width: 1600, height: 900 };
-        const first = buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", contentReference, inpaint: true });
-        expect(first.nodes).toHaveLength(4);
-        expect(first.connections).toHaveLength(3);
-        expect(first.creationScene.version).toBe(1);
-        const saved = JSON.parse(JSON.stringify(first));
-        const generator = saved.nodes.find((node: CanvasNodeData) => node.id === first.generationNodeId)!;
-        const spec = readNodeGenerationSpec(generator)!;
-        expect(spec.referenceBindings.find((binding) => binding.role === "mask")).toMatchObject({ id: "screen-inpaint-mask", nodeId: first.creationScene.nodeIds.outputMask });
-        expect(spec.referenceBindings.find((binding) => binding.role === "output-mask")?.nodeId).toBe(first.creationScene.nodeIds.outputMask);
-        expect(spec.options.outputMask?.bindingId).toBe("screen-output-mask");
-        expect(irregularScreenGenerationMode(spec)).toEqual({ generationMode: "img2img", inpaint: true });
-
-        const disabled = buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", contentReference, inpaint: false, existingProject: saved });
-        const next = readNodeGenerationSpec(disabled.nodes.find((node) => node.id === disabled.generationNodeId)!)!;
-        expect(next.referenceBindings.some((binding) => binding.role === "mask")).toBe(false);
-        expect(next.referenceBindings.find((binding) => binding.role === "output-mask")?.nodeId).toBe(first.creationScene.nodeIds.outputMask);
-        expect(disabled.creationScene.nodeIds).toEqual(first.creationScene.nodeIds);
-        expect(irregularScreenGenerationMode(next)).toEqual({ generationMode: "img2img", inpaint: false });
-
-        const text = buildIrregularScreenTemplate({ ...input(), generationMode: "text2img", contentReference, inpaint: true, existingProject: saved });
-        const textGenerator = text.nodes.find((node) => node.id === text.generationNodeId)!;
-        const textSpec = readNodeGenerationSpec(textGenerator)!;
-        expect(irregularScreenGenerationMode(textSpec)).toEqual({ generationMode: "text2img", inpaint: false });
-        expect(text.creationScene.nodeIds.contentReference).toBeUndefined();
-        expect(textSpec.referenceBindings.map((binding) => binding.role)).toEqual(["control-image", "output-mask"]);
-        expect(buildNodeGenerationContext(text.generationNodeId, text.nodes, text.connections, textSpec.prompt, [], true).referenceImages).toEqual([]);
-        expect(resolveCanvasControlNetInputs(textGenerator, text.nodes).mask).toBeUndefined();
-    });
-
-    test("requires a matching original image only when inpainting is enabled", () => {
-        expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img" })).toThrow("内容原图");
-        expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", inpaint: true })).toThrow("内容原图");
-        expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", inpaint: true, contentReference: { storageKey: "resource:reference", width: 800, height: 450 } })).toThrow("相同的像素尺寸");
-        expect(() => buildIrregularScreenTemplate({ ...input(), generationMode: "img2img", inpaint: true, outputMask: undefined, contentReference: input().controlImage })).toThrow("添加输出蒙版");
     });
 
     test("creates a UV-only scene and can disconnect and restore an existing mask", () => {
@@ -206,71 +151,27 @@ describe("irregular screen canvas template", () => {
         expect(second.generationNodeId).toBe(first.generationNodeId);
     });
 
-    test("toggling joint reference reuses the positioned subject node and its other canvas connections", () => {
-        const subjectReference = { image: { storageKey: "resource:subject", width: 640, height: 960 }, parameters: defaultControlNetBinding("subject").parameters };
-        const first = buildIrregularScreenTemplate({ ...input(), subjectReference });
-        const subjectId = first.creationScene.nodeIds.subjectReference!;
-        const placement = { title: "展厅主体", position: { x: -90, y: 340 } };
-        const otherEdge = { id: "manual", fromNodeId: subjectId, toNodeId: first.creationScene.nodeIds.outputMask! };
-        let project = { ...first, nodes: first.nodes.map((node) => (node.id === subjectId ? { ...node, ...placement } : node)), connections: [...first.connections, otherEdge] };
-        for (let i = 0; i < 2; i++) {
-            const disabled = buildIrregularScreenTemplate({ ...input(), existingProject: project });
-            expect(isIrregularScreenScene(disabled.creationScene)).toBe(true);
-            expect(disabled.creationScene.nodeIds.subjectReference).toBeUndefined();
-            expect(disabled.nodes).toHaveLength(4);
-            expect(disabled.connections.filter((edge) => edge.fromNodeId === subjectId)).toEqual([otherEdge]);
-            project = buildIrregularScreenTemplate({ ...input(), subjectReference, existingProject: JSON.parse(JSON.stringify(disabled)) });
-            expect(project.creationScene.nodeIds.subjectReference).toBe(subjectId);
-            expect(project.nodes).toHaveLength(4);
-            expect(project.nodes.find((node) => node.id === subjectId)).toMatchObject(placement);
-            expect(project.connections).toContainEqual(otherEdge);
-            expect(project.connections.filter((edge) => edge.fromNodeId === subjectId && edge.toNodeId === project.generationNodeId)).toHaveLength(1);
-            const spec = readNodeGenerationSpec(project.nodes.find((node) => node.id === project.generationNodeId)!);
-            expect(spec?.referenceBindings.filter((binding) => binding.nodeId === subjectId)).toHaveLength(1);
-        }
-        const disabled = buildIrregularScreenTemplate({ ...input(), existingProject: project });
-        const deletedSubject = { ...disabled, nodes: disabled.nodes.filter((node) => node.id !== subjectId), connections: disabled.connections.filter((edge) => edge.fromNodeId !== subjectId) };
-        const rebuilt = buildIrregularScreenTemplate({ ...input(), subjectReference, existingProject: deletedSubject });
-        expect(rebuilt.creationScene.nodeIds.subjectReference).not.toBe(subjectId);
-        expect(rebuilt.nodes).toHaveLength(4);
-    });
-
-    test("adding content beside a joint reference avoids occupied slots and reuses it across mode switches", () => {
-        const subjectReference = { image: { storageKey: "resource:subject", width: 640, height: 960 }, parameters: defaultControlNetBinding("subject").parameters };
-        const textInput = { ...input(), subjectReference };
-        const imgInput = { ...textInput, generationMode: "img2img" as const, contentReference: { storageKey: "resource:content", width: 800, height: 450 } };
-        const first = buildIrregularScreenTemplate(textInput);
-        const subjectId = first.creationScene.nodeIds.subjectReference!;
-        const defaultPosition = first.nodes.find((node) => node.id === subjectId)!.position;
-        // Older projects placed a subject without a content reference in the current content slot.
-        for (const position of [defaultPosition, { x: 200, y: 1040 }]) {
-            const existing = { ...first, nodes: first.nodes.map((node) => (node.id === subjectId ? { ...node, position } : node)) };
-            const next = buildIrregularScreenTemplate({ ...imgInput, existingProject: existing });
-            const contentId = next.creationScene.nodeIds.contentReference!;
-            const content = next.nodes.find((node) => node.id === contentId)!;
-            const subject = next.nodes.find((node) => node.id === subjectId)!;
-            expect(subject.position).toEqual(position);
-            expect(
-                content.position.x + content.width <= subject.position.x || subject.position.x + subject.width <= content.position.x || content.position.y + content.height <= subject.position.y || subject.position.y + subject.height <= content.position.y,
-            ).toBe(true);
-            const manualPosition = { x: 950, y: 1500 };
-            const otherEdge = { id: "content-manual", fromNodeId: contentId, toNodeId: subjectId };
-            const edited = { ...next, nodes: next.nodes.map((node) => (node.id === contentId ? { ...node, position: manualPosition } : node)), connections: [...next.connections, otherEdge] };
-            const disabled = buildIrregularScreenTemplate({ ...textInput, existingProject: edited });
-            expect(disabled.creationScene.nodeIds.contentReference).toBeUndefined();
-            expect(disabled.creationScene.inactiveContentNodeId).toBe(contentId);
-            expect(disabled.connections.filter((edge) => edge.fromNodeId === contentId)).toEqual([otherEdge]);
-            const restored = buildIrregularScreenTemplate({ ...imgInput, existingProject: JSON.parse(JSON.stringify(disabled)) });
-            expect(restored.nodes).toHaveLength(next.nodes.length);
-            expect(restored.creationScene.nodeIds.contentReference).toBe(contentId);
-            expect(restored.nodes.find((node) => node.id === contentId)?.position).toEqual(manualPosition);
-            expect(restored.connections).toContainEqual(otherEdge);
-            expect(restored.connections.filter((edge) => edge.fromNodeId === contentId && edge.toNodeId === restored.generationNodeId)).toHaveLength(1);
-            const deleted = { ...disabled, nodes: disabled.nodes.filter((node) => node.id !== contentId), connections: disabled.connections.filter((edge) => edge.fromNodeId !== contentId) };
-            const rebuilt = buildIrregularScreenTemplate({ ...imgInput, existingProject: deleted });
-            expect(rebuilt.creationScene.nodeIds.contentReference).not.toBe(contentId);
-            expect(rebuilt.nodes).toHaveLength(next.nodes.length);
-        }
+    test("retains historical subject and content nodes and disconnects them from the managed generator", () => {
+        const first = buildIrregularScreenTemplate(input());
+        const [uv] = first.nodes;
+        const oldSources = [
+            { ...uv, id: "old-subject", metadata: { ...uv.metadata, storageKey: "resource:subject" } },
+            { ...uv, id: "old-content", metadata: { ...uv.metadata, storageKey: "resource:content" } },
+        ];
+        first.nodes.push(...oldSources);
+        Object.assign(first.creationScene.nodeIds, { subjectReference: oldSources[0].id, contentReference: oldSources[1].id });
+        for (const source of oldSources) first.connections.push({ id: "input-" + source.id, fromNodeId: source.id, toNodeId: first.generationNodeId });
+        const manualEdge = { id: "manual", fromNodeId: oldSources[0].id, toNodeId: oldSources[1].id };
+        first.connections.push(manualEdge);
+        const next = buildIrregularScreenTemplate({ ...input(), existingProject: first });
+        expect(next.creationScene.nodeIds.subjectReference).toBeUndefined();
+        expect(next.creationScene.nodeIds.contentReference).toBeUndefined();
+        expect(next.creationScene.inactiveSubjectNodeId).toBe(oldSources[0].id);
+        expect(next.creationScene.inactiveContentNodeId).toBe(oldSources[1].id);
+        expect(next.nodes).toEqual(expect.arrayContaining(oldSources));
+        expect(next.connections.filter((edge) => edge.fromNodeId.startsWith("old-"))).toEqual([manualEdge]);
+        const spec = readNodeGenerationSpec(next.nodes.find((node) => node.id === next.generationNodeId)!)!;
+        expect(spec.referenceBindings.map((binding) => binding.role)).toEqual(["control-image", "output-mask"]);
     });
 
     test("allows a different output ratio while requiring valid dimensions and aligned inputs", () => {

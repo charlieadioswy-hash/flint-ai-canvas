@@ -40,7 +40,7 @@ export function ControlNetParameterFields({ parameters, profile, defaults = {}, 
                 }} /></label>;
             })}
         </div>
-        {type === "inpaint" ? <p className="text-xs text-foreground/60">ControlNet Inpaint 使用控制图与控制区域蒙版约束生成；图生图的“蒙版重绘”在高级设置中单独开启。</p> : null}
+        {type === "inpaint" ? <p className="text-xs text-foreground/60">ControlNet Inpaint 使用控制图与控制区域蒙版约束生成。</p> : null}
         {type === "reference" ? <p className="text-xs text-foreground/60">Reference 由预处理器直接参考画面，无需额外控制模型。</p> : null}
         {typeDefinition?.description ? <p className="text-xs text-foreground/60">{typeDefinition.description}</p> : null}
         {processor?.modes?.length ? <p className="text-xs text-foreground/60">此预处理器仅支持文生图。</p> : null}

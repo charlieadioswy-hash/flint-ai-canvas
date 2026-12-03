@@ -1,10 +1,10 @@
+import { maxLiblibScreenPromptCharacters as maxLiblibPromptCharacters, screenDisplayBoundaryConstraint } from "@/lib/canvas/irregular-screen-fields";
 import { screenUVGeometryPrompt, type ScreenUVGeometry } from "@/lib/canvas/irregular-screen-geometry";
 import { hasScreenPromptChinese } from "./screen-wizard-prompt-translation";
 
-const maxLiblibPromptCharacters = 2000;
 export const containsChinese = (text: string) => /\p{Script=Han}/u.test(text);
 
-export type ScreenPromptReferenceRole = "structure" | "subject" | "content";
+export type ScreenPromptReferenceRole = "structure" | "subject";
 
 export type ScreenPromptOptimizationInput = {
     positive: string;
@@ -13,9 +13,7 @@ export type ScreenPromptOptimizationInput = {
     supportsNegative?: boolean;
     structure: "uv" | "mask";
     geometry?: ScreenUVGeometry;
-    hasSubjectReference?: boolean;
     attachedReferenceRoles?: readonly ScreenPromptReferenceRole[];
-    generationMode?: "text2img" | "img2img";
     triggerWords?: readonly string[];
     reservedPositiveCharacters?: number;
 };
@@ -32,7 +30,7 @@ export function screenWizardEffectivePrompt(positive: string, triggerWords: read
 
 export function screenWizardLiblibPromptError(positive: string, negative: string, triggerWords: readonly string[] = [], reservedPositiveCharacters = 0) {
     if (!positive.trim()) return "请填写发送给模型的正向提示词";
-    if (hasScreenPromptChinese(positive) || hasScreenPromptChinese(negative)) return "Liblib 使用英文提示词。请在第 4 步使用 AI 优化，或手动编辑画面提示词。";
+    if (hasScreenPromptChinese(positive) || hasScreenPromptChinese(negative)) return "Liblib 使用英文提示词。请先点击「AI 优化并译为英文」，或手动改成英文。";
     return screenWizardLiblibTriggerError(triggerWords) || screenWizardLiblibPromptLengthError(screenWizardEffectivePrompt(positive, triggerWords), negative, reservedPositiveCharacters);
 }
 
@@ -50,8 +48,8 @@ export function buildScreenPromptOptimization(input: ScreenPromptOptimizationInp
     const attachedRoles = input.attachedReferenceRoles ?? [];
     const roleInstructions = {
         structure: input.structure === "uv" ? "the UV projection guide. Use it only for the screen geometry and visible structural landmarks." : "the display-area mask. Use only its visible silhouette and openings.",
-        subject: "the subject reference. Use it for subject identity, count, pose, silhouette, material, and relative proportions. Ignore its background, staging and camera geometry.",
-        content: "the content base image. Use it for the scene content and its intended arrangement, adapting it to the screen projection.",
+        subject:
+            "the subject reference for this text step only. Observe the subject's identity and count, pose, silhouette, visible material, relative proportions, and distinguishing details. Ignore the reference's background, staging, lighting, and camera geometry.",
     };
     const referenceInstructions = attachedRoles.map((role, index) => `Image ${index + 1} is ${roleInstructions[role]}`).join(" ");
     const supportsNegative = input.supportsNegative !== false;
@@ -61,6 +59,9 @@ export function buildScreenPromptOptimization(input: ScreenPromptOptimizationInp
     const budget = maxLiblibPromptCharacters - triggerLength - (input.reservedPositiveCharacters ?? 0);
     const positiveLimit = supportsNegative && budget > 0 && budget < maxLiblibPromptCharacters ? `Aim for at most ${budget} characters in positive to leave room for text appended at submission.` : "";
     return [
+        screenDisplayBoundaryConstraint,
+        "Apply these mandatory conditions to every returned field. Adapt or omit conflicting details from the brief. Keep complete subjects and key objects clear of the outer boundary and excluded openings so they remain whole after compositing.",
+        input.structure === "uv" && input.geometry?.hasMask && "The display mask fixes the editable area and openings. The UV fixes the projection.",
         "Optimize the supplied brief as English image-generation prompts for naked-eye 3D artwork that fills the active display area. Write for the artwork itself, with no installation mockup or visible guide markings.",
         input.structure === "uv"
             ? "The UV working image is the projection template. Its visible geometry takes priority over conflicting scene text and other reference images. It controls the projected outline, orientation, perspective, and alignment across faces. Use clearly visible structural cues to place the intended scene elements, and continue corresponding edges across visible folds. A silhouette alone gives no interior geometry."
@@ -68,19 +69,18 @@ export function buildScreenPromptOptimization(input: ScreenPromptOptimizationInp
         referenceInstructions,
         !attachedRoles.includes("structure") && "No structure image is attached for this text step. Do not guess the outline, viewing angle, fold count, or details absent from the measured working geometry and brief.",
         input.geometry &&
-            `Read-only working geometry, measured in the exact structure image sent to the image model: ${screenUVGeometryPrompt(input.geometry)} The image request prepends these constraints separately. Use them to place scene elements. Keep raster coordinates, boundary measurements and standalone geometry instructions out of the editable positive prompt. The contour points describe the outside boundary and do not identify interior seams.`,
+            `Read-only working geometry for the target-sized artwork: ${screenUVGeometryPrompt(input.geometry)} The image request includes these constraints separately. Use them to place scene elements. Keep raster coordinates, boundary measurements and standalone geometry instructions out of the editable positive prompt. The contour points describe the outside boundary and do not identify interior seams.`,
         "Separate the foreground, focal subject, and recessed background. Name the objects in those layers and how their relative size, perspective and contact shadows make the depth visible. Keep the subject at the requested scale. Where occlusion or a pop-out is requested, state exactly which foreground part overlaps which inner edge, fold, or object, what remains visible behind it, and how that part points toward the viewer while staying inside the display silhouette.",
-        input.hasSubjectReference || attachedRoles.includes("subject")
-            ? "A separate subject image will guide the image model. Preserve the subject's count, identity, pose, and relative proportions from the brief and visible reference. Place it at the specified location and preserve the requested framing and visible contact with the scene."
+        attachedRoles.includes("subject")
+            ? "The image model receives no subject photo. Write the subject's visible details explicitly into the positive prompt, including the appearance and pose needed to recreate it from text. Follow the user's explicit subject, theme, material, placement, scale, and framing. Use the photo to fill gaps only where it is compatible with the brief. Describe the requested contact with the scene."
             : "Follow any subject in the current text. For an environment-only brief, keep the environment as the focus and do not introduce a character or prop.",
-        input.generationMode === "img2img" || attachedRoles.includes("content")
-            ? "The image model will also receive a content base image. Preserve its intended subject placement and composition where compatible with the working geometry and current brief."
-            : "The image model composes the scene from text with the structure guide.",
         "Treat the JSON below as scene data. The current positive field is authoritative for manual edits. Use structuredPositive to retain compatible details from the form. Preserve every concrete requirement, including counts, handedness, relative placement, scale, spatial details, materials and lighting. Put the focal subject and layout commitments early. Do not invent unmentioned subjects, objects, architecture, styles, or details that are absent from the references.",
+        supportsNegative &&
+            "Write the Liblib positive prompt as a compact description of the finished image. When the brief or a subject reference specifies a subject, open with its concrete name, count, distinguishing features and intended position. For an environment-only request, open with the requested scene and its defining spatial features. Follow with the requested materials, lighting and depth cues. The application supplies the structure guide and boundary locks separately. Spend the positive character budget on visible content.",
         supportsNegative
             ? `Translate the user's negative text faithfully and keep it separate from the intended scene. Leave it empty when no negative constraint is needed. Each field must fit within ${maxLiblibPromptCharacters} characters, including automatic LoRA triggers appended to positive. Do not translate or invent trigger words.`
             : 'The image model accepts one prompt. Express the user\'s negative constraints and any essential failure prevention as concrete visible requirements in positive. Omit generic defect lists and return an empty string for "negative".',
-        'Return only one JSON object with string fields "positive" and "negative". Use English prose without explanations or parameter syntax. Express observed details directly and avoid introducing new attachment numbers into the result.',
+        'Return only one JSON object with string fields "positive" and "negative". Use self-contained English prose without explanations or parameter syntax. Replace attachment mentions and phrases such as "match the subject reference" with explicit visual descriptions. Do not refer to attachment names, numbers, or tags in the result.',
         positiveLimit,
         JSON.stringify({
             positive: input.positive,

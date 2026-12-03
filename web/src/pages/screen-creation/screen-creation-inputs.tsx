@@ -3,7 +3,7 @@ import { ImagePlus, Scan, Upload, X } from "lucide-react";
 import { useId, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { cn } from "@/lib/utils";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
-import type { ScreenCreationImage, ScreenCreationWorkspaceProps } from "./screen-creation-types";
+import type { ScreenCreationImage } from "./screen-creation-types";
 
 export function WizardText({ label, value, setValue, placeholder, multi = false, required = false }: { label: string; value: string; setValue: (s: string) => void; placeholder?: string; multi?: boolean; required?: boolean }) {
     const id = useId();
@@ -101,34 +101,6 @@ export function ImageUpload({
                 </button>
                 {value && onClear ? <Button type="text" size="small" className="screen-creation-upload-remove" icon={<X className="size-3.5" />} aria-label={`移除${label}`} disabled={disabled} onClick={onClear} /> : null}
             </div>
-        </div>
-    );
-}
-
-export function ScreenCreationGenerationMode({
-    generationMode,
-    setGenerationMode,
-    imageToImageUnavailableReason,
-    disabled,
-    standardReferences = false,
-}: Pick<ScreenCreationWorkspaceProps, "generationMode" | "setGenerationMode" | "imageToImageUnavailableReason"> & { disabled: boolean; standardReferences?: boolean }) {
-    return (
-        <div className="screen-creation-generation-mode">
-            <span className="screen-creation-field-label">生成方式</span>
-            <div className="screen-creation-mode-options" role="group" aria-label="生成方式">
-                <button type="button" aria-pressed={generationMode === "text2img"} disabled={disabled} onClick={() => setGenerationMode("text2img")}>
-                    {standardReferences ? "参考图创作" : "文生图"}
-                </button>
-                <button type="button" aria-pressed={generationMode === "img2img"} disabled={disabled || Boolean(imageToImageUnavailableReason)} onClick={() => setGenerationMode("img2img")}>
-                    {standardReferences ? "添加内容原图" : "图生图"}
-                </button>
-            </div>
-            {!standardReferences && <p className="screen-creation-hint">{generationMode === "img2img" ? "在内容原图基础上生成画面，可在高级设置中开启蒙版重绘。" : "按描述创作新画面，使用屏幕蒙版约束形状与显示范围。"}</p>}
-            {imageToImageUnavailableReason ? (
-                <p className="screen-creation-hint" role="status">
-                    {imageToImageUnavailableReason}
-                </p>
-            ) : null}
         </div>
     );
 }

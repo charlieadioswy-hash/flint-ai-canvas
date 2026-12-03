@@ -122,6 +122,20 @@ for (const prefix of ["resource:", "image:guest:canvas-import:test:"]) {
         expect(draft.uv.storageKey).toBe("resource:old-input");
     });
 }
+test("archives a completed version's structure base and drops the source project's pending operation", () => {
+    const base = { storageKey: "resource:original-base", width: 1400, height: 780, modelLabel: "F.1", taskId: "structure-task" };
+    const withBase = { ...version, metadata: { ...version.metadata, screenVersionSnapshot: { ...version.metadata!.screenVersionSnapshot!, structureBase: base } } };
+    const from = { ...scene, workflow: { ...scene.workflow!, structureRuns: { main: { fingerprint: "original-inputs", operationId: "pending-structure", prompt: "A gallery" } } } };
+    const media = new Map([
+        ["resource:old-input", { storageKey: "resource:new-input", url: "input" }],
+        ["resource:old-result", { storageKey: "resource:new-result", url: "result" }],
+        [base.storageKey, { storageKey: "resource:imported-base", url: "base" }],
+    ]);
+    expect(canvasArchiveMediaKeys({ creationScene: from, nodes: [withBase] } as CanvasProject)).toContain(base.storageKey);
+    expect(remapImportedScreenScene(from, media)!.workflow).not.toHaveProperty("structureRuns");
+    expect(remapImportedCanvasNode(withBase, media, from).metadata?.screenVersionSnapshot?.structureBase).toEqual({ ...base, storageKey: "resource:imported-base" });
+});
+
 test("an imported pending task resumes as an editable draft without polling its original project", () => {
     const copy = remapImportedCanvasNode({ ...version, metadata: { ...version.metadata, status: "loading", taskClientOperationId: "old-request" } }, new Map(), scene);
     expect(copy.metadata?.taskId).toBeUndefined();

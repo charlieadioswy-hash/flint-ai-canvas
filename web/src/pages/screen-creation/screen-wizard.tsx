@@ -31,7 +31,7 @@ export type ScreenWizardProps = {
 const stepContent = [
     { title: "确认屏幕结构", hint: "核对 UV 的外框和折角。需要限定显示范围时可添加蒙版。", preview: "结构预览", icon: ScanLine },
     { title: "搭建屏内空间", hint: "描述折角两侧如何连接，再确定边框的材质与造型。", preview: "空间与边框预览", icon: Box },
-    { title: "设定画面主体", hint: "上传一张参考照片，或用文字描述主体。", preview: "结构与主体对照", icon: UserRound },
+    { title: "设定画面主体", hint: "可直接用文字描述主体，或上传参考图供 AI 优化提示词时提取主体特征。", preview: "结构与主体对照", icon: UserRound },
     { title: "设置光影并生成", hint: "选择本次使用的模型，核对光照、材质与生成输入。", preview: "生成输入预览", icon: Layers3 },
 ];
 
@@ -109,16 +109,15 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                     )}
                 </div>
             ) : (
-                <div className={"screen-wizard-image-grid" + (step === 4 ? " is-inputs" : "")}>
+                <div className="screen-wizard-image-grid">
                     <ImageFigure image={source} title="UV 结构图" />
-                    {step === 4 && (
+                    {step === 4 ? (
                         <ImageFigure image={mask} title="显示范围蒙版">
                             本次未使用
                         </ImageFigure>
+                    ) : (
+                        <ImageFigure image={subject} title="主体参考图" />
                     )}
-                    <ImageFigure image={step === 3 || (fields.useSubject && fields.referenceMode === "joint") ? subject : null} title="主体参考图">
-                        {step === 4 && !(fields.useSubject && fields.referenceMode === "joint") ? "本次未使用" : "尚未上传"}
-                    </ImageFigure>
                 </div>
             )}
             {step === 1 && (
@@ -126,7 +125,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                     {current === "overlay"
                         ? "浅色叠加区域将在屏内显示，可对照折角、内沿与屏幕边界。"
                         : current === "mask"
-                          ? "白色为屏内，黑色为屏外。"
+                          ? "白色为屏内，黑色为屏外。用「UV 原图」或「叠加检查」查看折角、内框等结构线。"
                           : source?.width && source.height
                             ? "原稿尺寸　" + source.width + " × " + source.height + " px"
                             : "支持黑底结构图和透明 PNG 蒙版。"}
@@ -156,7 +155,6 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                     </div>
                 </dl>
             )}
-            {step === 4 && controls.generationMode === "img2img" && <ImageFigure image={controls.reference} title="整图改绘底图" />}
         </section>
     );
 }
@@ -185,7 +183,7 @@ export function ScreenWizard(props: ScreenWizardProps) {
                             <ScreenCreationMaskGuide />
                             {source && (
                                 <>
-                                    <ImageUpload label="显示范围蒙版" optional hint="上传同画幅灰度 PNG 或屏外透明 PNG" accept="image/png" value={maskImage} disabled={disabled} onUpload={props.onUploadDisplayMask} />
+                                    <ImageUpload label="显示范围蒙版" optional hint="上传同画幅 PNG，支持灰度蒙版、屏外透明或黑底 UV" accept="image/png" value={maskImage} disabled={disabled} onUpload={props.onUploadDisplayMask} />
                                     <p className="screen-creation-hint">
                                         {!maskReady
                                             ? "当前仅使用 UV，成图保留模型返回的画面。"

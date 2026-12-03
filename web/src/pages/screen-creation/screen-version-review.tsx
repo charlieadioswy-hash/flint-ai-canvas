@@ -11,7 +11,7 @@ import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { screenDeliverySize, screenMaskDifference, screenUVOutline } from "./screen-delivery";
 import { setScreenVersionReviewCheck } from "./screen-project-storage";
 
-type ReviewMode = "合成图" | "生图原图" | "遮挡区域" | "UV 叠加" | "显示蒙版" | "并排对比";
+type ReviewMode = "合成图" | "结构底图" | "生图原图" | "遮挡区域" | "UV 叠加" | "显示蒙版" | "并排对比";
 type Props = {
     projectId?: string;
     results: ScreenCreationResult[];
@@ -92,11 +92,15 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
         );
     const version = (r: ScreenCreationResult) => labelFor(results.indexOf(r), results.length);
     const snapshot = item.snapshot;
+    const standardImageModel = snapshot?.standardImageModel || snapshot?.standardReferences;
     const draft = snapshot?.draft;
+    const structureBase = snapshot?.structureBase;
+    const subject = draft?.fields.useSubject && draft.fields.referenceMode !== "structure" ? draft.subject || draft.subjectOriginal : undefined;
     const rawKey = snapshot?.rawImage?.storageKey;
     const parent = results.find((r) => r.id === draft?.sourceVersionId);
-    const modes: Record<ReviewMode, boolean> = {
+    const modes: Partial<Record<ReviewMode, boolean>> = {
         合成图: true,
+        ...(structureBase ? { 结构底图: true } : {}),
         生图原图: Boolean(rawKey),
         遮挡区域: Boolean(rawKey && item.storageKey),
         "UV 叠加": Boolean(draft?.uv),
@@ -138,20 +142,25 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                         {snapshot && draft ? (
                             <div className="screen-version-facts">
                                 <div className="screen-version-images">
-                                    {[draft.uv, draft.mask, draft.fields.useSubject && draft.fields.referenceMode === "joint" ? draft.subject : undefined, draft.generationMode === "img2img" ? draft.contentReference : undefined].map(
+                                    {[draft.uv, draft.mask, subject, !structureBase && draft.generationMode === "img2img" ? draft.contentReference : undefined].map(
                                         (file, i) =>
                                             file && (
                                                 <figure key={i}>
                                                     <ScreenCreationPreviewImage src="" storageKey={file.storageKey} alt={file.name || "输入素材"} fallback={<span>素材暂时无法读取</span>} />
-                                                    <figcaption>{["UV 结构", "显示范围", "主体参考", "内容原图"][i]}</figcaption>
+                                                    <figcaption>{["UV 结构", "显示范围", draft.fields.referenceMode === "joint" ? "主体参考" : "主体参考（提示词）", "内容原图"][i]}</figcaption>
                                                 </figure>
                                             ),
                                     )}
                                 </div>
+                                {structureBase && (
+                                    <p>
+                                        <b>结构底图模型</b> {structureBase.modelLabel}
+                                    </p>
+                                )}
                                 <p>
-                                    <b>生图模型</b> {snapshot.modelLabel}
+                                    <b>{structureBase ? "最终生图模型" : "生图模型"}</b> {snapshot.modelLabel}
                                 </p>
-                                {!snapshot.standardReferences && (
+                                {!standardImageModel && (
                                     <p>
                                         <b>{snapshot.executionConfirmed ? "LoRA" : "提交时选择的 LoRA"}</b> {snapshot.loras?.map((l) => l.name + "（权重 " + l.weight + "）").join("、") || (snapshot.executionConfirmed ? "未使用" : "未记录生效的 LoRA")}
                                     </p>
@@ -161,10 +170,10 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                                 </p>
                                 {snapshot.controls?.map(({ id, imageBindingId, parameters }) => (
                                     <p key={id}>
-                                        <b>{imageBindingId === "screen-subject" ? "主体参考控制" : "屏幕结构控制"}</b> {parameters.preprocessor} · 强度 {parameters.strength}
+                                        <b>{imageBindingId === "screen-subject" ? "主体参考控制" : "屏幕结构控制"}</b> {parameters.preprocessor} · 强度 {parameters.strength} · 生效区间 {parameters.start}–{parameters.end}
                                     </p>
                                 ))}
-                                {!snapshot.standardReferences && (
+                                {!standardImageModel && (
                                     <p>
                                         <b>随机种子</b> {draft.advanced?.seed === -1 ? "随机" : (draft.advanced?.seed ?? "未记录")}
                                     </p>
@@ -172,7 +181,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                                 <p>
                                     <b>{snapshot.executionConfirmed ? "实际提示词" : "提交提示词"}</b> {snapshot.prompt}
                                 </p>
-                                {!snapshot.standardReferences && draft.advanced?.negativePrompt && (
+                                {!standardImageModel && draft.advanced?.negativePrompt && (
                                     <p>
                                         <b>负面提示词</b> {draft.advanced.negativePrompt}
                                     </p>
@@ -211,7 +220,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                     </div>
                     <div className={actualView === "并排对比" ? "screen-review-pair" : ""}>
                         <figure>
-                            <Projection key={item.id} item={item} label={version(item) + " " + (actualView === "生图原图" || actualView === "遮挡区域" ? actualView : "合成图")} mode={actualView} opacity={opacity} />
+                            <Projection key={item.id} item={item} label={version(item) + " " + (actualView === "结构底图" || actualView === "生图原图" || actualView === "遮挡区域" ? actualView : "合成图")} mode={actualView} opacity={opacity} />
                             <figcaption>
                                 {version(item)} {item.createdAt && new Date(item.createdAt).toLocaleString("zh-CN")}
                                 {actualView === "遮挡区域" && " · 粉色标出套蒙版后明显变暗的内容"}
@@ -263,6 +272,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
 
 function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult; mode: ReviewMode; opacity: number; label: string }) {
     const draft = item.snapshot?.draft;
+    const structureBase = mode === "结构底图" ? item.snapshot?.structureBase : undefined;
     const showRaw = mode === "生图原图" || mode === "遮挡区域";
     const rawKey = showRaw ? item.snapshot?.rawImage?.storageKey : undefined;
     const uvKey = mode === "UV 叠加" ? draft?.uv?.storageKey : undefined;
@@ -296,7 +306,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
     const activeOverlay = overlay?.key === key && overlay?.resultKey === resultKey ? overlay : undefined;
     const actualSize = item.width && item.height ? { width: item.width, height: item.height } : undefined;
     const workingSize = parseIrregularScreenOutputSize(draft?.size || "");
-    const frame = mode === "UV 叠加" || mode === "显示蒙版" ? workingSize || actualSize : actualSize || workingSize;
+    const frame = structureBase || (mode === "UV 叠加" || mode === "显示蒙版" ? workingSize || actualSize : actualSize || workingSize);
     const rect = frame && draft?.uv ? irregularScreenContentRect(draft.uv, frame) : undefined;
     const elementStyle: CSSProperties | undefined =
         rect && frame ? { left: (100 * rect.x) / frame.width + "%", top: (100 * rect.y) / frame.height + "%", width: (100 * rect.width) / frame.width + "%", height: (100 * rect.height) / frame.height + "%" } : undefined;
@@ -306,6 +316,8 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
                 <div className="screen-review-layer" style={elementStyle}>
                     <ScreenCreationPreviewImage eager src="" storageKey={draft.mask.storageKey} alt="生成时的显示范围蒙版" fallback={<span>蒙版暂时无法显示</span>} />
                 </div>
+            ) : structureBase ? (
+                <ScreenCreationPreviewImage eager src="" storageKey={structureBase.storageKey} alt={label} fallback={<span>底图暂时无法显示</span>} />
             ) : rawKey ? (
                 <ScreenCreationPreviewImage eager src="" storageKey={rawKey} alt="套蒙版前的生图原图" fallback={<span>原图暂时无法显示</span>} />
             ) : (

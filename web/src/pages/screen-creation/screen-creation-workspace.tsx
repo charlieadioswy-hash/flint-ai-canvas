@@ -13,7 +13,6 @@ import { ScreenVersionReview } from "./screen-version-review";
 import { ScreenWizard } from "./screen-wizard";
 import "./screen-creation.css";
 import "./screen-studio.css";
-export { ScreenCreationGenerationMode } from "./screen-creation-inputs";
 export type { ScreenCreationWorkspaceProps, ScreenAdvancedSettings } from "./screen-creation-types";
 const steps = ["屏幕结构", "场景与边框", "主体与参考", "光影与生成", "校对与交付"] as const;
 const nextLabels = ["确认结构并继续", "保存场景并继续", "保存主体并继续"];
@@ -65,7 +64,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                     <WorkspaceLoadingState label="正在读取项目" />
                 ) : (
                     <>
-                        {props.error && (
+                        {props.error && (step !== 4 || loadFailed) && (
                             <Callout tone="error" title={loadFailed ? "项目读取失败" : "操作提示"}>
                                 {props.error}
                             </Callout>
@@ -116,7 +115,13 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                 <footer className="screen-step-footer">
                                     <div role="status" aria-live="polite">
                                         <strong>{props.busy || props.statusText === "此版本已选定并导出" ? props.statusText : step === 4 ? props.quoteLabel : "第 " + step + " 步 / 共 5 步"}</strong>
-                                        <small>{props.uploading ? "正在上传素材…" : step === 4 ? props.disabledReason : step === 5 && item && !canPackage ? "此历史版本可下载已保存的成图" : issue || props.storageNotice}</small>
+                                        {step === 4 && props.error ? (
+                                            <small className="screen-step-error" role="alert">
+                                                {props.error}
+                                            </small>
+                                        ) : (
+                                            <small>{props.uploading ? "正在上传素材…" : step === 4 ? props.disabledReason : step === 5 && item && !canPackage ? "此历史版本可下载已保存的成图" : issue || props.storageNotice}</small>
+                                        )}
                                     </div>
                                     <div className="screen-review-actions">
                                         {step > 1 && (

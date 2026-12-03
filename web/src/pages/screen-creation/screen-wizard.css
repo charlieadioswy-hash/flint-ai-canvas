@@ -60,12 +60,8 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
 }
-.screen-wizard-generation-options {
+.screen-wizard-duo {
     align-items: start;
-}
-.screen-wizard-generation-options > .screen-creation-hint {
-    grid-column: 1 / -1;
-    margin: 0;
 }
 .screen-wizard-fields select {
     min-width: 0;
@@ -181,9 +177,6 @@ button.screen-wizard-image {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 10px;
-}
-.screen-wizard-image-grid.is-inputs {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .screen-wizard-summary {
     margin: 18px 0 0;

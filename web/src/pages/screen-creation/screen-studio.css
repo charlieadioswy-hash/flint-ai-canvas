@@ -299,6 +299,9 @@
 .screen-step-footer small {
     color: var(--muted-foreground);
 }
+.screen-step-footer .screen-step-error {
+    color: var(--destructive);
+}
 .screen-studio select {
     max-width: 100%;
     background: var(--surface);

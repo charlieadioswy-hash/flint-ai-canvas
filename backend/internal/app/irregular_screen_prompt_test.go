@@ -84,6 +84,10 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 		t.Run(protocolID, func(t *testing.T) {
 			for _, source := range []string{screenPromptOptimizationSource, "irregular-screen-prompt-translate", "workbench"} {
 				t.Run(source, func(t *testing.T) {
+					var subject []providerMedia
+					if source == screenPromptOptimizationSource {
+						subject = []providerMedia{{Name: "subject.png", Type: "image/png", DataURL: testReferenceImageDataURL}}
+					}
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 						var body struct {
 							Messages []struct {
@@ -106,7 +110,13 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 							t.Error(err)
 						}
 						if source == screenPromptOptimizationSource {
-							for _, want := range []string{screenPromptOptimizationContract, "# 裸眼3D设计 Skill", "# 01｜屏幕结构与几何规范", "# 02｜空间纵深、透视与出屏规范", "# 05｜交付质量检查清单"} {
+							for _, want := range []string{
+								screenPromptOptimizationContract,
+								"The image model generates artwork from text without a subject photo.",
+								"The user's explicit theme and subject requirements take priority over the reference.",
+								"Return self-contained prose that never refers to a subject image, attachment label, or attachment number.",
+								"# 裸眼3D设计 Skill", "# 01｜屏幕结构与几何规范", "# 02｜空间纵深、透视与出屏规范", "# 05｜交付质量检查清单",
+							} {
 								if !strings.Contains(systemPrompt, want) {
 									t.Errorf("system prompt omitted %q", want)
 								}
@@ -120,13 +130,17 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 						if !strings.Contains(string(body.Messages[1].Content), `Two wooden dancers on a circular platform.`) {
 							t.Error("user prompt missing")
 						}
+						if attached := strings.Contains(string(body.Messages[1].Content), testReferenceImageDataURL); attached != (len(subject) > 0) {
+							t.Errorf("subject image attachment = %t for %s", attached, source)
+						}
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"{\"positive\":\"Two dancers.\",\"negative\":\"\"}"}}]}`))
 					}))
 					defer server.Close()
 					result, err := runTextTask(ctx, canvasGenerationInput{
 						Mode: "text", Prompt: userPrompt, Metadata: map[string]any{"source": source},
-						Config: providerConfig{BaseURL: server.URL, APIKey: "test", Model: "test-text", InterfaceType: protocolID, SystemPrompt: originalSystemPrompt},
+						ReferenceImages: subject,
+						Config:          providerConfig{BaseURL: server.URL, APIKey: "test", Model: "test-text", InterfaceType: protocolID, SystemPrompt: originalSystemPrompt},
 					})
 					if err != nil || result["text"] != `{"positive":"Two dancers.","negative":""}` {
 						t.Fatalf("result = %#v, err = %v", result, err)

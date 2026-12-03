@@ -103,34 +103,87 @@ export function deriveIrregularScreenMask(source: IrregularScreenPixels, request
     return { width, height, data: output, mode, valid: !reason, reason, coverage: total / (255 * pixels), bounds: activePixels ? { x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1 } : undefined, warnings };
 }
 
+function hasOnlyTransparentPadding({ width, height }: IrregularScreenPixels, bounds: NonNullable<IrregularScreenMaskResult["bounds"]>, transparentPixels: number) {
+    return width - bounds.width <= 1 && height - bounds.height <= 1 && bounds.width * bounds.height === width * height - transparentPixels;
+}
+
+function blackScreenPixel(data: Uint8ClampedArray, offset: number) {
+    return Math.max(data[offset], data[offset + 1], data[offset + 2]) * data[offset + 3] <= BLACK_TOLERANCE * 255;
+}
+
+/** Some black-background UVs export with one transparent row or column outside the black border. */
+export function blackUVExportBounds(pixels: IrregularScreenPixels) {
+    const { width, height, data } = pixels;
+    let left = width;
+    let top = height;
+    let right = -1;
+    let bottom = -1;
+    let visible = 0;
+    let hasGuide = false;
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const offset = (y * width + x) * 4;
+            if (data[offset + 3] <= BLACK_TOLERANCE) {
+                if (x > 0 && x < width - 1 && y > 0 && y < height - 1) return;
+                continue;
+            }
+            if (!hasGuide && !blackScreenPixel(data, offset)) hasGuide = true;
+            visible++;
+            if (x < left) left = x;
+            if (x > right) right = x;
+            if (y < top) top = y;
+            if (y > bottom) bottom = y;
+        }
+    }
+    const bounds = { x: left, y: top, width: right - left + 1, height: bottom - top + 1 };
+    if (!hasGuide || visible === width * height || !hasOnlyTransparentPadding(pixels, bounds, width * height - visible)) return;
+    for (let x = left; x <= right; x++) {
+        if (!blackScreenPixel(data, (top * width + x) * 4) || !blackScreenPixel(data, (bottom * width + x) * 4)) return;
+    }
+    for (let y = top + 1; y < bottom; y++) {
+        if (!blackScreenPixel(data, (y * width + left) * 4) || !blackScreenPixel(data, (y * width + right) * 4)) return;
+    }
+    return bounds;
+}
+
+function alphaScreenDisplayArea(pixels: IrregularScreenPixels) {
+    const result = deriveIrregularScreenMask(pixels, "alpha");
+    return result.valid ? { data: result.data, source: "alpha" as const } : null;
+}
+
 /** Black areas inside a closed screen outline stay visible, including internal UV guides. */
 export function extractScreenDisplayArea(pixels: IrregularScreenPixels) {
     const { width, height, data } = pixels;
     const count = width * height;
+    let hasTransparency = false;
     for (let offset = 3; offset < data.length; offset += 4) {
         if (data[offset] <= BLACK_TOLERANCE) {
-            const result = deriveIrregularScreenMask(pixels, "alpha");
-            return result.valid ? { data: result.data, source: "alpha" as const } : null;
+            hasTransparency = true;
+            break;
         }
     }
+    const exportBounds = hasTransparency ? blackUVExportBounds(pixels) : undefined;
+    if (hasTransparency && !exportBounds) return alphaScreenDisplayArea(pixels);
+    const bounds = exportBounds || { x: 0, y: 0, width, height };
     const outside = new Uint8Array(count);
     const queue = new Uint32Array(count);
     let start = 0,
         end = 0;
     function include(index: number) {
         if (outside[index]) return;
-        const i = index * 4;
-        if (Math.max(data[i], data[i + 1], data[i + 2]) * data[i + 3] > BLACK_TOLERANCE * 255) return;
+        if (!blackScreenPixel(data, index * 4)) return;
         outside[index] = 1;
         queue[end++] = index;
     }
-    for (let x = 0; x < width; x++) {
-        include(x);
-        include((height - 1) * width + x);
+    const right = bounds.x + bounds.width - 1;
+    const bottom = bounds.y + bounds.height - 1;
+    for (let x = bounds.x; x <= right; x++) {
+        include(bounds.y * width + x);
+        include(bottom * width + x);
     }
-    for (let y = 1; y < height - 1; y++) {
-        include(y * width);
-        include((y + 1) * width - 1);
+    for (let y = bounds.y + 1; y < bottom; y++) {
+        include(y * width + bounds.x);
+        include(y * width + right);
     }
     while (start < end) {
         const index = queue[start++],
@@ -140,7 +193,7 @@ export function extractScreenDisplayArea(pixels: IrregularScreenPixels) {
         if (index >= width) include(index - width);
         if (index < count - width) include(index + width);
     }
-    if (!end || end === count) return null;
+    if (!end || end === count) return hasTransparency ? alphaScreenDisplayArea(pixels) : null;
     const output = new Uint8ClampedArray(data.length);
     for (let i = 0; i < count; i++) {
         const value = outside[i] ? 0 : 255;
@@ -148,4 +201,29 @@ export function extractScreenDisplayArea(pixels: IrregularScreenPixels) {
         output[i * 4 + 3] = 255;
     }
     return { data: output, source: "black-background" as const };
+}
+
+export function normalizeUploadedScreenMask(pixels: IrregularScreenPixels) {
+    const { data } = pixels;
+    let transparentPixels = 0;
+    let hasColor = false;
+    for (let index = 0; index < data.length; index += 4) {
+        if (data[index + 3] <= BLACK_TOLERANCE) transparentPixels++;
+        else if (data[index] !== data[index + 1] || data[index] !== data[index + 2]) hasColor = true;
+    }
+
+    if (hasColor) {
+        const area = extractScreenDisplayArea(pixels);
+        if (!area) throw new Error("未能从 UV 识别屏幕外区域，请上传黑底 UV、黑白蒙版或屏外透明的 PNG。");
+        return area.data;
+    }
+
+    const alpha = transparentPixels ? deriveIrregularScreenMask(pixels, "alpha") : undefined;
+    if (alpha?.valid && alpha.bounds && !hasOnlyTransparentPadding(pixels, alpha.bounds, transparentPixels)) return alpha.data;
+
+    // A dedicated grayscale mask may contain closed black openings even when the export adds a transparent border.
+    const grayscale = deriveIrregularScreenMask(pixels, "luminance");
+    if (grayscale.valid) return grayscale.data;
+    if (alpha?.valid) return alpha.data;
+    throw new Error(grayscale.reason);
 }

@@ -38,6 +38,38 @@ export async function checkDelivery() {
     } finally {
         uvBitmap.close();
     }
+    const paddedUV = surface(7, 5);
+    paddedUV.fillStyle = "#000";
+    paddedUV.fillRect(0, 0, 6, 4);
+    paddedUV.fillStyle = "#75bf93";
+    paddedUV.fillRect(2, 1, 2, 2);
+    const opaqueUV = surface(7, 5);
+    opaqueUV.fillStyle = "#000";
+    opaqueUV.fillRect(0, 0, 7, 5);
+    opaqueUV.drawImage(paddedUV.canvas, 0, 0);
+    const renderControl = async (source: HTMLCanvasElement) => {
+        const framed = surface(16, 12);
+        const bitmap = await createImageBitmap(source);
+        try {
+            drawFramedScreenUV(framed, bitmap, { x: 1, y: 1, width: 14, height: 10 });
+            return framed.getImageData(0, 0, 16, 12).data;
+        } finally {
+            bitmap.close();
+        }
+    };
+    const paddedControl = await renderControl(paddedUV.canvas);
+    const opaqueControl = await renderControl(opaqueUV.canvas);
+    check(
+        paddedControl.every((value, offset) => value === opaqueControl[offset]),
+        "Transparent UV export padding introduced RGB edges when resized",
+    );
+    paddedUV.fillStyle = "#000";
+    paddedUV.fillRect(0, 0, 6, 4);
+    const alphaRectangle = await renderControl(paddedUV.canvas);
+    check(
+        alphaRectangle.some((value, offset) => offset % 4 === 0 && value > 0),
+        "One-pixel transparent border is the outline of a solid black UV",
+    );
     const blackGuide = await storeImage("image:delivery-check:black-uv", blackUV);
     const overlay = await createImageBitmap(await screenUVOutline(blackGuide.storageKey));
     try {
@@ -121,5 +153,5 @@ export async function checkDelivery() {
     } finally {
         HTMLCanvasElement.prototype.toBlob = encode;
     }
-    return "transparent UV control and proof outline, masked and UV-only ZIPs, aligned pixels, cropped letterbox, cancelled export";
+    return "transparent UV control and proof outline, clean resized export padding, masked and UV-only ZIPs, aligned pixels, cropped letterbox, cancelled export";
 }

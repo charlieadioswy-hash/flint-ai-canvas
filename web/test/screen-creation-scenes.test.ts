@@ -28,7 +28,6 @@ afterEach(() => {
 
 function scene(id: string, updatedAt = "2026-10-01T00:00:00Z"): CanvasProject {
     const template = buildIrregularScreenTemplate({
-        generationMode: "text2img",
         controlImage: { storageKey: "resource:original", width: 1024, height: 1024 },
         outputMask: { storageKey: "resource:mask", width: 1024, height: 1024 },
         prompt: "水下世界",
@@ -250,8 +249,12 @@ test("aborting an in-flight missing candidate stops the next scene request", asy
     const requests: string[] = [];
     let started!: () => void;
     let release!: () => void;
-    const requestStarted = new Promise<void>((resolve) => { started = resolve; });
-    const holdResponse = new Promise<void>((resolve) => { release = resolve; });
+    const requestStarted = new Promise<void>((resolve) => {
+        started = resolve;
+    });
+    const holdResponse = new Promise<void>((resolve) => {
+        release = resolve;
+    });
     let requestSignal: InternalAxiosRequestConfig["signal"];
     apiClient.defaults.adapter = async (config) => {
         requestSignal = config.signal;

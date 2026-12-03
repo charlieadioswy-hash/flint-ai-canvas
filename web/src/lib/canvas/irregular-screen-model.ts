@@ -3,10 +3,11 @@ import { imagePresetValue } from "@/lib/image-size-presets";
 import { modelCompatibilityError } from "@/lib/model-selection";
 import { encodeChannelModel, modelOptionName, resolveModelChannel, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 import type { ControlNetParameters } from "./generation-contract.generated";
-import { MAX_SCREEN_WORKING_DIMENSION, parseIrregularScreenOutputSize, type ScreenGenerationMode } from "./irregular-screen-domain";
+import { MAX_SCREEN_WORKING_DIMENSION, parseIrregularScreenOutputSize } from "./irregular-screen-domain";
 import {
     controlNetBaseModel,
     controlNetBaseModelError,
+    controlNetConfigurationError,
     controlNetDefaultModel,
     controlNetDefaultPreprocessor,
     controlNetDefaultType,
@@ -15,10 +16,9 @@ import {
     controlNetType,
     controlNetTypes,
     controlNetTypeUnavailableReason,
-    screenSubjectPreprocessors,
     switchControlNetType,
 } from "./controlnet-options";
-import { parseLiblibLoras, type LiblibLoraSelection } from "./liblib-lora";
+import { liblibLoraModelId, parseLiblibLoras, type LiblibLoraSelection } from "./liblib-lora";
 
 export type ScreenGenerationSettings = {
     controlType?: string;
@@ -47,18 +47,47 @@ export function screenModelDefaults(config: AiConfig, model: string) {
     return { channel, cost, protocol: cost?.protocol || channel.interfaceType || "", defaults: cost?.defaultOptions || {} };
 }
 
-type ScreenReferences = { content?: boolean; subject?: boolean };
+const screenF1LoraId = "cb8ffe3f3fd54832bbd01885520b23d0";
+const screenControlCoordinates = { controlMode: "balanced", resizeMode: "stretch" } as const;
+export const screenF1StructurePreset = {
+    inpaint: {
+        ...screenControlCoordinates,
+        controlType: "inpaint",
+        preprocessor: "inpaint_global_harmonious",
+        model: "31df01fc271d484ca4d496179d69a665",
+        strength: 0.9,
+        start: 0,
+        end: 0.9,
+        pixelPerfect: false,
+        processorParameters: {},
+    },
+    canny: {
+        ...screenControlCoordinates,
+        controlType: "canny",
+        preprocessor: "canny",
+        model: "13c1e1b96ba64f9cbb2b54f89b5fe873",
+        strength: 0.65,
+        start: 0,
+        end: 0.55,
+        pixelPerfect: true,
+        canny: { resolution: 512, lowThreshold: 100, highThreshold: 200 },
+    },
+} satisfies Record<string, ControlNetParameters>;
 
-export function screenUsesImageReferences(config: AiConfig, model: string) {
+export function screenUsesStandardImageModel(config: AiConfig, model: string) {
     return screenModelDefaults(config, model).protocol !== "liblib-image" && !modelCapabilityConfigFor(config, model).image?.controlNet?.supported;
 }
 
-export function screenModelRequirements(config: AiConfig, model: string, { content = false, subject = false }: ScreenReferences = {}) {
-    const standard = screenUsesImageReferences(config, model);
+export function screenUsesF1StructureControls(config: AiConfig, model: string) {
+    const { protocol, defaults } = screenModelDefaults(config, model);
+    return protocol === "liblib-image" && defaults.family === "f1";
+}
+
+export function screenModelRequirements(config: AiConfig, model: string, hasMask = false) {
     return {
         capability: "image" as const,
-        ...(standard ? {} : { controlNetUnits: subject ? 2 : 1 }),
-        input: { imageCount: Number(content) + (standard ? 1 + Number(subject) : 0), characterCount: 0, videoCount: 0, audioCount: 0, textCount: 0 },
+        ...(screenUsesStandardImageModel(config, model) ? {} : { controlNetUnits: hasMask && screenUsesF1StructureControls(config, model) ? 2 : 1 }),
+        input: { imageCount: 0, characterCount: 0, videoCount: 0, audioCount: 0, textCount: 0 },
     };
 }
 
@@ -78,15 +107,15 @@ export function screenReferenceSizes(profile: ImageCapabilityConfig) {
     return [...new Set([profile.size.default, ...profile.size.values, ...(profile.size.presets || []).map((preset) => imagePresetValue(profile, preset))])].filter((value) => screenWorkingSize(value));
 }
 
-export function screenModelError(config: AiConfig, model: string, references: ScreenReferences = {}) {
-    if (!model) return "暂无可用的异形屏模型，请管理员配置支持参考图的生图模型";
+export function screenModelError(config: AiConfig, model: string, hasMask = false) {
+    if (!model) return "暂无可用的异形屏模型，请管理员配置文生图模型";
     if (!selectableModelsByCapability(config, "image").includes(model)) return "当前模型已停用或不在可用图片模型目录中，请重新选择";
     const { channel, cost, defaults, protocol } = screenModelDefaults(config, model);
     if (channel.scope !== "system" || channel.enabled === false || cost?.available === false) return "请选择可用的后台渠道模型";
-    const error = modelCompatibilityError(config, model, screenModelRequirements(config, model, references));
+    const error = modelCompatibilityError(config, model, screenModelRequirements(config, model, hasMask));
     if (error) return error;
     const image = modelCapabilityConfigFor(config, model).image;
-    if (screenUsesImageReferences(config, model)) {
+    if (screenUsesStandardImageModel(config, model)) {
         return image && image.size.parameter !== "none" && screenReferenceSizes(image).length ? "" : "当前模型没有可用于异形屏的工作画幅";
     }
     const controls = image?.controlNet;
@@ -95,12 +124,8 @@ export function screenModelError(config: AiConfig, model: string, references: Sc
     if (baseError) return baseError;
     if (!controlNetBaseModel(controls, defaults)) return "尚未配置 ControlNet 基础算法，请联系管理员选择 SD 1.5、SDXL 或 F.1";
     if (!controlNetTypes(controls).some((type) => controlNetModels(controls, type.id, defaults).length)) return "当前模型未配置兼容的 ControlNet 控制模型，请联系管理员";
-    if (protocol === "liblib-image" && (!defaults.family || !(references.content ? defaults.imageToImageTemplateUuid || defaults.templateUuid : defaults.textToImageTemplateUuid || defaults.templateUuid)))
-        return "当前模型缺少生成模板默认参数，请联系管理员";
-    if (references.subject) {
-        const dual = screenSubjectControls(config, model, screenDefaultSettings(config, model));
-        if ("error" in dual) return dual.error;
-    }
+    if (protocol === "liblib-image" && (!defaults.family || !(defaults.textToImageTemplateUuid || defaults.templateUuid))) return "当前模型缺少生成模板默认参数，请联系管理员";
+    if (screenUsesF1StructureControls(config, model)) return screenF1ControlError(controls, defaults, hasMask);
     return "";
 }
 
@@ -108,43 +133,28 @@ export function screenModels(config: AiConfig) {
     return selectableModelsByCapability(config, "image").filter((model) => !screenModelError(config, model));
 }
 
-export function screenSubjectControls(config: AiConfig, model: string, settings: ScreenGenerationSettings): { structure: ControlNetParameters; subject: ControlNetParameters } | { error: string } {
-    const { protocol, defaults } = screenModelDefaults(config, model);
-    const profile = modelCapabilityConfigFor(config, model).image?.controlNet;
-    const base = controlNetBaseModel(profile, defaults);
-    if (protocol !== "liblib-image" || (base !== "sdxl" && base !== "f1")) return { error: "主体参考需要支持双图控制的 Liblib SDXL 或 F.1 模型" };
-    if (!profile?.supported || profile.maxUnits < 2) return { error: "当前渠道未开放两组控制图，请选择支持结构和主体参考的模型" };
-    const subjectProcessorId = screenSubjectPreprocessors[base];
-    const subjectProcessor = controlNetPreprocessors(profile, "ip-adapter").find((item) => item.id === subjectProcessorId);
-    const subjectModel = subjectProcessor && controlNetModels(profile, "ip-adapter", defaults, subjectProcessor.id).find((candidate) => subjectProcessor.recommendedModels?.includes(candidate.id));
-    if (!subjectProcessor || !subjectModel) return { error: "当前渠道未开放兼容的主体参考预处理器与模型，请更换生图模型" };
-    const cannyModels = controlNetModels(profile, "canny", defaults, "canny");
-    const cannyModel = cannyModels.find((candidate) => candidate.id === settings.controlModel) || cannyModels[0];
-    if (!controlNetPreprocessors(profile, "canny").some((item) => item.id === "canny") || !cannyModel) return { error: "同时使用主体参考时需要启用兼容的 Canny 结构控制" };
-    return {
-        structure: screenControlParameters({ ...settings, controlType: "canny", preprocessor: "canny", controlModel: cannyModel.id }),
-        subject: {
-            controlType: "ip-adapter",
-            preprocessor: subjectProcessor.id,
-            model: subjectModel.id,
-            strength: 0.7,
-            start: 0,
-            end: 1,
-            pixelPerfect: false,
-            controlMode: "balanced",
-            resizeMode: "fill",
-            processorParameters: Object.fromEntries(subjectProcessor.parameters.map((param) => [param.name, param.default])),
-        },
-    };
+function screenF1ControlError(profile: ImageCapabilityConfig["controlNet"], defaults: Record<string, unknown>, hasMask: boolean) {
+    if (hasMask && (profile?.maxUnits ?? 0) < 2) return "F.1 需要启用两组 ControlNet 以同时使用 Inpaint 和 Canny";
+    const cannyError = controlNetConfigurationError(screenF1StructurePreset.canny, profile, defaults, "text2img");
+    if (cannyError) return `F.1 Canny：${cannyError}`;
+    const inpaintError = hasMask ? controlNetConfigurationError(screenF1StructurePreset.inpaint, profile, defaults, "text2img") : "";
+    return inpaintError ? `F.1 Inpaint：${inpaintError}` : "";
 }
 
-export function screenInpaintError(config: AiConfig, model: string) {
-    const error = screenModelError(config, model, { content: true });
-    if (error) return error;
-    const { protocol, defaults } = screenModelDefaults(config, model);
-    if (protocol !== "liblib-image" || defaults.family !== "sd") return "蒙版重绘目前支持 Liblib SD / SDXL 模型，请选择对应模型";
-    if (!modelCapabilityConfigFor(config, model).image?.references.maskSupported) return "当前模型未启用蒙版重绘，请管理员确认模板支持后开启蒙版能力";
-    return "";
+export function screenStructureControls(config: AiConfig, model: string, settings: ScreenGenerationSettings, hasMask: boolean): { primary?: ControlNetParameters; secondary?: ControlNetParameters } | { error: string } {
+    if (screenUsesStandardImageModel(config, model)) return {};
+    const { defaults } = screenModelDefaults(config, model);
+    const profile = modelCapabilityConfigFor(config, model).image?.controlNet;
+    if (screenUsesF1StructureControls(config, model)) {
+        const error = screenF1ControlError(profile, defaults, hasMask);
+        if (error) return { error };
+        const { inpaint, canny } = screenF1StructurePreset;
+        return hasMask ? { primary: inpaint, secondary: canny } : { primary: canny };
+    }
+    const primary = screenControlParameters(hasMask ? settings : screenSettingsForUVOnly(config, model, settings));
+    if (!hasMask && controlNetType(primary) === "inpaint") return { error: "当前模型需要显示范围蒙版，请添加蒙版或切换模型" };
+    const error = controlNetConfigurationError(primary, profile, defaults, "text2img");
+    return error ? { error } : { primary };
 }
 
 export function screenPickerConfig(config: AiConfig): AiConfig {
@@ -160,12 +170,22 @@ export function screenPickerConfig(config: AiConfig): AiConfig {
     return { ...config, channels, models, imageModels: models };
 }
 
-export function screenDefaultSettings(config: AiConfig, model: string, generationMode: ScreenGenerationMode = "text2img"): ScreenGenerationSettings {
+export function screenSettingsWithDefaultLora(config: AiConfig, model: string, settings: ScreenGenerationSettings): ScreenGenerationSettings {
+    if (settings.additionalNetwork !== undefined) return settings;
+    const { defaults, protocol } = screenModelDefaults(config, model);
+    if (protocol !== "liblib-image") return settings;
+    if (defaults.additionalNetwork !== undefined) return { ...settings, additionalNetwork: parseLiblibLoras(defaults.additionalNetwork) };
+    const profile = modelCapabilityConfigFor(config, model).image?.lora;
+    if (defaults.family !== "f1" || !profile?.supported || profile.baseModel !== "f1" || profile.maxNetworks < 1) return settings;
+    const lora = profile.models.find((item) => item.baseModel === "f1" && liblibLoraModelId(item.id) === screenF1LoraId);
+    return lora ? { ...settings, additionalNetwork: parseLiblibLoras([{ modelId: lora.id, weight: lora.defaultWeight }]) } : settings;
+}
+
+export function screenDefaultSettings(config: AiConfig, model: string): ScreenGenerationSettings {
     const { defaults, protocol } = screenModelDefaults(config, model);
     const number = (key: string, fallback: number) => (typeof defaults[key] === "number" && Number.isFinite(defaults[key]) ? (defaults[key] as number) : fallback);
     const controls = modelCapabilityConfigFor(config, model).image?.controlNet;
-    const inpaintProcessor =
-        protocol === "liblib-image" && generationMode === "text2img" && controls?.supported ? controlNetPreprocessors(controls, "inpaint").find((processor) => controlNetModels(controls, "inpaint", defaults, processor.id).length) : undefined;
+    const inpaintProcessor = protocol === "liblib-image" && controls?.supported ? controlNetPreprocessors(controls, "inpaint").find((processor) => controlNetModels(controls, "inpaint", defaults, processor.id).length) : undefined;
     const controlType = inpaintProcessor ? "inpaint" : controlNetDefaultType(controls, defaults);
     const preprocessor = inpaintProcessor || controlNetDefaultPreprocessor(controls, controlType, defaults);
     // Keep defaults for base inference; Inpaint uses the catalog's recommendation order.
@@ -188,7 +208,6 @@ export function screenDefaultSettings(config: AiConfig, model: string, generatio
         seed: number("seed", -1),
         denoisingStrength: number("denoisingStrength", 0.75),
         negativePrompt: String(defaults.negativePrompt ?? "text, watermark, logo, blurry, low quality"),
-        additionalNetwork: protocol === "liblib-image" ? parseLiblibLoras(defaults.additionalNetwork) : [],
     };
 }
 
@@ -202,8 +221,7 @@ export function screenControlParameters(settings: ScreenGenerationSettings): Con
         start: settings.start,
         end: settings.end,
         pixelPerfect: settings.pixelPerfect ?? true,
-        controlMode: "balanced",
-        resizeMode: "stretch",
+        ...screenControlCoordinates,
         ...(preprocessor === "canny" ? { canny: { resolution: settings.resolution, lowThreshold: settings.lowThreshold, highThreshold: settings.highThreshold } } : { processorParameters: settings.processorParameters || {} }),
     };
 }
@@ -230,12 +248,7 @@ export function screenSettingsFromControlSelection(settings: ScreenGenerationSet
     return screenSettingsFromControl(settings, selectsInpaint ? { ...parameters, strength: 1, start: 0, end: 1, pixelPerfect: false } : parameters);
 }
 
-export function screenSettingsForGenerationMode(config: AiConfig, model: string, settings: ScreenGenerationSettings, previousMode: ScreenGenerationMode, generationMode: ScreenGenerationMode): ScreenGenerationSettings {
-    if (previousMode === generationMode || generationMode !== "text2img") return settings;
-    return screenSettingsFromControl(settings, screenControlParameters(screenDefaultSettings(config, model, generationMode)));
-}
-
-export function screenSettingsForUVOnly(config: AiConfig, model: string, settings: ScreenGenerationSettings, generationMode: ScreenGenerationMode): ScreenGenerationSettings {
+function screenSettingsForUVOnly(config: AiConfig, model: string, settings: ScreenGenerationSettings): ScreenGenerationSettings {
     const parameters = screenControlParameters(settings);
     if (controlNetType(parameters) !== "inpaint") return settings;
     const controls = modelCapabilityConfigFor(config, model).image?.controlNet;
@@ -244,7 +257,7 @@ export function screenSettingsForUVOnly(config: AiConfig, model: string, setting
     const profile = {
         ...controls,
         preprocessors: controlNetPreprocessors(controls)
-            .filter((processor) => !processor.modes?.length || processor.modes.includes(generationMode))
+            .filter((processor) => !processor.modes?.length || processor.modes.includes("text2img"))
             .map((processor) => processor.id),
     };
     const preferred = controlNetDefaultType(profile, defaults);
@@ -260,7 +273,7 @@ export function screenSettingsForUVOnly(config: AiConfig, model: string, setting
     return screenSettingsFromControl(settings, { ...next, strength: 0.9, start: 0, end: 0.9, pixelPerfect: true });
 }
 
-export function screenProviderOptions(config: AiConfig, model: string, settings: ScreenGenerationSettings, generationMode: ScreenGenerationMode, inpaint = false) {
+export function screenProviderOptions(config: AiConfig, model: string, settings: ScreenGenerationSettings) {
     const { defaults, protocol } = screenModelDefaults(config, model);
     const options: Record<string, unknown> = { ...defaults };
     if (protocol === "liblib-image") {
@@ -271,12 +284,10 @@ export function screenProviderOptions(config: AiConfig, model: string, settings:
             seed: settings.seed,
             denoisingStrength: settings.denoisingStrength,
             negativePrompt: settings.negativePrompt,
-            additionalNetwork: parseLiblibLoras(settings.additionalNetwork),
+            additionalNetwork: parseLiblibLoras(screenSettingsWithDefaultLora(config, model, settings).additionalNetwork),
         });
-        options.templateUuid = defaults.templateUuid || (generationMode === "img2img" ? defaults.imageToImageTemplateUuid : defaults.textToImageTemplateUuid);
-        // The screen mask is opaque grayscale: white redraws, black preserves.
-        if (generationMode === "img2img" && inpaint) options.inpaintMaskMode = "luminance";
-        else delete options.inpaintMaskMode;
+        options.templateUuid = defaults.textToImageTemplateUuid || defaults.templateUuid;
+        delete options.inpaintMaskMode;
     }
     return { [protocol]: options };
 }
@@ -289,6 +300,7 @@ export function screenSettingsFromProvider(settings: ScreenGenerationSettings, p
     return next;
 }
 
-export function screenSettingsForModel(config: AiConfig, model: string, settings: ScreenGenerationSettings, generationMode: ScreenGenerationMode): ScreenGenerationSettings {
-    return { ...screenDefaultSettings(config, model, generationMode), additionalNetwork: settings.additionalNetwork ? structuredClone(settings.additionalNetwork) : undefined };
+export function screenSettingsForModel(config: AiConfig, model: string, settings: ScreenGenerationSettings): ScreenGenerationSettings {
+    const defaults = screenDefaultSettings(config, model);
+    return settings.additionalNetwork === undefined ? defaults : { ...defaults, additionalNetwork: structuredClone(settings.additionalNetwork) };
 }

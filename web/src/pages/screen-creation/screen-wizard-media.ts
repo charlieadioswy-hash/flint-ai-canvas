@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { extractScreenDisplayArea } from "@/lib/canvas/irregular-screen-mask";
+import { extractScreenDisplayArea, normalizeUploadedScreenMask } from "@/lib/canvas/irregular-screen-mask";
 import type { ScreenImage } from "@/services/irregular-screen-media";
 
 type Dimensions = { width: number; height: number };
@@ -72,16 +72,6 @@ export async function prepareScreenUV(file: File) {
     }
 }
 
-/** Keep the source pixels in the draft. Inpaint uses the UV transform at generation time. */
-export async function prepareScreenContentReference(file: File) {
-    const { bitmap, blob } = await decode(file);
-    try {
-        return toScreenImage(blob, file.name, bitmap);
-    } finally {
-        bitmap.close();
-    }
-}
-
 export async function prepareScreenDisplayMask(file: File, originalUV: Dimensions, control: Dimensions): Promise<ScreenImage> {
     const { bitmap } = await decode(file, true);
     try {
@@ -90,25 +80,7 @@ export async function prepareScreenDisplayMask(file: File, originalUV: Dimension
         }
         const ctx = workingCanvas(bitmap, control, false);
         const pixels = ctx.getImageData(0, 0, control.width, control.height);
-        let hasTransparency = false;
-        for (let i = 3; i < pixels.data.length; i += 4)
-            if (pixels.data[i] <= 16) {
-                hasTransparency = true;
-                break;
-            }
-        let visible = false;
-        for (let i = 0; i < pixels.data.length; i += 4) {
-            const r = pixels.data[i],
-                g = pixels.data[i + 1],
-                b = pixels.data[i + 2],
-                a = pixels.data[i + 3];
-            if (!hasTransparency && (r !== g || g !== b)) throw new Error("请上传白色为屏内、黑色为屏外的灰度 PNG，或屏外透明的 PNG。");
-            const value = hasTransparency ? a : r;
-            pixels.data[i] = pixels.data[i + 1] = pixels.data[i + 2] = value;
-            pixels.data[i + 3] = 255;
-            if (value > 0) visible = true;
-        }
-        if (!visible) throw new Error("蒙版中没有可显示的区域，请检查屏内颜色或透明度。");
+        pixels.data.set(normalizeUploadedScreenMask(pixels));
         ctx.putImageData(pixels, 0, 0);
         return toScreenImage(await encodePNG(ctx.canvas), file.name, control);
     } finally {

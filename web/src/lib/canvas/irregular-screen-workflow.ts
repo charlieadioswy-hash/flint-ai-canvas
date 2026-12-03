@@ -21,6 +21,7 @@ export type ScreenProjectDraft = {
     quality?: string;
     imageResolution?: string;
     advanced?: ScreenGenerationSettings;
+    /** Retained for display of historical image-to-image versions. */
     generationMode?: ScreenGenerationMode;
     inpaint?: boolean;
     maskMode?: IrregularScreenMaskMode;
@@ -49,11 +50,14 @@ export type ScreenVersionSnapshot = {
     draft: ScreenProjectDraft;
     prompt: string;
     modelLabel: string;
+    standardImageModel?: true;
     standardReferences?: true;
     controls?: ControlNetBinding[];
     loras?: { modelId: string; name: string; weight: number }[];
     rawImage?: { storageKey: string };
     uvGeometry?: ScreenUVGeometry;
+    /** 旧版两阶段作品保留底图供历史预览和导出。 */
+    structureBase?: Pick<IrregularScreenImage, "storageKey" | "width" | "height" | "mimeType" | "bytes"> & { taskId: string; modelLabel: string };
     executionConfirmed?: boolean;
     createdAt: string;
 };

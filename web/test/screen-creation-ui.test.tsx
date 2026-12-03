@@ -11,11 +11,11 @@ import { ModelPicker } from "../src/components/model-picker";
 import { Select, type SelectProps } from "../src/components/ui/base/select";
 import { Checkbox, type CheckboxProps } from "../src/components/ui/base/checkbox";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
-import { screenControlParameters, screenInpaintError, screenModelError, screenPickerConfig, screenProviderOptions } from "../src/lib/canvas/irregular-screen-model";
+import { screenControlParameters, screenF1StructurePreset, screenModelError, screenPickerConfig } from "../src/lib/canvas/irregular-screen-model";
 import { ControlNetParameterFields } from "../src/components/controlnet-parameter-fields";
 import { emptyScreenWizardFields } from "../src/lib/canvas/irregular-screen-fields";
 import { emptyScreenWorkflow } from "../src/lib/canvas/irregular-screen-workflow";
-import { ScreenCreationGenerationMode, ScreenCreationWorkspace } from "../src/pages/screen-creation/screen-creation-workspace";
+import { ScreenCreationWorkspace } from "../src/pages/screen-creation/screen-creation-workspace";
 import { ScreenCreationMaskGuide } from "../src/pages/screen-creation/screen-creation-mask-guide";
 import { ScreenCreationPreviewImage } from "../src/pages/screen-creation/screen-creation-preview-image";
 import { ScreenCreationAdvanced } from "../src/pages/screen-creation/screen-creation-advanced";
@@ -73,15 +73,8 @@ function fixture(): ScreenStudioProps {
         size: "1600x900",
         setSize: noop,
         mask: null,
-        reference: null,
-        uploadReference: noop,
         clearMask: noop,
-        clearReference: noop,
         maskMode: "alpha",
-        generationMode: "text2img",
-        setGenerationMode: noop,
-        inpaint: false,
-        setInpaint: noop,
         prompt: "",
         advanced: { controlModel: controlId, strength: 0.9, start: 0, end: 0.9, lowThreshold: 100, highThreshold: 200, resolution: 1024, steps: 20, sampler: 15, cfgScale: 7, seed: -1, denoisingStrength: 0.75, negativePrompt: "" },
         setAdvanced: noop,
@@ -148,13 +141,13 @@ test("screen setup confirms UV and display area before continuing; generation co
     }
     expect(buttonAttributes(markup, "生成一张")).toContain("disabled");
     expect(common).toContain("生图模型");
+    expect(common).not.toContain("结构底图模型");
+    expect(markup).not.toContain("结构底图提示词");
     expect(common).toContain('aria-label="添加 LoRA"');
-    expect(common).toContain("参考方式");
+    expect(common).not.toContain('aria-label="参考方式"');
     expect(markup).not.toContain('aria-label="上传内容原图"');
-    expect(markup).not.toContain('aria-label="上传内容参考图"');
     expect(markup).not.toContain('aria-label="蒙版重绘"');
-    expect(buttonAttributes(markup, "文生图")).toContain('aria-pressed="true"');
-    expect(buttonAttributes(markup, "图生图")).toContain('aria-pressed="false"');
+    expect(markup).not.toContain('aria-label="生成方式"');
 });
 
 test("screen setup accepts color UV artwork and independent PNG masks, including restored legacy areas", () => {
@@ -167,7 +160,6 @@ test("screen setup accepts color UV artwork and independent PNG masks, including
     expect(buttonAttributes(markup, "叠加检查")).not.toContain("disabled");
     expect(buttonAttributes(markup, "确认结构并继续")).not.toContain("disabled");
     expect(buttonAttributes(markup, "仅使用 UV")).not.toContain("disabled");
-    expect(render({ generationMode: "img2img" })).toMatch(/<input\b[^>]*accept="image\/png,image\/jpeg"[^>]*aria-label="上传内容原图"/);
     expect(markup).not.toContain("蒙版识别方式");
     for (const maskMode of ["auto", "luminance", "color"] as const) {
         const legacy = render({ step: 1, mask: input, effectiveMaskUrl: "blob:legacy-derived", maskMode });
@@ -180,6 +172,7 @@ test("screen setup can confirm the UV without a display mask", () => {
     const uv = { url: "blob:uv-only", name: "screen-uv.png", width: 1200, height: 600 };
     const markup = render({ step: 1, mask: uv, originalUV: uv });
     expect(markup).toContain(`<span>显示范围蒙版</span><small>可选</small>`);
+    expect(markup).toContain("上传同画幅 PNG，支持灰度蒙版、屏外透明或黑底 UV");
     expect(markup).toContain("当前仅使用 UV，成图保留模型返回的画面。");
     expect(buttonAttributes(markup, "确认结构并继续")).not.toContain("disabled");
     expect(buttonAttributes(markup, "有效区域")).toContain("disabled");
@@ -192,9 +185,8 @@ test("screen setup can confirm the UV without a display mask", () => {
 test("step four shows the editable picture prompt before the automatic UV instructions", () => {
     const automaticPrompt = "Align visible frame edges with the UV guide.";
     const fields = { ...emptyScreenWizardFields(), promptOverride: "A walnut music box." };
-    const markup = render({ automaticPrompt, fields, promptTranslated: true });
+    const markup = render({ automaticPrompt, fields });
     expect(markup).toContain("画面提示词");
-    expect(markup).toContain("中文提示词已译为英文并回填。");
     expect(markup).not.toContain("3D 构图提示词");
     expect(markup).not.toContain("使用科幻跑车示例");
     expect(markup).toContain("自动加入的结构约束");
@@ -261,6 +253,7 @@ test("the scene step requires its own fields and the independent subject step ca
     expect(scene).not.toContain('aria-label="上传主体参考图"');
     const subject = render({ step: 3, fields, mask: { url: "blob:screen", name: "screen.png" }, subject: { url: "blob:statue", name: "双人雕像", width: 268, height: 304 } });
     expect(subject).toContain('aria-label="上传主体参考图"');
+    expect(subject).toContain("供 AI 优化提示词时提取主体特征");
     expect(subject).toContain('aria-label="放大UV 结构图"');
     expect(subject).toContain('aria-label="放大主体参考图"');
     expect(subject).toContain("268 × 304");
@@ -270,14 +263,7 @@ test("the scene step requires its own fields and the independent subject step ca
     expect(buttonAttributes(subject, "跳过本步")).not.toContain("disabled");
 });
 
-test("the generation step shows the effective reference mode after skipping the subject", () => {
-    const fields = { ...emptyScreenWizardFields(), useSubject: false };
-    const subject = { url: "blob:subject", name: "样图" };
-    expect(render({ step: 4, fields, subject })).toMatch(/<option value="structure" selected="">仅结构控制/);
-    expect(render({ step: 4, fields, subject: null })).toMatch(/<option value="joint" disabled="">结构＋主体参考/);
-});
-
-test("the reference hint sits below both generation options and describes the reference selector", () => {
+test("standard models describe prompt generation and output mask processing without subject inputs", () => {
     const profile = defaultImageCapabilityConfig("openai-images");
     const model = "screen-ui-test::screen";
     const channel = createModelChannel({
@@ -289,15 +275,11 @@ test("the reference hint sits below both generation options and describes the re
     });
     const config = normalizeConfigSnapshot({ config: { ...defaultConfig, channels: [channel], model, imageModel: model } }).config;
     const fields = { ...emptyScreenWizardFields(), useSubject: true, referenceMode: "joint" as const };
-    const document = new Window().document;
-    document.body.innerHTML = render({ config, model, profile, fields, subject: { url: "blob:subject", name: "样图" } });
-
-    const reference = document.querySelector('select[aria-label="参考方式"]');
-    const options = reference?.closest(".screen-wizard-generation-options");
-    const hint = document.getElementById(reference?.getAttribute("aria-describedby") || "");
-    expect(options?.children[1].querySelector("span")?.textContent).toBe("交付尺寸");
-    expect(options?.children[2]).toBe(hint);
-    expect(hint?.textContent).toBe("UV 和主体作为两张参考图传入模型。成图保留模型返回的画面。");
+    const markup = render({ config, model, profile, fields, subject: { url: "blob:subject", name: "样图" }, effectiveMaskUrl: "blob:display" });
+    expect(markup).toContain("模型按提示词生成画面。生成后按显示范围蒙版遮黑屏外区域。");
+    expect(markup).not.toContain("blob:subject");
+    expect(markup).not.toContain('aria-label="参考方式"');
+    expect(markup).not.toContain('aria-label="上传内容原图"');
 });
 
 test("version thumbnails switch the inline review between frozen settings and legacy images", () => {
@@ -318,6 +300,7 @@ test("version thumbnails switch the inline review between frozen settings and le
     expect(review).toContain("提交提示词");
     expect(review).toContain("提交时选择的 LoRA");
     expect(review).toContain("此版本未保存套蒙版前的原图");
+    expect(review).not.toContain("结构底图");
     expect(buttonAttributes(review, "生图原图")).toContain("disabled");
     expect(buttonAttributes(review, "遮挡区域")).toContain("disabled");
     const executed = render({
@@ -345,13 +328,46 @@ test("version thumbnails switch the inline review between frozen settings and le
     expect(render({ step: 5 })).toContain("还没有生成版本");
 });
 
-test("review only shows inputs actually used for the selected generation", () => {
+test("a two-stage historical version exposes its structural base with both model names", () => {
     const draft = emptyScreenWorkflow().drafts.main;
-    draft.subject = { storageKey: "resource:subject", width: 90, height: 60, name: "主体原画" };
+    draft.generationMode = "img2img";
+    draft.contentReference = { storageKey: "resource:unused", width: 90, height: 60 };
+    const current = {
+        id: "finished",
+        url: "blob:finished",
+        snapshot: {
+            draft,
+            createdAt: "2026-12-01",
+            prompt: "preserve the projection",
+            modelLabel: "GPT Image",
+            structureBase: { taskId: "stage-1", storageKey: "resource:f1", width: 1280, height: 720, modelLabel: "F.1" },
+            standardReferences: true as const,
+        },
+    };
+    const results = [current, { id: "single", url: "blob:single" }];
+    const review = render({ step: 5, results, selectedResultId: current.id });
+    expect(buttonAttributes(review, "结构底图")).not.toContain("disabled");
+    expect(review).toContain("<b>结构底图模型</b> F.1");
+    expect(review).toContain("<b>最终生图模型</b> GPT Image");
+    expect(review).not.toContain("内容原图");
+    const previous = render({ step: 5, results, selectedResultId: "single" });
+    expect(previous).not.toContain("结构底图");
+    expect(previous).not.toContain("<b>结构底图模型</b>");
+});
+
+test("review distinguishes subject prompt references from legacy generation inputs", () => {
+    const draft = emptyScreenWorkflow().drafts.main;
+    const subject = { storageKey: "resource:subject", width: 90, height: 60, name: "主体原画" };
+    draft.subjectOriginal = subject;
     draft.contentReference = { storageKey: "resource:base", width: 100, height: 60, name: "改绘原画" };
     const result = { id: "r", url: "blob:r", snapshot: { draft, prompt: "", modelLabel: "XL", createdAt: "2026-12-01" } };
     const markup = () => render({ step: 5, results: [result], selectedResultId: "r" });
-    expect(markup()).toContain("主体参考");
+    expect(markup()).toContain("<figcaption>主体参考（提示词）</figcaption>");
+    draft.subject = subject;
+    draft.subjectOriginal = undefined;
+    expect(markup()).toContain("<figcaption>主体参考（提示词）</figcaption>");
+    draft.fields.referenceMode = "joint";
+    expect(markup()).toContain("<figcaption>主体参考</figcaption>");
     expect(markup()).not.toContain("内容原图");
     draft.generationMode = "img2img";
     draft.fields.referenceMode = "structure";
@@ -362,12 +378,35 @@ test("review only shows inputs actually used for the selected generation", () =>
     expect(markup()).not.toContain("主体参考");
 });
 
+test("standard model history hides Liblib parameter labels for new and legacy versions", () => {
+    const draft = emptyScreenWorkflow().drafts.main;
+    draft.advanced = { ...fixture().advanced, seed: 123, negativePrompt: "unused negative prompt" };
+    for (const protocol of [{ standardImageModel: true }, { standardReferences: true }] as const) {
+        const result = { id: "r", url: "blob:r", snapshot: { ...protocol, draft, prompt: "actual prompt", modelLabel: "GPT Image", createdAt: "2026-12-01" } };
+        const markup = render({ step: 5, results: [result], selectedResultId: "r" });
+        expect(markup).toContain("actual prompt");
+        for (const text of ["LoRA", "随机种子", "负面提示词"]) expect(markup).not.toContain(text);
+    }
+});
+
+test("F.1 history renders the recorded Inpaint and Canny control values", () => {
+    const draft = emptyScreenWorkflow().drafts.main;
+    const controls = [
+        { id: "inpaint", imageBindingId: "screen-control", maskBindingId: "screen-mask", parameters: { ...screenF1StructurePreset.inpaint, strength: 0.81, end: 0.87 } },
+        { id: "canny", imageBindingId: "screen-control", parameters: { ...screenF1StructurePreset.canny, strength: 0.59, end: 0.52 } },
+    ];
+    const result = { id: "r", url: "blob:r", snapshot: { draft, controls, prompt: "actual prompt", modelLabel: "F.1", createdAt: "2026-12-01" } };
+    const document = new Window().document;
+    document.body.innerHTML = render({ step: 5, results: [result], selectedResultId: "r" });
+    expect(document.body.textContent).toContain("inpaint_global_harmonious · 强度 0.81 · 生效区间 0–0.87");
+    expect(document.body.textContent).toContain("canny · 强度 0.59 · 生效区间 0–0.52");
+});
+
 test("advanced controls use plain labels with accessible professional explanations", () => {
-    const markup = render({ generationMode: "img2img" });
+    const markup = render();
     for (const [label, technical] of [
         ["细节迭代次数", "steps"],
         ["描述贴合程度", "CFG"],
-        ["画面变化幅度", "denoising"],
         ["控制强度", "strength"],
         ["开始控制时点", "start"],
         ["结束控制时点", "end"],
@@ -431,112 +470,30 @@ test("the real screen type selection initializes Inpaint weights without Canny p
     expect(render({ ...props, busy: true })).toMatch(/<input\b[^>]*disabled=""[^>]*aria-label="完美像素（Pixel Perfect）"/);
 });
 
-test("mask repaint lives in image-to-image advanced settings and requires matching dimensions", () => {
-    const mask = { url: "blob:mask", name: "mask.png", width: 1200, height: 600 };
-    const originalUV = { ...mask, width: 4800, height: 2400 };
-    const inpaint = render({ generationMode: "img2img", inpaint: true, mask, originalUV, reference: { ...originalUV, url: "blob:original", name: "original.png" } });
-    expect(buttonAttributes(inpaint, "图生图")).toContain('aria-pressed="true"');
-    expect(inpaint).toMatch(/<input\b[^>]*aria-label="蒙版重绘"[^>]*checked=""/);
-    const advancedStart = inpaint.indexOf('class="screen-creation-advanced"');
-    expect(inpaint.indexOf('aria-label="蒙版重绘"')).toBeGreaterThan(advancedStart);
-    expect(inpaint).toContain('aria-label="上传内容原图"');
-    expect(inpaint).toContain("内容原图必填");
-    expect(inpaint).toContain("与屏幕 UV 原稿同尺寸的图片（4800 × 2400 像素）");
-    expect(inpaint).toContain("与 UV 原稿或工作蒙版同尺寸的底图");
-    expect(inpaint).toContain("调整屏幕范围内的原图变化");
-    expect(inpaint).not.toContain('aria-label="上传内容参考图"');
-    expect(inpaint).toContain("1600x900");
-    expect(inpaint).toContain('aria-label="模型生成尺寸"');
-    expect(inpaint).toContain("交付尺寸");
-    expect(inpaint).toContain("最终屏外保持黑色");
-    expect(inpaint).not.toContain("屏外保留原图");
-    const regular = render({ generationMode: "img2img", mask });
-    expect(buttonAttributes(regular, "图生图")).toContain('aria-pressed="true"');
-    expect(regular).toContain('aria-label="上传内容原图"');
-    expect(regular).not.toContain("<small>可选</small>");
-    expect(regular).not.toContain("内容原图必填");
-    const text = render({ generationMode: "text2img", mask, reference: { ...mask, url: "blob:stale-original" } });
-    expect(buttonAttributes(text, "文生图")).toContain('aria-pressed="true"');
-    expect(text).not.toContain('aria-label="上传内容原图"');
-    expect(text).not.toContain('aria-label="蒙版重绘"');
-    expect(text).not.toContain("blob:stale-original");
+test("the F.1 preset reports active UV controls while keeping LoRA and size options", () => {
+    const document = new Window().document;
+    document.body.innerHTML = render({ fixedStructureControls: true, effectiveMaskUrl: "blob:display" });
+    expect(document.body.textContent).toContain("完整 UV 用于 Inpaint（强度 0.9）和 Canny（强度 0.65）");
+    for (const label of ["添加 LoRA", "模型生成尺寸", "复现种子"]) expect(document.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
+    for (const label of ["ControlNet 设置", "生成方式", "上传内容原图", "蒙版重绘", "画面变化幅度"]) expect(document.querySelector(`[aria-label="${label}"]`)).toBeNull();
+    expect(document.body.textContent).toContain("交付尺寸");
+
+    const uvOnly = render({ fixedStructureControls: true });
+    expect(uvOnly).toContain("完整 UV 用于 Canny（强度 0.65）");
+    expect(uvOnly).not.toContain("Inpaint（强度");
 });
 
-test("unavailable mask repaint remains independent from image-to-image availability", () => {
-    const markup = render({ generationMode: "img2img", inpaintUnavailableReason: "当前模型不支持蒙版重绘，请选择其他模型" });
-    expect(markup).toMatch(/<input\b[^>]*disabled=""[^>]*aria-label="蒙版重绘"/);
-    expect(buttonAttributes(markup, "图生图")).not.toContain("disabled");
-    expect(buttonAttributes(markup, "文生图")).not.toContain("disabled");
-    expect(markup).toContain("当前模型不支持蒙版重绘，请选择其他模型");
-    expect(buttonAttributes(render({ imageToImageUnavailableReason: "当前模型缺少图生图模板" }), "图生图")).toContain("disabled");
-    expect(buttonAttributes(render({ busy: true }), "文生图")).toContain("disabled");
-});
-
-test("an enabled mask repaint can be turned off after switching to a model without masks", () => {
-    const props = fixture();
-    props.config.channels[0].modelCosts![0].defaultOptions = { family: "sd", controlNetModel: controlId, textToImageTemplateUuid: "text-template", imageToImageTemplateUuid: "image-template" };
-    props.generationMode = "img2img";
-    props.inpaint = true;
-    const original = { url: "blob:original", storageKey: "resource:original", name: "original.png", width: 1600, height: 900 };
-    props.reference = original;
-    props.inpaintUnavailableReason = screenInpaintError(props.config, props.model);
-    expect(props.inpaintUnavailableReason).toContain("未启用蒙版重绘");
-    props.setInpaint = (value) => {
-        props.inpaint = value;
-    };
-    let repaint: ReactElement<CheckboxProps> | undefined;
-    const visit = (node: ReactNode) =>
-        Children.forEach(node, (child) => {
-            if (!isValidElement<{ children?: ReactNode; "aria-label"?: string }>(child)) return;
-            if (child.type === Checkbox && child.props["aria-label"] === "蒙版重绘") repaint = child as ReactElement<CheckboxProps>;
-            visit(child.props.children);
-        });
-    visit(ScreenCreationAdvanced({ ...props, disabled: false }));
-    expect(repaint?.props.checked).toBe(true);
-    expect(repaint?.props.disabled).toBe(false);
-    expect(render({ ...props, busy: true })).toMatch(/<input\b[^>]*disabled=""[^>]*aria-label="蒙版重绘"/);
-    repaint!.props.onChange?.({ target: { checked: false } } as ChangeEvent<HTMLInputElement>);
-    expect(props.inpaint).toBe(false);
-    expect(props.generationMode).toBe("img2img");
-    expect(props.reference).toBe(original);
-    expect(screenModelError(props.config, props.model, { content: true })).toBe("");
-    expect(screenProviderOptions(props.config, props.model, props.advanced, props.generationMode, props.inpaint)["liblib-image"]).toMatchObject({ templateUuid: "image-template" });
-    expect(screenProviderOptions(props.config, props.model, props.advanced, props.generationMode, props.inpaint)["liblib-image"]).not.toHaveProperty("inpaintMaskMode");
-    const markup = render(props);
-    expect(markup).toContain("original.png");
-    expect(markup).toMatch(/<input\b[^>]*disabled=""[^>]*aria-label="蒙版重绘"/);
-});
-
-test("mode buttons only choose a mode", () => {
-    const selected: string[] = [];
-    const element = ScreenCreationGenerationMode({ generationMode: "text2img", setGenerationMode: (value) => selected.push(value), disabled: false });
-    const actions: (() => void)[] = [];
-    const visit = (node: ReactNode) =>
-        Children.forEach(node, (child) => {
-            if (!isValidElement<{ children?: ReactNode; onClick?: () => void }>(child)) return;
-            if (child.type === "button" && child.props.onClick) actions.push(child.props.onClick);
-            visit(child.props.children);
-        });
-    visit(element);
-    expect(actions).toHaveLength(2);
-    actions[1]();
-    actions[0]();
-    expect(selected).toEqual(["img2img", "text2img"]);
-});
-
-test("unsaved UV, derived area, edit base, and independent subject have browser-ready local previews", () => {
+test("generation input preview shows the UV and display mask but excludes the subject", () => {
     const markup = render({
-        generationMode: "img2img",
         mask: { url: "blob:local-mask", name: "mask.png", width: 1200, height: 600 },
-        reference: { url: "blob:local-reference", name: "reference.jpg", width: 1200, height: 600 },
         subject: { url: "blob:subject", name: "sculpture.jpg", width: 268, height: 304 },
         effectiveMaskUrl: "blob:derived-region",
     });
-    const sources = [...markup.matchAll(/<img\b[^>]*\bsrc="([^"]+)"/g)].map((match) => match[1]);
-    for (const src of ["blob:local-mask", "blob:local-reference", "blob:derived-region", "blob:subject"]) expect(sources).toContain(src);
+    const document = new Window().document;
+    document.body.innerHTML = markup;
+    const preview = document.querySelector('section[aria-label="生成输入预览"]');
+    expect([...preview!.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["blob:local-mask", "blob:derived-region"]);
     expect(markup).not.toContain("图片暂时无法显示");
-    expect(markup).toContain("IP-Adapter");
-    expect(markup).not.toContain('aria-label="Control Type（控制类型）"');
 });
 
 test("saved previews retain resource authorization instead of reusing an old session blob", () => {
@@ -611,6 +568,9 @@ test("generation readiness and active work control the real submit button and ed
     const recoverable = render({ canGenerate: true, disabledReason: undefined, generateLabel: "继续读取结果", quoteLabel: "继续读取原任务，不会重新提交" });
     expect(buttonAttributes(recoverable, "继续读取结果")).not.toContain("disabled");
     expect(recoverable).toContain("继续读取原任务，不会重新提交");
+    const failedRefinement = render({ canGenerate: true, disabledReason: undefined, generateLabel: "精修成图", error: "画布参考图缺失" });
+    expect(failedRefinement).toMatch(/<footer[^>]*class="screen-step-footer"[\s\S]*?<small[^>]*role="alert"[^>]*>画布参考图缺失<\/small>/);
+    expect(buttonAttributes(failedRefinement, "精修成图")).not.toContain("disabled");
 });
 
 test("screen creation stays directly below canvas and remains selected when short drama is disabled", () => {

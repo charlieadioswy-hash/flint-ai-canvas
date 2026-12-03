@@ -51,8 +51,10 @@ function remapScreenDraft(draft: ScreenProjectDraft, media: ReadonlyMap<string, 
 
 export function remapImportedScreenScene(scene: IrregularScreenScene | undefined, media: ReadonlyMap<string, ImportedCanvasMedia>): IrregularScreenScene | undefined {
     if (!scene?.workflow) return scene;
-    const drafts = Object.fromEntries(Object.entries(scene.workflow.drafts).map(([id, draft]) => [id, remapScreenDraft(draft, media)]));
-    return { ...scene, workflow: { ...scene.workflow, drafts } };
+    const workflow = { ...scene.workflow };
+    if ("structureRuns" in workflow) delete workflow.structureRuns;
+    const drafts = Object.fromEntries(Object.entries(workflow.drafts).map(([id, draft]) => [id, remapScreenDraft(draft, media)]));
+    return { ...scene, workflow: { ...workflow, drafts } };
 }
 
 /** Imported screen and 3D results are file copies. Only the owning project can resume their tasks. */
@@ -85,9 +87,15 @@ export function remapImportedCanvasNode(node: CanvasNodeData, media: ReadonlyMap
             next.screenVersionId = completed;
             next.taskCompletedAt = metadata.taskCompletedAt;
             if (metadata.screenVersionSnapshot) {
-                const { rawImage, draft, ...snapshot } = metadata.screenVersionSnapshot;
+                const { rawImage, structureBase, draft, ...snapshot } = metadata.screenVersionSnapshot;
                 const importedRaw = rawImage && importedScreenImage(rawImage.storageKey, "", media);
-                next.screenVersionSnapshot = { ...snapshot, draft: remapScreenDraft(draft, media), ...(importedRaw && { rawImage: { storageKey: importedRaw.storageKey } }) };
+                const importedBase = structureBase && importedScreenImage(structureBase.storageKey, "", media);
+                next.screenVersionSnapshot = {
+                    ...snapshot,
+                    draft: remapScreenDraft(draft, media),
+                    ...(importedRaw && { rawImage: { storageKey: importedRaw.storageKey } }),
+                    ...(structureBase && importedBase && { structureBase: { ...structureBase, storageKey: importedBase.storageKey } }),
+                };
             }
         } else if (screen && metadata.status === "loading") {
             // The pending node can still carry its previous run's pixels; that version has its own archive node.

@@ -2,21 +2,19 @@ import { describe, expect, test } from "bun:test";
 import {
     screenControlParameters,
     screenDefaultSettings,
-    screenInpaintError,
     screenModelError,
     screenModelRequirements,
     screenModels,
     screenPickerConfig,
     screenProviderOptions,
-    screenSettingsForGenerationMode,
     screenSettingsForModel,
-    screenSettingsForUVOnly,
     screenSettingsFromControl,
     screenSettingsFromControlSelection,
-    screenSubjectControls,
+    screenStructureControls,
+    screenSettingsWithDefaultLora,
     screenWorkingSize,
 } from "../src/lib/canvas/irregular-screen-model";
-import { controlNetConfigurationError, isIndependentSubjectControl, switchControlNetType } from "../src/lib/canvas/controlnet-options";
+import { controlNetConfigurationError, switchControlNetType } from "../src/lib/canvas/controlnet-options";
 import { liblibLoraConfigurationError } from "../src/lib/canvas/liblib-lora";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
 import { createModelChannel, defaultConfig, encodeChannelModel, selectableModelsByCapability, type AiConfig } from "../src/stores/use-config-store";
@@ -87,60 +85,29 @@ function f1Setup() {
     });
     const controls = entry.channel.modelCosts![0].capabilityConfig!.image!.controlNet!;
     controls.baseModel = "f1";
+    controls.maxUnits = 2;
     controls.modelCatalog = [];
     return entry;
 }
 
 describe("irregular screen model settings", () => {
-    test("admits ordinary models according to actual reference counts and preserves native ratios", () => {
+    test("admits ordinary text-to-image models without image inputs and preserves native ratios", () => {
         const { channel, config, model } = setup();
         const cost = channel.modelCosts![0];
         const image = defaultImageCapabilityConfig("wangsu-gemini-image");
         image.size = { parameter: "aspect_ratio", default: "1:1", values: ["1:1", "16:9"], allowCustom: false };
-        image.references.maxImages = 2;
+        image.references.maxImages = 0;
         cost.protocol = "wangsu-gemini-image";
         cost.capabilityConfig = { version: 1, image };
-
         expect(screenPickerConfig(config).models).toEqual([model]);
-        expect(screenModelError(config, model, { subject: true })).toBe("");
-        expect(screenModelRequirements(config, model, { subject: true })).toMatchObject({ input: { imageCount: 2 } });
-        expect(screenModelRequirements(config, model, { subject: true })).not.toHaveProperty("controlNetUnits");
-        expect(screenModelError(config, model, { subject: true, content: true })).toContain("最多支持 2 张参考图");
+        expect(screenModelError(config, model, true)).toBe("");
+        expect(screenModelRequirements(config, model, true)).toMatchObject({ input: { imageCount: 0 } });
+        expect(screenModelRequirements(config, model, true)).not.toHaveProperty("controlNetUnits");
+        expect(screenStructureControls(config, model, screenDefaultSettings(config, model), true)).toEqual({});
         expect(screenWorkingSize("16:9")).toBe("1024x576");
         expect(screenWorkingSize("21:9")).toBe("1008x432");
-
-        image.references.maxImages = 1;
-        expect(screenModelError(config, model)).toBe("");
-        expect(screenModelError(config, model, { subject: true })).toContain("最多支持 1 张参考图");
-        image.references.maxImages = 0;
-        expect(screenPickerConfig(config).models).toEqual([]);
     });
 
-    test.each([
-        [inpaintSetup, "ip-adapter_clip_sdxl_plus_vith", "38ee73f1d45c11ee9b5e00163e365853", cannyXL],
-        [f1Setup, "ip-adapter-siglip", "c6ed70879cf011ef96d600163e37ec70", unionF1],
-    ] as const)("subject guidance requires two enabled, compatible control units", (setupFamily, preprocessor, appearanceModel, structureModel) => {
-        const { config, model, channel } = setupFamily();
-        const controls = channel.modelCosts![0].capabilityConfig!.image!.controlNet!;
-        const settings = { ...screenDefaultSettings(config, model), strength: 0.55, seed: 1231 };
-        const choose = () => screenSubjectControls(config, model, settings);
-        expect(choose()).toHaveProperty("error");
-        controls.maxUnits = 2;
-        controls.models?.push(appearanceModel);
-        expect(choose()).toHaveProperty("error");
-        controls.preprocessors.push(preprocessor);
-        const selected = choose();
-        expect(selected).toMatchObject({ structure: { model: structureModel, preprocessor: "canny", strength: 0.55 }, subject: { model: appearanceModel, preprocessor, resizeMode: "fill" } });
-        if ("error" in selected) throw new Error(selected.error);
-        expect(isIndependentSubjectControl("liblib-image", { parameters: selected.subject })).toBe(true);
-        expect(isIndependentSubjectControl("liblib-image", { parameters: selected.structure })).toBe(false);
-        expect(isIndependentSubjectControl("liblib-image", { parameters: selected.subject, maskBindingId: "region" })).toBe(false);
-        expect(isIndependentSubjectControl("other", { parameters: selected.subject })).toBe(false);
-        controls.models = [appearanceModel];
-        expect(choose()).toHaveProperty("error");
-        controls.models = [structureModel];
-        expect(choose()).toHaveProperty("error");
-    });
     test("F.1 becomes selectable in the real screen picker only after compatible ControlNet configuration is enabled", () => {
         const { config, channel, model } = f1Setup();
         const controls = channel.modelCosts![0].capabilityConfig!.image!.controlNet!;
@@ -149,31 +116,67 @@ describe("irregular screen model settings", () => {
         expect(screenPickerConfig(config).channels).toEqual([]);
         controls.supported = true;
         expect(screenModelError(config, model)).toBe("");
-        expect(screenModelError(config, model, { content: true })).toBe("");
+        expect(screenModelError(config, model, true)).toBe("");
         expect(selectableModelsByCapability(screenPickerConfig(config), "image")).toEqual([model]);
         controls.models = [cannyXL, inpaintXL];
         expect(screenModelError(config, model)).toContain("未配置兼容");
         expect(screenModels(config)).toEqual([]);
     });
 
-    test("F.1 screen defaults select official F.1 Inpaint and keep its operation templates and sampling defaults", () => {
+    test("F.1 uses the tested Inpaint then Canny parameters and its text-to-image template", () => {
         const { config, model, channel } = f1Setup();
         const defaults = screenDefaultSettings(config, model);
-        expect(defaults).toMatchObject({ controlType: "inpaint", preprocessor: "inpaint_global_harmonious", controlModel: inpaintF1, strength: 1, start: 0, end: 1, pixelPerfect: false, sampler: 1, cfgScale: 3.5 });
-        expect(screenControlParameters(defaults)).not.toHaveProperty("canny");
-        expect(controlNetConfigurationError(screenControlParameters(defaults), channel.modelCosts![0].capabilityConfig!.image!.controlNet, channel.modelCosts![0].defaultOptions, "text2img")).toBe("");
-        expect(screenProviderOptions(config, model, defaults, "text2img")["liblib-image"]).toMatchObject({ family: "f1", templateUuid: "f1-text-template", sampler: 1, cfgScale: 3.5 });
-        const imageSettings = screenDefaultSettings(config, model, "img2img");
-        expect(imageSettings).toMatchObject({ controlType: "canny", preprocessor: "canny", controlModel: unionF1 });
-        expect(screenProviderOptions(config, model, imageSettings, "img2img")["liblib-image"].templateUuid).toBe("f1-image-template");
-        // ControlNet Inpaint does not enable the distinct SD-only top-level mask API.
-        expect(screenInpaintError(config, model)).toContain("SD / SDXL");
+        const settings = { ...defaults, strength: 0.15, end: 0.75, seed: 20261022 };
+        const controls = screenStructureControls(config, model, settings, true);
+        expect(controls).toEqual({
+            primary: { controlType: "inpaint", preprocessor: "inpaint_global_harmonious", model: inpaintF1, strength: 0.9, start: 0, end: 0.9, pixelPerfect: false, controlMode: "balanced", resizeMode: "stretch", processorParameters: {} },
+            secondary: {
+                controlType: "canny",
+                preprocessor: "canny",
+                model: unionF1,
+                strength: 0.65,
+                start: 0,
+                end: 0.55,
+                pixelPerfect: true,
+                controlMode: "balanced",
+                resizeMode: "stretch",
+                canny: { resolution: 512, lowThreshold: 100, highThreshold: 200 },
+            },
+        });
+        expect(screenProviderOptions(config, model, settings)["liblib-image"]).toMatchObject({ family: "f1", templateUuid: "f1-text-template", sampler: 1, cfgScale: 3.5, seed: 20261022 });
+        expect(screenModelRequirements(config, model, true).controlNetUnits).toBe(2);
+
+        const profile = channel.modelCosts![0].capabilityConfig!.image!.controlNet!;
+        profile.maxUnits = 1;
+        expect(screenStructureControls(config, model, settings, true)).toHaveProperty("error");
+        expect(screenStructureControls(config, model, settings, false)).toMatchObject({ primary: { model: unionF1, preprocessor: "canny" } });
+        expect(screenStructureControls(config, model, settings, false)).not.toHaveProperty("secondary");
+        profile.maxUnits = 2;
+        profile.models = [unionF1, inpaintXL];
+        expect(screenStructureControls(config, model, settings, true)).toMatchObject({ error: expect.stringContaining("F.1 Inpaint") });
+        expect(screenStructureControls(config, model, settings, false)).toMatchObject({ primary: { model: unionF1 } });
     });
 
-    test("F.1 falls back to its compatible Canny model when only SDXL Inpaint is allowed", () => {
-        const { config, model, channel } = f1Setup();
-        channel.modelCosts![0].capabilityConfig!.image!.controlNet!.models = [unionF1, inpaintXL];
-        expect(screenDefaultSettings(config, model)).toMatchObject({ controlType: "canny", preprocessor: "canny", controlModel: unionF1 });
+    test("F.1 applies its registered default LoRA only while F.1 is selected", () => {
+        const { config: f1Config, model, channel } = f1Setup();
+        const sdxl = inpaintSetup();
+        const config = { ...f1Config, channels: [channel, sdxl.channel] };
+        const modelId = "cb8ffe3f3fd54832bbd01885520b23d0";
+        channel.modelCosts![0].capabilityConfig!.image!.lora = { supported: true, maxNetworks: 5, baseModel: "f1", models: [{ id: modelId, name: "F.1裸眼3D创意广告设计", baseModel: "f1", defaultWeight: 0.8 }] };
+        const expected = [{ modelId, weight: 0.8 }];
+        const stored = screenDefaultSettings(config, model);
+        expect(stored.additionalNetwork).toBeUndefined();
+        expect(screenSettingsWithDefaultLora(config, model, stored).additionalNetwork).toEqual(expected);
+        const switched = screenSettingsForModel(config, sdxl.model, stored);
+        expect(screenSettingsWithDefaultLora(config, sdxl.model, switched).additionalNetwork).toBeUndefined();
+        const returned = screenSettingsForModel(config, model, switched);
+        expect(returned.additionalNetwork).toBeUndefined();
+        expect(screenSettingsWithDefaultLora(config, model, returned).additionalNetwork).toEqual(expected);
+        expect(screenSettingsWithDefaultLora(config, model, { ...stored, additionalNetwork: [] }).additionalNetwork).toEqual([]);
+        expect(screenSettingsForModel(config, model, { ...stored, additionalNetwork: [{ modelId, weight: 0 }] }).additionalNetwork).toEqual([{ modelId, weight: 0 }]);
+        channel.modelCosts![0].defaultOptions!.additionalNetwork = [{ modelId, weight: 0.6 }];
+        expect(screenDefaultSettings(config, model).additionalNetwork).toBeUndefined();
+        expect(screenSettingsWithDefaultLora(config, model, stored).additionalNetwork).toEqual([{ modelId, weight: 0.6 }]);
     });
 
     test.each(["sdxl", "f1"] as const)("switching from %s resets incompatible controls and preserves LoRA choices for explicit validation", (base) => {
@@ -190,14 +193,14 @@ describe("irregular screen model settings", () => {
         f1.channel.modelCosts![0].capabilityConfig!.image!.lora = { supported: true, maxNetworks: 5, baseModel: "f1", models };
         const [source, target] = base === "sdxl" ? [sd, f1] : [f1, sd];
         const selected = [{ modelId: base === "sdxl" ? sdLora : f1Lora, weight: 0 }];
-        const previous = { ...screenDefaultSettings(config, source.model, "img2img"), additionalNetwork: selected };
-        const next = screenSettingsForModel(config, target.model, previous, "text2img");
+        const previous = { ...screenDefaultSettings(config, source.model), additionalNetwork: selected };
+        const next = screenSettingsForModel(config, target.model, previous);
         expect(next).toMatchObject({ controlType: "inpaint", preprocessor: "inpaint_global_harmonious", controlModel: base === "sdxl" ? inpaintF1 : inpaintXL });
         expect(screenControlParameters(next)).not.toHaveProperty("canny");
         expect(next.additionalNetwork).toEqual(selected);
         expect(next.additionalNetwork).not.toBe(selected);
         expect(liblibLoraConfigurationError(next.additionalNetwork, target.channel.modelCosts![0].capabilityConfig!.image!.lora)).toContain("仅兼容");
-        const returned = screenSettingsForModel(config, source.model, next, "text2img");
+        const returned = screenSettingsForModel(config, source.model, next);
         expect(liblibLoraConfigurationError(returned.additionalNetwork, source.channel.modelCosts![0].capabilityConfig!.image!.lora)).toBe("");
         expect(previous.additionalNetwork).toEqual(selected);
     });
@@ -209,34 +212,22 @@ describe("irregular screen model settings", () => {
         const parameters = screenControlParameters(settings);
         expect(parameters).toMatchObject({ processorParameters: {}, pixelPerfect: false, controlMode: "balanced", resizeMode: "stretch" });
         expect(parameters).not.toHaveProperty("canny");
-        expect(screenDefaultSettings(config, model, "img2img")).toMatchObject({ controlType: "canny", controlModel: cannyXL, strength: 0.9, end: 0.9, pixelPerfect: true });
     });
 
-    test("UV-only mode replaces default Inpaint while keeping manual non-Inpaint and sampling settings", () => {
+    test("UV-only SDXL replaces Inpaint while keeping manual non-Inpaint settings", () => {
         const { config, model, channel } = inpaintSetup();
         const cost = channel.modelCosts![0];
         const controls = cost.capabilityConfig!.image!.controlNet!;
         cost.defaultOptions!.controlNetModel = inpaintXL;
         const defaults = { ...screenDefaultSettings(config, model), steps: 33, seed: 921 };
-        const replacement = screenSettingsForUVOnly(config, model, defaults, "text2img");
-        expect(replacement).toMatchObject({ controlType: "canny", preprocessor: "canny", controlModel: cannyXL, strength: 0.9, pixelPerfect: true, steps: 33, seed: 921 });
-        expect(controlNetConfigurationError(screenControlParameters(replacement), controls, cost.defaultOptions, "text2img")).toBe("");
-        const manual = { ...replacement, strength: 0.38, resolution: 768 };
-        expect(screenSettingsForUVOnly(config, model, manual, "text2img")).toBe(manual);
-
+        const replacement = screenStructureControls(config, model, defaults, false);
+        expect(replacement).toMatchObject({ primary: { controlType: "canny", preprocessor: "canny", model: cannyXL, strength: 0.9, pixelPerfect: true } });
+        if ("error" in replacement || !replacement.primary) throw new Error("Missing Canny");
+        expect(controlNetConfigurationError(replacement.primary, controls, cost.defaultOptions, "text2img")).toBe("");
+        const manual = { ...screenSettingsFromControl(defaults, replacement.primary), strength: 0.38, resolution: 768 };
+        expect(screenStructureControls(config, model, manual, false)).toMatchObject({ primary: { strength: 0.38, canny: { resolution: 768 } } });
         controls.preprocessors = ["inpaint_only"];
-        expect(screenSettingsForUVOnly(config, model, defaults, "text2img")).toBe(defaults);
-    });
-
-    test("UV-only mode picks a compatible depth control when Canny is unavailable", () => {
-        const { config, model, channel } = f1Setup();
-        const cost = channel.modelCosts![0];
-        const controls = cost.capabilityConfig!.image!.controlNet!;
-        controls.preprocessors = ["depth_midas", "inpaint_global_harmonious"];
-        const defaults = screenDefaultSettings(config, model);
-        const replacement = screenSettingsForUVOnly(config, model, defaults, "text2img");
-        expect(replacement).toMatchObject({ controlType: "depth", preprocessor: "depth_midas", controlModel: unionF1 });
-        expect(controlNetConfigurationError(screenControlParameters(replacement), controls, cost.defaultOptions, "text2img")).toBe("");
+        expect(screenStructureControls(config, model, defaults, false)).toHaveProperty("error");
     });
 
     test("Liblib default inference selects Inpaint from a registered SDXL Canny default without an explicit base or allowlist", () => {
@@ -244,7 +235,7 @@ describe("irregular screen model settings", () => {
         channel.modelCosts![0].capabilityConfig!.image!.controlNet = { supported: true, maxUnits: 1, preprocessors: ["canny", "inpaint_global_harmonious"] };
 
         expect(screenModelError(config, model)).toBe("");
-        const settings = screenDefaultSettings(config, model, "text2img");
+        const settings = screenDefaultSettings(config, model);
         expect(settings).toMatchObject({ controlType: "inpaint", preprocessor: "inpaint_global_harmonious", controlModel: inpaintXL, strength: 1, start: 0, end: 1, pixelPerfect: false });
         expect(screenControlParameters(settings)).toMatchObject({ processorParameters: {} });
         expect(screenControlParameters(settings)).not.toHaveProperty("canny");
@@ -255,7 +246,7 @@ describe("irregular screen model settings", () => {
         channel.modelCosts![0].capabilityConfig!.image!.controlNet = { supported: true, maxUnits: 1, preprocessors: ["canny", "inpaint_global_harmonious"], models: [cannyXL] };
 
         expect(screenModelError(config, model)).toBe("");
-        expect(screenDefaultSettings(config, model, "text2img")).toMatchObject({ controlType: "canny", preprocessor: "canny", controlModel: cannyXL, pixelPerfect: true });
+        expect(screenDefaultSettings(config, model)).toMatchObject({ controlType: "canny", preprocessor: "canny", controlModel: cannyXL, pixelPerfect: true });
     });
 
     test("Liblib default inference avoids Inpaint without a known compatible base", () => {
@@ -264,7 +255,7 @@ describe("irregular screen model settings", () => {
         channel.modelCosts![0].defaultOptions!.controlNetModel = "unregistered-control-model";
 
         expect(screenModelError(config, model)).not.toBe("");
-        expect(screenDefaultSettings(config, model, "text2img")).toMatchObject({ controlType: "canny", preprocessor: "canny" });
+        expect(screenDefaultSettings(config, model)).toMatchObject({ controlType: "canny", preprocessor: "canny" });
     });
 
     test.each(["inpaint_global_harmonious", "inpaint_only", "inpaint_only+lama"])("uses the enabled Inpaint processor %s without adding Canny fields", (preprocessor) => {
@@ -290,16 +281,6 @@ describe("irregular screen model settings", () => {
         expect(screenDefaultSettings(config, model)).toMatchObject({ controlType: "canny", controlModel: cannyXL });
     });
 
-    test("entering text-to-image resets only controls while repeated mode selection keeps manual choices", () => {
-        const { config, model } = inpaintSetup();
-        const settings = { ...screenDefaultSettings(config, model, "img2img"), strength: 0.4, start: 0.2, end: 0.6, steps: 37, sampler: 9, seed: 12345, cfgScale: 4.5, denoisingStrength: 0.3, negativePrompt: "manual negative" };
-        expect(screenSettingsForGenerationMode(config, model, settings, "text2img", "text2img")).toBe(settings);
-        const changed = screenSettingsForGenerationMode(config, model, settings, "img2img", "text2img");
-        expect(changed).toMatchObject({ controlType: "inpaint", controlModel: inpaintXL, strength: 1, start: 0, end: 1, pixelPerfect: false, steps: 37, sampler: 9, seed: 12345, cfgScale: 4.5, denoisingStrength: 0.3, negativePrompt: "manual negative" });
-        expect(screenControlParameters(changed)).not.toHaveProperty("canny");
-        expect(screenSettingsForGenerationMode(config, model, changed, "text2img", "img2img")).toBe(changed);
-    });
-
     test("saved control parameters override the new default and selection resets apply only when entering Inpaint", () => {
         const { config, model, channel } = inpaintSetup();
         const defaults = screenDefaultSettings(config, model);
@@ -312,7 +293,12 @@ describe("irregular screen model settings", () => {
         }
         const legacy = { ...saved, pixelPerfect: undefined };
         expect(screenControlParameters(screenSettingsFromControl(defaults, legacy)).pixelPerfect).toBe(true);
-        const canny = { ...screenDefaultSettings(config, model, "img2img"), strength: 0.3, start: 0.1, end: 0.4 };
+        const canny = {
+            ...screenSettingsFromControl(defaults, switchControlNetType(screenControlParameters(defaults), "canny", channel.modelCosts![0].capabilityConfig!.image!.controlNet, channel.modelCosts![0].defaultOptions)),
+            strength: 0.3,
+            start: 0.1,
+            end: 0.4,
+        };
         const selected = switchControlNetType(screenControlParameters(canny), "inpaint", channel.modelCosts![0].capabilityConfig!.image!.controlNet, channel.modelCosts![0].defaultOptions);
         const next = screenSettingsFromControlSelection({ ...canny, controlType: "inpaint", seed: 8765 }, selected, canny);
         expect(screenControlParameters(next)).toMatchObject({ controlType: "inpaint", strength: 1, start: 0, end: 1, pixelPerfect: false, processorParameters: {} });
@@ -392,39 +378,20 @@ describe("irregular screen model settings", () => {
         const { config, model } = setup({ defaults: { family: "sd", templateUuid: "template", controlNetModel: "canny-model", sampler: 0, seed: 0, cfgScale: 0, denoisingStrength: 0, steps: 12 } });
         const settings = screenDefaultSettings(config, model);
         expect(settings).toMatchObject({ sampler: 0, seed: 0, cfgScale: 0, denoisingStrength: 0, steps: 12 });
-        expect(screenProviderOptions(config, model, settings, "img2img")["liblib-image"]).toMatchObject({ sampler: 0, seed: 0, cfgScale: 0, denoisingStrength: 0 });
+        expect(screenProviderOptions(config, model, settings)["liblib-image"]).toMatchObject({ sampler: 0, seed: 0, cfgScale: 0, denoisingStrength: 0 });
     });
 
-    test("switches Liblib templates according to the explicit generation mode", () => {
-        const { config, model } = setup();
+    test("uses a text template or falls back to a shared template", () => {
+        const entry = setup({ defaults: { family: "sd", controlNetModel: "canny-model", templateUuid: "shared-template", textToImageTemplateUuid: "text-template", imageToImageTemplateUuid: "image-template", inpaintMaskMode: "alpha" } });
+        const { config, model, channel } = entry;
         const settings = screenDefaultSettings(config, model);
-        expect(screenProviderOptions(config, model, settings, "text2img")["liblib-image"].templateUuid).toBe("text-template");
-        expect(screenProviderOptions(config, model, settings, "img2img")["liblib-image"].templateUuid).toBe("image-template");
-        expect(screenProviderOptions(config, model, settings, "text2img")["liblib-image"].templateUuid).toBe("text-template");
-        expect(config.channels[0].modelCosts?.[0].defaultOptions).not.toHaveProperty("templateUuid");
-    });
-
-    test("uses an explicit shared template when operation-specific defaults are absent", () => {
-        const { config, model } = setup({ defaults: { family: "sd", controlNetModel: "canny-model", templateUuid: "shared-template" } });
-        const settings = screenDefaultSettings(config, model);
-        expect(screenProviderOptions(config, model, settings, "text2img")["liblib-image"].templateUuid).toBe("shared-template");
-        expect(screenProviderOptions(config, model, settings, "img2img")["liblib-image"].templateUuid).toBe("shared-template");
-    });
-
-    test("prioritizes an explicit fixed template over operation-specific defaults", () => {
-        const { config, model } = setup({ defaults: { family: "sd", controlNetModel: "canny-model", templateUuid: "fixed-template", textToImageTemplateUuid: "text-template", imageToImageTemplateUuid: "image-template" } });
-        const settings = screenDefaultSettings(config, model);
-        expect(screenProviderOptions(config, model, settings, "text2img")["liblib-image"].templateUuid).toBe("fixed-template");
-        expect(screenProviderOptions(config, model, settings, "img2img")["liblib-image"].templateUuid).toBe("fixed-template");
-    });
-
-    test("requires the correct operation template and content-reference capacity", () => {
-        const noImageTemplate = setup({ defaults: { family: "sd", controlNetModel: "canny-model", textToImageTemplateUuid: "text-only" } });
-        expect(screenModelError(noImageTemplate.config, noImageTemplate.model)).toBe("");
-        expect(screenModelError(noImageTemplate.config, noImageTemplate.model, { content: true })).toContain("模板");
-        const noReferences = setup({ maxImages: 0 });
-        expect(screenModelError(noReferences.config, noReferences.model)).toBe("");
-        expect(screenModelError(noReferences.config, noReferences.model, { content: true })).toContain("参考图");
+        const options = screenProviderOptions(config, model, settings)["liblib-image"];
+        expect(options.templateUuid).toBe("text-template");
+        expect(options).not.toHaveProperty("inpaintMaskMode");
+        delete channel.modelCosts![0].defaultOptions!.textToImageTemplateUuid;
+        expect(screenProviderOptions(config, model, settings)["liblib-image"].templateUuid).toBe("shared-template");
+        delete channel.modelCosts![0].defaultOptions!.templateUuid;
+        expect(screenModelError(config, model)).toContain("模板");
     });
 
     test("maps Canny settings with full-frame coordinates and no crop", () => {
@@ -442,27 +409,5 @@ describe("irregular screen model settings", () => {
             resizeMode: "stretch",
             canny: { lowThreshold: 80, highThreshold: 160, resolution: 768 },
         });
-    });
-
-    test("local repaint requires an explicitly enabled SD image-to-image template", () => {
-        const { config, model, channel } = setup();
-        expect(screenInpaintError(config, model)).toContain("未启用蒙版重绘");
-        channel.modelCosts![0].capabilityConfig!.image!.references.maskSupported = true;
-        expect(screenInpaintError(config, model)).toBe("");
-        channel.modelCosts![0].defaultOptions!.family = "f1";
-        expect(screenInpaintError(config, model)).toContain("F.1");
-        channel.modelCosts![0].defaultOptions!.family = "sd";
-        delete channel.modelCosts![0].defaultOptions!.imageToImageTemplateUuid;
-        expect(screenInpaintError(config, model)).toContain("模板");
-    });
-
-    test("screen inpaint sends white-redraw semantics without leaking them into normal generation", () => {
-        const { config, model } = setup();
-        const settings = screenDefaultSettings(config, model);
-        expect(screenProviderOptions(config, model, settings, "img2img", true)["liblib-image"]).toMatchObject({ templateUuid: "image-template", inpaintMaskMode: "luminance", denoisingStrength: 0.75 });
-        config.channels[0].modelCosts![0].defaultOptions!.inpaintMaskMode = "alpha";
-        expect(screenProviderOptions(config, model, settings, "text2img", true)["liblib-image"]).not.toHaveProperty("inpaintMaskMode");
-        expect(screenProviderOptions(config, model, settings, "img2img", false)["liblib-image"]).not.toHaveProperty("inpaintMaskMode");
-        expect(config.channels[0].modelCosts![0].defaultOptions!.inpaintMaskMode).toBe("alpha");
     });
 });

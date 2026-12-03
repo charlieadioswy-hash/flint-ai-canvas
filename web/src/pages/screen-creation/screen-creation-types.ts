@@ -1,7 +1,6 @@
 import type { ImageCapabilityConfig } from "@/lib/model-capabilities";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ScreenGenerationSettings } from "@/lib/canvas/irregular-screen-model";
-import type { ScreenGenerationMode } from "@/lib/canvas/irregular-screen-domain";
 import type { ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
@@ -66,20 +65,11 @@ export type ScreenCreationWorkspaceProps = {
     imageResolution?: string;
     setSize: (size: string, quality?: string, imageResolution?: string) => void;
     mask: ScreenCreationImage | null;
-    reference: ScreenCreationImage | null;
-    uploadReference: (file: File) => void | Promise<void>;
     clearMask: () => void;
-    clearReference: () => void;
     maskMode: ScreenMaskMode;
-    generationMode: ScreenGenerationMode;
-    setGenerationMode: (value: ScreenGenerationMode) => void;
-    imageToImageUnavailableReason?: string;
-    inpaint: boolean;
-    setInpaint: (value: boolean) => void;
-    inpaintUnavailableReason?: string;
+    fixedStructureControls?: boolean;
     prompt: string;
     automaticPrompt?: string;
-    promptTranslated?: boolean;
     promptOptimizationUnavailableReason?: string;
     promptOptimization?: {
         run: (input: { positive: string; negative: string }, signal: AbortSignal) => Promise<{ positive: string; negative: string }>;

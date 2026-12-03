@@ -1,5 +1,7 @@
 import { screenUVGeometryPrompt, type ScreenUVGeometry } from "./irregular-screen-geometry";
 
+export const maxLiblibScreenPromptCharacters = 2000;
+
 export type ScreenWizardFields = {
     scene: string;
     frameMaterial: string;
@@ -16,7 +18,8 @@ export type ScreenWizardFields = {
     useSubject: boolean;
     lighting: string;
     finish: string;
-    referenceMode: "joint" | "structure";
+    /** Older drafts recorded whether their subject was sent to image generation. */
+    referenceMode?: "joint" | "structure";
     legacyPrompt: string;
     promptOverride: string;
     /** Older drafts used a nonempty override as the only signal for manual editing. */
@@ -40,7 +43,6 @@ export function emptyScreenWizardFields(): ScreenWizardFields {
         useSubject: true,
         lighting: "",
         finish: "",
-        referenceMode: "joint",
         legacyPrompt: "",
         promptOverride: "",
     };
@@ -50,18 +52,19 @@ export function screenWizardPrompt(fields: ScreenWizardFields): string {
     return fields.manualPrompt || fields.promptOverride.trim() ? fields.promptOverride : screenWizardStructuredPrompt(fields);
 }
 
-const uvGeometryPrompt =
-    "Use the UV as a fixed projection. Its geometry overrides conflicting text and references. Match orientation, scale, silhouette and corners. Align all visible fold lines, inner-frame edges, and floor, wall, ceiling or platform boundaries. Continue matching edges across faces. A silhouette-only guide sets only the display boundary. Keep artwork inside it and omit guide lines.";
+export const screenDisplayBoundaryConstraint = "MANDATORY. Lock the display outline, openings, and padding. All content MUST fit inside the active area. Never extend, crop, or resize the display.";
 
-export function screenWizardAutomaticPrompt({ hasUV, standardReferences, useSubject, hasContent, geometry }: { hasUV: boolean; standardReferences: boolean; useSubject: boolean; hasContent: boolean; geometry?: ScreenUVGeometry }) {
+const displayMaskAreaConstraint = "The display mask defines the usable area and openings.";
+const uvGeometryPrompt =
+    "Preserve the fixed screen projection. Match its orientation, scale, and corners. Align fold lines, inner-frame edges, and floor, wall, ceiling or platform boundaries to the layout below. Continue matching edges across faces and omit guide lines.";
+
+export function screenWizardAutomaticPrompt({ hasUV, geometry }: { hasUV: boolean; geometry?: ScreenUVGeometry }, leadingPositive = "") {
     return [
-        hasUV
-            ? `${standardReferences ? "Image 1 is the screen UV layout. " : ""}${uvGeometryPrompt}`
-            : `${standardReferences ? "Image 1 is the display-area mask. " : ""}Follow the active silhouette and openings. Compose the interior from the scene description.`,
+        screenDisplayBoundaryConstraint,
+        leadingPositive,
+        hasUV ? uvGeometryPrompt : "Follow the active silhouette and openings. Compose the interior from the scene description.",
+        hasUV && geometry?.hasMask && displayMaskAreaConstraint,
         geometry && screenUVGeometryPrompt(geometry),
-        useSubject &&
-            `${standardReferences ? "Image 2 is the subject reference. " : ""}Use the subject reference only for identity, count, appearance, material, pose and relative proportions. Fit its placement and scale to the scene and the screen guide. Exclude its background, staging and camera geometry.`,
-        hasContent && `${standardReferences ? `Image ${useSubject ? 3 : 2} is the content image to redraw. ` : ""}Adapt the content image to the screen guide's geometry.`,
     ]
         .filter(Boolean)
         .join("\n\n");
@@ -87,10 +90,6 @@ export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string
         ["Surface finish", fields.finish],
     ];
     const text = parts.filter(([, value]) => value.trim()).map(([key, value]) => key + ": " + value.trim());
-    if (fields.useSubject && fields.referenceMode === "joint" && fields.traits.length) {
-        const traits: Record<string, string> = { 造型: "shape", 姿态: "pose", 材质: "material" };
-        text.push("Subject reference features: " + fields.traits.map((trait) => traits[trait] || trait).join(", "));
-    }
     if (fields.useSubject && fields.pop) text.push("Let the subject extend in front of the inner frame while remaining inside the physical screen silhouette.");
     return [fields.legacyPrompt.trim(), ...text].filter(Boolean).join("\n");
 }

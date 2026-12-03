@@ -45,28 +45,16 @@ export type IrregularScreenScene = {
 export type IrregularScreenImage = { storageKey: string; width: number; height: number; mimeType?: string; name?: string; bytes?: number; assetId?: string };
 type ScreenDimensions = Pick<IrregularScreenImage, "width" | "height">;
 
-export function screenContentReferenceError(reference: IrregularScreenImage, inpaint: boolean, working: ScreenDimensions | null, original?: ScreenDimensions | null) {
-    if (inpaint) {
-        const matches = (size?: ScreenDimensions | null) => size?.width === reference.width && size.height === reference.height;
-        if (working && !matches(working) && !matches(original)) return "局部重绘的内容原图须与屏幕 UV 原稿或工作蒙版的像素尺寸一致";
-    } else if (Math.max(reference.width, reference.height) > 4096 || (reference.bytes ?? 0) > 10 * 1024 * 1024) {
-        return "整图改绘的底图宽高须在 4096 像素以内，且不得超过 10 MB；与 UV 原稿对齐的大图可用于局部重绘";
-    }
-    return "";
-}
+/** Generation mode retained for historical version metadata. */
 export type ScreenGenerationMode = "text2img" | "img2img";
 export type IrregularScreenTemplateInput = {
-    generationMode: ScreenGenerationMode;
     controlImage: IrregularScreenImage;
     outputMask?: IrregularScreenImage;
-    contentReference?: IrregularScreenImage;
-    subjectReference?: { image: IrregularScreenImage; parameters: ControlNetParameters };
-    standardReferences?: true;
-    standardSubject?: IrregularScreenImage;
-    inpaint?: boolean;
+    standardImageModel?: true;
     prompt: string;
     modelSelection?: ModelSelection;
     controlParameters?: ControlNetParameters;
+    secondaryControlParameters?: ControlNetParameters;
     size: string;
     modelSize?: string;
     sizeMode?: ScreenOutputSizeMode;
@@ -77,15 +65,16 @@ export type IrregularScreenTemplateInput = {
     existingProject?: Pick<CanvasProject, "nodes" | "connections" | "creationScene">;
 };
 
-export function usesStandardScreenReferences(spec: Pick<GenerationSpec, "referenceBindings">) {
-    return spec.referenceBindings.some((binding) => binding.id === "screen-control" && binding.role === "reference");
-}
-
-export function irregularScreenGenerationMode(spec: Pick<GenerationSpec, "referenceBindings">): { generationMode: ScreenGenerationMode; inpaint: boolean } {
-    const inpaint = spec.referenceBindings.some((binding) => binding.role === "mask");
-    const standard = usesStandardScreenReferences(spec);
-    const hasContent = spec.referenceBindings.some((binding) => binding.role === "reference" && (!standard || binding.id === "screen-content-reference"));
-    return { generationMode: inpaint || hasContent ? "img2img" : "text2img", inpaint };
+/** Only the managed UV and display mask may be read for an irregular-screen request. */
+export function screenTextGenerationSpec(spec: GenerationSpec, { controlImage, outputMask }: IrregularScreenScene["nodeIds"]): GenerationSpec {
+    const referenceBindings = spec.referenceBindings.filter((binding) => {
+        if (!binding.nodeId || binding.resourceId || binding.transientId || binding.mediaType !== "image") return false;
+        if (binding.id === "screen-control") return binding.role === "control-image" && binding.nodeId === controlImage;
+        if (binding.nodeId !== outputMask) return false;
+        return (binding.id === "screen-output-mask" && binding.role === "output-mask") || (binding.id === "screen-control-mask" && binding.role === "control-mask");
+    });
+    const controlNet = (spec.options.controlNet || []).filter((unit) => unit.imageBindingId === "screen-control" && (!unit.maskBindingId || unit.maskBindingId === "screen-control-mask"));
+    return { ...spec, referenceBindings, options: { ...spec.options, controlNet }, textInputMode: "prompt-only" };
 }
 
 export function isIrregularScreenScene(value: unknown): value is IrregularScreenScene {
@@ -183,24 +172,15 @@ export function buildIrregularScreenTemplate(input: IrregularScreenTemplateInput
     requireImage(input.controlImage, "结构原图");
     const outputMask = input.outputMask;
     if (outputMask) requireImage(outputMask, "输出蒙版");
-    const contentReference = input.generationMode === "img2img" ? input.contentReference : undefined;
-    const inpaint = input.generationMode === "img2img" && input.inpaint;
-    const structure = input.standardReferences ? undefined : input.controlParameters;
+    const structure = input.controlParameters;
+    const secondary = input.secondaryControlParameters;
     const controlUsesMask = structure && controlNetType(structure) === "inpaint";
-    const subjectImage = input.standardReferences ? input.standardSubject : input.subjectReference?.image;
-    if (input.generationMode === "img2img" && !contentReference) throw new Error("图生图需要先添加内容原图");
-    if (inpaint && input.standardReferences) throw new Error("普通参考图模式不支持蒙版重绘");
-    if ((inpaint || controlUsesMask) && !outputMask) throw new Error("蒙版重绘需要先添加输出蒙版");
-    if (contentReference) requireImage(contentReference, "内容原图");
-    if (subjectImage) requireImage(subjectImage, "主体参考图");
-    if (inpaint && contentReference && outputMask) {
-        if (contentReference.width !== outputMask.width || contentReference.height !== outputMask.height) throw new Error("蒙版重绘内容原图和屏幕蒙版必须使用完全相同的像素尺寸");
-    }
+    if (controlUsesMask && !outputMask) throw new Error("ControlNet Inpaint 需要输出蒙版");
     if (outputMask && (input.controlImage.width !== outputMask.width || input.controlImage.height !== outputMask.height)) throw new Error("结构原图和输出蒙版必须使用完全相同的像素尺寸与坐标");
     const output = parseIrregularScreenOutputSize(input.size);
     if (!output) throw new Error("请选择有效的输出尺寸");
-    if (!input.standardReferences && !structure) throw new Error("请添加异形屏结构控制参数");
-    if (structure && structure.resizeMode !== "stretch") throw new Error("异形屏结构控制必须使用一致的完整图片坐标");
+    if (!input.standardImageModel && !structure) throw new Error("请添加异形屏结构控制参数");
+    if ((structure && structure.resizeMode !== "stretch") || (secondary && secondary.resizeMode !== "stretch")) throw new Error("异形屏结构控制必须使用一致的完整图片坐标");
     const existing = input.existingProject;
     const scene = isIrregularScreenScene(existing?.creationScene) ? existing.creationScene : undefined;
     const byId = new Map(existing?.nodes.map((node) => [node.id, node]));
@@ -213,20 +193,14 @@ export function buildIrregularScreenTemplate(input: IrregularScreenTemplateInput
     const existingMask = owned(scene?.nodeIds.outputMask ?? scene?.inactiveOutputMaskNodeId);
     const mask = outputMask ? imageNode(existingMask, "屏幕输出蒙版", { x: 200, y: 620 }, outputMask, occupied) : undefined;
     const existingContent = owned(scene?.nodeIds.contentReference ?? scene?.inactiveContentNodeId);
-    const reference = contentReference ? imageNode(existingContent, "内容原图", { x: 200, y: 1040 }, contentReference, occupied) : undefined;
     const existingSubject = owned(scene?.nodeIds.subjectReference ?? scene?.inactiveSubjectNodeId);
-    const subject = subjectImage ? imageNode(existingSubject, "主体参考图", { x: 200, y: 1460 }, subjectImage, reference ? [...occupied, reference] : occupied) : undefined;
     const previousGeneration = owned(scene?.nodeIds.generation);
     const generation = previousGeneration || createCanvasNode(CanvasNodeType.Image, { x: 780, y: 360 });
     const referenceBindings: ReferenceBinding[] = [
-        { id: "screen-control", nodeId: control.id, mediaType: "image", role: input.standardReferences ? "reference" : "control-image", order: 0, resolution: "latest" },
+        ...(structure ? [{ id: "screen-control", nodeId: control.id, mediaType: "image" as const, role: "control-image" as const, order: 0, resolution: "latest" as const }] : []),
         ...(mask ? [{ id: "screen-output-mask", nodeId: mask.id, mediaType: "image" as const, role: "output-mask" as const, order: 1, resolution: "latest" as const }] : []),
-        ...(reference ? [{ id: "screen-content-reference", nodeId: reference.id, mediaType: "image" as const, role: "reference" as const, order: input.standardReferences ? 3 : 2, resolution: "latest" as const }] : []),
-        ...(inpaint && mask ? [{ id: "screen-inpaint-mask", nodeId: mask.id, mediaType: "image" as const, role: "mask" as const, order: 3, resolution: "latest" as const }] : []),
-        ...(controlUsesMask && mask ? [{ id: "screen-control-mask", nodeId: mask.id, mediaType: "image" as const, role: "control-mask" as const, order: 4, resolution: "latest" as const }] : []),
+        ...(controlUsesMask && mask ? [{ id: "screen-control-mask", nodeId: mask.id, mediaType: "image" as const, role: "control-mask" as const, order: 2, resolution: "latest" as const }] : []),
     ];
-    if (subject) referenceBindings.push({ id: "screen-subject", nodeId: subject.id, mediaType: "image", role: input.standardReferences ? "reference" : "control-image", order: input.standardReferences ? 2 : 5, resolution: "latest" });
-    referenceBindings.sort((a, b) => a.order - b.order);
     const spec: GenerationSpec = validateGenerationSpec({
         version: GENERATION_CONTRACT_VERSION,
         mode: "image",
@@ -241,7 +215,7 @@ export function buildIrregularScreenTemplate(input: IrregularScreenTemplateInput
                 ? {
                       controlNet: [
                           { id: "screen-control-unit", imageBindingId: "screen-control", ...(controlUsesMask ? { maskBindingId: "screen-control-mask" } : {}), parameters: structure },
-                          ...(input.subjectReference ? [{ id: "screen-subject-unit", imageBindingId: "screen-subject", parameters: input.subjectReference.parameters }] : []),
+                          ...(secondary ? [{ id: "screen-canny-unit", imageBindingId: "screen-control", parameters: secondary }] : []),
                       ],
                   }
                 : {}),
@@ -258,19 +232,20 @@ export function buildIrregularScreenTemplate(input: IrregularScreenTemplateInput
         updatedAt: new Date().toISOString(),
         metadata: {
             ...generation.metadata,
-            ...(input.providerOptions || input.standardReferences ? { providerOptions: input.providerOptions } : {}),
+            providerOptions: input.providerOptions,
             structureControl: structure ? true : undefined,
             ...generationSpecMetadata(spec),
         },
     };
-    const references = input.standardReferences ? [subject, reference] : [reference, subject];
-    const sources = [control, ...[mask, ...references].filter((node): node is CanvasNodeData => Boolean(node))];
-    const managed = [...sources, generationNode];
+    const sources = [...(structure ? [control] : []), ...(mask ? [mask] : [])];
+    const managed = [control, ...(mask ? [mask] : []), generationNode];
     const replacements = new Map(managed.map((node) => [node.id, node]));
     const nodes = (existing?.nodes || []).map((node) => replacements.get(node.id) || node);
     for (const node of managed) if (!byId.has(node.id)) nodes.push(node);
+    // 旧作品重新生成时断开旧参考图，保留其节点和历史图片。
+    const oldBase = previousGeneration?.metadata?.generationSpec?.referenceBindings.find((binding) => binding.id === "screen-structure-base");
     const previousSourceIds = new Set(
-        scene ? [scene.nodeIds.controlImage, scene.nodeIds.outputMask, scene.inactiveOutputMaskNodeId, scene.nodeIds.contentReference, scene.inactiveContentNodeId, scene.nodeIds.subjectReference, scene.inactiveSubjectNodeId] : [],
+        scene ? [scene.nodeIds.controlImage, scene.nodeIds.outputMask, scene.inactiveOutputMaskNodeId, scene.nodeIds.contentReference, scene.inactiveContentNodeId, scene.nodeIds.subjectReference, scene.inactiveSubjectNodeId, oldBase?.nodeId] : [],
     );
     const connections = (existing?.connections || []).filter((connection) => !(connection.toNodeId === scene?.nodeIds.generation && previousSourceIds.has(connection.fromNodeId)));
     for (const source of sources) {
@@ -283,10 +258,10 @@ export function buildIrregularScreenTemplate(input: IrregularScreenTemplateInput
         creationScene: {
             kind: "irregular-screen",
             version: 1,
-            nodeIds: { controlImage: control.id, ...(mask ? { outputMask: mask.id } : {}), ...(reference ? { contentReference: reference.id } : {}), ...(subject ? { subjectReference: subject.id } : {}), generation: generationNode.id },
+            nodeIds: { controlImage: control.id, ...(mask ? { outputMask: mask.id } : {}), generation: generationNode.id },
             ...(!mask && existingMask ? { inactiveOutputMaskNodeId: existingMask.id } : {}),
-            ...(!subject && existingSubject ? { inactiveSubjectNodeId: existingSubject.id } : {}),
-            ...(!reference && existingContent ? { inactiveContentNodeId: existingContent.id } : {}),
+            ...(existingSubject ? { inactiveSubjectNodeId: existingSubject.id } : {}),
+            ...(existingContent ? { inactiveContentNodeId: existingContent.id } : {}),
             ...(scene?.workflow ? { workflow: scene.workflow } : {}),
             maskMode: input.maskMode,
             ...(input.sizeMode ? { sizeMode: input.sizeMode } : {}),

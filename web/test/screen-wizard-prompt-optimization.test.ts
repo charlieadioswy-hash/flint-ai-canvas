@@ -6,9 +6,7 @@ const input: ScreenPromptOptimizationInput = {
     negative: "模糊，不要过曝",
     structure: "uv",
     geometry: { width: 1280, height: 720, hasMask: false, uv: { bounds: { left: 12, top: 8, right: 89, bottom: 92 }, turns: {} } },
-    attachedReferenceRoles: ["structure"],
-    hasSubjectReference: true,
-    generationMode: "img2img",
+    attachedReferenceRoles: ["structure", "subject"],
     triggerWords: ["  showroom  ", "showroom"],
 };
 
@@ -23,8 +21,13 @@ describe("AI optimization for irregular-screen prompts", () => {
         expect(prompt).toContain("Keep raster coordinates, boundary measurements and standalone geometry instructions out of the editable positive prompt.");
         expect(prompt).toContain("Image 1 is the UV projection guide");
         expect(prompt).toContain("which foreground part overlaps which inner edge");
-        expect(prompt).toContain("A separate subject image");
-        expect(prompt).toContain("a content base image");
+        expect(prompt).toContain("Image 2 is the subject reference for this text step only");
+        expect(prompt).toContain("Ignore the reference's background, staging, lighting, and camera geometry");
+        expect(prompt).toContain("The image model receives no subject photo");
+        expect(prompt).toContain("Write the subject's visible details explicitly into the positive prompt");
+        expect(prompt).toContain("Follow the user's explicit subject, theme, material, placement, scale, and framing");
+        expect(prompt).toContain("Use the photo to fill gaps only where it is compatible with the brief");
+        expect(prompt).toContain("Do not refer to attachment names, numbers, or tags in the result");
         expect(prompt).toContain("Aim for at most 1991 characters");
         expect(JSON.parse(prompt.slice(prompt.lastIndexOf("\n\n") + 2))).toEqual({
             positive: input.positive,
@@ -40,14 +43,35 @@ describe("AI optimization for irregular-screen prompts", () => {
         expect(prompt).toContain("UV silhouette bounds (12,8)–(89,92)");
     });
 
+    test("ranks the fixed display boundary above edits that would crop or cross it", () => {
+        const positive = "Crop the base, move the dancers, and put a new ornament inside the excluded opening.";
+        const prompt = buildScreenPromptOptimization({
+            ...input,
+            positive,
+            attachedReferenceRoles: ["structure"],
+            geometry: { ...input.geometry!, hasMask: true },
+        });
+        expect(prompt).toStartWith("MANDATORY. Lock the display outline, openings, and padding. All content MUST fit inside the active area.");
+        expect(prompt).toContain("Apply these mandatory conditions to every returned field. Adapt or omit conflicting details from the brief.");
+        expect(prompt).toContain("The display mask fixes the editable area and openings. The UV fixes the projection.");
+        expect(JSON.parse(prompt.slice(prompt.lastIndexOf("\n\n") + 2)).positive).toBe(positive);
+    });
+
+    test("Liblib uses the text brief with unseen references and leads an environment-only prompt with the scene", () => {
+        const prompt = buildScreenPromptOptimization({ ...input, attachedReferenceRoles: [], positive: "A vaulted hall with arched windows", supportsNegative: true });
+        expect(prompt).toContain("open with its concrete name, count, distinguishing features and intended position");
+        expect(prompt).toContain("For an environment-only request, open with the requested scene and its defining spatial features");
+        expect(prompt).not.toContain("Image 1 is");
+    });
+
     test("asks for a dimensional scene without inventing objects or details for a mask-only project", () => {
         const prompt = buildScreenPromptOptimization({ positive: "八音盒内厅", negative: "", structure: "mask" });
         expect(prompt).toContain("The mask defines the physical display silhouette");
         expect(prompt).toContain("No structure image is attached");
         expect(prompt).toContain("do not introduce a character or prop");
         expect(prompt).not.toContain("projection template");
-        expect(prompt).not.toContain("A separate subject image");
-        expect(prompt).not.toContain("a content base image");
+        expect(prompt).not.toContain("Image 1 is the subject reference");
+        expect(prompt).not.toContain("Use the photo to fill gaps");
     });
 
     test("preserves manual and structured inputs and asks one-prompt providers for visible guardrails", () => {
@@ -89,6 +113,12 @@ describe("AI optimization for irregular-screen prompts", () => {
         expect(screenWizardLiblibPromptError("a".repeat(1998), "", ["ab"])).toContain("触发词");
         expect(screenWizardLiblibPromptError("scene", "a".repeat(2001))).toContain("负向");
         expect(screenWizardLiblibPromptError("", "blur")).toContain("正向");
+    });
+
+    test("applies the Liblib English requirement to prose while allowing named references", () => {
+        const english = "Match @图片1, @图2, @参考图3, @区域4, @角色12, @[node:木雕], @[asset:舞台], @[skill:结构], @[attachment:参考] @[tool:style:7:木纹:Wrench] <LoRA:木雕:0.75>.";
+        expect(screenWizardLiblibPromptError(english, "")).toBe("");
+        expect(screenWizardLiblibPromptError("图2中有木雕舞者", "")).toContain("英文");
     });
 
     test("reserves positive prompt space for UV structure and LoRA triggers in code points", () => {

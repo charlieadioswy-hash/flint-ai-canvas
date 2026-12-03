@@ -1,14 +1,14 @@
 import { Button, Popover } from "antd";
 import { ChevronDown } from "lucide-react";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useState } from "react";
 import { ImageSizePicker } from "@/components/image-size-picker";
 import { LiblibLoraFields } from "@/components/liblib-lora-fields";
 import { ModelPicker } from "@/components/model-picker";
 import { Callout } from "@/components/ui/product/callout";
 import { parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
 import { screenWizardPrompt, screenWizardStructuredPrompt } from "@/lib/canvas/irregular-screen-fields";
-import { screenModelDefaults, screenModelError, screenUsesImageReferences } from "@/lib/canvas/irregular-screen-model";
-import { ImageUpload, ScreenCreationGenerationMode, WizardText } from "./screen-creation-inputs";
+import { screenF1StructurePreset, screenModelDefaults, screenModelError, screenUsesStandardImageModel } from "@/lib/canvas/irregular-screen-model";
+import { WizardText } from "./screen-creation-inputs";
 import { ScreenCreationAdvanced } from "./screen-creation-advanced";
 import type { ScreenWizardProps } from "./screen-wizard";
 import { ScreenWizardPromptEditor } from "./screen-wizard-prompt-editor";
@@ -19,13 +19,11 @@ const lights = [
     { name: "侧面柔光", file: "rembrandt", text: "Soft side lighting with gentle shadows that reveal surface texture and frame depth." },
 ];
 
-export function ScreenWizardGeneration({ fields, onChange, controls, subject, originalUV, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
+export function ScreenWizardGeneration({ fields, onChange, controls, originalUV, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
     const [sizeOpen, setSizeOpen] = useState(false);
-    const referenceHintId = useId();
     const disabled = controls.busy || controls.uploading || controls.loading;
-    const joint = Boolean(subject && fields.useSubject && fields.referenceMode === "joint");
     const { protocol } = screenModelDefaults(controls.config, controls.model);
-    const standard = Boolean(controls.model && screenUsesImageReferences(controls.config, controls.model));
+    const standard = Boolean(controls.model && screenUsesStandardImageModel(controls.config, controls.model));
     const hasDisplayMask = Boolean(controls.effectiveMaskStorageKey || controls.effectiveMaskUrl);
     const modelSize = controls.modelSize || controls.size;
     const source = originalUV || controls.mask;
@@ -46,7 +44,7 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
                     value={controls.model}
                     onChange={controls.setModel}
                     capability="image"
-                    modelDisabledReason={(model) => screenModelError(controls.config, model, { subject: joint, content: controls.generationMode === "img2img" })}
+                    modelDisabledReason={(model) => screenModelError(controls.config, model, hasDisplayMask)}
                     fullWidth
                     showSelectedPrice={false}
                     showOptionPrices
@@ -57,6 +55,14 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
                         请联系管理员启用异形屏生图模型，再开始创作。
                     </Callout>
                 )}
+                {controls.fixedStructureControls && (
+                    <p className="screen-creation-hint">
+                        {hasDisplayMask
+                            ? `完整 UV 用于 Inpaint（强度 ${screenF1StructurePreset.inpaint.strength}）和 Canny（强度 ${screenF1StructurePreset.canny.strength}），蒙版限定显示范围。`
+                            : `完整 UV 用于 Canny（强度 ${screenF1StructurePreset.canny.strength}）引导结构，添加显示范围蒙版后会同时使用 Inpaint。`}
+                    </p>
+                )}
+                {standard && <p className="screen-creation-hint">模型按提示词生成画面。{hasDisplayMask ? "生成后按显示范围蒙版遮黑屏外区域。" : "成图保留模型返回的画面。"}</p>}
             </div>
             {(protocol === "liblib-image" || Boolean(controls.advanced.additionalNetwork?.length)) && (
                 <LiblibLoraFields value={controls.advanced.additionalNetwork} profile={controls.profile?.lora} protocol={protocol} disabled={disabled} onChange={(additionalNetwork) => controls.setAdvanced({ additionalNetwork })} />
@@ -74,21 +80,7 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
             </div>
             <WizardText label="光照方向与氛围" required value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="选择预设或自行填写" />
             <WizardText label="表面材质" required value={fields.finish} setValue={(finish) => onChange({ finish })} placeholder="例如，木纹清晰，金属装饰保留柔和反射" />
-            <div className="screen-wizard-duo screen-wizard-generation-options">
-                <label className="screen-creation-field">
-                    <span>参考方式</span>
-                    <select
-                        aria-label="参考方式"
-                        aria-describedby={standard ? referenceHintId : undefined}
-                        value={joint ? "joint" : "structure"}
-                        onChange={(e) => onChange(e.target.value === "joint" ? { referenceMode: "joint", useSubject: true } : { referenceMode: "structure" })}
-                    >
-                        <option value="joint" disabled={!subject}>
-                            结构＋主体参考
-                        </option>
-                        <option value="structure">{standard ? "仅 UV 参考" : "仅结构控制"}</option>
-                    </select>
-                </label>
+            <div className="screen-wizard-duo">
                 <label className="screen-creation-field">
                     <span>交付尺寸</span>
                     <select value={deliveryWidth ?? 1280} onChange={(e) => onDeliveryWidthChange(Number(e.target.value))}>
@@ -99,81 +91,45 @@ export function ScreenWizardGeneration({ fields, onChange, controls, subject, or
                         ))}
                     </select>
                 </label>
-                {standard && (
-                    <p id={referenceHintId} className="screen-creation-hint">
-                        {joint ? "UV 和主体作为两张参考图传入模型。" : "UV 作为参考图传入模型。"}
-                        {hasDisplayMask ? "成图按显示范围蒙版遮黑屏外区域。" : "成图保留模型返回的画面。"}
-                    </p>
-                )}
+                <div className="screen-creation-field">
+                    <span>模型生成尺寸</span>
+                    {controls.profile ? (
+                        <Popover
+                            open={sizeOpen && !disabled}
+                            onOpenChange={setSizeOpen}
+                            trigger="click"
+                            placement="bottomLeft"
+                            content={
+                                <div className="screen-creation-size-popover">
+                                    <ImageSizePicker
+                                        profile={controls.profile}
+                                        size={modelSize}
+                                        quality={controls.quality}
+                                        imageResolution={controls.imageResolution}
+                                        onChange={(size, quality, resolution) => {
+                                            controls.setSize(size, quality, resolution);
+                                            setSizeOpen(false);
+                                        }}
+                                    />
+                                </div>
+                            }
+                        >
+                            <Button aria-label="模型生成尺寸" aria-expanded={sizeOpen} disabled={disabled}>
+                                {modelSize || "选择尺寸"} <ChevronDown size={13} />
+                            </Button>
+                        </Popover>
+                    ) : (
+                        <small>请先选择可用的生图模型。</small>
+                    )}
+                    {needsPadding && <small>生成时等比补边，交付时按原 UV 比例裁去补边。</small>}
+                </div>
             </div>
-            <div className="screen-creation-field">
-                <span>模型生成尺寸</span>
-                {controls.profile ? (
-                    <Popover
-                        open={sizeOpen && !disabled}
-                        onOpenChange={setSizeOpen}
-                        trigger="click"
-                        placement="bottomLeft"
-                        content={
-                            <div className="screen-creation-size-popover">
-                                <ImageSizePicker
-                                    profile={controls.profile}
-                                    size={modelSize}
-                                    quality={controls.quality}
-                                    imageResolution={controls.imageResolution}
-                                    onChange={(size, quality, resolution) => {
-                                        controls.setSize(size, quality, resolution);
-                                        setSizeOpen(false);
-                                    }}
-                                />
-                            </div>
-                        }
-                    >
-                        <Button aria-label="模型生成尺寸" aria-expanded={sizeOpen} disabled={disabled}>
-                            {modelSize || "选择尺寸"} <ChevronDown size={13} />
-                        </Button>
-                    </Popover>
-                ) : (
-                    <small>请先选择可用的生图模型。</small>
-                )}
-                {needsPadding && <small>生成时等比补边，交付时按原 UV 比例裁去补边。</small>}
-            </div>
-            <details className="screen-wizard-details" open={controls.generationMode === "img2img" ? true : undefined}>
-                <summary>{standard ? "整图改绘" : "整图改绘与局部重绘"}</summary>
-                <ScreenCreationGenerationMode
-                    generationMode={controls.generationMode}
-                    setGenerationMode={controls.setGenerationMode}
-                    imageToImageUnavailableReason={controls.imageToImageUnavailableReason}
-                    disabled={disabled}
-                    standardReferences={standard}
-                />
-                {controls.generationMode === "img2img" && (
-                    <ImageUpload
-                        label="内容原图"
-                        value={controls.reference}
-                        onUpload={controls.uploadReference}
-                        onClear={controls.clearReference}
-                        disabled={disabled}
-                        hint={standard ? "作为额外参考图提供给模型" : "整图改绘使用的底图，局部重绘可直接上传与屏幕 UV 原稿同尺寸的图片"}
-                    />
-                )}
-                {controls.generationMode === "img2img" && controls.inpaint && source?.width && source.height && (
-                    <p className="screen-creation-hint">
-                        内容原图必填，请上传与屏幕 UV 原稿同尺寸的图片（{source.width} × {source.height} 像素）。
-                    </p>
-                )}
-            </details>
-            {!standard && <ScreenCreationAdvanced {...controls} disabled={disabled} subjectControls={joint} />}
+            {!standard && <ScreenCreationAdvanced {...controls} disabled={disabled} />}
         </>
     );
 }
 
 export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pick<ScreenWizardProps, "fields" | "onChange" | "controls">) {
-    const promptDisclosure = useRef<HTMLDetailsElement>(null);
-    const { promptTranslated } = controls;
-    useLayoutEffect(() => {
-        if (promptTranslated && promptDisclosure.current) promptDisclosure.current.open = true;
-    }, [promptTranslated]);
     const disabled = controls.busy || controls.uploading || controls.loading;
     const { protocol } = screenModelDefaults(controls.config, controls.model);
     const prompt = screenWizardPrompt(fields);
@@ -187,14 +143,9 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
     };
     return (
         <section className="screen-wizard-panel" aria-label="画面提示词">
-            <details className="screen-wizard-prompt-disclosure" ref={promptDisclosure} open>
+            <details className="screen-wizard-prompt-disclosure" open>
                 <summary>画面提示词</summary>
                 <fieldset disabled={disabled} className="screen-wizard-fields">
-                    {promptTranslated && (
-                        <p className="screen-creation-hint" role="status">
-                            中文提示词已译为英文并回填。
-                        </p>
-                    )}
                     <ScreenWizardPromptEditor
                         sourcePrompt={sourcePrompt}
                         prompt={prompt}

@@ -1,4 +1,4 @@
-import { deriveIrregularScreenMask, validateIrregularScreenMaskFile, validateIrregularScreenMaskPixels, type IrregularScreenMaskMode } from "@/lib/canvas/irregular-screen-mask";
+import { blackUVExportBounds, deriveIrregularScreenMask, validateIrregularScreenMaskFile, validateIrregularScreenMaskPixels, type IrregularScreenMaskMode } from "@/lib/canvas/irregular-screen-mask";
 import type { IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import { getImageBlob, resolveImageUrl } from "@/services/image-storage";
 import { resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
@@ -6,11 +6,25 @@ import { getActiveUserScope } from "@/lib/user-scope";
 
 export type ScreenImage = IrregularScreenImage & { url: string; blob?: Blob; uploadKey?: string };
 
+function readBitmapPixels(bitmap: ImageBitmap) {
+    const { width, height } = bitmap;
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    const context = canvas.getContext("2d", { willReadFrequently: true });
+    if (!context) throw new Error("浏览器无法读取图片");
+    context.drawImage(bitmap, 0, 0);
+    return context.getImageData(0, 0, width, height);
+}
+
 /** Render alpha boundaries into the RGB control image before it is composited over black padding. */
 export function drawFramedScreenUV(ctx: CanvasRenderingContext2D, bitmap: ImageBitmap, rect: { x: number; y: number; width: number; height: number }) {
     const { x, y, width, height } = rect;
     ctx.drawImage(bitmap, x, y, width, height);
     const pixels = ctx.getImageData(x, y, width, height);
+    // Check the source pixels because resizing can spread the one-pixel alpha border into multiple pixels.
+    const source = width === bitmap.width && height === bitmap.height ? pixels : readBitmapPixels(bitmap);
+    const hasExportPadding = Boolean(blackUVExportBounds(source));
     const data = pixels.data;
     for (let row = 0; row < height; row++) {
         for (let column = 0; column < width; column++) {
@@ -18,7 +32,7 @@ export function drawFramedScreenUV(ctx: CanvasRenderingContext2D, bitmap: ImageB
             const alpha = data[p + 3];
             const right = column + 1 < width ? data[p + 7] : alpha;
             const below = row + 1 < height ? data[p + 4 * width + 3] : alpha;
-            const edge = Math.max(Math.abs(alpha - right), Math.abs(alpha - below));
+            const edge = hasExportPadding ? 0 : Math.max(Math.abs(alpha - right), Math.abs(alpha - below));
             if (alpha === 255 && edge === 0) continue;
             // A black line on transparency otherwise disappears completely in an RGB preprocessor.
             for (let c = 0; c < 3; c++) data[p + c] = Math.max(edge, (data[p + c] * alpha) / 255);
@@ -43,13 +57,7 @@ async function readScreenPixels(blob: Blob, label: "图片" | "屏幕蒙版") {
     }
     try {
         if (bitmap.width > 4096 || bitmap.height > 4096) throw new Error(`${label}宽高不能超过 4096 像素`);
-        const canvas = document.createElement("canvas");
-        canvas.width = bitmap.width;
-        canvas.height = bitmap.height;
-        const context = canvas.getContext("2d", { willReadFrequently: true });
-        if (!context) throw new Error("浏览器无法读取图片");
-        context.drawImage(bitmap, 0, 0);
-        return context.getImageData(0, 0, canvas.width, canvas.height);
+        return readBitmapPixels(bitmap);
     } finally {
         bitmap.close();
     }

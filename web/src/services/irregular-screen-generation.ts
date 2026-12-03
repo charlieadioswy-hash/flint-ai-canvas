@@ -1,7 +1,6 @@
 import { canonicalize } from "json-canonicalize";
 import { nanoid } from "nanoid";
 import type { SetStateAction } from "react";
-import { buildNodeGenerationContext } from "@/components/canvas/canvas-node-generation";
 import {
     buildIrregularScreenTemplate,
     irregularScreenContentRect,
@@ -9,21 +8,20 @@ import {
     MAX_SCREEN_WORKING_DIMENSION,
     parseIrregularScreenOutputSize,
     retainScreenResultBeforeReplace,
-    screenContentReferenceError,
-    usesStandardScreenReferences,
+    screenTextGenerationSpec,
     type IrregularScreenImage,
     type IrregularScreenTemplateInput,
 } from "@/lib/canvas/irregular-screen-domain";
 import type { ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
+import { screenModelDefaults } from "@/lib/canvas/irregular-screen-model";
 import { analyzeScreenUVGeometry, type ScreenUVGeometry } from "@/lib/canvas/irregular-screen-geometry";
-import { controlImageReference, resolveCanvasControlNetInputs } from "@/lib/canvas/controlnet";
+import { resolveCanvasControlNetInputs } from "@/lib/canvas/controlnet";
 import { readNodeGenerationSpec } from "@/lib/canvas/generation-contract";
 import { generationTaskMetadata } from "@/lib/canvas/canvas-project-generation";
 import { applyGenerationTaskResultToNodes, generationTaskOutputsApplied, shouldRecoverCanvasMediaAsset } from "@/lib/canvas/canvas-generation-task-sync";
 import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
-import { useAssetStore } from "@/stores/use-asset-store";
 import type { AiConfig } from "@/stores/use-config-store";
 import { submitBackendGenerationTask } from "@/services/api/generation-task";
 import { createGenerationTask, listGenerationTasks, waitForGenerationTask, type GenerationTask } from "@/services/api/task-center";
@@ -43,11 +41,10 @@ function assertScope(scope: string, signal?: AbortSignal) {
 }
 
 type FrameLayout = ReturnType<typeof screenFrameLayout>;
-type FrameRole = "uv" | "mask" | "image";
+type FrameRole = "uv" | "mask";
 export type ScreenWorkingStructure = { layout: FrameLayout; controlBlob?: Blob; maskBlob?: Blob; geometry: ScreenUVGeometry };
 type ScreenCanvasInput = Omit<IrregularScreenTemplateInput, "existingProject"> & {
     fitScreenToFrame?: boolean;
-    originalUVSize?: Pick<IrregularScreenImage, "width" | "height">;
     workingStructure?: ScreenWorkingStructure;
 };
 
@@ -114,7 +111,7 @@ async function uploadScreenWorkingImage(source: IrregularScreenImage, result: Bl
         fileName,
         expectedUserId: scope,
         signal,
-        idempotencyKey: `screen-fit-v2-${source.storageKey}-${role}-${width}x${height}-${rect.width}x${rect.height}`,
+        idempotencyKey: `screen-fit-${role === "uv" ? "v3" : "v2"}-${source.storageKey}-${role}-${width}x${height}-${rect.width}x${rect.height}`,
     });
     assertScope(scope, signal);
     return { storageKey: resourceStorageKey(resource.id), width, height, name: fileName, mimeType: "image/png", bytes: resource.size };
@@ -128,15 +125,10 @@ export async function persistScreenWorkingControl(source: ScreenImage, working: 
 async function frameScreenInputs(input: ScreenCanvasInput, scope: string, signal?: AbortSignal): Promise<ScreenCanvasInput> {
     const uv = input.controlImage;
     const region = input.outputMask;
-    const base = input.generationMode === "img2img" && input.inpaint ? input.contentReference : undefined;
     const { workingStructure } = input;
     const layout = workingStructure?.layout || screenFrameLayout(uv, input.size);
     if (region && (region.width !== uv.width || region.height !== uv.height)) throw new Error("结构原图和输出蒙版必须使用完全相同的像素尺寸与坐标");
-    if (input.generationMode === "img2img" && input.contentReference) {
-        const issue = screenContentReferenceError(input.contentReference, !!base, uv, input.originalUVSize);
-        if (issue) throw new Error(issue);
-    }
-    const { width, height, needsPadding } = layout;
+    const { needsPadding } = layout;
     async function frameImage(source: IrregularScreenImage, role: FrameRole, prepared?: Blob): Promise<IrregularScreenImage> {
         assertScope(scope, signal);
         const result = prepared || (await renderScreenWorkingImage(await screenWorkingBlob(source, signal), role, layout, signal));
@@ -144,9 +136,7 @@ async function frameScreenInputs(input: ScreenCanvasInput, scope: string, signal
     }
     const controlImage = needsPadding ? await frameImage(uv, "uv", workingStructure?.controlBlob) : uv;
     const outputMask = needsPadding && region ? await frameImage(region, "mask", workingStructure?.maskBlob) : region;
-    const resizeBase = base && (needsPadding || base.width !== width || base.height !== height || (base.bytes ?? 0) > 10 * 1024 * 1024);
-    const contentReference = resizeBase ? await frameImage(base, "image") : input.contentReference;
-    return { ...input, controlImage, outputMask, contentReference };
+    return { ...input, controlImage, outputMask };
 }
 
 export async function saveScreenCanvas(id: string, input: ScreenCanvasInput, signal?: AbortSignal) {
@@ -175,39 +165,33 @@ export async function saveScreenCanvas(id: string, input: ScreenCanvasInput, sig
     return saved;
 }
 
-function screenGenerationInputs(project: CanvasProject) {
+function screenGenerationInputs(project: CanvasProject, config: AiConfig) {
     if (!isIrregularScreenScene(project.creationScene)) throw new Error("画布不是异形屏场景");
     const nodeIds = project.creationScene.nodeIds;
     const nodeId = nodeIds.generation;
     const node = project.nodes.find((item) => item.id === nodeId);
     if (!node) throw new Error("生成节点已移除，请在画布中恢复");
-    const spec = readNodeGenerationSpec(node);
-    if (!spec?.prompt.trim()) throw new Error("请输入画面描述");
-    const context = buildNodeGenerationContext(nodeId, project.nodes, project.connections, spec.prompt, useAssetStore.getState().assets, true);
-    const expectedReferences = [...(usesStandardScreenReferences(spec) ? [nodeIds.controlImage, nodeIds.subjectReference] : []), nodeIds.contentReference].filter(Boolean);
-    if (context.referenceImages.length !== expectedReferences.length || context.referenceImages.some((image, index) => image.id !== expectedReferences[index])) {
-        throw new Error("画布的参考图或顺序已更改，请在完整画布生成，或恢复异形屏参考图连线");
+    const stored = readNodeGenerationSpec(node);
+    if (!stored?.prompt.trim()) throw new Error("请输入画面描述");
+    const spec = screenTextGenerationSpec(stored, nodeIds);
+    const { controlNet, outputMask } = resolveCanvasControlNetInputs({ ...node, metadata: { ...node.metadata, generationSpec: spec, structureControl: Boolean(spec.options.controlNet?.length) } }, project.nodes);
+    let providerOptions = node.metadata?.providerOptions;
+    const { protocol, defaults } = screenModelDefaults(config, config.model);
+    if (protocol === "liblib-image" && providerOptions?.[protocol]) {
+        const { inpaintMaskMode: _legacyMaskMode, ...options } = providerOptions[protocol];
+        providerOptions = { ...providerOptions, [protocol]: { ...options, templateUuid: defaults.textToImageTemplateUuid || defaults.templateUuid } };
     }
-    const controls = resolveCanvasControlNetInputs(node, project.nodes);
-    let referenceImages = context.referenceImages;
-    if (controls.mask) {
-        const sourceNode = project.nodes.find((item) => item.id === referenceImages[0]?.id);
-        const source = sourceNode ? controlImageReference(sourceNode) : null;
-        if (!source) throw new Error("蒙版重绘需要先添加内容原图");
-        if (source.width !== controls.mask.width || source.height !== controls.mask.height) throw new Error("蒙版重绘内容原图和屏幕蒙版必须使用完全相同的像素尺寸");
-        referenceImages = [{ ...referenceImages[0], width: source.width, height: source.height }];
-    }
-    return { nodeId, spec, prompt: context.prompt, referenceImages, controls, providerOptions: node.metadata?.providerOptions };
+    return { nodeId, spec, controlNet, outputMask, providerOptions };
 }
 
 export async function submitScreenGeneration(project: CanvasProject, config: AiConfig, signal?: AbortSignal, snapshot?: ScreenVersionSnapshot) {
     const scope = getActiveUserScope();
-    const inputs = screenGenerationInputs(project);
-    const { nodeId, spec, prompt, referenceImages, controls, providerOptions } = inputs;
+    const inputs = screenGenerationInputs(project, config);
+    const { nodeId, spec, controlNet, outputMask, providerOptions } = inputs;
     const conflict = "画布生成配置已在其他位置更新，请核对后重新提交";
     const currentInputs = () => {
         const current = useCanvasStore.getState().openProject(project.id);
-        if (!current || (current !== project && canonicalize(screenGenerationInputs(current)) !== canonicalize(inputs))) throw new Error(conflict);
+        if (!current || (current !== project && canonicalize(screenGenerationInputs(current, config)) !== canonicalize(inputs))) throw new Error(conflict);
         return current;
     };
     const current = currentInputs();
@@ -221,7 +205,7 @@ export async function submitScreenGeneration(project: CanvasProject, config: AiC
         metadata: {
             ...node.metadata,
             screenVersionId: undefined,
-            screenVersionSnapshot: snapshot && structuredClone({ ...snapshot, ...(usesStandardScreenReferences(spec) ? { standardReferences: true } : {}), controls: spec.options.controlNet }),
+            screenVersionSnapshot: snapshot && structuredClone({ ...snapshot, controls: controlNet.length ? spec.options.controlNet : undefined }),
             status: "loading",
             errorDetails: undefined,
             taskId: undefined,
@@ -240,11 +224,10 @@ export async function submitScreenGeneration(project: CanvasProject, config: AiC
             {
                 projectId: project.id,
                 mode: "image",
-                prompt,
+                prompt: spec.prompt,
                 config,
-                referenceImages,
-                ...controls,
-                controlNet: controls.controlNet.length ? controls.controlNet : undefined,
+                controlNet: controlNet.length ? controlNet : undefined,
+                outputMask,
                 clientOperationId: operationId,
                 signal,
                 metadata: { nodeId, source: "irregular-screen", providerOptions },
