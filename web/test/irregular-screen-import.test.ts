@@ -17,7 +17,7 @@ import { screenProjectVersionNodes } from "@/pages/screen-creation/screen-projec
 import { createCanvasNode } from "@/lib/canvas/canvas-project-domain";
 import { applyCanvasImageRotation, currentImageRotation, type CanvasImageRotation } from "@/lib/canvas/canvas-image-rotation";
 import { retainScreenResultBeforeReplace, screenVersionId, type IrregularScreenScene } from "@/lib/canvas/irregular-screen-domain";
-import { emptyScreenWorkflow } from "@/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import { requiresMaterializedCanvasAsset } from "@/lib/canvas/canvas-node-asset";
 import { CanvasNodeType } from "@/types/canvas";
 
@@ -205,6 +205,16 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
             ],
         },
     };
+    const refinementImage = (name: string) => ({ width: 1280, height: 720, storageKey: "resource:" + name, assetId: name + "-asset" });
+    const savedRefinement: ScreenRefinementRun = {
+        status: "running",
+        base: refinementImage("refinement-base"),
+        imageModel: "image-model",
+        textModel: "vision-model",
+        rounds: [{ round: 1, editPrompt: "carve the frame", image: refinementImage("refinement-result"), rawImage: refinementImage("refinement-raw"), outcome: "accepted", summary: "geometry retained" }],
+        bestRound: 1,
+        plan: { summary: "planned second round", editPrompt: "next round" },
+    };
     const project: CanvasProject = {
         id: "screen",
         title: "展厅屏幕",
@@ -212,7 +222,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         updatedAt: "now",
         nodes: [output],
         connections: [],
-        creationScene: scene,
+        creationScene: { ...scene, workflow: { ...scene.workflow!, refinements: { first: savedRefinement } } },
         chatSessions: [],
         activeChatId: null,
         viewport: { x: 0, y: 0, k: 1 },
@@ -232,6 +242,9 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         "resource:direct-ref",
         "resource:layer-source",
         "resource:layer-base",
+        "resource:refinement-base",
+        "resource:refinement-result",
+        "resource:refinement-raw",
         historyKey,
     ];
     expect([...canvasArchiveMediaKeys(project)].sort()).toEqual(expected.toSorted());
@@ -266,6 +279,20 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         const copied = remapImportedCanvasNode(item.project.nodes[0], media, item.project.creationScene);
         const remoteFiles = new Map([...media].map(([old, { storageKey }]) => [old, { storageKey: uploaded.get(storageKey)!, url: resources.resourceFileUrl(uploaded.get(storageKey)!.slice("resource:".length)) }]));
         const remoteNode = remapImportedCanvasNode(item.project.nodes[0], remoteFiles, item.project.creationScene);
+        const remoteScene = remapImportedScreenScene(item.project.creationScene, remoteFiles);
+        const remoteRefinement = remoteScene?.workflow?.refinements?.first;
+        expect(remoteRefinement).toMatchObject({ status: "failed", bestRound: 1, summary: "导出时精修仍在进行。此副本保留了当时已保存的图片。" });
+        expect(remoteRefinement?.plan).toBeUndefined();
+        expect(remoteRefinement?.base).toEqual({ width: 1280, height: 720, storageKey: "resource:new-refinement-base" });
+        expect(remoteRefinement?.rounds[0]).toEqual({
+            round: 1,
+            editPrompt: "carve the frame",
+            image: { width: 1280, height: 720, storageKey: "resource:new-refinement-result" },
+            rawImage: { width: 1280, height: 720, storageKey: "resource:new-refinement-raw" },
+            outcome: "accepted",
+            summary: "geometry retained",
+        });
+        expect(savedRefinement.status).toBe("running");
         for (const [node, mapping] of [
             [copied, media],
             [remoteNode, remoteFiles],
@@ -304,6 +331,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         expect([...collectImageStorageKeys(imported)].sort()).toEqual([...uploaded.keys()].sort());
         const synced = await ensureRemoteResourceReferences(imported, uploaded);
         expect(JSON.stringify(synced)).not.toContain("image:guest:");
+        expect(synced.creationScene?.workflow?.refinements).toEqual(remoteScene?.workflow?.refinements);
         expect(synced.nodes[0].metadata?.screenVersionSnapshot?.rawImage).toEqual(remoteNode.metadata?.screenVersionSnapshot?.rawImage);
         expect(synced.nodes[0].metadata?.imageRotation).toEqual(remoteNode.metadata?.imageRotation);
         expect(synced.nodes[0].metadata?.layerExtraction).toEqual(remoteNode.metadata?.layerExtraction);

@@ -1,8 +1,7 @@
 import type { ImageCapabilityConfig } from "@/lib/model-capabilities";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ScreenGenerationSettings } from "@/lib/canvas/irregular-screen-model";
-import type { ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
-import type { ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
+import type { ScreenProjectStep, ScreenRefinementRound, ScreenRefinementRun, ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 
 export type ScreenAdvancedSettings = ScreenGenerationSettings;
@@ -23,6 +22,17 @@ export type ScreenCreationResult = {
     height?: number;
     createdAt?: string;
     snapshot?: ScreenVersionSnapshot;
+    refinementBaseId?: string;
+    refinementRound?: number;
+    refinementOutcome?: ScreenRefinementRound["outcome"];
+};
+
+export type ScreenCreationRefinement = {
+    run?: ScreenRefinementRun;
+    models: { value: string; label: string }[];
+    unavailableReason?: string;
+    onStart: (model: string) => void;
+    onResume: () => void;
 };
 
 export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
@@ -47,6 +57,7 @@ export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
     editVersion: (id: string) => void;
     exportSelected: () => Promise<void>;
     deliveryId?: string;
+    refinement?: ScreenCreationRefinement;
     drafts: { id: string; label: string }[];
     activeDraft: string;
     switchDraft: (id: string) => void;

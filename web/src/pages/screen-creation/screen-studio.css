@@ -150,6 +150,29 @@
 .screen-review-actions {
     margin-top: auto;
 }
+.screen-refinement-review,
+.screen-refinement-model {
+    display: grid;
+    gap: 6px;
+    overflow-wrap: anywhere;
+}
+.screen-refinement-review {
+    justify-items: start;
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+}
+.screen-refinement-review .screen-review-actions {
+    align-items: end;
+}
+.screen-refinement-model {
+    max-width: 100%;
+}
+.screen-refinement-model select {
+    max-width: 100%;
+}
+.screen-refinement-rounds li[aria-current="true"] > strong {
+    color: var(--primary);
+}
 .screen-review-stage {
     position: relative;
     display: grid;

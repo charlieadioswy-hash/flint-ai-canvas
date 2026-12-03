@@ -1,6 +1,6 @@
 import { nanoid } from "nanoid";
 import { isIrregularScreenScene, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
-import { emptyScreenWorkflow, type ScreenProjectDraft, type ScreenProjectWorkflow, type ScreenReviewCheck } from "@/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, MAX_SCREEN_REFINEMENT_ROUNDS, screenRefinementRoundId, type ScreenProjectDraft, type ScreenProjectWorkflow, type ScreenRefinementRun, type ScreenReviewCheck } from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 
 export function createScreenProject(title: string, initialDraft?: ScreenProjectDraft): string {
@@ -60,9 +60,21 @@ export function setScreenProjectDelivery(projectId: string, taskId: string) {
     editWorkflow(projectId, (workflow) => ({ ...workflow, deliveryId: taskId }));
 }
 
+export function updateScreenProjectRefinement(projectId: string, baseVersionId: string, update: (run: ScreenRefinementRun | undefined) => ScreenRefinementRun) {
+    editWorkflow(projectId, (workflow, project) => {
+        const base = project.nodes.find((node) => screenVersionId(node) === baseVersionId && node.metadata?.status === "success" && node.metadata.screenVersionSnapshot && node.metadata.storageKey);
+        if (!base) throw new Error("精修底图已不可用，请重新选择生成版本");
+        const run = update(workflow.refinements?.[baseVersionId]);
+        if (run.rounds.length > MAX_SCREEN_REFINEMENT_ROUNDS || run.rounds.some((round, index) => round.round !== index + 1)) throw new Error(`精修轮次必须连续，最多 ${MAX_SCREEN_REFINEMENT_ROUNDS} 轮`);
+        return { ...workflow, refinements: { ...workflow.refinements, [baseVersionId]: run } };
+    });
+}
+
 export function setScreenVersionReviewCheck(projectId: string, taskId: string, check: ScreenReviewCheck, checked: boolean) {
     editWorkflow(projectId, (workflow, project) => {
-        if (!project.nodes.some((node) => screenVersionId(node) === taskId && node.metadata?.status === "success" && node.metadata.screenVersionSnapshot)) {
+        const isGenerated = project.nodes.some((node) => screenVersionId(node) === taskId && node.metadata?.status === "success" && node.metadata.screenVersionSnapshot);
+        const isAcceptedRefinement = Object.entries(workflow.refinements || {}).some(([baseId, run]) => run.rounds.some((round) => round.outcome === "accepted" && round.image && screenRefinementRoundId(baseId, round.round) === taskId));
+        if (!isGenerated && !isAcceptedRefinement) {
             throw new Error("此生成版本已不可用，请重新选择版本。");
         }
         const checks = new Set(workflow.reviewChecks?.[taskId]);

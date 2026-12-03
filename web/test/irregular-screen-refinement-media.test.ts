@@ -1,0 +1,166 @@
+import { expect, spyOn, test } from "bun:test";
+import { registerScreenRefinementCandidate, screenRefinementFrameMatches, ScreenRefinementRegistrationError } from "../src/services/irregular-screen-refinement-media";
+import * as media from "../src/services/irregular-screen-media";
+import * as storage from "../src/services/image-storage";
+
+type Color = readonly [number, number, number, number];
+type Raster = { width: number; height: number; data: Uint8ClampedArray };
+
+const wooden: Color = [124, 82, 44, 255];
+const copper: Color = [207, 131, 73, 255];
+const black: Color = [0, 0, 0, 255];
+const white: Color = [255, 255, 255, 255];
+
+function raster(width: number, height: number, color: (x: number, y: number) => Color): Raster {
+    const data = new Uint8ClampedArray(width * height * 4);
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) data.set(color(x, y), (y * width + x) * 4);
+    }
+    return { width, height, data };
+}
+
+function image(storageKey: string, { width, height }: Pick<Raster, "width" | "height">) {
+    return { storageKey, width, height };
+}
+
+function fixture(images: Record<string, Raster>) {
+    const blobs = new Map(Object.keys(images).map((key) => [key, new Blob([key])]));
+    const decoded = new Map(Array.from(blobs, ([key, blob]) => [blob, images[key]]));
+    const outputs: Raster[] = [];
+    let closed = 0;
+    const globals = {
+        createImageBitmap: async (blob: Blob) => ({ ...decoded.get(blob)!, close: () => closed++ }),
+        document: {
+            createElement: () => {
+                let data: Uint8ClampedArray;
+                const canvas = {
+                    width: 0,
+                    height: 0,
+                    getContext: () => ({
+                        canvas,
+                        drawImage: (source: Raster, _x: number, _y: number, width = source.width, height = source.height) => {
+                            data = raster(width, height, (x, y) => {
+                                const offset = (Math.floor((y * source.height) / height) * source.width + Math.floor((x * source.width) / width)) * 4;
+                                return [source.data[offset], source.data[offset + 1], source.data[offset + 2], source.data[offset + 3]];
+                            }).data;
+                        },
+                        getImageData: () => ({ width: canvas.width, height: canvas.height, data: data.slice() }),
+                        putImageData: (pixels: Raster) => {
+                            data = pixels.data.slice();
+                        },
+                    }),
+                    toBlob: (callback: (blob: Blob) => void) => {
+                        outputs.push({ width: canvas.width, height: canvas.height, data });
+                        callback(new Blob([new Uint8Array(data)], { type: "image/png" }));
+                    },
+                };
+                return canvas;
+            },
+        },
+    };
+    const previous = new Map<string, PropertyDescriptor | undefined>();
+    for (const [key, value] of Object.entries(globals)) {
+        previous.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+        Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
+    }
+    const read = spyOn(storage, "getImageBlob").mockImplementation(async (key) => blobs.get(key) || null);
+    const persist = spyOn(media, "persistScreenImage").mockImplementation(async (value) => ({ ...value, storageKey: "resource:registered", mimeType: value.blob?.type, bytes: value.blob?.size }));
+    return {
+        outputs,
+        read,
+        persist,
+        closed: () => closed,
+        restore: () => {
+            read.mockRestore();
+            persist.mockRestore();
+            for (const [key, descriptor] of previous) {
+                if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+                else Reflect.deleteProperty(globalThis, key);
+            }
+        },
+    };
+}
+
+test("centers the explicit UV-space mask, preserves holes and edges, and reuses the registration identity", async () => {
+    const original = raster(14, 10, () => wooden);
+    const candidate = raster(28, 20, () => copper);
+    const mask = raster(10, 10, (x, y) => {
+        if (x === 1 && y === 3) return [128, 128, 128, 255];
+        return x >= 1 && x <= 8 && y >= 1 && y <= 8 && !(x === 5 && y === 5) ? white : black;
+    });
+    const run = fixture({ original, candidate, mask });
+    try {
+        const request = { original: image("original", original), candidate: image("candidate", candidate), uv: image("uv", mask), mask: image("mask", mask), frame: { width: 14, height: 10 } };
+        const signal = new AbortController().signal;
+        expect(await registerScreenRefinementCandidate(request, signal)).toMatchObject({ storageKey: "resource:registered", width: 14, height: 10, mimeType: "image/png" });
+        const expected = raster(14, 10, (x, y) => {
+            const inside = x >= 4 && x <= 9 && y >= 2 && y <= 7;
+            const nearHole = Math.abs(x - 7) <= 1 && Math.abs(y - 5) <= 1;
+            const nearPartialEdge = x === 4 && Math.abs(y - 3) <= 1;
+            return inside && !nearHole && !nearPartialEdge ? copper : wooden;
+        });
+        expect(run.outputs[0]).toEqual(expected);
+        expect(run.read.mock.calls.map(([key]) => key)).toEqual(["original", "candidate", "mask"]);
+        expect(run.closed()).toBe(3);
+        await registerScreenRefinementCandidate(request, signal);
+        expect(run.persist.mock.calls[0][1]).toBe(run.persist.mock.calls[1][1]);
+    } finally {
+        run.restore();
+    }
+});
+
+test("uses a closed UV outline without interpreting its black interior as excluded", async () => {
+    const original = raster(11, 9, () => wooden);
+    const candidate = raster(11, 9, () => copper);
+    const uv = raster(11, 9, (x, y) => (((x === 1 || x === 9) && y >= 1 && y <= 7) || ((y === 1 || y === 7) && x >= 1 && x <= 9) ? white : black));
+    const run = fixture({ original, candidate, uv });
+    try {
+        await registerScreenRefinementCandidate({ original: image("original", original), candidate: image("candidate", candidate), uv: image("uv", uv), frame: { width: 11, height: 9 } }, new AbortController().signal);
+        expect(run.outputs[0]).toEqual(raster(11, 9, (x, y) => (x >= 2 && x <= 8 && y >= 2 && y <= 6 ? copper : wooden)));
+    } finally {
+        run.restore();
+    }
+});
+
+test("preserves base output dimensions when the provider raster differs from the nominal frame", async () => {
+    const original = raster(7, 5, () => wooden);
+    const candidate = raster(14, 10, () => copper);
+    const mask = raster(10, 10, (x, y) => (x >= 1 && x <= 8 && y >= 1 && y <= 8 ? white : black));
+    const run = fixture({ original, candidate, mask });
+    try {
+        const request = { original: image("original", original), candidate: image("candidate", candidate), uv: image("uv", mask), mask: image("mask", mask), frame: { width: 14, height: 10 } };
+        expect(await registerScreenRefinementCandidate(request, new AbortController().signal)).toMatchObject({ width: 7, height: 5 });
+        expect(run.outputs[0]).toEqual(raster(7, 5, (x, y) => (x >= 3 && x <= 4 && y >= 2 && y <= 3 ? copper : wooden)));
+    } finally {
+        run.restore();
+    }
+});
+
+test("rejects provider cropping and an unidentified silhouette while missing resources remain retryable", async () => {
+    const original = raster(12, 8, () => wooden);
+    const candidate = raster(12, 8, () => copper);
+    const square = raster(8, 8, () => copper);
+    const uv = raster(8, 8, () => black);
+    const run = fixture({ original, candidate, square, uv });
+    const request = { original: image("original", original), uv: image("uv", uv), frame: { width: 12, height: 8 } };
+    const signal = new AbortController().signal;
+    try {
+        await expect(registerScreenRefinementCandidate({ ...request, candidate: image("square", original) }, signal)).rejects.toThrow(ScreenRefinementRegistrationError);
+        await expect(registerScreenRefinementCandidate({ ...request, candidate: image("candidate", candidate) }, signal)).rejects.toThrow("无法从 UV 确定显示范围");
+        const readError = await registerScreenRefinementCandidate({ ...request, candidate: image("missing", candidate) }, signal).catch((error: unknown) => error);
+        expect(readError).toBeInstanceOf(Error);
+        expect(readError).not.toBeInstanceOf(ScreenRefinementRegistrationError);
+        expect(run.persist).not.toHaveBeenCalled();
+        expect(run.closed()).toBe(6);
+    } finally {
+        run.restore();
+    }
+});
+
+test("matches only proportional raster sizes with shorter-edge pixel rounding", () => {
+    expect(screenRefinementFrameMatches({ width: 1280, height: 720 }, { width: 1920, height: 1080 })).toBe(true);
+    expect(screenRefinementFrameMatches({ width: 1000, height: 563 }, { width: 1920, height: 1080 })).toBe(true);
+    expect(screenRefinementFrameMatches({ width: 563, height: 1000 }, { width: 1080, height: 1920 })).toBe(true);
+    expect(screenRefinementFrameMatches({ width: 1920, height: 1082 }, { width: 1920, height: 1080 })).toBe(false);
+    expect(screenRefinementFrameMatches({ width: 1536, height: 1024 }, { width: 1920, height: 1080 })).toBe(false);
+});

@@ -9,6 +9,33 @@ import type { ScreenUVGeometry } from "./irregular-screen-geometry";
 
 export type ScreenProjectStep = 1 | 2 | 3 | 4 | 5;
 export type ScreenReviewCheck = "outline" | "overlap" | "seam";
+export const MAX_SCREEN_REFINEMENT_ROUNDS = 3;
+
+export type ScreenRefinementRound = {
+    round: number;
+    editPrompt: string;
+    createdAt?: string;
+    image?: IrregularScreenImage;
+    rawImage?: IrregularScreenImage;
+    outcome?: "accepted" | "rejected";
+    summary?: string;
+};
+
+export type ScreenRefinementRun = {
+    imageModel: string;
+    textModel: string;
+    base: IrregularScreenImage;
+    rounds: ScreenRefinementRound[];
+    status: "running" | "complete" | "failed";
+    summary?: string;
+    plan?: { summary: string; editPrompt: string };
+    bestRound?: number;
+};
+
+export function screenRefinementRoundId(baseVersionId: string, round: number) {
+    return `${baseVersionId}:refinement:${round}`;
+}
+
 export type ScreenProjectDraft = {
     step: ScreenProjectStep;
     fields: ScreenWizardFields;
@@ -43,6 +70,7 @@ export type ScreenProjectWorkflow = {
     lastCompletedTaskId?: string;
     deliveryId?: string;
     reviewChecks?: Record<string, ScreenReviewCheck[]>;
+    refinements?: Record<string, ScreenRefinementRun>;
 };
 
 export type ScreenVersionSnapshot = {

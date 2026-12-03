@@ -14,7 +14,7 @@ import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
 import { screenControlParameters, screenF1StructurePreset, screenModelError, screenPickerConfig } from "../src/lib/canvas/irregular-screen-model";
 import { ControlNetParameterFields } from "../src/components/controlnet-parameter-fields";
 import { emptyScreenWizardFields } from "../src/lib/canvas/irregular-screen-fields";
-import { emptyScreenWorkflow } from "../src/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, screenRefinementRoundId, type ScreenRefinementRun } from "../src/lib/canvas/irregular-screen-workflow";
 import { ScreenCreationWorkspace } from "../src/pages/screen-creation/screen-creation-workspace";
 import { ScreenCreationMaskGuide } from "../src/pages/screen-creation/screen-creation-mask-guide";
 import { ScreenCreationPreviewImage } from "../src/pages/screen-creation/screen-creation-preview-image";
@@ -353,6 +353,73 @@ test("a two-stage historical version exposes its structural base with both model
     const previous = render({ step: 5, results, selectedResultId: "single" });
     expect(previous).not.toContain("结构底图");
     expect(previous).not.toContain("<b>结构底图模型</b>");
+});
+
+test("refinement shows a model selector, saved round decisions and a resumable checkpoint", () => {
+    const draft = emptyScreenWorkflow().drafts.main;
+    draft.uv = { storageKey: "resource:uv", width: 1280, height: 720 };
+    draft.mask = { ...draft.uv, storageKey: "resource:mask" };
+    const image = { ...draft.uv, storageKey: "resource:base" };
+    const base = { id: "base", url: "blob:base", snapshot: { draft, prompt: "Original", modelLabel: "F.1", createdAt: "2026-12-01" } };
+    const models = [{ value: "gpt-image", label: "GPT Image" }];
+    const refinement = { models, onStart: noop, onResume: noop };
+    const ready = render({ step: 5, results: [base], selectedResultId: base.id, refinement });
+    expect(ready).toContain("最多精修 3 轮");
+    expect(ready).toContain('<option value="gpt-image" selected="">GPT Image</option>');
+    expect(buttonAttributes(ready, "开始精修")).not.toContain("disabled");
+    const run: ScreenRefinementRun = {
+        base: image,
+        textModel: "vision",
+        imageModel: "gpt-image",
+        status: "running",
+        rounds: [{ round: 1, editPrompt: "refine", image: { ...image, storageKey: "resource:round" }, outcome: "accepted", summary: "轮廓和折线通过" }],
+        bestRound: 1,
+        summary: "轮廓和折线通过",
+    };
+    const attempt = { ...base, id: screenRefinementRoundId(base.id, 1), url: "blob:refined", refinementBaseId: base.id, refinementRound: 1, refinementOutcome: "accepted" as const };
+    const restored = render({ step: 5, results: [attempt, base], selectedResultId: attempt.id, refinement: { ...refinement, run } });
+    expect(restored).toContain('aria-label="查看 V01"');
+    expect(restored).toContain('aria-label="查看 V01 · 精修 1"');
+    expect(restored).toContain('aria-current="true"><strong>第 1 轮</strong>');
+    expect(restored).toContain("推荐交付");
+    expect(restored.match(/轮廓和折线通过/g)).toHaveLength(1);
+    expect(restored).toContain("已校对 1 / 3 轮");
+    expect(restored.match(/type="checkbox"/g)).toHaveLength(3);
+    expect(restored).toContain("选定此版并导出");
+    expect(restored).not.toContain("基于 V01 · 精修 1 修改");
+    expect(buttonAttributes(restored, "继续精修")).not.toContain("disabled");
+    const completed = render({ step: 5, results: [attempt, base], selectedResultId: attempt.id, refinement: { ...refinement, run: { ...run, status: "complete" } } });
+    expect(completed).toContain("精修已完成");
+    expect(completed).not.toContain("继续精修");
+    const rejectedRun = { ...run, status: "complete" as const, bestRound: undefined, rounds: [{ ...run.rounds[0], outcome: "rejected" as const, rawImage: run.rounds[0].image, image: undefined }] };
+    const rejected = render({ step: 5, results: [{ ...attempt, refinementOutcome: "rejected" }, base], selectedResultId: attempt.id, refinement: { ...refinement, run: rejectedRun } });
+    expect(rejected).toContain("下载此轮成图");
+    expect(rejected).not.toContain("选定此版并导出");
+    expect(rejected).not.toContain('type="checkbox"');
+    expect(rejected).toContain('aria-label="放大V01 · 精修 1 生图原图"');
+    expect(rejected).toContain("<strong>第 1 轮</strong> · 未通过");
+    expect(rejected).not.toContain("此版本未保存套蒙版前的原图");
+});
+
+test("refinement round status distinguishes active generation and review from saved checkpoints", () => {
+    const draft = emptyScreenWorkflow().drafts.main;
+    const image = { storageKey: "resource:base", width: 1280, height: 720 };
+    const base = { id: "base", url: "blob:base", snapshot: { draft, prompt: "Original", modelLabel: "F.1", createdAt: "2026-12-01" } };
+    const pending = { round: 1, editPrompt: "Refine" };
+    for (const [round, active, paused] of [
+        [pending, "生成中", "等待生成"],
+        [{ ...pending, rawImage: { ...image, storageKey: "resource:raw" } }, "校对中", "待校对"],
+    ] as const) {
+        const run: ScreenRefinementRun = { base: image, imageModel: "image", textModel: "vision", status: "running", rounds: [round] };
+        const refinement = { onStart: noop, onResume: noop, models: [], run };
+        for (const [busy, label] of [
+            [true, active],
+            [false, paused],
+        ] as const) {
+            const markup = render({ step: 5, results: [base], selectedResultId: base.id, refinement, busy });
+            expect(markup).toContain(`<strong>第 1 轮</strong> · ${label}`);
+        }
+    }
 });
 
 test("review distinguishes subject prompt references from legacy generation inputs", () => {

@@ -2,11 +2,11 @@ import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
 import { model3DFormat } from "@/lib/model3d-formats";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import type { Model3DImageBinding } from "@/lib/canvas/model3d";
-import { isScreenGenerationNode, screenVersionId, type IrregularScreenScene } from "./irregular-screen-domain";
+import { isScreenGenerationNode, screenVersionId, type IrregularScreenImage, type IrregularScreenScene } from "./irregular-screen-domain";
 import { screenArchiveImageKey, screenReferenceStorageKey } from "./irregular-screen-archive";
 import type { CanvasImageRotation, RotationImage } from "./canvas-image-rotation";
 import type { ImageLayerSource } from "./canvas-image-layer-strategy";
-import type { ScreenProjectDraft } from "./irregular-screen-workflow";
+import type { ScreenProjectDraft, ScreenRefinementRun } from "./irregular-screen-workflow";
 
 export type ImportedCanvasMedia = { storageKey: string; url: string };
 const isBlob = (value?: string) => Boolean(value?.startsWith("blob:"));
@@ -36,17 +36,37 @@ function remapScreenRotation(rotation: CanvasImageRotation, media: ReadonlyMap<s
     };
 }
 
+function remapScreenProjectImage(image: IrregularScreenImage, media: ReadonlyMap<string, ImportedCanvasMedia>): IrregularScreenImage {
+    const imported = media.get(image.storageKey);
+    if (!imported) throw new Error(`异形屏项目缺少图片文件：${image.storageKey}`);
+    const { assetId: _sourceAsset, ...attributes } = image;
+    return { ...attributes, storageKey: imported.storageKey };
+}
+
 function remapScreenDraft(draft: ScreenProjectDraft, media: ReadonlyMap<string, ImportedCanvasMedia>): ScreenProjectDraft {
     const copy = { ...draft };
     for (const role of ["originalUV", "uv", "mask", "subject", "subjectOriginal", "contentReference"] as const) {
         const image = draft[role];
         if (!image) continue;
-        const imported = media.get(image.storageKey);
-        if (!imported) throw new Error(`异形屏草稿缺少媒体文件：${image.storageKey}`);
-        const { assetId: _sourceAsset, ...attributes } = image;
-        copy[role] = { ...attributes, storageKey: imported.storageKey };
+        copy[role] = remapScreenProjectImage(image, media);
     }
     return copy;
+}
+
+function remapScreenRefinement(run: ScreenRefinementRun, media: ReadonlyMap<string, ImportedCanvasMedia>): ScreenRefinementRun {
+    const copy = {
+        ...run,
+        base: remapScreenProjectImage(run.base, media),
+        rounds: run.rounds.map((round) => ({
+            ...round,
+            ...(round.image && { image: remapScreenProjectImage(round.image, media) }),
+            ...(round.rawImage && { rawImage: remapScreenProjectImage(round.rawImage, media) }),
+        })),
+    };
+    if (run.status !== "running") return copy;
+    // The copied project owns only the archived assets. Its source project owns any ongoing paid task.
+    delete copy.plan;
+    return { ...copy, status: "failed", summary: "导出时精修仍在进行。此副本保留了当时已保存的图片。" };
 }
 
 export function remapImportedScreenScene(scene: IrregularScreenScene | undefined, media: ReadonlyMap<string, ImportedCanvasMedia>): IrregularScreenScene | undefined {
@@ -54,6 +74,7 @@ export function remapImportedScreenScene(scene: IrregularScreenScene | undefined
     const workflow = { ...scene.workflow };
     if ("structureRuns" in workflow) delete workflow.structureRuns;
     const drafts = Object.fromEntries(Object.entries(workflow.drafts).map(([id, draft]) => [id, remapScreenDraft(draft, media)]));
+    if (workflow.refinements) workflow.refinements = Object.fromEntries(Object.entries(workflow.refinements).map(([id, run]) => [id, remapScreenRefinement(run, media)]));
     return { ...scene, workflow: { ...workflow, drafts } };
 }
 

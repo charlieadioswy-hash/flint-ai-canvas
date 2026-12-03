@@ -1,9 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { createCanvasNode } from "../src/lib/canvas/canvas-project-domain";
-import { emptyScreenWorkflow, screenDraftImage } from "../src/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, MAX_SCREEN_REFINEMENT_ROUNDS, screenDraftImage, screenRefinementRoundId, type ScreenRefinementRun } from "../src/lib/canvas/irregular-screen-workflow";
 import { CanvasNodeType } from "../src/types/canvas";
 import { useCanvasStore } from "../src/stores/canvas/use-canvas-store";
-import { createScreenProject, forkScreenProjectDraft, updateScreenProjectDraft, switchScreenProjectDraft, setScreenVersionReviewCheck } from "../src/pages/screen-creation/screen-project-storage";
+import { createScreenProject, forkScreenProjectDraft, updateScreenProjectDraft, switchScreenProjectDraft, setScreenVersionReviewCheck, updateScreenProjectRefinement } from "../src/pages/screen-creation/screen-project-storage";
 import { screenHomeProjects, summarizeScreenProject } from "../src/pages/screen-creation/screen-project-library";
 import { prepareScreenProjectExample } from "../src/pages/screen-creation/screen-project-example";
 import { apiClient } from "../src/services/api/request";
@@ -86,4 +86,32 @@ test("review checks are saved independently for each successful version and surv
     updateScreenProjectDraft(id, { ...draft, step: 3 });
     expect(useCanvasStore.getState().openProject(id)?.creationScene?.workflow?.reviewChecks).toEqual({ first: ["overlap"], second: ["seam"] });
     expect(() => setScreenVersionReviewCheck(id, "missing", "outline", true)).toThrow("此生成版本已不可用");
+});
+
+test("refinement checkpoints belong to a materialized base and only accepted rounds can save review checks", () => {
+    const id = createScreenProject("精修");
+    const workflow = () => useCanvasStore.getState().openProject(id)!.creationScene!.workflow!;
+    const base = { storageKey: "resource:base", width: 1280, height: 720 };
+    const version = createCanvasNode(
+        CanvasNodeType.Image,
+        { x: 0, y: 0 },
+        { taskId: "base", status: "success", assetId: "base", storageKey: base.storageKey, screenVersionSnapshot: { draft: workflow().drafts.main, prompt: "sculpture", modelLabel: "F.1", createdAt: "2026-12-01T00:00:00Z" } },
+    );
+    useCanvasStore.getState().updateProject(id, { nodes: [version] });
+    const initial: ScreenRefinementRun = { imageModel: "image", textModel: "vision", base, status: "running", rounds: [], plan: { summary: "add wooden detail", editPrompt: "Enrich the carved panels." } };
+    expect(() => updateScreenProjectRefinement(id, "missing", () => initial)).toThrow("精修底图已不可用");
+    updateScreenProjectRefinement(id, "base", () => initial);
+    const image = { ...base, storageKey: "resource:refined" };
+    const rounds = [
+        { round: 1, editPrompt: "Edit", image, outcome: "rejected" as const },
+        { round: 2, editPrompt: "Retry", image, outcome: "accepted" as const },
+    ];
+    updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, rounds, status: "complete", bestRound: 2 }));
+    const accepted = screenRefinementRoundId("base", 2);
+    setScreenVersionReviewCheck(id, accepted, "overlap", true);
+    expect(workflow().reviewChecks?.[accepted]).toEqual(["overlap"]);
+    expect(() => setScreenVersionReviewCheck(id, screenRefinementRoundId("base", 1), "seam", true)).toThrow("此生成版本已不可用");
+    expect(() => updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, rounds: Array.from({ length: MAX_SCREEN_REFINEMENT_ROUNDS + 1 }, (_, index) => ({ ...rounds[0], round: index + 1 })) }))).toThrow("最多 3 轮");
+    expect(() => updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, rounds: [rounds[1]] }))).toThrow("必须连续");
+    expect(workflow().refinements?.base).toMatchObject({ status: "complete", rounds, bestRound: 2 });
 });

@@ -6,10 +6,12 @@ import { AppModal } from "@/components/ui/product/app-modal";
 import { irregularScreenContentRect, parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
 import type { ScreenReviewCheck } from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
-import type { ScreenCreationResult } from "./screen-creation-types";
+import type { ScreenCreationRefinement, ScreenCreationResult } from "./screen-creation-types";
+import { ScreenRefinementReview } from "./screen-refinement-review";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { screenDeliverySize, screenMaskDifference, screenUVOutline } from "./screen-delivery";
 import { setScreenVersionReviewCheck } from "./screen-project-storage";
+import { screenVersionLabels } from "./screen-version-label";
 
 type ReviewMode = "合成图" | "结构底图" | "生图原图" | "遮挡区域" | "UV 叠加" | "显示蒙版" | "并排对比";
 type Props = {
@@ -21,12 +23,11 @@ type Props = {
     onDownload: (id: string) => void;
     delivered?: string;
     busy: boolean;
+    refinement?: ScreenCreationRefinement;
 };
 function Picture({ item, label, thumbnail }: { item: ScreenCreationResult; label: string; thumbnail?: boolean }) {
     return <ScreenCreationPreviewImage src={item.url} storageKey={item.storageKey} variant={thumbnail ? "thumbnail" : "original"} alt={label} fallback={<span>图片暂时无法显示</span>} />;
 }
-const labelFor = (index: number, count: number) => "V" + String(count - index).padStart(2, "0");
-
 const checkLabels: Record<ScreenReviewCheck, string> = {
     outline: "外轮廓与折角贴合",
     overlap: "主体和边框的前后遮挡自然",
@@ -62,12 +63,12 @@ function ReviewChecks({ projectId, versionId, busy, usesMask }: { projectId?: st
     );
 }
 
-export function ScreenVersionReview({ projectId, results, selected, onSelect, onEdit, onDownload, delivered, busy }: Props) {
+export function ScreenVersionReview({ projectId, results, selected, onSelect, onEdit, onDownload, delivered, busy, refinement }: Props) {
     const [view, setView] = useState<ReviewMode>("合成图");
     const [opacity, setOpacity] = useState(65);
     const [compareId, setCompareId] = useState("");
     const item = results.find((r) => r.id === selected);
-    const other = results.find((r) => r.id === compareId && r.id !== item?.id) || results.find((r) => r.id !== item?.id);
+    const other = results.find((r) => r.id === compareId && r.id !== item?.id) || results.find((r) => r.id === item?.refinementBaseId) || results.find((r) => r.id !== item?.id);
     if (!item)
         return (
             <section className="screen-step-empty">
@@ -90,24 +91,28 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                 )}
             </section>
         );
-    const version = (r: ScreenCreationResult) => labelFor(results.indexOf(r), results.length);
+    const versionLabels = screenVersionLabels(results);
+    const version = (r: ScreenCreationResult) => versionLabels.get(r.id);
     const snapshot = item.snapshot;
     const standardImageModel = snapshot?.standardImageModel || snapshot?.standardReferences;
     const draft = snapshot?.draft;
     const structureBase = snapshot?.structureBase;
     const subject = draft?.fields.useSubject && draft.fields.referenceMode !== "structure" ? draft.subject || draft.subjectOriginal : undefined;
     const rawKey = snapshot?.rawImage?.storageKey;
-    const parent = results.find((r) => r.id === draft?.sourceVersionId);
+    const parent = results.find((r) => r.id === (item.refinementBaseId || draft?.sourceVersionId));
+    const canReviewForDelivery = item.refinementRound === undefined || item.refinementOutcome === "accepted";
+    const currentRound = refinement?.run?.rounds.find((round) => round.round === item.refinementRound);
+    const rawOnly = !!currentRound?.rawImage && !currentRound.image;
     const modes: Partial<Record<ReviewMode, boolean>> = {
-        合成图: true,
+        ...(!rawOnly && { 合成图: true }),
         ...(structureBase ? { 结构底图: true } : {}),
-        生图原图: Boolean(rawKey),
+        生图原图: Boolean(rawKey || rawOnly),
         遮挡区域: Boolean(rawKey && item.storageKey),
         "UV 叠加": Boolean(draft?.uv),
         显示蒙版: Boolean(draft?.mask),
         并排对比: Boolean(other),
     };
-    const actualView = modes[view] ? view : "合成图";
+    const actualView = modes[view] ? view : rawOnly ? "生图原图" : "合成图";
     const frame = parseIrregularScreenOutputSize(draft?.size || "");
     const original = draft?.originalUV || draft?.uv;
     const size = original && frame ? screenDeliverySize(original, draft?.deliveryWidth || Math.max(frame.width, frame.height)) : undefined;
@@ -116,11 +121,11 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
             <div className="screen-proof-grid">
                 <section className="screen-proof-card screen-proof-info">
                     <h2>
-                        此版交付素材 <small>{version(item)}</small>
+                        {canReviewForDelivery ? "此版交付素材" : "此轮精修素材"} <small>{version(item)}</small>
                     </h2>
                     <p>合成 PNG{size ? " · " + size.width + " × " + size.height : ""}</p>
                     {draft?.uv && <p>UV 对位图{draft.mask ? "、显示范围蒙版" : " · 仅使用 UV"}</p>}
-                    {snapshot ? (
+                    {snapshot && canReviewForDelivery ? (
                         <ReviewChecks key={item.id} projectId={projectId} versionId={item.id} busy={busy} usesMask={Boolean(draft?.mask)} />
                     ) : (
                         <>
@@ -137,6 +142,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             叠加强度 <input type="range" min="0" max="100" value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} /> {opacity}%
                         </label>
                     )}
+                    {refinement && <ScreenRefinementReview key={item.refinementBaseId || item.id} {...refinement} busy={busy} selectedRound={item.refinementRound} />}
                     <details>
                         <summary>生成时的图片与参数</summary>
                         {snapshot && draft ? (
@@ -200,7 +206,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                         <Button icon={<Download size={15} />} disabled={busy} onClick={() => onDownload(item.id)}>
                             下载成图
                         </Button>
-                        {snapshot && (
+                        {snapshot && item.refinementRound === undefined && (
                             <Button disabled={busy} onClick={() => onEdit(item.id)}>
                                 基于 {version(item)} 修改
                             </Button>
@@ -224,7 +230,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             <figcaption>
                                 {version(item)} {item.createdAt && new Date(item.createdAt).toLocaleString("zh-CN")}
                                 {actualView === "遮挡区域" && " · 粉色标出套蒙版后明显变暗的内容"}
-                                {draft?.mask && !rawKey && " · 此版本未保存套蒙版前的原图"}
+                                {draft?.mask && !rawKey && !rawOnly && " · 此版本未保存套蒙版前的原图"}
                             </figcaption>
                         </figure>
                         {actualView === "并排对比" && other && (
@@ -255,11 +261,11 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                     历史版本 <small>{results.length}</small>
                 </h2>
                 <div className="screen-version-rail">
-                    {results.map((r, i) => (
-                        <button key={r.id} type="button" aria-label={"查看 " + labelFor(i, results.length)} aria-pressed={r.id === item.id} onClick={() => onSelect(r.id)} disabled={busy}>
+                    {results.map((r) => (
+                        <button key={r.id} type="button" aria-label={"查看 " + version(r)} aria-pressed={r.id === item.id} onClick={() => onSelect(r.id)} disabled={busy}>
                             <Picture item={r} label="" thumbnail />
                             <span>
-                                {labelFor(i, results.length)} {r.id === delivered && " · 已选交付"}
+                                {version(r)} {r.id === delivered && " · 已选交付"}
                                 {r.id === item.id && <Check size={14} />}
                             </span>
                         </button>

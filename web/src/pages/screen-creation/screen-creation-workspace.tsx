@@ -21,7 +21,8 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     const { step, loading, loadFailed, busy, uploading, fields } = props;
     const disabled = busy || uploading || loading || loadFailed;
     const item = props.results.find((r) => r.id === props.selectedResultId);
-    const canPackage = !!item?.snapshot?.draft.uv;
+    const isRefinement = item?.refinementRound !== undefined;
+    const canPackage = !!item?.snapshot?.draft.uv && (!isRefinement || item.refinementOutcome === "accepted");
     const issue = step <= 3 ? screenWizardStepIssue(step, fields, !!props.mask) : undefined;
     return (
         <WorkspacePage>
@@ -92,6 +93,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                         onDownload={props.downloadResult}
                                         delivered={props.deliveryId}
                                         busy={disabled}
+                                        refinement={props.refinement}
                                     />
                                 ) : (
                                     <ScreenWizard
@@ -147,7 +149,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                         )}
                                         {step === 5 && item && (
                                             <Button type="primary" loading={busy} disabled={disabled} icon={<Download size={15} />} onClick={canPackage ? props.exportSelected : () => props.downloadResult(item.id)}>
-                                                {canPackage ? "选定此版并导出" : "下载历史成图"}
+                                                {canPackage ? "选定此版并导出" : isRefinement ? "下载此轮成图" : "下载历史成图"}
                                             </Button>
                                         )}
                                         {step === 5 && !item && (
