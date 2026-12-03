@@ -53,7 +53,7 @@ import { loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/u
 import { getImageBlob } from "@/services/image-storage";
 import { persistScreenImage, screenImageFromNode, type ScreenImage } from "@/services/irregular-screen-media";
 import { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration, prepareScreenWorkingStructure, persistScreenWorkingControl, type ScreenWorkingStructure } from "@/services/irregular-screen-generation";
-import { pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError } from "@/services/irregular-screen-refinement-task";
+import { pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "@/services/irregular-screen-refinement-task";
 import { runScreenRefinement } from "@/services/irregular-screen-refinement";
 import { screenRefinementFrameMatches } from "@/services/irregular-screen-refinement-media";
 import { isGenerationTaskTerminalError } from "@/services/api/task-center";
@@ -162,6 +162,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const [loadFailed, setLoadFailed] = useState(false);
     const [error, setError] = useState("");
     const [statusText, setStatusText] = useState("");
+    const [refinementModelIssue, setRefinementModelIssue] = useState<{ baseId: string; checkpoint: ScreenRefinementRun; capability: ScreenRefinementModelUnavailableError["capability"] }>();
     const [storageNotice, setStorageNotice] = useState("");
     const lock = useRef<symbol | null>(null);
     const uploadEpoch = useRef(0);
@@ -801,6 +802,14 @@ export function useScreenCreation(): ScreenStudioProps {
         const options = pickScreenRefinementModels(baseConfig, refinementFrame);
         return { ...options, imageModels: options.imageModels.filter(({ value }) => value !== baseModel) };
     }, [showRefinement, refinementFrame, baseConfig, baseModel]);
+    const modelIssue = refinementModelIssue && refinementRun && refinementModelIssue.baseId === refinementBase?.id && canonicalize(refinementModelIssue.checkpoint) === canonicalize(refinementRun) ? refinementModelIssue : undefined;
+    const replacementTextModel = refinementOptions?.textModel;
+    const replacementModels =
+        modelIssue?.capability === "image"
+            ? (refinementOptions?.imageModels || []).filter(({ value }) => value !== modelIssue.checkpoint.imageModel)
+            : replacementTextModel && modelIssue && replacementTextModel !== modelIssue.checkpoint.textModel
+              ? [{ value: replacementTextModel, label: modelDisplayName(baseConfig, replacementTextModel) }]
+              : [];
     let refinementUnavailable: string | undefined;
     if (needsRecovery) refinementUnavailable = "请先读取当前生图结果";
     else if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame) refinementUnavailable = "此版本缺少原始 UV 或坐标信息，无法精修";
@@ -815,7 +824,7 @@ export function useScreenCreation(): ScreenStudioProps {
             navigate({ search: params.toString() }, { replace: true });
         } else setSelectedResultId(id);
     };
-    const refine = async (imageModel?: string) => {
+    const refine = async (selection?: { action: "start" | "replace"; model: string }) => {
         const session = lifetime.current;
         if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || needsRecovery) return;
         if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame || !refinementOptions || refinementUnavailable) return;
@@ -848,10 +857,10 @@ export function useScreenCreation(): ScreenStudioProps {
                 throw new Error("底图或 UV 尚未同步为可用资源，请在画布保存完成后继续精修");
             }
             const current = synced?.creationScene?.workflow?.refinements?.[baseId];
-            if (imageModel) {
-                if (current || !refinementOptions.imageModels.some(({ value }) => value === imageModel)) return;
+            if (selection?.action === "start") {
+                if (current || !refinementOptions.imageModels.some(({ value }) => value === selection.model)) return;
                 await saveCheckpoint(undefined, {
-                    imageModel,
+                    imageModel: selection.model,
                     textModel: refinementOptions.textModel,
                     base: { storageKey: savedBase.storageKey, width: savedBase.naturalWidth || refinementFrame.width, height: savedBase.naturalHeight || refinementFrame.height, name: "生成底图" },
                     rounds: [],
@@ -859,7 +868,14 @@ export function useScreenCreation(): ScreenStudioProps {
                 });
             } else {
                 if (current?.status !== "running") return;
-                activeRun = current;
+                if (selection?.action === "replace") {
+                    if (!modelIssue || !replacementModels.some(({ value }) => value === selection.model)) return;
+                    if (canonicalize(modelIssue.checkpoint) !== canonicalize(current)) throw new Error("精修进度已在其他位置更新，请重新打开项目后继续");
+                    const modelField = modelIssue.capability === "image" ? "imageModel" : "textModel";
+                    await saveCheckpoint(current, { ...current, [modelField]: selection.model });
+                } else {
+                    activeRun = current;
+                }
             }
             const authored = screenWizardStructuredPrompt(savedDraft.fields);
             const edited = screenWizardPrompt(savedDraft.fields);
@@ -879,12 +895,17 @@ export function useScreenCreation(): ScreenStudioProps {
                 signal,
                 saveCheckpoint,
             );
+            setRefinementModelIssue(undefined);
             selectVersion(completed.bestRound ? screenRefinementRoundId(baseId, completed.bestRound) : baseId);
             setStatusText(completed.bestRound ? "已选中通过审查的精修版" : "已保留生成底图");
         } catch (failure) {
             if (!session.isActive()) return;
             setError(errorText(failure));
             setStatusText("");
+            if (activeRun?.status === "running" && failure instanceof ScreenRefinementModelUnavailableError) {
+                setRefinementModelIssue({ baseId, checkpoint: activeRun, capability: failure.capability });
+                return;
+            }
             const terminal =
                 (isGenerationTaskTerminalError(failure) && !failure.task.canRecoverMedia) ||
                 failure instanceof ScreenRefinementAssessmentError ||
@@ -992,8 +1013,9 @@ export function useScreenCreation(): ScreenStudioProps {
                       run: refinementRun,
                       models: refinementOptions?.imageModels || [],
                       unavailableReason: refinementUnavailable,
-                      onStart: (model) => void refine(model),
+                      onStart: (model) => void refine({ action: "start", model }),
                       onResume: () => void refine(),
+                      replacement: modelIssue ? { capability: modelIssue.capability, models: replacementModels, onReplace: (model) => void refine({ action: "replace", model }) } : undefined,
                   }
                 : undefined,
         exportSelected: async () => {
@@ -1005,9 +1027,11 @@ export function useScreenCreation(): ScreenStudioProps {
             setBusy(true);
             setError("");
             try {
-                await exportScreenVersion(item.storageKey, item.snapshot, `${project?.title || "异形屏"}-${versionLabels.get(item.id) || "交付"}`, session.signal);
-                session.assertActive();
-                setScreenProjectDelivery(canvasId, item.id);
+                await exportScreenVersion(item.storageKey, item.snapshot, `${project?.title || "异形屏"}-${versionLabels.get(item.id) || "交付"}`, session.signal, async () => {
+                    session.assertActive();
+                    setScreenProjectDelivery(canvasId, item.id);
+                    await saveRemoteUserDataNow(canvasId);
+                });
                 setStatusText("此版本已选定并导出");
             } catch (failure) {
                 if (session.isActive()) setError(errorText(failure));

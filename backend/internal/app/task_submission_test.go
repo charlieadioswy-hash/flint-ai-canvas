@@ -1,9 +1,11 @@
 package app
 
 import (
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 )
@@ -123,5 +125,50 @@ func TestTaskSubmissionIdentityIsUserScoped(t *testing.T) {
 	second, err := newTaskSubmission("bob", "batch:0", "tasks", creationTextRequest())
 	if err != nil || first.ID == second.ID || len(first.ID) != 36 {
 		t.Fatalf("identities = %+v / %+v, error = %v", first, second, err)
+	}
+}
+
+func TestTaskListFindsOldSubmissionByClientOperationID(t *testing.T) {
+	s, db, _, _ := creationTestService(t)
+	req := creationTextRequest()
+	req.ProjectID = "screen-project"
+	req.ClientOperationID = "screen-refine:test:review:1"
+	req.Input["metadata"] = map[string]any{"source": "irregular-screen-refinement-review", "clientOperationId": req.ClientOperationID}
+	created, err := s.CreateTask("user", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newer := make([]model.Task, 100)
+	for i := range newer {
+		newer[i] = model.Task{ID: fmt.Sprintf("newer-%d", i), UserID: "user", ProjectID: req.ProjectID, Type: req.Type, CreatedAt: created.CreatedAt.Add(time.Hour)}
+	}
+	if err := db.Create(&newer).Error; err != nil {
+		t.Fatal(err)
+	}
+	options := TaskListOptions{ProjectID: req.ProjectID, Limit: 100}
+	recent, err := s.TasksWithOptions("user", options)
+	if err != nil || len(recent) != 100 {
+		t.Fatalf("recent count = %d, error = %v", len(recent), err)
+	}
+	for _, item := range recent {
+		if item.ID == created.ID {
+			t.Fatal("old submission unexpectedly appears in recent tasks")
+		}
+	}
+	options.ClientOperationID = req.ClientOperationID
+	items, err := s.TasksWithOptions("user", options)
+	if err != nil || len(items) != 1 || items[0].ID != created.ID || items[0].ClientOperationID != req.ClientOperationID || items[0].ClientContext != nil {
+		t.Fatalf("exact lookup must return the original task without relying on client context: %+v, error = %v", items, err)
+	}
+	if items, err := s.TasksWithOptions("another-user", options); err != nil || len(items) != 0 {
+		t.Fatalf("other workspace lookup = %+v, error = %v", items, err)
+	}
+	options.ProjectID = "another-project"
+	if items, err := s.TasksWithOptions("user", options); err != nil || len(items) != 0 {
+		t.Fatalf("other project lookup = %+v, error = %v", items, err)
+	}
+	options.ClientOperationID = "invalid/id"
+	if _, err := s.TasksWithOptions("user", options); !isAppErrorStatus(err, 400) {
+		t.Fatalf("invalid submission ID error = %v", err)
 	}
 }

@@ -160,11 +160,12 @@ type CreateTaskRequest struct {
 }
 
 type TaskListOptions struct {
-	Limit         int
-	ProjectID     string
-	ActiveOnly    bool
-	WorkbenchKind string
-	TeamActorID   string
+	Limit             int
+	ProjectID         string
+	ClientOperationID string
+	ActiveOnly        bool
+	WorkbenchKind     string
+	TeamActorID       string
 }
 
 func New(repo *repository.Repository, dataDir string) *Service {
@@ -323,7 +324,11 @@ func (s *Service) Tasks(userID string, limit int) ([]TaskSummary, error) {
 }
 
 func (s *Service) TasksWithOptions(userID string, options TaskListOptions) ([]TaskSummary, error) {
-	tasks, err := s.repo.TasksWithWorkbenchKind(userID, options.Limit, options.ProjectID, options.ActiveOnly, options.WorkbenchKind)
+	taskID, err := taskSubmissionID(userID, options.ClientOperationID)
+	if err != nil {
+		return nil, err
+	}
+	tasks, err := s.repo.TasksWithFilters(userID, options.Limit, options.ProjectID, options.ActiveOnly, options.WorkbenchKind, taskID)
 	if err != nil {
 		return nil, err
 	}
@@ -366,6 +371,9 @@ func (s *Service) TasksWithOptions(userID string, options TaskListOptions) ([]Ta
 		tasks[index].ProviderRequestID = providerRequestIDs[tasks[index].ID]
 	}
 	summaries := taskSummariesForOutputWithBilling(tasks, orders)
+	if taskID != "" && len(summaries) == 1 {
+		summaries[0].ClientOperationID = options.ClientOperationID
+	}
 	if teamMember != nil {
 		for i, task := range tasks {
 			allowed := teamTaskSubmittedBy(orders[task.ID], *teamMember, task) && teamTaskCanCancel(task, orders[task.ID])

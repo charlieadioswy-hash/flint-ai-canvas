@@ -22,27 +22,35 @@ type taskSubmission struct {
 	Hash string `json:"hash"`
 }
 
-func newTaskSubmission(userID, operationID, surface string, request any) (*taskSubmission, error) {
+func taskSubmissionID(userID, operationID string) (string, error) {
 	if operationID == "" {
-		return nil, nil
+		return "", nil
 	}
 	if strings.TrimSpace(userID) == "" || len(operationID) > 128 {
-		return nil, BadAuthRequest("任务提交标识无效")
+		return "", BadAuthRequest("任务提交标识无效")
 	}
 	for _, char := range operationID {
 		if !(char >= 'a' && char <= 'z' || char >= 'A' && char <= 'Z' || char >= '0' && char <= '9' || strings.ContainsRune("-_:.", char)) {
-			return nil, BadAuthRequest("任务提交标识无效")
+			return "", BadAuthRequest("任务提交标识无效")
 		}
+	}
+	id := sha256.Sum256([]byte(userID + "\x00" + operationID))
+	id[6] = id[6]&0x0f | 0x50
+	id[8] = id[8]&0x3f | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:16]), nil
+}
+
+func newTaskSubmission(userID, operationID, surface string, request any) (*taskSubmission, error) {
+	id, err := taskSubmissionID(userID, operationID)
+	if err != nil || id == "" {
+		return nil, err
 	}
 	encoded, err := json.Marshal(request)
 	if err != nil {
 		return nil, BadAuthRequest("任务输入格式无效")
 	}
-	id := sha256.Sum256([]byte(userID + "\x00" + operationID))
-	id[6] = id[6]&0x0f | 0x50
-	id[8] = id[8]&0x3f | 0x80
 	fingerprint := sha256.Sum256(append([]byte(surface+"\x00"), encoded...))
-	return &taskSubmission{ID: fmt.Sprintf("%x-%x-%x-%x-%x", id[:4], id[4:6], id[6:8], id[8:10], id[10:16]), Hash: hex.EncodeToString(fingerprint[:])}, nil
+	return &taskSubmission{ID: id, Hash: hex.EncodeToString(fingerprint[:])}, nil
 }
 
 func (s *Service) replayTaskSubmission(userID string, submission *taskSubmission) (*model.Task, error) {

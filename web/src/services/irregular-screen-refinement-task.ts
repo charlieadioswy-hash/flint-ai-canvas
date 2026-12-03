@@ -6,7 +6,7 @@ import { parseBackendGenerationResult, runBackendGenerationTask, type BackendGen
 import { resolveAspectRatio, resolveImageRequestSize, resolveSize } from "@/services/api/image-validation";
 import { ApiError } from "@/services/api/request";
 import { resourceIdFromStorageKey } from "@/services/api/resources";
-import { isGenerationTaskTerminalError, listGenerationTasks, recoverGenerationTaskMedia, waitForGenerationTask } from "@/services/api/task-center";
+import { findGenerationTaskByClientOperation, isGenerationTaskTerminalError, recoverGenerationTaskMedia, waitForGenerationTask } from "@/services/api/task-center";
 import { getImageBlob } from "@/services/image-storage";
 import { modelOptionName, resolveModelChannel, selectableModelsByCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
@@ -24,6 +24,17 @@ export class ScreenRefinementEditError extends Error {
     override name = "ScreenRefinementEditError";
 }
 
+export class ScreenRefinementModelUnavailableError extends Error {
+    override name = "ScreenRefinementModelUnavailableError";
+
+    constructor(
+        readonly capability: RefinementMode,
+        message: string,
+    ) {
+        super(message);
+    }
+}
+
 type ScreenRefinementTaskInput = { projectId: string; operationId: string; current: IrregularScreenImage };
 type ScreenRefinementReviewInput = ScreenRefinementTaskInput & {
     base: IrregularScreenImage;
@@ -39,7 +50,7 @@ type ScreenRefinementEditInput = ScreenRefinementTaskInput & { editPrompt: strin
 type RefinementMode = "text" | "image";
 
 const structureLock =
-    "Keep the projected display boundary, cutouts, folds and seams, panel alignment, camera, perspective, layout, and foreground geometry pixel-aligned to the input. Preserve the active region and its exterior, including the original canvas framing. Keep essential subjects fully inside the active region.";
+    "Keep the projected display boundary, cutouts, folds and seams, panel alignment, camera, perspective, layout, and foreground geometry pixel-aligned to the input. Preserve the silhouettes, corners, endpoints, and line junctions of all UV-defined objects and surfaces. Apply material and lighting changes within their existing shapes. Preserve the active region and its exterior, including the original canvas framing. Keep essential subjects fully inside the active region.";
 const inputSummary = (imageCount: number, textCount = 0) => ({ imageCount, textCount, videoCount: 0, audioCount: 0, characterCount: 0 });
 
 function readyScreenModels(config: AiConfig, capability: "text" | "image") {
@@ -118,9 +129,8 @@ function screenReference(image: IrregularScreenImage, name: string): ReferenceIm
 }
 
 async function recoverScreenRefinementTask({ projectId, operationId }: ScreenRefinementTaskInput, mode: RefinementMode, signal: AbortSignal) {
-    const tasks = await listGenerationTasks(100, { projectId }, undefined, signal);
-    const existing = tasks.find((task) => task.projectId === projectId && task.type === `canvas_${mode}` && (task.clientOperationId || task.clientContext?.clientOperationId) === operationId);
-    if (!existing) return;
+    const existing = await findGenerationTaskByClientOperation(projectId, operationId, signal);
+    if (existing?.projectId !== projectId || existing.type !== `canvas_${mode}`) return;
     const completed = await waitForGenerationTask(existing.id, { signal, initialTask: existing });
     return parseBackendGenerationResult(completed);
 }
@@ -129,7 +139,7 @@ async function resolveScreenRefinementTask(input: ScreenRefinementTaskInput, mod
     try {
         return await submit();
     } catch (error) {
-        if (!(error instanceof ScreenRefinementAssessmentError || error instanceof ScreenRefinementEditError || (error instanceof ApiError && error.status === 409))) throw error;
+        if (!(error instanceof ScreenRefinementModelUnavailableError || (error instanceof ApiError && error.status === 409))) throw error;
         // Normal replays submit the same ID and body. Find the task when configuration drift prevents that replay.
         const prior = await recover(input, mode, signal);
         if (!prior) throw error;
@@ -156,7 +166,7 @@ function reviewReferences(config: AiConfig, model: string, input: ScreenRefineme
             continue;
         }
         if (modelCompatibilityError(config, model, { capability: "text", input: inputSummary(references.size + 1, 1) })) {
-            if (required) throw new ScreenRefinementAssessmentError("评估模型需要同时读取当前图、原图和 UV 图，以及有别于原图的上一张通过版");
+            if (required) throw new ScreenRefinementModelUnavailableError("text", "评估模型需要同时读取当前图、原图和 UV 图，以及有别于原图的上一张通过版");
             continue;
         }
         references.set(image.storageKey, { names: [name], image });
@@ -172,7 +182,7 @@ function reviewPrompt(input: ScreenRefinementReviewInput, references: ReturnType
         "Assess one iteration of an irregular-display naked-eye 3D artwork. Compare the current candidate with the UV, original composition, previous accepted target when attached, and original brief.",
         referenceList,
         structureLock,
-        "Compare projected placement after fitting the original UV into the supplied working frame rectangle. UV lines are structural guides, not artwork to draw. Set structure to match only when the display outline, openings, folds, perspective, object layout and original foreground align. Use drift if a violation is visible and uncertain if alignment cannot be established.",
+        "Compare projected placement after fitting the original UV into the supplied working frame rectangle. UV lines are structural guides, not artwork to draw. Inspect interior junctions, silhouettes and occlusion edges even when the outer outline agrees. Set structure to match only when the display outline, openings, folds, perspective, object layout and original foreground align. Use drift if a structural line or junction visibly shifts, bends or disappears, and uncertain if alignment cannot be established.",
         "Assess subject identity, count, presence, legibility and contact with the scene. Assess the requested environment, material detail, lighting and foreground/midground/background depth. Check for clipping or geometry changes even when materials improve.",
         "Set content to ready for a usable result that meets the brief. For round 0, use improve if there is a specific actionable gap. After round 0, use improve only for a usable, materially improved result with an actionable gap, and worse when the edit loses an important detail or makes no useful progress relative to the previous accepted target (or the original composition if unavailable).",
         "Return only a JSON object with keys structure (match, drift, or uncertain), content (ready, improve, or worse), summary (one concise Simplified Chinese sentence) and optional editPrompt. When reporting a useful edit, write a short English editPrompt naming the concrete subject, material, lighting or depth gaps to edit in place. Preserve authored elements and request only the smallest useful changes. For drift, uncertainty or worse, any editPrompt will be applied to the previous accepted target and must describe a safer edit to that image. Omit editPrompt if there is no useful next edit.",
@@ -211,7 +221,7 @@ export async function assessScreenRefinement(config: AiConfig, textModel: string
         "text",
         signal,
         async () => {
-            if (!readyScreenModels(textConfig, "text").includes(textModel)) throw new ScreenRefinementAssessmentError("精修评估模型已不可用，请重新选择");
+            if (!readyScreenModels(textConfig, "text").includes(textModel)) throw new ScreenRefinementModelUnavailableError("text", "精修评估模型已不可用");
             const references = reviewReferences(textConfig, textModel, input);
             return run({
                 projectId: input.projectId,
@@ -254,7 +264,7 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
         async () => {
             const editConfig: AiConfig = { ...config, ...defaultImageParamsForModel(config, imageModel), model: imageModel, imageModel, count: "1", transparentBackground: "false", taskWorkflowProvider: "model" };
             const size = editSize(editConfig, imageModel, input.frame);
-            if (!readyScreenModels(editConfig, "image").includes(imageModel) || !size) throw new ScreenRefinementEditError("精修生图模型不支持当前画幅的参考图编辑，请重新选择");
+            if (!readyScreenModels(editConfig, "image").includes(imageModel) || !size) throw new ScreenRefinementModelUnavailableError("image", "精修生图模型已不可用或当前不支持此画幅的参考图编辑");
             return run({
                 projectId: input.projectId,
                 clientOperationId: input.operationId,

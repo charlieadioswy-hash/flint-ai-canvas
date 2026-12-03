@@ -94,10 +94,11 @@ func registerTaskReadRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		tasks, err := svc.TasksWithOptions(ownerKey, service.TaskListOptions{
-			Limit:       pageSize,
-			ProjectID:   c.Query("projectId"),
-			ActiveOnly:  c.Query("activeOnly") == "true",
-			TeamActorID: actor.ID,
+			Limit:             pageSize,
+			ProjectID:         c.Query("projectId"),
+			ClientOperationID: c.Query("clientOperationId"),
+			ActiveOnly:        c.Query("activeOnly") == "true",
+			TeamActorID:       actor.ID,
 		})
 		if err != nil {
 			failService(c, err)

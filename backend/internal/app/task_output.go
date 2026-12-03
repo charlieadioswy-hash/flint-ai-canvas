@@ -16,6 +16,7 @@ import (
 type TaskSummary struct {
 	CanCancel                 *bool                      `json:"canCancel,omitempty"`
 	ID                        string                     `json:"id"`
+	ClientOperationID         string                     `json:"clientOperationId,omitempty"`
 	ProjectID                 string                     `json:"projectId,omitempty"`
 	Type                      string                     `json:"type"`
 	Status                    model.TaskStatus           `json:"status"`

@@ -172,8 +172,9 @@ export async function screenDeliveryArchive(resultKey: string, snapshot: ScreenV
     }
 }
 
-export async function exportScreenVersion(resultKey: string, snapshot: ScreenVersionSnapshot, filename: string, signal?: AbortSignal) {
+export async function exportScreenVersion(resultKey: string, snapshot: ScreenVersionSnapshot, filename: string, signal?: AbortSignal, beforeDownload?: () => Promise<void>) {
     const archive = await screenDeliveryArchive(resultKey, snapshot, signal);
+    await beforeDownload?.();
     signal?.throwIfAborted();
     saveAs(archive, filename.replace(/[\\/:*?"<>|]/g, "-") + "-交付素材.zip");
 }

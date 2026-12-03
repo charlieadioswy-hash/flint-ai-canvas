@@ -440,7 +440,9 @@ func (s *Service) handleMediaRecoveryFailure(task *model.Task, cause error) erro
 
 func (s *Service) RecoverTaskMedia(userID, id string) (*model.Task, error) {
 	if s.IsDraining() {
-		return nil, BadAuthRequest("服务正在维护，请稍后重试保存")
+		err := NewAppError(CodeUnavailable, "服务正在维护，请稍后重试保存")
+		err.Retryable = true
+		return nil, err
 	}
 	task, err := s.repo.TaskForUser(userID, strings.TrimSpace(id))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -485,7 +487,7 @@ func (s *Service) RecoverTaskMedia(userID, id string) (*model.Task, error) {
 		return nil, BadAuthRequest("已达到重试保存上限，请联系管理员核对渠道结果")
 	}
 	if time.Since(checkpoint.LastManualAt) < time.Minute {
-		return nil, BadAuthRequest("请稍后再试，重试保存间隔至少一分钟")
+		return nil, RateLimited("请稍后再试，重试保存间隔至少一分钟")
 	}
 	checkpoint.ManualAttempts++
 	checkpoint.LastManualAt = time.Now()

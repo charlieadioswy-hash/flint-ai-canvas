@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from "bun:test";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
 import { runBackendGenerationTask } from "../src/services/api/generation-task";
-import { ApiError } from "../src/services/api/request";
+import { apiClient, ApiError } from "../src/services/api/request";
 import * as taskCenter from "../src/services/api/task-center";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
-import { assessScreenRefinement, editScreenRefinement, pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError } from "../src/services/irregular-screen-refinement-task";
+import { assessScreenRefinement, editScreenRefinement, pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "../src/services/irregular-screen-refinement-task";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
 
 const text = createModelChannel({
@@ -148,7 +148,7 @@ test("rejects invalid assessments and refuses to run without visual evidence cap
     const signal = new AbortController().signal;
     const noEdit = backendFixture({ text: JSON.stringify({ structure: "match", content: "improve", summary: "缺少编辑提示词" }) });
     await expect(assessScreenRefinement(config, six, review, signal, noEdit.run)).rejects.toBeInstanceOf(ScreenRefinementAssessmentError);
-    await expect(assessScreenRefinement(config, one, review, signal, noEdit.run, async () => undefined)).rejects.toThrow("当前图、原图和 UV");
+    await expect(assessScreenRefinement(config, one, review, signal, noEdit.run, async () => undefined)).rejects.toEqual(new ScreenRefinementModelUnavailableError("text", "评估模型需要同时读取当前图、原图和 UV 图，以及有别于原图的上一张通过版"));
     expect(noEdit.requests).toHaveLength(1);
 });
 
@@ -176,23 +176,29 @@ test("edits the accepted raster directly and returns the persisted raw provider 
 test("recovers the matching existing edit when model configuration changed before resuming", async () => {
     const input = { projectId: review.projectId, operationId: "edit-operation", current: review.previous, editPrompt: "Brighten the walnut.", frame };
     const signal = new AbortController().signal;
-    const existing = { id: "existing", projectId: input.projectId, type: "canvas_image", clientContext: { clientOperationId: input.operationId }, status: "running" } as GenerationTask;
-    const list = spyOn(taskCenter, "listGenerationTasks").mockResolvedValue([
-        { ...existing, id: "different-project", projectId: "another-canvas" },
-        { ...existing, id: "different-kind", type: "canvas_text" },
-        { ...existing, id: "different-operation", clientOperationId: "something-else" },
-        existing,
-    ]);
+    const existing = { id: "existing", projectId: input.projectId, clientOperationId: input.operationId, type: "canvas_image", status: "running" } as GenerationTask;
+    const originalAdapter = apiClient.defaults.adapter;
+    let lookups = 0;
+    apiClient.defaults.adapter = async (request) => {
+        expect(request.method).toBe("get");
+        expect(request.url).toBe("/tasks");
+        expect(request.params).toEqual({ pageSize: 1, projectId: input.projectId, clientOperationId: input.operationId });
+        lookups++;
+        const task = lookups === 1 ? { ...existing, id: "unrelated", clientOperationId: undefined } : existing;
+        return { config: request, status: 200, statusText: "", headers: {}, data: { code: 0, data: [task] } };
+    };
     const result = image("existing-result");
     const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValue({ ...existing, status: "succeeded", resultJson: JSON.stringify({ images: [result] }) });
     const unused = backendFixture({});
     try {
+        await expect(editScreenRefinement({ ...config, channels: [text] }, gpt, input, signal, unused.run)).rejects.toBeInstanceOf(ScreenRefinementModelUnavailableError);
+        expect(wait).not.toHaveBeenCalled();
         expect(await editScreenRefinement({ ...config, channels: [text] }, gpt, input, signal, unused.run)).toEqual(result);
         expect(unused.requests).toEqual([]);
-        expect(list).toHaveBeenCalledWith(100, { projectId: input.projectId }, undefined, signal);
+        expect(lookups).toBe(2);
         expect(wait).toHaveBeenCalledWith(existing.id, { signal, initialTask: existing });
     } finally {
-        list.mockRestore();
+        apiClient.defaults.adapter = originalAdapter;
         wait.mockRestore();
     }
 });
@@ -224,12 +230,12 @@ test("recovers a review only on operation fingerprint conflict and leaves transp
     expect(recoveryCount).toBe(1);
 });
 
-test("reports uneditable settings, absent prompts and unmaterialized provider output as deterministic edit errors", async () => {
+test("reports incompatible edit settings as a replaceable model error, while invalid prompts and output are terminal", async () => {
     const input = { projectId: review.projectId, operationId: "edit-operation", current: review.previous, editPrompt: "Brighten the walnut.", frame };
     const signal = new AbortController().signal;
     const { requests, run } = backendFixture({ images: [{ ...frame, dataUrl: "https://image.example/unmaterialized.png" }] });
     const recover = async () => undefined;
-    await expect(editScreenRefinement(config, gpt, { ...input, frame: { width: 4000, height: 1000 } }, signal, run, recover)).rejects.toBeInstanceOf(ScreenRefinementEditError);
+    await expect(editScreenRefinement(config, gpt, { ...input, frame: { width: 4000, height: 1000 } }, signal, run, recover)).rejects.toEqual(new ScreenRefinementModelUnavailableError("image", "精修生图模型已不可用或当前不支持此画幅的参考图编辑"));
     await expect(editScreenRefinement(config, gpt, { ...input, editPrompt: " " }, signal, run, recover)).rejects.toBeInstanceOf(ScreenRefinementEditError);
     expect(requests).toHaveLength(0);
     await expect(editScreenRefinement(config, gpt, input, signal, run, recover)).rejects.toBeInstanceOf(ScreenRefinementEditError);

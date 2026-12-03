@@ -245,6 +245,11 @@ export function queryGenerationTask(id: string, options?: { signal?: AbortSignal
     return http.get<GenerationTask>(`/tasks/${encodeURIComponent(id)}`, { signal: options?.signal }).then(observedTask);
 }
 
+export async function findGenerationTaskByClientOperation(projectId: string, clientOperationId: string, signal: AbortSignal) {
+    const [task] = await http.get<GenerationTask[]>("/tasks", { params: { pageSize: 1, projectId, clientOperationId }, signal });
+    return task?.clientOperationId === clientOperationId ? observedTask(task) : undefined;
+}
+
 /** 所有任务读取都汇入完成跟踪，生成完成提醒不依赖某个页面是否还在轮询。 */
 function observedTask(task: GenerationTask) {
     observeGenerationTaskStatus(task);

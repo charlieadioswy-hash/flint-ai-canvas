@@ -33,6 +33,11 @@ export type ScreenCreationRefinement = {
     unavailableReason?: string;
     onStart: (model: string) => void;
     onResume: () => void;
+    replacement?: {
+        capability: "image" | "text";
+        models: { value: string; label: string }[];
+        onReplace: (model: string) => void;
+    };
 };
 
 export type ScreenStudioProps = ScreenCreationWorkspaceProps & {

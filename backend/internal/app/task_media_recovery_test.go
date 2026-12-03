@@ -341,13 +341,25 @@ func TestMediaRecoveryTerminalStagesLimitsAndPublicList(t *testing.T) {
 }
 
 func TestMediaRecoveryManualGuardsDoNotChangeBilling(t *testing.T) {
-	for _, name := range []string{"refunded", "wrong-owner", "limit", "cooldown", "deleted-project"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		code      int
+		retryable bool
+	}{
+		{"refunded", http.StatusBadRequest, CodeInvalidArgument, false},
+		{"wrong-owner", http.StatusBadRequest, CodeInvalidArgument, false},
+		{"limit", http.StatusBadRequest, CodeInvalidArgument, false},
+		{"cooldown", http.StatusTooManyRequests, CodeRateLimited, true},
+		{"maintenance", http.StatusServiceUnavailable, CodeUnavailable, true},
+		{"deleted-project", http.StatusNotFound, CodeNotFound, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			s, db := newMediaRecoveryTestService(t)
 			task := seedMediaTask(t, db, providerConfig{})
 			checkpoint := &mediaCheckpoint{Mode: "image", StartedAt: time.Now(), Items: []mediaCheckpointItem{{Reference: protocol.MediaReference{URL: "https://example.test/result"}}}}
 			order := model.BillingOrder{ID: newID(), TaskID: task.ID, UserID: task.UserID, IdempotencyKey: newID(), Status: model.BillingStatusUncertain, ReservedAmountMicrocredits: 100}
-			switch name {
+			switch tc.name {
 			case "refunded":
 				order.Status = model.BillingStatusRefunded
 			case "wrong-owner":
@@ -356,6 +368,8 @@ func TestMediaRecoveryManualGuardsDoNotChangeBilling(t *testing.T) {
 				checkpoint.ManualAttempts = 3
 			case "cooldown":
 				checkpoint.LastManualAt = time.Now()
+			case "maintenance":
+				s.BeginDrain()
 			case "deleted-project":
 				task.ProjectID = "deleted-project"
 			}
@@ -368,8 +382,10 @@ func TestMediaRecoveryManualGuardsDoNotChangeBilling(t *testing.T) {
 			if err := db.Model(task).Updates(map[string]any{"status": model.TaskStatusFailed, "lease_owner": "", "lease_expires_at": nil, "billing_order_id": order.ID, "project_id": task.ProjectID}).Error; err != nil {
 				t.Fatal(err)
 			}
-			if _, err := s.RecoverTaskMedia(task.UserID, task.ID); err == nil {
-				t.Fatal("guard bypassed")
+			_, err := s.RecoverTaskMedia(task.UserID, task.ID)
+			var appErr *AppError
+			if !errors.As(err, &appErr) || appErr.Status != tc.status || appErr.Code != tc.code || appErr.Reason != ReasonForStatus(tc.status) || appErr.Retryable != tc.retryable {
+				t.Fatalf("unexpected recovery error: %+v (%v)", appErr, err)
 			}
 			saved, _ := s.repo.Task(task.ID)
 			if saved.Status != model.TaskStatusFailed {

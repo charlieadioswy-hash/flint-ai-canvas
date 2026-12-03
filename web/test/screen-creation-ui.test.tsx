@@ -422,6 +422,35 @@ test("refinement round status distinguishes active generation and review from sa
     }
 });
 
+test("refinement offers model replacement without discarding running checkpoints or reopening a failed run", () => {
+    const draft = emptyScreenWorkflow().drafts.main;
+    const image = { storageKey: "resource:base", width: 1280, height: 720 };
+    const base = { id: "base", url: "blob:base", snapshot: { draft, prompt: "Original", modelLabel: "F.1", createdAt: "2026-12-01" } };
+    const run: ScreenRefinementRun = { base: image, imageModel: "old-image", textModel: "vision", status: "running", rounds: [{ round: 1, editPrompt: "Refine", outcome: "accepted", summary: "保留上一轮" }], bestRound: 1 };
+    const review = { step: 5 as const, results: [base], selectedResultId: base.id };
+    const refinement = {
+        onStart: noop,
+        onResume: noop,
+        models: [],
+        run,
+        replacement: { capability: "image" as const, models: [{ value: "new-image", label: "GPT Image" }], onReplace: noop },
+    };
+    const selectable = render({ ...review, refinement });
+    expect(selectable).toContain("保留上一轮");
+    expect(selectable).toContain('<option value="new-image" selected="">GPT Image</option>');
+    expect(buttonAttributes(selectable, "更换模型并继续")).not.toContain("disabled");
+
+    const noModel = render({ ...review, refinement: { ...refinement, replacement: { ...refinement.replacement, capability: "text", models: [] } } });
+    expect(noModel).toContain("当前没有可用的评估模型。");
+    expect(noModel).not.toContain("更换模型并继续");
+    expect(buttonAttributes(noModel, "继续精修")).not.toContain("disabled");
+
+    const failed = render({ ...review, refinement: { ...refinement, run: { ...run, status: "failed" } } });
+    expect(failed).toContain("精修已中止");
+    expect(failed).not.toContain("更换模型并继续");
+    expect(failed).not.toContain("继续精修");
+});
+
 test("review distinguishes subject prompt references from legacy generation inputs", () => {
     const draft = emptyScreenWorkflow().drafts.main;
     const subject = { storageKey: "resource:subject", width: 90, height: 60, name: "主体原画" };

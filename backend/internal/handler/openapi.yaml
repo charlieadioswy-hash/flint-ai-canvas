@@ -5275,8 +5275,12 @@ paths:
     get:
       tags: [tasks]
       summary: 当前空间的生成任务
-      description: 团队空间的任务列表项通过 canCancel 返回当前成员能否取消该任务。
-      responses: { '200': { $ref: '#/components/responses/Envelope' } }
+      description: 团队空间的任务列表项通过 canCancel 返回当前成员能否取消该任务。指定 clientOperationId 时按当前空间的任务提交标识精确查找，并应用其他筛选条件。
+      parameters:
+        - { in: query, name: clientOperationId, schema: { type: string, minLength: 1, maxLength: 128, pattern: '^[A-Za-z0-9_:.\-]+$' } }
+      responses:
+        "200": { $ref: "#/components/responses/Envelope" }
+        "400": { $ref: "#/components/responses/Error" }
     post:
       tags: [tasks]
       summary: 创建生成任务
@@ -5323,6 +5327,10 @@ paths:
         "401":
           $ref: "#/components/responses/Error"
         "404":
+          $ref: "#/components/responses/Error"
+        "429":
+          $ref: "#/components/responses/Error"
+        "503":
           $ref: "#/components/responses/Error"
   /tasks/{id}/text-events:
     servers: *workspaceContentServers

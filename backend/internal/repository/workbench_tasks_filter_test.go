@@ -43,7 +43,7 @@ func TestTasksWithWorkbenchKindRequiresMatchingTaskType(t *testing.T) {
 		{kind: "image", want: map[string]bool{"image-column": true, "image-legacy": true}},
 		{kind: "video", want: map[string]bool{"video-column": true, "video-legacy": true}},
 	} {
-		got, err := repo.TasksWithWorkbenchKind("user", 50, "", false, tc.kind)
+		got, err := repo.TasksWithFilters("user", 50, "", false, tc.kind, "")
 		if err != nil {
 			t.Fatalf("list %s tasks: %v", tc.kind, err)
 		}
