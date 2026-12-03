@@ -99,7 +99,8 @@ export function pickScreenRefinementModels(config: AiConfig, frame: Frame): { te
     const modelConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
     const textModels = readyScreenModels(modelConfig, "text").sort((a, b) => Number(b === config.textModel) - Number(a === config.textModel));
     let textModel = "";
-    for (const count of [6, 5, 4, 3]) {
+    // Later rounds can have four distinct inputs: the current and last accepted results, the base, and the UV.
+    for (const count of [6, 5, 4]) {
         textModel = textModels.find((model) => !modelCompatibilityError(modelConfig, model, { capability: "text", input: inputSummary(count, 1) })) || "";
         if (textModel) break;
     }
@@ -142,7 +143,7 @@ function reviewReferences(config: AiConfig, model: string, input: ScreenRefineme
         { name: "Current candidate", image: current, required: true },
         { name: "Original composition", image: base, required: true },
         { name: "UV geometry", image: uv, required: true },
-        { name: "Previous accepted edit target", image: previous },
+        { name: "Previous accepted edit target", image: previous, required: true },
         { name: "Display boundary mask", image: mask },
         { name: "Subject reference", image: subject },
     ];
@@ -155,7 +156,7 @@ function reviewReferences(config: AiConfig, model: string, input: ScreenRefineme
             continue;
         }
         if (modelCompatibilityError(config, model, { capability: "text", input: inputSummary(references.size + 1, 1) })) {
-            if (required) throw new ScreenRefinementAssessmentError("评估模型需要同时读取当前图、原图和 UV 图");
+            if (required) throw new ScreenRefinementAssessmentError("评估模型需要同时读取当前图、原图和 UV 图，以及有别于原图的上一张通过版");
             continue;
         }
         references.set(image.storageKey, { names: [name], image });

@@ -109,7 +109,7 @@ test("picks vision only and prefers Wangsu GPT Image among models with matching 
             { value: matching, label: "ratio-match" },
         ],
     });
-    const limited = { ...config, channels: [{ ...text, models: text.models.slice(0, 2) }, images] };
+    const limited = { ...config, channels: [{ ...text, models: text.models.slice(0, 3) }, images] };
     expect(pickScreenRefinementModels(limited, frame).textModel).toBe("");
     expect(pickScreenRefinementModels(config, { width: 4000, height: 1000 }).imageModels).toEqual([]);
 });
@@ -132,6 +132,16 @@ test("merges identical current and base evidence and spends available slots on t
     await assessScreenRefinement(config, three, { ...review, current: review.base, previous: undefined, round: 0 }, new AbortController().signal, run);
     expect(requests[0].input?.referenceImages).toMatchObject([{ storageKey: "resource:base" }, { storageKey: "resource:uv" }, { storageKey: "resource:display-mask" }]);
     expect(requests[0].prompt).toContain("Image 1: Current candidate and Original composition.");
+});
+
+test("never drops the distinct last accepted version to fit the evaluation model", async () => {
+    const { requests, run } = backendFixture({ text: JSON.stringify(assessment) });
+    const signal = new AbortController().signal;
+    await expect(assessScreenRefinement(config, three, review, signal, run, async () => undefined)).rejects.toThrow("上一张通过版");
+    expect(requests).toEqual([]);
+    await assessScreenRefinement(config, three, { ...review, previous: review.base, round: 1 }, signal, run);
+    expect(requests[0].input?.referenceImages).toHaveLength(3);
+    expect(requests[0].prompt).toContain("Original composition and Previous accepted edit target");
 });
 
 test("rejects invalid assessments and refuses to run without visual evidence capacity", async () => {
