@@ -20,22 +20,29 @@ export type ScreenCreationResult = {
     storageKey?: string;
     width?: number;
     height?: number;
+    bytes?: number;
     createdAt?: string;
     snapshot?: ScreenVersionSnapshot;
     refinementBaseId?: string;
+    refinementRunId?: string;
+    refinementRunNumber?: number;
+    refinementReferenceMode?: ScreenRefinementRun["referenceMode"];
     refinementRound?: number;
     refinementOutcome?: ScreenRefinementRound["outcome"];
+    refinementRawOnly?: boolean;
 };
 
 export type ScreenCreationRefinement = {
+    config: AiConfig;
     run?: ScreenRefinementRun;
-    models: { value: string; label: string }[];
+    models: string[];
+    textModels: string[];
     unavailableReason?: string;
-    onStart: (model: string) => void;
+    onStart: (selection: Pick<ScreenRefinementRun, "imageModel" | "textModel">) => void;
     onResume: () => void;
     replacement?: {
         capability: "image" | "text";
-        models: { value: string; label: string }[];
+        models: string[];
         onReplace: (model: string) => void;
     };
 };

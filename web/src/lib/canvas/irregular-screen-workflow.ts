@@ -14,6 +14,7 @@ export const MAX_SCREEN_REFINEMENT_ROUNDS = 3;
 export type ScreenRefinementRound = {
     round: number;
     editPrompt: string;
+    imageModel?: string;
     createdAt?: string;
     image?: IrregularScreenImage;
     rawImage?: IrregularScreenImage;
@@ -22,6 +23,9 @@ export type ScreenRefinementRound = {
 };
 
 export type ScreenRefinementRun = {
+    id?: string;
+    /** Existing checkpoints without a mode resume with the original request body. */
+    referenceMode?: "multi";
     imageModel: string;
     textModel: string;
     base: IrregularScreenImage;
@@ -32,8 +36,8 @@ export type ScreenRefinementRun = {
     bestRound?: number;
 };
 
-export function screenRefinementRoundId(baseVersionId: string, round: number) {
-    return `${baseVersionId}:refinement:${round}`;
+export function screenRefinementRoundId(baseVersionId: string, round: number, runId?: string) {
+    return `${baseVersionId}:refinement:${runId ? `${runId}:` : ""}${round}`;
 }
 
 export type ScreenProjectDraft = {
@@ -71,7 +75,14 @@ export type ScreenProjectWorkflow = {
     deliveryId?: string;
     reviewChecks?: Record<string, ScreenReviewCheck[]>;
     refinements?: Record<string, ScreenRefinementRun>;
+    refinementHistory?: Record<string, ScreenRefinementRun[]>;
 };
+
+export function screenRefinementRuns(workflow: ScreenProjectWorkflow | undefined, baseVersionId: string): ScreenRefinementRun[] {
+    const history = workflow?.refinementHistory?.[baseVersionId] || [];
+    const current = workflow?.refinements?.[baseVersionId];
+    return current ? [...history, current] : history;
+}
 
 export type ScreenVersionSnapshot = {
     draftId?: string;

@@ -75,6 +75,7 @@ export function remapImportedScreenScene(scene: IrregularScreenScene | undefined
     if ("structureRuns" in workflow) delete workflow.structureRuns;
     const drafts = Object.fromEntries(Object.entries(workflow.drafts).map(([id, draft]) => [id, remapScreenDraft(draft, media)]));
     if (workflow.refinements) workflow.refinements = Object.fromEntries(Object.entries(workflow.refinements).map(([id, run]) => [id, remapScreenRefinement(run, media)]));
+    if (workflow.refinementHistory) workflow.refinementHistory = Object.fromEntries(Object.entries(workflow.refinementHistory).map(([id, runs]) => [id, runs.map((run) => remapScreenRefinement(run, media))]));
     return { ...scene, workflow: { ...workflow, drafts } };
 }
 

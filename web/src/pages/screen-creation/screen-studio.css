@@ -150,25 +150,34 @@
 .screen-review-actions {
     margin-top: auto;
 }
-.screen-refinement-review,
-.screen-refinement-model {
+.screen-refinement-review {
     display: grid;
     gap: 6px;
     overflow-wrap: anywhere;
-}
-.screen-refinement-review {
     justify-items: start;
     border-top: 1px solid var(--border);
     padding-top: 12px;
 }
 .screen-refinement-review .screen-review-actions {
     align-items: end;
+    width: 100%;
+    min-width: 0;
+    border: 0;
+    padding: 0;
 }
 .screen-refinement-model {
-    max-width: 100%;
+    flex: 1 1 160px;
+    min-width: 0;
 }
-.screen-refinement-model select {
-    max-width: 100%;
+.screen-refinement-rounds {
+    width: 100%;
+    max-height: 180px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    overflow-y: auto;
+    overscroll-behavior-y: contain;
+    scrollbar-gutter: stable;
 }
 .screen-refinement-rounds li[aria-current="true"] > strong {
     color: var(--primary);
@@ -268,9 +277,17 @@
     min-width: 0;
     flex: 1;
 }
+.screen-refinement-versions {
+    border-top: 1px solid var(--border);
+    padding-top: 12px;
+}
+.screen-refinement-versions h3 {
+    margin: 0;
+}
 .screen-version-rail {
     display: flex;
     overflow-x: auto;
+    overscroll-behavior-x: contain;
     gap: 10px;
     padding: 10px 2px 3px;
 }

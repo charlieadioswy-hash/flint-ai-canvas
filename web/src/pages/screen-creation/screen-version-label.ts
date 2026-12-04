@@ -6,7 +6,8 @@ export function screenVersionLabels(results: readonly ScreenCreationResult[]) {
     for (const result of results) {
         if (!result.refinementBaseId || result.refinementRound === undefined) continue;
         const baseLabel = labels.get(result.refinementBaseId);
-        labels.set(result.id, (baseLabel ? baseLabel + " · " : "") + "精修 " + result.refinementRound);
+        const runLabel = result.refinementRunNumber && result.refinementRunNumber > 1 ? `第 ${result.refinementRunNumber} 次 · ` : "";
+        labels.set(result.id, (baseLabel ? baseLabel + " · " : "") + runLabel + "精修 " + result.refinementRound);
     }
     return labels;
 }

@@ -1,5 +1,5 @@
 import { Button } from "antd";
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, Download, Expand, History, Image as ImageIcon } from "lucide-react";
 import { Checkbox } from "@/components/ui/base/checkbox";
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -28,6 +28,34 @@ type Props = {
 function Picture({ item, label, thumbnail }: { item: ScreenCreationResult; label: string; thumbnail?: boolean }) {
     return <ScreenCreationPreviewImage src={item.url} storageKey={item.storageKey} variant={thumbnail ? "thumbnail" : "original"} alt={label} fallback={<span>图片暂时无法显示</span>} />;
 }
+
+function VersionRail({ results, labels, selected, onSelect, delivered, busy }: Pick<Props, "results" | "selected" | "onSelect" | "delivered" | "busy"> & { labels: ReadonlyMap<string, string> }) {
+    const rail = useRef<HTMLDivElement>(null);
+    const activeButton = useRef<HTMLButtonElement>(null);
+
+    useEffect(() => {
+        if (!rail.current || !activeButton.current) return;
+        const visible = rail.current.getBoundingClientRect();
+        const active = activeButton.current.getBoundingClientRect();
+        const shift = Math.min(0, active.left - visible.left) + Math.max(0, active.right - visible.right);
+        rail.current.scrollLeft += shift;
+    }, [selected]);
+
+    return (
+        <div className="screen-version-rail" ref={rail}>
+            {results.map((item) => (
+                <button key={item.id} ref={item.id === selected ? activeButton : undefined} type="button" aria-label={"查看 " + labels.get(item.id)} aria-pressed={item.id === selected} onClick={() => onSelect(item.id)} disabled={busy}>
+                    <Picture item={item} label="" thumbnail />
+                    <span>
+                        {labels.get(item.id)} {item.id === delivered && " · 已选交付"}
+                        {item.id === selected && <Check size={14} />}
+                    </span>
+                </button>
+            ))}
+        </div>
+    );
+}
+
 const checkLabels: Record<ScreenReviewCheck, string> = {
     outline: "外轮廓与折角贴合",
     overlap: "主体和边框的前后遮挡自然",
@@ -93,16 +121,20 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
         );
     const versionLabels = screenVersionLabels(results);
     const version = (r: ScreenCreationResult) => versionLabels.get(r.id);
+    const baseId = item.refinementBaseId || item.id;
+    const baseVersions = results.filter((result) => !result.refinementBaseId);
+    const refinementVersions = results.filter((result) => result.refinementBaseId === baseId).reverse();
     const snapshot = item.snapshot;
     const standardImageModel = snapshot?.standardImageModel || snapshot?.standardReferences;
     const draft = snapshot?.draft;
     const structureBase = snapshot?.structureBase;
-    const subject = draft?.fields.useSubject && draft.fields.referenceMode !== "structure" ? draft.subject || draft.subjectOriginal : undefined;
+    const multiReferenceRefinement = item.refinementReferenceMode === "multi";
+    const subject = draft?.fields.useSubject && (multiReferenceRefinement || draft.fields.referenceMode !== "structure") ? draft.subject || draft.subjectOriginal : undefined;
     const rawKey = snapshot?.rawImage?.storageKey;
-    const parent = results.find((r) => r.id === (item.refinementBaseId || draft?.sourceVersionId));
+    const parent = results.find((r) => r.id === (draft?.sourceVersionId || item.refinementBaseId));
     const canReviewForDelivery = item.refinementRound === undefined || item.refinementOutcome === "accepted";
-    const currentRound = refinement?.run?.rounds.find((round) => round.round === item.refinementRound);
-    const rawOnly = !!currentRound?.rawImage && !currentRound.image;
+    const selectedRound = item.refinementRunId === refinement?.run?.id ? item.refinementRound : undefined;
+    const rawOnly = item.refinementRawOnly;
     const modes: Partial<Record<ReviewMode, boolean>> = {
         ...(!rawOnly && { 合成图: true }),
         ...(structureBase ? { 结构底图: true } : {}),
@@ -126,7 +158,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                     <p>合成 PNG{size ? " · " + size.width + " × " + size.height : ""}</p>
                     {draft?.uv && <p>UV 对位图{draft.mask ? "、显示范围蒙版" : " · 仅使用 UV"}</p>}
                     {snapshot && canReviewForDelivery ? (
-                        <ReviewChecks key={item.id} projectId={projectId} versionId={item.id} busy={busy} usesMask={Boolean(draft?.mask)} />
+                        <ReviewChecks key={`checks:${item.id}`} projectId={projectId} versionId={item.id} busy={busy} usesMask={Boolean(draft?.mask)} />
                     ) : (
                         <>
                             <h3>校对要点</h3>
@@ -142,18 +174,18 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             叠加强度 <input type="range" min="0" max="100" value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} /> {opacity}%
                         </label>
                     )}
-                    {refinement && <ScreenRefinementReview key={item.refinementBaseId || item.id} {...refinement} busy={busy} selectedRound={item.refinementRound} />}
+                    {refinement && <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} />}
                     <details>
                         <summary>生成时的图片与参数</summary>
                         {snapshot && draft ? (
                             <div className="screen-version-facts">
                                 <div className="screen-version-images">
-                                    {[draft.uv, draft.mask, subject, !structureBase && draft.generationMode === "img2img" ? draft.contentReference : undefined].map(
+                                    {[draft.uv, draft.mask, subject, !multiReferenceRefinement && !structureBase && draft.generationMode === "img2img" ? draft.contentReference : undefined].map(
                                         (file, i) =>
                                             file && (
                                                 <figure key={i}>
                                                     <ScreenCreationPreviewImage src="" storageKey={file.storageKey} alt={file.name || "输入素材"} fallback={<span>素材暂时无法读取</span>} />
-                                                    <figcaption>{["UV 结构", "显示范围", draft.fields.referenceMode === "joint" ? "主体参考" : "主体参考（提示词）", "内容原图"][i]}</figcaption>
+                                                    <figcaption>{["UV 结构", "显示范围", multiReferenceRefinement || draft.fields.referenceMode === "joint" ? "主体参考" : "主体参考（提示词）", "内容原图"][i]}</figcaption>
                                                 </figure>
                                             ),
                                     )}
@@ -172,7 +204,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                                     </p>
                                 )}
                                 <p>
-                                    <b>生成尺寸</b> {draft.modelSize || draft.size}
+                                    <b>{multiReferenceRefinement ? "工作画幅" : "生成尺寸"}</b> {multiReferenceRefinement ? draft.size : draft.modelSize || draft.size}
                                 </p>
                                 {snapshot.controls?.map(({ id, imageBindingId, parameters }) => (
                                     <p key={id}>
@@ -185,7 +217,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                                     </p>
                                 )}
                                 <p>
-                                    <b>{snapshot.executionConfirmed ? "实际提示词" : "提交提示词"}</b> {snapshot.prompt}
+                                    <b>{multiReferenceRefinement ? "编辑指令" : snapshot.executionConfirmed ? "实际提示词" : "提交提示词"}</b> {snapshot.prompt}
                                 </p>
                                 {!standardImageModel && draft.advanced?.negativePrompt && (
                                     <p>
@@ -194,7 +226,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                                 )}
                                 {parent && (
                                     <p>
-                                        <b>版本来源</b> {version(parent)}
+                                        <b>{item.refinementBaseId ? "精修输入" : "版本来源"}</b> {version(parent)}
                                     </p>
                                 )}
                             </div>
@@ -253,24 +285,31 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             </figure>
                         )}
                     </div>
+                    {refinementVersions.length > 0 && (
+                        <section className="screen-refinement-versions" aria-label="精修版本">
+                            <h3>精修版本</h3>
+                            <VersionRail
+                                key={baseId}
+                                results={refinementVersions}
+                                labels={versionLabels}
+                                selected={item.id}
+                                onSelect={(id) => {
+                                    setView("合成图");
+                                    onSelect(id);
+                                }}
+                                delivered={delivered}
+                                busy={busy}
+                            />
+                        </section>
+                    )}
                 </section>
             </div>
             <section className="screen-version-strip" aria-label="历史版本">
                 <h2>
                     <History size={17} />
-                    历史版本 <small>{results.length}</small>
+                    历史版本 <small>{baseVersions.length}</small>
                 </h2>
-                <div className="screen-version-rail">
-                    {results.map((r) => (
-                        <button key={r.id} type="button" aria-label={"查看 " + version(r)} aria-pressed={r.id === item.id} onClick={() => onSelect(r.id)} disabled={busy}>
-                            <Picture item={r} label="" thumbnail />
-                            <span>
-                                {version(r)} {r.id === delivered && " · 已选交付"}
-                                {r.id === item.id && <Check size={14} />}
-                            </span>
-                        </button>
-                    ))}
-                </div>
+                <VersionRail results={baseVersions} labels={versionLabels} selected={baseId} onSelect={onSelect} delivered={delivered} busy={busy} />
             </section>
         </>
     );

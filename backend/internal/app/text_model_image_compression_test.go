@@ -206,6 +206,48 @@ func TestHydrateProviderMediaCompressesImageAboveModelLimit(t *testing.T) {
 	}
 }
 
+func TestHydrateScreenRefinementReviewCompressesOrderedReferences(t *testing.T) {
+	s, db := textModelTestService(t)
+	artwork := textModelTestNoisyPNG(t, 1400, 1000, false)
+	uv := textModelTestNoisyPNG(t, 32, 32, false)
+	textModelTestResource(t, s, db, "refine-artwork", artwork)
+	textModelTestResource(t, s, db, "refine-uv", uv)
+	const modelLimit = 800 * 1024
+	for _, transport := range []string{"", "base64", "url"} {
+		t.Run(defaultString(transport, "protocol default"), func(t *testing.T) {
+			input := canvasGenerationInput{
+				Mode:     "text",
+				Metadata: map[string]any{"source": "irregular-screen-refinement-review"},
+				Config: providerConfig{
+					CapabilityConfig: &ModelCapabilityConfig{Text: &TextCapabilityConfig{References: TextReferenceConfig{MaxImages: 2, MaxImageBytes: modelLimit}}},
+					mediaTransport:   ReferenceMediaTransport{Image: transport},
+				},
+				ReferenceImages: []providerMedia{{StorageKey: "resource:refine-artwork", Name: "Current candidate"}, {StorageKey: "resource:refine-uv", Name: "UV geometry"}},
+			}
+			err := s.hydrateGenerationMedia("user", &input, providerMediaHydrationPolicy{preferURL: true})
+			if transport == "url" {
+				if err == nil || err.Error() != "参考图片文件超过当前模型大小限制" {
+					t.Fatalf("URL-only model should reject the oversized original: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			references := protocolImageReferences(input)
+			if len(references) != 2 || references[0].Name != "Current candidate" || references[0].Order != 0 || references[1].Name != "UV geometry" || references[1].Order != 1 {
+				t.Fatal("review reference roles and order changed")
+			}
+			if input.ReferenceImages[0].Bytes > modelLimit || !strings.HasPrefix(references[0].DataURL, "data:image/jpeg;base64,") {
+				t.Fatalf("oversized artwork was not compressed to %d bytes", modelLimit)
+			}
+			if references[1].DataURL != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(uv) {
+				t.Fatal("the UV inside the model limit must be transmitted unchanged")
+			}
+		})
+	}
+}
+
 // 压不进模型上限时仍按原有口径拒绝，提示与压缩前一致，不引入新的失败形态。
 func TestHydrateGenerationMediaRejectsUnreachableImageWithOriginalMessage(t *testing.T) {
 	s, db := textModelTestService(t)

@@ -17,22 +17,13 @@ import (
 )
 
 func (s *Service) hydrateGenerationMedia(userID string, input *canvasGenerationInput, policy providerMediaHydrationPolicy) error {
+	// 识图规划与 Agent 看图发送归属校验后的像素，避免供应商无法读取签名 URL。
+	source := metadataString(input.Metadata, "source")
+	inlineVision := input.Mode == "text" && ((input.AgentRequests != nil && input.AgentRequests.Canonical != nil) || metadataString(input.Metadata, "edit") == "layer-planning" || source == "ecommerce-direct")
+	refinementReview := input.Mode == "text" && source == "irregular-screen-refinement-review"
 	groups := [][]providerMedia{input.ReferenceImages, input.ReferenceVideos, input.ReferenceAudios}
 	for groupIndex, group := range groups {
 		mediaPolicy := policy
-		// 识图规划与 Agent 看图都发送归属校验后的实际像素，避免供应商无法读取签名 URL。
-		// 视频、音频及其他普通生成任务保留原来的协议策略。
-		inlineVision := input.Mode == "text" && ((input.AgentRequests != nil && input.AgentRequests.Canonical != nil) || metadataString(input.Metadata, "edit") == "layer-planning" || metadataString(input.Metadata, "source") == "ecommerce-direct")
-		if groupIndex == 0 && inlineVision {
-			mediaPolicy = providerMediaHydrationPolicy{imageOnly: true}
-			if input.Config.CapabilityConfig != nil && input.Config.CapabilityConfig.Text != nil {
-				limits := input.Config.CapabilityConfig.Text.References
-				if len(group) > limits.MaxImages {
-					return errors.New("参考图片数量超过当前模型限制")
-				}
-				mediaPolicy.maxBytes = limits.MaxImageBytes
-			}
-		}
 		// Agent vision uses its own inline-pixel contract; ordinary generation follows admin policy.
 		if !inlineVision && len(group) > 0 {
 			mode := []string{input.Config.mediaTransport.Image, input.Config.mediaTransport.Video, input.Config.mediaTransport.Audio}[groupIndex]
@@ -40,6 +31,22 @@ func (s *Service) hydrateGenerationMedia(userID string, input *canvasGenerationI
 			mediaPolicy, err = referenceMediaPolicy(mediaPolicy, mode, input.Mask != nil && groupIndex == 0)
 			if err != nil {
 				return err
+			}
+		}
+		if groupIndex == 0 && (inlineVision || refinementReview) {
+			var maxBytes int64
+			if input.Config.CapabilityConfig != nil && input.Config.CapabilityConfig.Text != nil {
+				limits := input.Config.CapabilityConfig.Text.References
+				if len(group) > limits.MaxImages {
+					return errors.New("参考图片数量超过当前模型限制")
+				}
+				maxBytes = limits.MaxImageBytes
+			}
+			// Respect required URL transport: it can only deliver the original resource.
+			if inlineVision || (maxBytes > 0 && !mediaPolicy.requireURL) {
+				mediaPolicy = providerMediaHydrationPolicy{imageOnly: true, maxBytes: maxBytes}
+			} else if maxBytes > 0 {
+				mediaPolicy.maxBytes = maxBytes
 			}
 		}
 		for index := range group {

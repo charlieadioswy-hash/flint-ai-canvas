@@ -6,7 +6,16 @@ import { saveAs } from "file-saver";
 import { useEffectiveConfig, modelDisplayName, modelOptionName } from "@/stores/use-config-store";
 import { emptyScreenWizardFields, screenWizardAutomaticPrompt, screenWizardPrompt, screenWizardStepIssue, screenWizardStructuredPrompt, type ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 import type { ScreenUVGeometry } from "@/lib/canvas/irregular-screen-geometry";
-import { applyScreenGenerationCompletion, screenDraftImage, screenRefinementRoundId, type ScreenProjectDraft, type ScreenProjectStep, type ScreenRefinementRun, type ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
+import {
+    applyScreenGenerationCompletion,
+    screenDraftImage,
+    screenRefinementRoundId,
+    screenRefinementRuns,
+    type ScreenProjectDraft,
+    type ScreenProjectStep,
+    type ScreenRefinementRun,
+    type ScreenVersionSnapshot,
+} from "@/lib/canvas/irregular-screen-workflow";
 import { prepareScreenUV, prepareScreenSubject, prepareScreenDisplayMask } from "./screen-wizard-media";
 import { forkScreenProjectDraft, switchScreenProjectDraft, setScreenProjectDelivery, updateScreenProjectDraft, updateScreenProjectRefinement } from "./screen-project-storage";
 import { exportScreenVersion } from "./screen-delivery";
@@ -60,13 +69,19 @@ import { isGenerationTaskTerminalError } from "@/services/api/task-center";
 import { ApiError } from "@/services/api/request";
 import { resourceIdFromStorageKey } from "@/services/api/resources";
 import { createScreenCreationSession, type ScreenCreationSession } from "./screen-creation-session";
-import type { ScreenStudioProps, ScreenCreationResult, ScreenMaskMode } from "./screen-creation-types";
+import type { ScreenStudioProps, ScreenCreationResult, ScreenCreationRefinement, ScreenMaskMode } from "./screen-creation-types";
 
 export function screenTaskNeedsRecovery(project?: CanvasProject | null) {
     if (!project || !isIrregularScreenScene(project.creationScene)) return false;
     const metadata = project.nodes.find((node) => node.id === project.creationScene!.nodeIds.generation)?.metadata;
     if (!metadata || metadata.status === "success" || metadata.taskStatus === "failed" || metadata.taskStatus === "cancelled") return false;
     return Boolean(metadata.taskId || metadata.taskClientOperationId);
+}
+
+function screenRefinementSubject(draft: ScreenProjectDraft | undefined, legacy: boolean) {
+    if (!draft?.fields.useSubject) return;
+    // Legacy runs must keep the same subject resource when replaying a submitted review.
+    return legacy ? draft.subjectOriginal || draft.subject : draft.subject || draft.subjectOriginal;
 }
 
 function screenVersionResults(project: CanvasProject): ScreenCreationResult[] {
@@ -80,38 +95,46 @@ function screenVersionResults(project: CanvasProject): ScreenCreationResult[] {
             snapshot,
             width: node.metadata!.naturalWidth,
             height: node.metadata!.naturalHeight,
+            bytes: node.metadata!.bytes,
             createdAt: node.metadata!.taskCompletedAt || node.updatedAt,
         };
-        const run = project.creationScene?.workflow?.refinements?.[id];
-        if (!run || !snapshot) return [base];
+        if (!snapshot) return [base];
+        const runs = screenRefinementRuns(project.creationScene?.workflow, id);
         return [
-            ...run.rounds
-                .flatMap((round): ScreenCreationResult[] => {
-                    const image = round.image || round.rawImage;
-                    if (!image) return [];
-                    return [
-                        {
-                            id: screenRefinementRoundId(id, round.round),
-                            url: "",
-                            storageKey: image.storageKey,
-                            width: image.width,
-                            height: image.height,
-                            createdAt: round.createdAt || base.createdAt,
-                            refinementBaseId: id,
-                            refinementRound: round.round,
-                            refinementOutcome: round.outcome,
-                            snapshot: {
-                                draft: { ...snapshot.draft, sourceVersionId: id },
-                                prompt: round.editPrompt,
-                                modelLabel: run.imageModel,
-                                standardImageModel: true,
-                                rawImage: round.image && round.rawImage,
-                                uvGeometry: snapshot.uvGeometry,
-                                createdAt: round.createdAt || snapshot.createdAt,
+            ...runs
+                .flatMap((run, index) =>
+                    run.rounds.flatMap((round): ScreenCreationResult[] => {
+                        const image = round.image || round.rawImage;
+                        if (!image) return [];
+                        const previousAccepted = run.rounds.findLast((previous) => previous.round < round.round && previous.outcome === "accepted" && previous.image);
+                        return [
+                            {
+                                id: screenRefinementRoundId(id, round.round, run.id),
+                                url: "",
+                                storageKey: image.storageKey,
+                                width: image.width,
+                                height: image.height,
+                                createdAt: round.createdAt || base.createdAt,
+                                refinementBaseId: id,
+                                refinementRunId: run.id,
+                                refinementRunNumber: index + 1,
+                                refinementReferenceMode: run.referenceMode,
+                                refinementRound: round.round,
+                                refinementOutcome: round.outcome,
+                                refinementRawOnly: !round.image,
+                                snapshot: {
+                                    draft: { ...snapshot.draft, sourceVersionId: previousAccepted ? screenRefinementRoundId(id, previousAccepted.round, run.id) : id },
+                                    prompt: round.editPrompt,
+                                    modelLabel: round.imageModel || run.imageModel,
+                                    standardImageModel: true,
+                                    rawImage: round.image && round.rawImage,
+                                    uvGeometry: snapshot.uvGeometry,
+                                    createdAt: round.createdAt || snapshot.createdAt,
+                                },
                             },
-                        },
-                    ];
-                })
+                        ];
+                    }),
+                )
                 .reverse(),
             base,
         ];
@@ -786,8 +809,8 @@ export function useScreenCreation(): ScreenStudioProps {
 
     const workflow = project?.creationScene?.workflow;
     const latestBase = results.find((result) => !result.refinementBaseId);
-    const latestBestRound = latestBase && workflow?.refinements?.[latestBase.id]?.bestRound;
-    const latestId = latestBase && latestBestRound ? screenRefinementRoundId(latestBase.id, latestBestRound) : latestBase?.id || "";
+    const latestBestRun = latestBase && screenRefinementRuns(workflow, latestBase.id).findLast((run) => run.bestRound !== undefined);
+    const latestId = latestBase && latestBestRun?.bestRound ? screenRefinementRoundId(latestBase.id, latestBestRun.bestRound, latestBestRun.id) : latestBase?.id || "";
     const selected = (reviewOpen ? searchParams.get("version") : selectedResultId) || latestId;
     const selectedResult = results.find((result) => result.id === selected);
     const refinementBase = selectedResult?.refinementBaseId ? results.find((result) => result.id === selectedResult.refinementBaseId) : selectedResult;
@@ -797,26 +820,30 @@ export function useScreenCreation(): ScreenStudioProps {
     const refinementRun = refinementBase && workflow?.refinements?.[refinementBase.id];
     const showRefinement = reviewOpen || step === 5;
     const baseModel = refinementDraft?.model;
+    const legacyRefinement = refinementRun?.status === "running" && !refinementRun.referenceMode;
+    const refinementSubject = screenRefinementSubject(refinementDraft, legacyRefinement);
+    const supplementalReferences = legacyRefinement ? [] : [refinementDraft?.uv, refinementDraft?.mask, refinementSubject];
+    const refinementReferenceCount = 1 + new Set(supplementalReferences.flatMap((image) => (image ? [image.storageKey] : []))).size;
+    const acceptedImage = refinementRun?.status === "running" ? refinementRun.rounds.find((round) => round.round === refinementRun.bestRound && round.outcome === "accepted")?.image : undefined;
+    const largestReferenceBytes = Math.max((acceptedImage || refinementBase)?.bytes || 0, ...supplementalReferences.map((image) => image?.bytes || 0));
     const refinementOptions = useMemo(() => {
         if (!showRefinement || !refinementFrame) return;
-        const options = pickScreenRefinementModels(baseConfig, refinementFrame);
-        return { ...options, imageModels: options.imageModels.filter(({ value }) => value !== baseModel) };
-    }, [showRefinement, refinementFrame, baseConfig, baseModel]);
+        const options = pickScreenRefinementModels(baseConfig, refinementFrame, refinementReferenceCount, largestReferenceBytes);
+        return { ...options, imageModels: options.imageModels.filter((model) => model !== baseModel) };
+    }, [showRefinement, refinementFrame, baseConfig, baseModel, refinementReferenceCount, largestReferenceBytes]);
     const modelIssue = refinementModelIssue && refinementRun && refinementModelIssue.baseId === refinementBase?.id && canonicalize(refinementModelIssue.checkpoint) === canonicalize(refinementRun) ? refinementModelIssue : undefined;
-    const replacementTextModel = refinementOptions?.textModel;
-    const replacementModels =
-        modelIssue?.capability === "image"
-            ? (refinementOptions?.imageModels || []).filter(({ value }) => value !== modelIssue.checkpoint.imageModel)
-            : replacementTextModel && modelIssue && replacementTextModel !== modelIssue.checkpoint.textModel
-              ? [{ value: replacementTextModel, label: modelDisplayName(baseConfig, replacementTextModel) }]
-              : [];
+    const replacementModels = !modelIssue
+        ? []
+        : modelIssue.capability === "image"
+          ? (refinementOptions?.imageModels || []).filter((model) => model !== modelIssue.checkpoint.imageModel)
+          : (refinementOptions?.textModels || []).filter((model) => model !== modelIssue.checkpoint.textModel);
     let refinementUnavailable: string | undefined;
     if (needsRecovery) refinementUnavailable = "请先读取当前生图结果";
     else if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame) refinementUnavailable = "此版本缺少原始 UV 或坐标信息，无法精修";
     else if (refinementBase.width && refinementBase.height && !screenRefinementFrameMatches({ width: refinementBase.width, height: refinementBase.height }, refinementFrame)) {
         refinementUnavailable = "底图与原工作画幅不一致，请重新生成可对位的底图";
-    } else if (!refinementRun && !refinementOptions?.textModel) refinementUnavailable = "当前没有能够同时对照底图和 UV 的视觉文本模型";
-    else if (!refinementRun && !refinementOptions?.imageModels.length) refinementUnavailable = "当前没有支持此画幅和参考图的精修模型";
+    } else if (refinementRun?.status !== "running" && !refinementOptions?.textModels.length) refinementUnavailable = "当前没有可同时读取全部精修素材和对照图的评估文本模型";
+    else if (refinementRun?.status !== "running" && !refinementOptions?.imageModels.length) refinementUnavailable = `当前没有同时支持此画幅、${refinementReferenceCount} 张输入图片及其文件大小的精修模型`;
     const selectVersion = (id: string) => {
         if (reviewOpen) {
             const params = new URLSearchParams(searchParams);
@@ -824,7 +851,7 @@ export function useScreenCreation(): ScreenStudioProps {
             navigate({ search: params.toString() }, { replace: true });
         } else setSelectedResultId(id);
     };
-    const refine = async (selection?: { action: "start" | "replace"; model: string }) => {
+    const refine = async (selection?: ({ action: "start" } & Parameters<ScreenCreationRefinement["onStart"]>[0]) | { action: "replace"; model: string }) => {
         const session = lifetime.current;
         if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || needsRecovery) return;
         if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame || !refinementOptions || refinementUnavailable) return;
@@ -857,22 +884,32 @@ export function useScreenCreation(): ScreenStudioProps {
                 throw new Error("底图或 UV 尚未同步为可用资源，请在画布保存完成后继续精修");
             }
             const current = synced?.creationScene?.workflow?.refinements?.[baseId];
+            if (current?.id !== refinementRun?.id || current?.status !== refinementRun?.status) throw new Error("精修进度已在其他位置更新，请重新打开项目后继续");
             if (selection?.action === "start") {
-                if (current || !refinementOptions.imageModels.some(({ value }) => value === selection.model)) return;
-                await saveCheckpoint(undefined, {
-                    imageModel: selection.model,
-                    textModel: refinementOptions.textModel,
-                    base: { storageKey: savedBase.storageKey, width: savedBase.naturalWidth || refinementFrame.width, height: savedBase.naturalHeight || refinementFrame.height, name: "生成底图" },
+                if (current?.status === "running") return;
+                const { imageModel, textModel } = selection;
+                if (!refinementOptions.imageModels.includes(imageModel) || !refinementOptions.textModels.includes(textModel)) throw new Error("所选精修模型或评估文本模型已不可用，请重新选择");
+                await saveCheckpoint(current, {
+                    id: nanoid(),
+                    referenceMode: "multi",
+                    imageModel,
+                    textModel,
+                    base: { storageKey: savedBase.storageKey, width: savedBase.naturalWidth || refinementFrame.width, height: savedBase.naturalHeight || refinementFrame.height, bytes: savedBase.bytes, name: "生成底图" },
                     rounds: [],
                     status: "running",
                 });
             } else {
                 if (current?.status !== "running") return;
                 if (selection?.action === "replace") {
-                    if (!modelIssue || !replacementModels.some(({ value }) => value === selection.model)) return;
+                    if (!modelIssue || !replacementModels.includes(selection.model)) return;
                     if (canonicalize(modelIssue.checkpoint) !== canonicalize(current)) throw new Error("精修进度已在其他位置更新，请重新打开项目后继续");
-                    const modelField = modelIssue.capability === "image" ? "imageModel" : "textModel";
-                    await saveCheckpoint(current, { ...current, [modelField]: selection.model });
+                    if (modelIssue.capability === "image") {
+                        // Older checkpoints recorded the model only on the run.
+                        const rounds = current.rounds.map((round) => (!round.imageModel && (round.rawImage || round.image) ? { ...round, imageModel: current.imageModel } : round));
+                        await saveCheckpoint(current, { ...current, imageModel: selection.model, rounds });
+                    } else {
+                        await saveCheckpoint(current, { ...current, textModel: selection.model });
+                    }
                 } else {
                     activeRun = current;
                 }
@@ -888,7 +925,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     brief,
                     uv: savedDraft.uv,
                     mask: savedDraft.mask,
-                    subject: savedDraft.fields.useSubject ? savedDraft.subjectOriginal || savedDraft.subject : undefined,
+                    subject: screenRefinementSubject(savedDraft, !activeRun!.referenceMode),
                     frame: refinementFrame,
                 },
                 activeRun!,
@@ -896,8 +933,8 @@ export function useScreenCreation(): ScreenStudioProps {
                 saveCheckpoint,
             );
             setRefinementModelIssue(undefined);
-            selectVersion(completed.bestRound ? screenRefinementRoundId(baseId, completed.bestRound) : baseId);
-            setStatusText(completed.bestRound ? "已选中通过审查的精修版" : "已保留生成底图");
+            if (completed.bestRound) selectVersion(screenRefinementRoundId(baseId, completed.bestRound, completed.id));
+            setStatusText(completed.bestRound ? "已选中通过审查的精修版" : "本次精修未选出新版本");
         } catch (failure) {
             if (!session.isActive()) return;
             setError(errorText(failure));
@@ -1010,10 +1047,12 @@ export function useScreenCreation(): ScreenStudioProps {
         refinement:
             refinementBase?.snapshot && workflow
                 ? {
+                      config: baseConfig,
                       run: refinementRun,
                       models: refinementOptions?.imageModels || [],
+                      textModels: refinementOptions?.textModels || [],
                       unavailableReason: refinementUnavailable,
-                      onStart: (model) => void refine({ action: "start", model }),
+                      onStart: (models) => void refine({ action: "start", ...models }),
                       onResume: () => void refine(),
                       replacement: modelIssue ? { capability: modelIssue.capability, models: replacementModels, onReplace: (model) => void refine({ action: "replace", model }) } : undefined,
                   }

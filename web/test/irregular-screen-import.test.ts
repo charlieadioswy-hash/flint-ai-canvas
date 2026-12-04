@@ -17,7 +17,7 @@ import { screenProjectVersionNodes } from "@/pages/screen-creation/screen-projec
 import { createCanvasNode } from "@/lib/canvas/canvas-project-domain";
 import { applyCanvasImageRotation, currentImageRotation, type CanvasImageRotation } from "@/lib/canvas/canvas-image-rotation";
 import { retainScreenResultBeforeReplace, screenVersionId, type IrregularScreenScene } from "@/lib/canvas/irregular-screen-domain";
-import { emptyScreenWorkflow, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, screenRefinementRoundId, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import { requiresMaterializedCanvasAsset } from "@/lib/canvas/canvas-node-asset";
 import { CanvasNodeType } from "@/types/canvas";
 
@@ -215,6 +215,25 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         bestRound: 1,
         plan: { summary: "planned second round", editPrompt: "next round" },
     };
+    const refinementHistory: ScreenRefinementRun[] = [
+        {
+            status: "complete",
+            base: refinementImage("archived-refinement-base"),
+            imageModel: "original-image-model",
+            textModel: "vision-model",
+            rounds: [{ round: 1, editPrompt: "retain the fold", image: refinementImage("archived-refinement-result"), rawImage: refinementImage("archived-refinement-raw"), outcome: "accepted" }],
+            bestRound: 1,
+        },
+        {
+            id: "previous-refinement",
+            status: "failed",
+            base: refinementImage("refinement-base"),
+            imageModel: "image-model",
+            textModel: "vision-model",
+            rounds: [{ round: 1, editPrompt: "add shadows", rawImage: refinementImage("previous-refinement-raw"), outcome: "rejected" }],
+        },
+    ];
+    const deliveryId = screenRefinementRoundId("first", 1);
     const project: CanvasProject = {
         id: "screen",
         title: "展厅屏幕",
@@ -222,7 +241,10 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         updatedAt: "now",
         nodes: [output],
         connections: [],
-        creationScene: { ...scene, workflow: { ...scene.workflow!, refinements: { first: savedRefinement } } },
+        creationScene: {
+            ...scene,
+            workflow: { ...scene.workflow!, deliveryId, reviewChecks: { [deliveryId]: ["seam"] }, refinements: { first: savedRefinement }, refinementHistory: { first: refinementHistory } },
+        },
         chatSessions: [],
         activeChatId: null,
         viewport: { x: 0, y: 0, k: 1 },
@@ -245,6 +267,10 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         "resource:refinement-base",
         "resource:refinement-result",
         "resource:refinement-raw",
+        "resource:archived-refinement-base",
+        "resource:archived-refinement-result",
+        "resource:archived-refinement-raw",
+        "resource:previous-refinement-raw",
         historyKey,
     ];
     expect([...canvasArchiveMediaKeys(project)].sort()).toEqual(expected.toSorted());
@@ -292,6 +318,25 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
             outcome: "accepted",
             summary: "geometry retained",
         });
+        const remoteHistory = remoteScene?.workflow?.refinementHistory?.first;
+        expect(remoteHistory).toEqual([
+            {
+                ...refinementHistory[0],
+                base: { width: 1280, height: 720, storageKey: "resource:new-archived-refinement-base" },
+                rounds: [
+                    {
+                        ...refinementHistory[0].rounds[0],
+                        image: { width: 1280, height: 720, storageKey: "resource:new-archived-refinement-result" },
+                        rawImage: { width: 1280, height: 720, storageKey: "resource:new-archived-refinement-raw" },
+                    },
+                ],
+            },
+            {
+                ...refinementHistory[1],
+                base: { width: 1280, height: 720, storageKey: "resource:new-refinement-base" },
+                rounds: [{ ...refinementHistory[1].rounds[0], rawImage: { width: 1280, height: 720, storageKey: "resource:new-previous-refinement-raw" } }],
+            },
+        ]);
         expect(savedRefinement.status).toBe("running");
         for (const [node, mapping] of [
             [copied, media],
@@ -332,6 +377,9 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         const synced = await ensureRemoteResourceReferences(imported, uploaded);
         expect(JSON.stringify(synced)).not.toContain("image:guest:");
         expect(synced.creationScene?.workflow?.refinements).toEqual(remoteScene?.workflow?.refinements);
+        expect(synced.creationScene?.workflow?.refinementHistory?.first).toEqual(remoteHistory);
+        expect(synced.creationScene?.workflow?.deliveryId).toBe(deliveryId);
+        expect(synced.creationScene?.workflow?.reviewChecks).toEqual({ [deliveryId]: ["seam"] });
         expect(synced.nodes[0].metadata?.screenVersionSnapshot?.rawImage).toEqual(remoteNode.metadata?.screenVersionSnapshot?.rawImage);
         expect(synced.nodes[0].metadata?.imageRotation).toEqual(remoteNode.metadata?.imageRotation);
         expect(synced.nodes[0].metadata?.layerExtraction).toEqual(remoteNode.metadata?.layerExtraction);

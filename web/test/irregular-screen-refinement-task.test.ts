@@ -7,15 +7,25 @@ import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-c
 import { assessScreenRefinement, editScreenRefinement, pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "../src/services/irregular-screen-refinement-task";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
 
+const textModels = [
+    { model: "text-only", maxImages: 0 },
+    { model: "two-images", maxImages: 2 },
+    { model: "three-images", maxImages: 3 },
+    { model: "four-images", maxImages: 4 },
+    { model: "six-images", maxImages: 6 },
+    { model: "five-images", maxImages: 5 },
+    { model: "six-images-second", maxImages: 6 },
+    { model: "six-images-third", maxImages: 6 },
+];
 const text = createModelChannel({
     id: "screen-text",
     scope: "system",
     baseUrl: "https://text.example",
     apiKey: "system",
     interfaceType: "chat-completion",
-    models: ["text-only", "two-images", "three-images", "six-images"],
-    modelCosts: [0, 2, 3, 6].map((maxImages, index) => ({
-        model: ["text-only", "two-images", "three-images", "six-images"][index],
+    models: textModels.map(({ model }) => model),
+    modelCosts: textModels.map(({ model, maxImages }) => ({
+        model,
         capability: "text",
         protocol: "chat-completion",
         billingMode: "token",
@@ -76,6 +86,7 @@ const review = {
     current: image("candidate"),
     base: image("base"),
     uv: image("uv"),
+    frame,
     previous: image("previous"),
     mask: image("display-mask"),
     subject: image("figure"),
@@ -84,6 +95,17 @@ const review = {
     round: 2,
 };
 const assessment = { structure: "match", content: "improve", summary: "木雕背景偏暗", editPrompt: "Brighten the carved walnut panels." };
+
+function gptImageChannelWithReferenceLimit(maxImages: number) {
+    return {
+        ...images,
+        modelCosts: images.modelCosts?.map((cost) =>
+            cost.model === "gpt-image-2.5-flare" && cost.capabilityConfig?.image
+                ? { ...cost, capabilityConfig: { ...cost.capabilityConfig, image: { ...cost.capabilityConfig.image, references: { ...cost.capabilityConfig.image.references, maxImages } } } }
+                : cost,
+        ),
+    };
+}
 
 function backendFixture(result: Record<string, unknown>) {
     const requests: CreateTaskInput[] = [];
@@ -101,17 +123,58 @@ function backendFixture(result: Record<string, unknown>) {
     return { requests, run };
 }
 
-test("picks vision only and prefers Wangsu GPT Image among models with matching reference-edit geometry", () => {
-    expect(pickScreenRefinementModels(config, frame)).toEqual({
-        textModel: six,
-        imageModels: [
-            { value: gpt, label: "gpt-image-2.5-flare" },
-            { value: matching, label: "ratio-match" },
+test("orders eligible vision models by capacity, configured preference, then catalog order", () => {
+    const four = encodeChannelModel(text.id, "four-images");
+    const five = encodeChannelModel(text.id, "five-images");
+    const sixSecond = encodeChannelModel(text.id, "six-images-second");
+    const sixThird = encodeChannelModel(text.id, "six-images-third");
+    expect(pickScreenRefinementModels({ ...config, textModel: four }, frame).textModels).toEqual([six, sixSecond, sixThird, five, four]);
+    expect(pickScreenRefinementModels({ ...config, textModel: sixThird }, frame).textModels).toEqual([sixThird, six, sixSecond, five, four]);
+    const limited = { ...config, channels: [{ ...text, models: text.models.slice(0, 3) }, images] };
+    expect(pickScreenRefinementModels(limited, frame).textModels).toEqual([]);
+});
+
+test("prefers Wangsu GPT Image among models with matching reference-edit geometry", () => {
+    expect(pickScreenRefinementModels(config, frame).imageModels).toEqual([gpt, matching]);
+    expect(pickScreenRefinementModels(config, { width: 4000, height: 1000 }).imageModels).toEqual([]);
+});
+
+test("requires the actual edit reference count and room for two more review images", () => {
+    const liblibModel = "liblib-edit";
+    const liblibProfile = defaultImageCapabilityConfig("liblib-image", liblibModel);
+    const liblib = createModelChannel({
+        id: "screen-liblib",
+        scope: "system",
+        baseUrl: "https://liblib.example",
+        apiKey: "system",
+        secretKey: "system",
+        interfaceType: "liblib-image",
+        models: [liblibModel],
+        modelCosts: [
+            {
+                model: liblibModel,
+                capability: "image",
+                protocol: "liblib-image",
+                billingMode: "fixed_request",
+                unitPriceMicrocredits: 1,
+                defaultOptions: { family: "f1", imageToImageTemplateUuid: "0123456789abcdef0123456789abcdef", denoisingStrength: 0.75 },
+                capabilityConfig: {
+                    version: 1,
+                    image: { ...liblibProfile, size: { parameter: "size", default: "1280x720", values: ["1280x720"] }, references: { ...liblibProfile.references, maxImages: 3 } },
+                },
+            },
         ],
     });
-    const limited = { ...config, channels: [{ ...text, models: text.models.slice(0, 3) }, images] };
-    expect(pickScreenRefinementModels(limited, frame).textModel).toBe("");
-    expect(pickScreenRefinementModels(config, { width: 4000, height: 1000 }).imageModels).toEqual([]);
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(3), liblib] };
+    const four = encodeChannelModel(text.id, "four-images");
+    const five = encodeChannelModel(text.id, "five-images");
+    const single = pickScreenRefinementModels(modelConfig, frame);
+    expect(single.imageModels).toEqual([gpt, matching, encodeChannelModel(liblib.id, liblibModel)]);
+    expect(single.textModels).toContain(four);
+    expect(pickScreenRefinementModels(modelConfig, frame, 2)).toEqual({ textModels: single.textModels, imageModels: [gpt] });
+    expect(pickScreenRefinementModels(modelConfig, frame, 3)).toEqual({ textModels: single.textModels.filter((model) => model !== four), imageModels: [gpt] });
+    expect(pickScreenRefinementModels(modelConfig, frame, 4)).toEqual({ textModels: single.textModels.filter((model) => model !== four && model !== five), imageModels: [] });
+    expect(pickScreenRefinementModels(modelConfig, frame, 5)).toEqual({ textModels: [], imageModels: [] });
 });
 
 test("sends ordered, durable evidence and the same operation ID when resumed", async () => {
@@ -156,7 +219,7 @@ test("edits the accepted raster directly and returns the persisted raw provider 
     const output = image("refined");
     const { requests, run } = backendFixture({ images: [output] });
     const signal = new AbortController().signal;
-    const input = { projectId: review.projectId, operationId: "edit-operation", current: review.previous, editPrompt: "Brighten walnut grain and brass details.", frame: { width: 1920, height: 1080 } };
+    const input = { ...review, operationId: "edit-operation", current: review.previous, editPrompt: "Brighten walnut grain and brass details.", frame: { width: 1920, height: 1080 } };
     expect(await editScreenRefinement(config, gpt, input, signal, run)).toEqual(output);
     await editScreenRefinement(config, gpt, input, signal, run);
     expect(requests[0]).toEqual(requests[1]);
@@ -171,6 +234,106 @@ test("edits the accepted raster directly and returns the persisted raw provider 
     expect(requests[0].prompt).toContain(input.editPrompt);
     expect(requests[0].input?.outputMask).toBeUndefined();
     expect(requests[0].input?.controlNet).toBeUndefined();
+});
+
+test("pairs the same structural and subject references with numbered review and edit prompts", async () => {
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
+    const signal = new AbortController().signal;
+    const reviewing = backendFixture({ text: JSON.stringify(assessment) });
+    const editing = backendFixture({ images: [image("refined")] });
+    const input = { ...review, uv: { ...review.uv, width: 720 }, frame: { width: 1920, height: 1080 }, referenceMode: "multi" as const };
+    const edit = { ...input, operationId: "edit-operation", current: review.previous, editPrompt: assessment.editPrompt };
+    const keys = (request: CreateTaskInput) => (request.input?.referenceImages as { storageKey: string }[]).map(({ storageKey }) => storageKey);
+
+    await assessScreenRefinement(modelConfig, six, input, signal, reviewing.run);
+    const [reviewRequest] = reviewing.requests;
+    expect(keys(reviewRequest)).toEqual(["resource:candidate", "resource:uv", "resource:display-mask", "resource:figure", "resource:base", "resource:previous"]);
+    expect(reviewRequest.prompt).toContain("Image 4: Subject reference.");
+    expect(reviewRequest.prompt).toContain('"fittedUVFractions":{"x":0.21875,"y":0,"width":0.5625,"height":1}');
+    expect(reviewRequest.prompt).toContain("white marks the active area and black marks excluded pixels");
+    expect(reviewRequest.prompt).toContain("Describe the actual UV folds, edges or interior landmarks");
+    expect(reviewRequest.prompt).toContain("leave image numbering to the edit request");
+    const four = encodeChannelModel(text.id, "four-images");
+    await expect(assessScreenRefinement(modelConfig, four, input, signal, reviewing.run, async () => undefined)).rejects.toMatchObject({ capability: "text" });
+    expect(reviewing.requests).toHaveLength(1);
+
+    await editScreenRefinement(modelConfig, gpt, edit, signal, editing.run);
+    const [editRequest] = editing.requests;
+    expect(keys(editRequest)).toEqual(["resource:previous", ...keys(reviewRequest).slice(1, 4)]);
+    expect(editRequest.prompt).toContain("Image 1: Artwork to edit.");
+    expect(editRequest.prompt).toContain("Image 2: UV geometry. Use only as a structure guide");
+    expect(editRequest.prompt).toContain("Image 3: Display boundary mask. Use only to identify the active display area");
+    expect(editRequest.prompt).toContain("white marks the active area and black marks excluded pixels");
+    expect(editRequest.prompt).toContain("Image 4: Subject reference. Use only for fine subject details");
+    expect(editRequest.prompt).toContain('fractions of Image 1: {"x":0.21875,"y":0,"width":0.5625,"height":1}');
+    expect(editRequest.prompt).toContain(assessment.editPrompt);
+
+    await editScreenRefinement(modelConfig, gpt, { ...edit, operationId: "edit-without-mask", mask: undefined }, signal, editing.run);
+    const withoutMask = editing.requests[1];
+    expect(keys(withoutMask)).toEqual(["resource:previous", "resource:uv", "resource:figure"]);
+    expect(withoutMask.prompt).toContain("Image 3: Subject reference.");
+    expect(withoutMask.prompt).not.toContain("white marks the active area");
+    expect(withoutMask.prompt).not.toContain("Image 4:");
+    await expect(editScreenRefinement(config, gpt, edit, signal, editing.run, async () => undefined)).rejects.toMatchObject({ capability: "image" });
+    expect(editing.requests).toHaveLength(2);
+});
+
+test("a multi-reference assessment cannot forward review-only numbers or role names to the edit", async () => {
+    const signal = new AbortController().signal;
+    for (const [reference, error] of [
+        ["Image 6", "图片编号"],
+        ["the sixth attachment", "图片编号"],
+        ["the Current candidate", "评估对照图"],
+        ["the Original base comparison", "评估对照图"],
+    ]) {
+        const editPrompt = `Use ${reference} as the source for the next pass.`;
+        const { run } = backendFixture({ text: JSON.stringify({ ...assessment, structure: "drift", editPrompt }) });
+        await expect(assessScreenRefinement(config, six, { ...review, referenceMode: "multi" }, signal, run)).rejects.toThrow(error);
+        expect((await assessScreenRefinement(config, six, review, signal, run)).editPrompt).toBe(editPrompt);
+    }
+});
+
+test("keeps the multi-reference verdict when no further edit can use the returned instruction", async () => {
+    const signal = new AbortController().signal;
+    const finish = { ...assessment, content: "ready", editPrompt: "Use Image 6 for another pass." };
+    const terminalCases = [
+        { round: 1, output: finish },
+        { round: 0, output: { ...finish, structure: "drift" } },
+        { round: 3, output: { ...assessment, editPrompt: undefined } },
+    ];
+    for (const { round, output } of terminalCases) {
+        const { run } = backendFixture({ text: JSON.stringify(output) });
+        const result = await assessScreenRefinement(config, six, { ...review, referenceMode: "multi", round }, signal, run);
+        expect(result).toEqual({ structure: output.structure, content: output.content, summary: output.summary });
+    }
+});
+
+test("recovers an already submitted edit but never submits a saved instruction with numbered references", async () => {
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
+    const signal = new AbortController().signal;
+    const output = image("refined");
+    const { requests, run } = backendFixture({ images: [output] });
+    const input = { ...review, referenceMode: "multi" as const, operationId: "saved-edit", editPrompt: "Use attachment #6 as a reference.", frame };
+    await expect(editScreenRefinement(modelConfig, gpt, input, signal, run, async () => undefined)).rejects.toThrow("图片编号");
+    expect(
+        await editScreenRefinement(modelConfig, gpt, input, signal, run, async (request, mode) => {
+            expect(request.operationId).toBe("saved-edit");
+            expect(mode).toBe("image");
+            return { images: [{ ...output, dataUrl: "" }] };
+        }),
+    ).toEqual(output);
+    expect(requests).toHaveLength(0);
+});
+
+test("filters out models that cannot accept the largest edit image and catches changed limits before submission", async () => {
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
+    const sizeLimit = imageProfile.references.maxImageBytes;
+    expect(pickScreenRefinementModels(modelConfig, frame, 4, sizeLimit).imageModels).toEqual([gpt]);
+    expect(pickScreenRefinementModels(modelConfig, frame, 4, sizeLimit + 1).imageModels).toEqual([]);
+    const { requests, run } = backendFixture({ images: [image("refined")] });
+    const input = { ...review, referenceMode: "multi" as const, subject: { ...review.subject, bytes: sizeLimit + 1 }, operationId: "edit-operation", editPrompt: assessment.editPrompt, frame };
+    await expect(editScreenRefinement(modelConfig, gpt, input, new AbortController().signal, run, async () => undefined)).rejects.toMatchObject({ capability: "image", message: expect.stringContaining("文件大小") });
+    expect(requests).toHaveLength(0);
 });
 
 test("recovers the matching existing edit when model configuration changed before resuming", async () => {
@@ -235,7 +398,9 @@ test("reports incompatible edit settings as a replaceable model error, while inv
     const signal = new AbortController().signal;
     const { requests, run } = backendFixture({ images: [{ ...frame, dataUrl: "https://image.example/unmaterialized.png" }] });
     const recover = async () => undefined;
-    await expect(editScreenRefinement(config, gpt, { ...input, frame: { width: 4000, height: 1000 } }, signal, run, recover)).rejects.toEqual(new ScreenRefinementModelUnavailableError("image", "精修生图模型已不可用或当前不支持此画幅的参考图编辑"));
+    await expect(editScreenRefinement(config, gpt, { ...input, frame: { width: 4000, height: 1000 } }, signal, run, recover)).rejects.toEqual(
+        new ScreenRefinementModelUnavailableError("image", "精修生图模型已不可用或不支持本次画幅、参考图数量或文件大小"),
+    );
     await expect(editScreenRefinement(config, gpt, { ...input, editPrompt: " " }, signal, run, recover)).rejects.toBeInstanceOf(ScreenRefinementEditError);
     expect(requests).toHaveLength(0);
     await expect(editScreenRefinement(config, gpt, input, signal, run, recover)).rejects.toBeInstanceOf(ScreenRefinementEditError);

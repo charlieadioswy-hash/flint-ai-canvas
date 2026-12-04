@@ -1,6 +1,15 @@
 import { nanoid } from "nanoid";
 import { isIrregularScreenScene, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
-import { emptyScreenWorkflow, MAX_SCREEN_REFINEMENT_ROUNDS, screenRefinementRoundId, type ScreenProjectDraft, type ScreenProjectWorkflow, type ScreenRefinementRun, type ScreenReviewCheck } from "@/lib/canvas/irregular-screen-workflow";
+import {
+    emptyScreenWorkflow,
+    MAX_SCREEN_REFINEMENT_ROUNDS,
+    screenRefinementRoundId,
+    screenRefinementRuns,
+    type ScreenProjectDraft,
+    type ScreenProjectWorkflow,
+    type ScreenRefinementRun,
+    type ScreenReviewCheck,
+} from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 
 export function createScreenProject(title: string, initialDraft?: ScreenProjectDraft): string {
@@ -64,16 +73,22 @@ export function updateScreenProjectRefinement(projectId: string, baseVersionId: 
     editWorkflow(projectId, (workflow, project) => {
         const base = project.nodes.find((node) => screenVersionId(node) === baseVersionId && node.metadata?.status === "success" && node.metadata.screenVersionSnapshot && node.metadata.storageKey);
         if (!base) throw new Error("精修底图已不可用，请重新选择生成版本");
-        const run = update(workflow.refinements?.[baseVersionId]);
+        const previous = workflow.refinements?.[baseVersionId];
+        const run = update(previous);
         if (run.rounds.length > MAX_SCREEN_REFINEMENT_ROUNDS || run.rounds.some((round, index) => round.round !== index + 1)) throw new Error(`精修轮次必须连续，最多 ${MAX_SCREEN_REFINEMENT_ROUNDS} 轮`);
-        return { ...workflow, refinements: { ...workflow.refinements, [baseVersionId]: run } };
+        const refinements = { ...workflow.refinements, [baseVersionId]: run };
+        if (!previous || previous.id === run.id) return { ...workflow, refinements };
+        if (previous.status === "running") throw new Error("已有精修待完成，请继续现有任务");
+        return { ...workflow, refinements, refinementHistory: { ...workflow.refinementHistory, [baseVersionId]: screenRefinementRuns(workflow, baseVersionId) } };
     });
 }
 
 export function setScreenVersionReviewCheck(projectId: string, taskId: string, check: ScreenReviewCheck, checked: boolean) {
     editWorkflow(projectId, (workflow, project) => {
         const isGenerated = project.nodes.some((node) => screenVersionId(node) === taskId && node.metadata?.status === "success" && node.metadata.screenVersionSnapshot);
-        const isAcceptedRefinement = Object.entries(workflow.refinements || {}).some(([baseId, run]) => run.rounds.some((round) => round.outcome === "accepted" && round.image && screenRefinementRoundId(baseId, round.round) === taskId));
+        const isAcceptedRefinement = Object.keys(workflow.refinements || {}).some((baseId) =>
+            screenRefinementRuns(workflow, baseId).some((run) => run.rounds.some((round) => round.outcome === "accepted" && round.image && screenRefinementRoundId(baseId, round.round, run.id) === taskId)),
+        );
         if (!isGenerated && !isAcceptedRefinement) {
             throw new Error("此生成版本已不可用，请重新选择版本。");
         }

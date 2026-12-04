@@ -3,7 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import type { IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRound, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import type { AiConfig } from "@/stores/use-config-store";
-import { assessScreenRefinement, editScreenRefinement, type ScreenRefinementAssessment } from "./irregular-screen-refinement-task";
+import { assessScreenRefinement, canContinueScreenRefinement, editScreenRefinement, type ScreenRefinementAssessment } from "./irregular-screen-refinement-task";
 import { registerScreenRefinementCandidate, ScreenRefinementRegistrationError } from "./irregular-screen-refinement-media";
 
 export type ScreenRefinementInput = {
@@ -34,20 +34,20 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
         signal.throwIfAborted();
         run = next;
     };
-    const identity = new TextEncoder().encode(JSON.stringify([input.projectId, input.baseVersionId]));
-    const digest = bytesToHex(sha256(identity));
+    // Preserve the two-part identity for older checkpoints so they can recover their submitted tasks.
+    const identity = [input.projectId, input.baseVersionId];
+    if (initial.id) identity.push(initial.id);
+    const digest = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(identity))));
     const operationID = (phase: "review" | "edit", round: number) => `screen-refine:${digest}:${phase}:${round}`;
     const review = (current: IrregularScreenImage, round: number, previous?: IrregularScreenImage, previousPrompt?: string) =>
-        dependencies.assess(config, run.textModel, { ...input, operationId: operationID("review", round), base: run.base, current, previous, previousPrompt, round }, signal);
+        dependencies.assess(config, run.textModel, { ...input, referenceMode: run.referenceMode, operationId: operationID("review", round), base: run.base, current, previous, previousPrompt, round }, signal);
     const complete = (assessment: ScreenRefinementAssessment): ScreenRefinementRun => ({ ...run, status: "complete", summary: assessment.summary, plan: undefined });
     const updateRound = (round: ScreenRefinementRound): ScreenRefinementRun => ({ ...run, rounds: [...run.rounds.slice(0, -1), round] });
 
     if (run.status !== "running") return run;
     if (!run.plan && !run.rounds.length) {
         const assessment = await review(run.base, 0);
-        await checkpoint(
-            assessment.structure === "match" && assessment.content === "improve" && assessment.editPrompt ? { ...run, summary: assessment.summary, plan: { summary: assessment.summary, editPrompt: assessment.editPrompt } } : complete(assessment),
-        );
+        await checkpoint(canContinueScreenRefinement(assessment, 0) && assessment.editPrompt ? { ...run, summary: assessment.summary, plan: { summary: assessment.summary, editPrompt: assessment.editPrompt } } : complete(assessment));
     }
 
     while (run.status === "running") {
@@ -61,8 +61,8 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
         const previous = run.rounds.find((round) => round.round === run.bestRound && round.outcome === "accepted")?.image || run.base;
         let rawImage = pending.rawImage;
         if (!rawImage) {
-            rawImage = await dependencies.edit(config, run.imageModel, { ...input, operationId: operationID("edit", pending.round), current: previous, editPrompt: pending.editPrompt }, signal);
-            pending = { ...pending, rawImage, createdAt: new Date().toISOString() };
+            rawImage = await dependencies.edit(config, run.imageModel, { ...input, referenceMode: run.referenceMode, operationId: operationID("edit", pending.round), current: previous, editPrompt: pending.editPrompt }, signal);
+            pending = { ...pending, rawImage, imageModel: run.imageModel, createdAt: new Date().toISOString() };
             await checkpoint(updateRound(pending));
         }
         let image = pending.image;
@@ -81,7 +81,7 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
         const assessment = await review(image, pending.round, previous, pending.editPrompt);
         const accepted = assessment.structure === "match" && assessment.content !== "worse";
         const next = updateRound({ ...pending, outcome: accepted ? "accepted" : "rejected", summary: assessment.summary });
-        const plan = pending.round < MAX_SCREEN_REFINEMENT_ROUNDS && !(accepted && assessment.content === "ready") && assessment.editPrompt ? { summary: assessment.summary, editPrompt: assessment.editPrompt } : undefined;
+        const plan = canContinueScreenRefinement(assessment, pending.round) && assessment.editPrompt ? { summary: assessment.summary, editPrompt: assessment.editPrompt } : undefined;
         await checkpoint({
             ...next,
             bestRound: accepted ? pending.round : run.bestRound,

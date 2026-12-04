@@ -114,4 +114,15 @@ test("refinement checkpoints belong to a materialized base and only accepted rou
     expect(() => updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, rounds: Array.from({ length: MAX_SCREEN_REFINEMENT_ROUNDS + 1 }, (_, index) => ({ ...rounds[0], round: index + 1 })) }))).toThrow("最多 3 轮");
     expect(() => updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, rounds: [rounds[1]] }))).toThrow("必须连续");
     expect(workflow().refinements?.base).toMatchObject({ status: "complete", rounds, bestRound: 2 });
+
+    const completed = workflow().refinements!.base;
+    const restarted = { ...initial, id: "new-run" };
+    updateScreenProjectRefinement(id, "base", () => restarted);
+    expect(workflow().refinementHistory?.base).toEqual([completed]);
+    expect(() => updateScreenProjectRefinement(id, "base", () => ({ ...restarted, id: "concurrent" }))).toThrow("已有精修待完成");
+    updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, rounds, status: "complete", bestRound: 2 }));
+    setScreenVersionReviewCheck(id, accepted, "outline", true);
+    const restartedVersion = screenRefinementRoundId("base", 2, restarted.id);
+    setScreenVersionReviewCheck(id, restartedVersion, "seam", true);
+    expect(workflow().reviewChecks).toEqual({ [accepted]: ["overlap", "outline"], [restartedVersion]: ["seam"] });
 });

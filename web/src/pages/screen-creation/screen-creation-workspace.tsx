@@ -21,6 +21,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     const { step, loading, loadFailed, busy, uploading, fields } = props;
     const disabled = busy || uploading || loading || loadFailed;
     const item = props.results.find((r) => r.id === props.selectedResultId);
+    const baseVersionCount = props.results.filter((result) => !result.refinementBaseId).length;
     const isRefinement = item?.refinementRound !== undefined;
     const canPackage = !!item?.snapshot?.draft.uv && (!isRefinement || item.refinementOutcome === "accepted");
     const issue = step <= 3 ? screenWizardStepIssue(step, fields, !!props.mask) : undefined;
@@ -51,7 +52,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                 </Button>
                             ) : (
                                 <Button disabled={disabled} icon={<History size={15} />} onClick={props.openHistory}>
-                                    生成历史{props.results.length ? " · " + props.results.length : ""}
+                                    生成历史{baseVersionCount ? " · " + baseVersionCount : ""}
                                 </Button>
                             )}
                             <Button disabled={busy || uploading || loading || !props.canvasId} onClick={props.openCanvas}>

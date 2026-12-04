@@ -16,7 +16,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
     });
 } else {
     const dom = new Window({ url: "http://localhost/screen-creation" });
-    Object.assign(globalThis, { window: dom, document: dom.document, HTMLAnchorElement: dom.HTMLAnchorElement, IS_REACT_ACT_ENVIRONMENT: true });
+    Object.assign(globalThis, { window: dom, document: dom.document, HTMLAnchorElement: dom.HTMLAnchorElement, getComputedStyle: dom.getComputedStyle.bind(dom), IS_REACT_ACT_ENVIRONMENT: true });
     afterAll(() => dom.happyDOM.abort());
 
     const [{ act }, { createRoot }, { MemoryRouter, Routes, Route, useLocation }, configModule, { defaultImageCapabilityConfig }, wizardMedia, media, quote] = await Promise.all([
@@ -128,6 +128,219 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         expect(geometry.length).toBeGreaterThan(0);
         expect(actual).toBe([boundary, positive, ...geometry].join("\n\n"));
     }
+
+    test("底图与精修版来回切换时只保留当前版本的校对清单", async () => {
+        const [{ ScreenVersionReview }, { emptyScreenWorkflow, screenRefinementRoundId }] = await Promise.all([import("../src/pages/screen-creation/screen-version-review"), import("../src/lib/canvas/irregular-screen-workflow")]);
+        const draft = emptyScreenWorkflow().drafts.main;
+        const base = { id: "base", url: "", snapshot: { draft, prompt: "Original", modelLabel: "Base", createdAt: "2026-12-01" } };
+        const refined = { ...base, id: screenRefinementRoundId(base.id, 1), refinementBaseId: base.id, refinementRound: 1, refinementOutcome: "accepted" as const };
+        const noop = () => {};
+        const refinement = { config, models: [], textModels: [], onStart: noop, onResume: noop };
+        const host = dom.document.createElement("div");
+        const root = createRoot(host as unknown as HTMLElement);
+        try {
+            for (const selected of [base.id, refined.id, base.id, refined.id]) {
+                await act(async () => root.render(<ScreenVersionReview results={[refined, base]} selected={selected} onSelect={noop} onEdit={noop} onDownload={noop} busy={false} refinement={refinement} />));
+                expect(host.querySelectorAll(".screen-review-checks")).toHaveLength(1);
+                expect(host.querySelectorAll('.screen-review-checks input[type="checkbox"]')).toHaveLength(3);
+            }
+        } finally {
+            await act(async () => root.unmount());
+        }
+    });
+
+    test("已完成的精修可以重新开始，刷新后续跑且保留旧交付与校对", async () => {
+        const [{ createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, refinementTask, refinementService] = await Promise.all([
+            import("../src/lib/canvas/canvas-project-domain"),
+            import("../src/types/canvas"),
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/services/irregular-screen-refinement-task"),
+            import("../src/services/irregular-screen-refinement"),
+        ]);
+        const frame = { width: 1280, height: 720 };
+        const uv = { ...frame, storageKey: "resource:restart-uv" };
+        const mask = { ...frame, storageKey: "resource:restart-mask" };
+        const originalSubject = { width: 4096, height: 6144, bytes: 40 * 1024 * 1024, storageKey: "resource:restart-original-subject" };
+        const preparedSubject = { width: 512, height: 768, bytes: 1024 * 1024, storageKey: "resource:restart-prepared-subject" };
+        const base = { ...frame, storageKey: "resource:restart-base" };
+        const baseVersionId = "restart-base";
+        const imageModel = "screen-channel::gpt-image-2";
+        const previousTextModel = "screen-channel::default-vision";
+        const textModel = "screen-channel::vision";
+        const emptyDraft = workflow.emptyScreenWorkflow().drafts.main;
+        const draft = { ...emptyDraft, step: 5 as const, size: "1280x720", model, uv, originalUV: uv, mask, subjectOriginal: originalSubject, subject: preparedSubject, fields: { ...emptyDraft.fields, useSubject: true } };
+        const id = storage.createScreenProject("再次精修", draft);
+        const expectedInputs = { projectId: id, baseVersionId, uv, mask, subject: preparedSubject, frame };
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const node = createCanvasNode(
+            CanvasNodeType.Image,
+            { x: 0, y: 0 },
+            {
+                taskId: baseVersionId,
+                status: "success",
+                assetId: "base-asset",
+                storageKey: base.storageKey,
+                naturalWidth: frame.width,
+                naturalHeight: frame.height,
+                screenVersionSnapshot: { draft, prompt: "Music box", modelLabel: "Base", createdAt: "2026-12-01" },
+            },
+        );
+        useCanvasStore.getState().updateProject(id, { nodes: [node] });
+        const oldImage = { ...frame, storageKey: "resource:old-refined" };
+        storage.updateScreenProjectRefinement(id, baseVersionId, () => ({ imageModel, textModel: previousTextModel, base, status: "complete", bestRound: 1, rounds: [{ round: 1, editPrompt: "Old pass", image: oldImage, outcome: "accepted" }] }));
+        const oldVersion = workflow.screenRefinementRoundId(baseVersionId, 1);
+        storage.setScreenProjectDelivery(id, oldVersion);
+        storage.setScreenVersionReviewCheck(id, oldVersion, "outline", true);
+
+        let persisted = structuredClone(project());
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        const save = spyOn(sync, "saveRemoteUserDataNow").mockImplementation(async () => {
+            persisted = structuredClone(project());
+        });
+        const models = spyOn(refinementTask, "pickScreenRefinementModels").mockReturnValue({ imageModels: [model, imageModel], textModels: [previousTextModel, textModel] });
+        const refine = spyOn(refinementService, "runScreenRefinement")
+            .mockImplementationOnce(async (_config, input, run, signal, saveCheckpoint) => {
+                expect(input).toMatchObject(expectedInputs);
+                expect(run).toMatchObject({ imageModel, textModel, base, status: "running", rounds: [], referenceMode: "multi" });
+                expect(persisted.creationScene!.workflow!.refinements?.[baseVersionId]).toMatchObject({ id: run.id, referenceMode: "multi" });
+                await saveCheckpoint(run, { ...run, rounds: [{ round: 1, editPrompt: "New pass" }] });
+                signal.throwIfAborted();
+                return new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true }));
+            })
+            .mockImplementationOnce(async (_config, input, run, _signal, saveCheckpoint) => {
+                expect(input).toMatchObject(expectedInputs);
+                expect(run.referenceMode).toBe("multi");
+                const image = { ...frame, storageKey: "resource:new-refined" };
+                const next = { ...run, status: "complete" as const, bestRound: 1, rounds: [{ ...run.rounds[0], image, outcome: "accepted" as const }] };
+                await saveCheckpoint(run, next);
+                return next;
+            });
+        const path = "/screen-creation/" + id + "?review=1&version=" + encodeURIComponent(oldVersion);
+        try {
+            await withScreen(path, async (screen) => {
+                expect(screen().selectedResultId).toBe(oldVersion);
+                expect(screen().refinement?.run?.status).toBe("complete");
+                expect(models.mock.calls.at(-1)?.slice(1)).toEqual([frame, 4, preparedSubject.bytes]);
+                expect(screen().refinement?.models).toEqual([imageModel]);
+                expect(screen().refinement?.textModels).toEqual([previousTextModel, textModel]);
+                await act(async () => screen().refinement?.onStart({ imageModel, textModel: "unavailable" }));
+                expect(screen().error).toContain("评估文本模型已不可用");
+                expect(refine).not.toHaveBeenCalled();
+                await act(async () => screen().refinement?.onStart({ imageModel, textModel }));
+                expect(screen().busy).toBe(true);
+                expect(refine).toHaveBeenCalledTimes(1);
+                expect(persisted.creationScene!.workflow!.refinements?.[baseVersionId]).toMatchObject({ referenceMode: "multi", rounds: [{ round: 1, editPrompt: "New pass" }] });
+            });
+            expect(refine.mock.calls[0][3].aborted).toBe(true);
+            useCanvasStore.setState({ projects: [persisted] });
+            models.mockClear();
+            await withScreen(path, async (screen) => {
+                const savedRun = screen().refinement!.run!;
+                expect(savedRun.id).toBeTruthy();
+                expect(savedRun).toMatchObject({ status: "running", textModel, referenceMode: "multi" });
+                expect(models.mock.calls.at(-1)?.slice(1)).toEqual([frame, 4, preparedSubject.bytes]);
+                await act(async () => screen().refinement?.onResume());
+                expect(refine).toHaveBeenCalledTimes(2);
+                expect(refine.mock.calls[1][2]).toEqual(savedRun);
+                const newVersion = workflow.screenRefinementRoundId(baseVersionId, 1, savedRun.id);
+                expect(screen().selectedResultId).toBe(newVersion);
+                expect(screen().results.map((result) => result.id)).toEqual([newVersion, oldVersion, baseVersionId]);
+                expect(screen().deliveryId).toBe(oldVersion);
+                await act(async () => screen().setSelectedResultId(oldVersion));
+                expect(screen().selectedResultId).toBe(oldVersion);
+                expect(screen().results.find((result) => result.id === oldVersion)?.storageKey).toBe(oldImage.storageKey);
+                await act(async () => storage.setScreenVersionReviewCheck(id, oldVersion, "seam", true));
+                expect(project().creationScene!.workflow!.reviewChecks?.[oldVersion]).toEqual(["outline", "seam"]);
+            });
+        } finally {
+            load.mockRestore();
+            save.mockRestore();
+            models.mockRestore();
+            refine.mockRestore();
+        }
+    });
+
+    test("更换精修模型保留已有轮次的模型和下一轮的来源版本", async () => {
+        const [{ createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, refinementTask, refinementService] = await Promise.all([
+            import("../src/lib/canvas/canvas-project-domain"),
+            import("../src/types/canvas"),
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/services/irregular-screen-refinement-task"),
+            import("../src/services/irregular-screen-refinement"),
+        ]);
+        const frame = { width: 1280, height: 720 };
+        const uv = { ...frame, storageKey: "resource:change-model-uv" };
+        const base = { ...frame, storageKey: "resource:change-model-base" };
+        const first = { ...frame, storageKey: "resource:change-model-first" };
+        const second = { ...frame, storageKey: "resource:change-model-second" };
+        const baseId = "change-model-base";
+        const oldModel = "screen-channel::old-refiner";
+        const newModel = "screen-channel::new-refiner";
+        const textModel = "screen-channel::vision";
+        const draft = { ...workflow.emptyScreenWorkflow().drafts.main, step: 5 as const, size: "1280x720", model, uv };
+        const id = storage.createScreenProject("更换精修模型", draft);
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const node = createCanvasNode(
+            CanvasNodeType.Image,
+            { x: 0, y: 0 },
+            {
+                taskId: baseId,
+                status: "success",
+                assetId: "change-model-base-asset",
+                storageKey: base.storageKey,
+                naturalWidth: frame.width,
+                naturalHeight: frame.height,
+                screenVersionSnapshot: { draft, prompt: "Original", modelLabel: "Base", createdAt: "2026-12-01" },
+            },
+        );
+        useCanvasStore.getState().updateProject(id, { nodes: [node] });
+        storage.updateScreenProjectRefinement(id, baseId, () => ({
+            id: "resume-run",
+            referenceMode: "multi",
+            imageModel: oldModel,
+            textModel,
+            base,
+            status: "running",
+            bestRound: 1,
+            rounds: [
+                { round: 1, editPrompt: "First prompt", image: first, outcome: "accepted" },
+                { round: 2, editPrompt: "Second prompt" },
+            ],
+        }));
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        const save = spyOn(sync, "saveRemoteUserDataNow").mockResolvedValue();
+        const models = spyOn(refinementTask, "pickScreenRefinementModels").mockReturnValue({ imageModels: [newModel], textModels: [textModel] });
+        const refine = spyOn(refinementService, "runScreenRefinement")
+            .mockRejectedValueOnce(new refinementTask.ScreenRefinementModelUnavailableError("image", "原模型已不可用"))
+            .mockImplementationOnce(async (_config, _input, run, _signal, saveCheckpoint) => {
+                const next = { ...run, status: "complete" as const, bestRound: 2, rounds: [run.rounds[0], { ...run.rounds[1], image: second, outcome: "accepted" as const }] };
+                await saveCheckpoint(run, next);
+                return next;
+            });
+        try {
+            await withScreen(`/screen-creation/${id}?review=1&version=${baseId}`, async (screen) => {
+                await act(async () => screen().refinement?.onResume());
+                expect(screen().refinement?.replacement?.models).toEqual([newModel]);
+                await act(async () => screen().refinement?.replacement?.onReplace(newModel));
+                expect(refine).toHaveBeenCalledTimes(2);
+                const firstVersion = workflow.screenRefinementRoundId(baseId, 1, "resume-run");
+                const secondVersion = workflow.screenRefinementRoundId(baseId, 2, "resume-run");
+                expect(screen().results.find(({ id }) => id === firstVersion)?.snapshot).toMatchObject({ modelLabel: oldModel, draft: { sourceVersionId: baseId } });
+                expect(screen().results.find(({ id }) => id === secondVersion)?.snapshot).toMatchObject({ modelLabel: newModel, draft: { sourceVersionId: firstVersion } });
+            });
+        } finally {
+            load.mockRestore();
+            save.mockRestore();
+            models.mockRestore();
+            refine.mockRestore();
+        }
+    });
 
     test("自动尺寸跟随更换后的蒙版，手动尺寸不变", async () => {
         await withScreen("/screen-creation", async (screen, upload) => {
