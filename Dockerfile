@@ -1,7 +1,10 @@
 # Use the BuildKit bundled frontend for cache mounts and COPY permissions.
 
 ARG BUN_IMAGE=oven/bun:1.3.9
+ARG WEB_NODE_IMAGE=node:22.19.0-bookworm-slim
 ARG NGINX_IMAGE=nginx:1.27-alpine
+
+FROM --platform=$BUILDPLATFORM ${WEB_NODE_IMAGE} AS web-node
 
 # 构建 Vite 前端产物。
 FROM --platform=$BUILDPLATFORM ${BUN_IMAGE} AS web-build
@@ -28,8 +31,9 @@ ENV VITE_TLDRAW_LICENSE_KEY=${VITE_TLDRAW_LICENSE_KEY}
 ENV CANVAS_BUILD_VERSION=${BUILD_VERSION}
 ENV CANVAS_BUILD_COMMIT=${BUILD_COMMIT}
 ENV CANVAS_BUILD_TIME=${BUILD_TIME}
-# 生产镜像只构建云端工作台前端；Agent Runtime 在后端 Worker 中运行。
-RUN bun --bun ./node_modules/vite/bin/vite.js build
+# Bun 安装锁定的依赖，Vite 使用 Node 运行，避免 Bun 在模块转换后停滞。
+COPY --from=web-node /usr/local/bin/node /usr/local/bin/node
+RUN node ./node_modules/vite/bin/vite.js build
 
 # 运行镜像：nginx 托管静态前端，并在 Compose 中把 /api 转发到后端服务。
 FROM ${NGINX_IMAGE}
