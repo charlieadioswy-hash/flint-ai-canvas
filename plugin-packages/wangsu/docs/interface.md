@@ -33,6 +33,8 @@ OpenAI 兼容和原生入口均使用 `Authorization: Bearer`。Anthropic 使用
 
 Chat 的 `messages`、Responses 的 `input/instructions`、Anthropic 的 `messages/system/max_tokens`、Gemini 的 `contents/parts/generationConfig` 复用对应的标准请求结构。Chat、Responses、Anthropic 支持文本与 Agent SSE，非流式响应和上游回落 JSON 同样解析；Gemini 本插件使用非流式 `generateContent`。
 
+两个 Responses 入口使用 `input_text` 发送多模态消息里的文本块，并使用 `input_image` 和字符串 `image_url` 发送参考图。纯文本消息和历史消息可直接使用字符串 `content`。
+
 标准参数按原 Provider 模板映射；扩展选项放在 `providerOptions.<所选网宿协议 ID>` 命名空间。Chat 兼容扩展包含 `eca_enable_search/eca_rag/eca_thinking_config/eca_context_management`。不可将旧协议的命名空间当作新协议选项。每种协议的完整字段和响应表达式在本文末尾 manifest 中列出。
 
 ## 图片
@@ -95,7 +97,7 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
   "apiVersion": "yingce.plugin/v2",
   "id": "wangsu",
   "name": "Wangsu 网宿 AI 网关",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "author": "Wangsu / 影策",
   "description": "网宿系统渠道专用的文本、图片、视频和语音合成协议。",
   "documentation": "<当前插件的完整 documentation，由 README.md 与 docs/interface.md 拼接而成；为避免 JSON 递归，此处不重复展开正文。>",
@@ -498,17 +500,90 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
               "$ref": "request.model"
             },
             "input": {
-              "$filter": {
+              "$map": {
                 "from": {
-                  "$ref": "request.messages"
+                  "$filter": {
+                    "from": {
+                      "$ref": "request.messages"
+                    },
+                    "as": "message",
+                    "where": {
+                      "$ne": [
+                        {
+                          "$ref": "message.role"
+                        },
+                        "system"
+                      ]
+                    }
+                  }
                 },
                 "as": "message",
-                "where": {
-                  "$ne": [
+                "in": {
+                  "$merge": [
                     {
-                      "$ref": "message.role"
+                      "$ref": "message"
                     },
-                    "system"
+                    {
+                      "content": {
+                        "$if": {
+                          "condition": {
+                            "$ref": "message.content.0.type"
+                          },
+                          "then": {
+                            "$map": {
+                              "from": {
+                                "$ref": "message.content"
+                              },
+                              "as": "part",
+                              "in": {
+                                "$switch": {
+                                  "cases": [
+                                    {
+                                      "when": {
+                                        "$eq": [
+                                          {
+                                            "$ref": "part.type"
+                                          },
+                                          "text"
+                                        ]
+                                      },
+                                      "then": {
+                                        "type": "input_text",
+                                        "text": {
+                                          "$ref": "part.text"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "when": {
+                                        "$eq": [
+                                          {
+                                            "$ref": "part.type"
+                                          },
+                                          "image_url"
+                                        ]
+                                      },
+                                      "then": {
+                                        "type": "input_image",
+                                        "image_url": {
+                                          "$ref": "part.image_url.url"
+                                        }
+                                      }
+                                    }
+                                  ],
+                                  "default": {
+                                    "$ref": "part"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "$ref": "message.content"
+                          }
+                        }
+                      }
+                    }
                   ]
                 }
               }
@@ -1038,17 +1113,90 @@ Gemini 与 Chat 图片中的分辨率取独立 `resolution`，只接受字面 `1
               "$ref": "request.model"
             },
             "input": {
-              "$filter": {
+              "$map": {
                 "from": {
-                  "$ref": "request.messages"
+                  "$filter": {
+                    "from": {
+                      "$ref": "request.messages"
+                    },
+                    "as": "message",
+                    "where": {
+                      "$ne": [
+                        {
+                          "$ref": "message.role"
+                        },
+                        "system"
+                      ]
+                    }
+                  }
                 },
                 "as": "message",
-                "where": {
-                  "$ne": [
+                "in": {
+                  "$merge": [
                     {
-                      "$ref": "message.role"
+                      "$ref": "message"
                     },
-                    "system"
+                    {
+                      "content": {
+                        "$if": {
+                          "condition": {
+                            "$ref": "message.content.0.type"
+                          },
+                          "then": {
+                            "$map": {
+                              "from": {
+                                "$ref": "message.content"
+                              },
+                              "as": "part",
+                              "in": {
+                                "$switch": {
+                                  "cases": [
+                                    {
+                                      "when": {
+                                        "$eq": [
+                                          {
+                                            "$ref": "part.type"
+                                          },
+                                          "text"
+                                        ]
+                                      },
+                                      "then": {
+                                        "type": "input_text",
+                                        "text": {
+                                          "$ref": "part.text"
+                                        }
+                                      }
+                                    },
+                                    {
+                                      "when": {
+                                        "$eq": [
+                                          {
+                                            "$ref": "part.type"
+                                          },
+                                          "image_url"
+                                        ]
+                                      },
+                                      "then": {
+                                        "type": "input_image",
+                                        "image_url": {
+                                          "$ref": "part.image_url.url"
+                                        }
+                                      }
+                                    }
+                                  ],
+                                  "default": {
+                                    "$ref": "part"
+                                  }
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "$ref": "message.content"
+                          }
+                        }
+                      }
+                    }
                   ]
                 }
               }

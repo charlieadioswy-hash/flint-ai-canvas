@@ -65,7 +65,6 @@ for (const [id, label, prefix, pkg, source] of [
 ]) {
   const provider = cloneProvider(pkg, source, id, label, prefix);
   if (source === "openai-response") {
-    provider.create.body.input = filter(ref("request.messages"), "message", { $ne: [ref("message.role"), "system"] });
     provider.response.text = coalesce(ref("response.output_text"), map(
       filter(ref("response.output"), "item", eq(ref("item.type"), "message")), "item",
       map(filter(ref("item.content"), "part", eq(ref("part.type"), "output_text")), "part", ref("part.text"))));
@@ -234,7 +233,7 @@ cloneProvider("openai-audio", "openai-audio", "wangsu-audio", "语音合成兼�
 cloneProvider("openai-audio", "openai-audio", "wangsu-openai-audio", "OpenAI 语音合成直连", "/openai");
 
 const manifest = {
-  apiVersion: "yingce.plugin/v2", id: "wangsu", name: "Wangsu 网宿 AI 网关", version: "1.0.4", author: "Wangsu / 影策",
+  apiVersion: "yingce.plugin/v2", id: "wangsu", name: "Wangsu 网宿 AI 网关", version: "1.0.5", author: "Wangsu / 影策",
   description: "网宿系统渠道专用的文本、图片、视频和语音合成协议。",
   documentation: "接口说明见 README.md 与 docs/interface.md。",
   permissions: ["generation.run", "media.read"],

@@ -104,6 +104,45 @@ func TestWangsuTextResponsesUseDocumentedWireShapes(t *testing.T) {
 	}
 }
 
+func TestWangsuResponsesEncodeReferenceImagesAndPreserveHistory(t *testing.T) {
+	for _, id := range []string{"wangsu-responses", "wangsu-openai-responses"} {
+		t.Run(id, func(t *testing.T) {
+			request := GenerationRequest{
+				Capability:   CapabilityText,
+				Model:        "gpt-5",
+				Prompt:       "compare the two images",
+				Instructions: "be concise",
+				Messages: []Message{
+					{Role: "user", Content: "remember the layout"},
+					{Role: "assistant", Content: "layout remembered"},
+				},
+			}
+			_, body := wangsuTestCreate(t, id, request)
+			wangsuTestJSON(t, body["input"], `[
+				{"role":"user","content":"remember the layout"},
+				{"role":"assistant","content":"layout remembered"},
+				{"role":"user","content":"compare the two images"}
+			]`)
+
+			request.Images = []MediaReference{
+				{DataURL: wangsuTestImage, MIMEType: "image/png", Role: "reference_image"},
+				{URL: "https://cdn.example/reference.png", MIMEType: "image/png", Role: "reference_image"},
+			}
+			_, body = wangsuTestCreate(t, id, request)
+			wangsuTestJSON(t, body["input"], `[
+				{"role":"user","content":"remember the layout"},
+				{"role":"assistant","content":"layout remembered"},
+				{"role":"user","content":[
+					{"type":"input_text","text":"compare the two images"},
+					{"type":"input_image","image_url":"data:image/png;base64,aGVsbG8="},
+					{"type":"input_image","image_url":"https://cdn.example/reference.png"}
+				]}
+			]`)
+			wangsuTestJSON(t, body["instructions"], `"be concise"`)
+		})
+	}
+}
+
 func TestWangsuGeminiPreservesHistoryAndReferenceParts(t *testing.T) {
 	_, body := wangsuTestCreate(t, "wangsu-gemini", GenerationRequest{
 		Model: "gemini-2.5-flash", Prompt: "describe this", Instructions: "be concise",
