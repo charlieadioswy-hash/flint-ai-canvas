@@ -462,7 +462,7 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
             review: "Imports soumis à validation",
             noReview: "Imports sans validation",
             pendingReview: "{{count}} en attente de validation",
-            processing: "{{count}} en cours d'examen Ark",
+            processing: "{{count}} en cours de traitement Ark",
         },
         scope: {
             owned: "Créés par moi",
@@ -560,6 +560,8 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
         asset: {
             status: {
                 pending_review: "En attente de validation",
+                upload_queued: "En attente de téléversement",
+                submitting: "Envoi vers Ark",
                 rejected: "Refusée",
                 processing: "En cours d'examen Ark",
                 active: "Approuvée",
@@ -583,7 +585,7 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
             badSize: "{{name}} mesure {{width}}×{{height}}. Chaque côté doit être compris entre 300 et 6000 px.",
             unreadable: "Impossible de lire la taille de {{name}}",
             submitted: "{{count}} images soumises à la validation de la plateforme",
-            submittedToArk: "{{count}} images envoyées à l'examen Ark",
+            queued: "{{count}} images ajoutées à la file de téléversement Ark",
             pickTitle: "Choisir les images à certifier",
             pickConfirm: "Soumettre ({{count}})",
             pickConfirmEmpty: "Soumettre",
@@ -612,6 +614,8 @@ export const frFR: DeepStringRecord<typeof zhCN> = {
             ip: "Ark · IP sous licence",
             expired: "Autorisation Ark expirée",
             pending_review: "Certification en validation",
+            upload_queued: "En attente de téléversement",
+            submitting: "Envoi vers Ark",
             processing: "En cours d'examen Ark",
             rejected: "Certification refusée",
             failed: "Certification échouée",

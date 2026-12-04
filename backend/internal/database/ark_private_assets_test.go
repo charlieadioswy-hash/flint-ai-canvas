@@ -17,6 +17,7 @@ import (
 )
 
 const arkBindingIdentityIndex = "idx_ark_private_asset_binding_resource_project"
+const scopedArkBindingIdentityIndex = "idx_ark_private_asset_binding_scope"
 
 func TestArkPrivateAssetBindingMigration(t *testing.T) {
 	for _, driver := range []string{"sqlite", "postgres"} {
@@ -38,7 +39,7 @@ func TestArkPrivateAssetBindingMigration(t *testing.T) {
 					if created, err := repo.CreateArkPrivateAssetBinding(&original); err != nil || !created {
 						t.Fatalf("first binding: created=%v err=%v", created, err)
 					}
-					before, err := repo.ArkPrivateAssetBinding(original.ResourceID, original.ProjectName)
+					before, err := repo.ArkPrivateAssetBinding(original.ResourceID, original.ProjectName, original.ArkScope)
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -57,25 +58,25 @@ func TestArkPrivateAssetBindingMigration(t *testing.T) {
 						t.Fatal(err)
 					}
 					if scenario != "fresh" {
-						// Remove only this migration record while retaining the published baseline.
-						if err := db.Exec("DELETE FROM schema_migrations WHERE version = ?", identityVersion).Error; err != nil {
+						// Restore the binding constraints that existed before the identity migration.
+						if err := db.Exec("DELETE FROM schema_migrations WHERE version = ? OR name = ?", identityVersion, "provider_upload_scheduling").Error; err != nil {
 							t.Fatal(err)
 						}
 						if scenario == "missing-table" {
 							if err := db.Migrator().DropTable(&model.ArkPrivateAssetBinding{}); err != nil {
 								t.Fatal(err)
 							}
-						} else if err := db.Exec("DROP INDEX " + arkBindingIdentityIndex).Error; err != nil {
+						} else if err := db.Exec("DROP INDEX " + scopedArkBindingIdentityIndex).Error; err != nil {
 							t.Fatal(err)
 						}
 						if err := database.RequireSchemaVersion(db); err == nil {
 							t.Fatal("missing binding migration must require an upgrade")
 						}
 						if scenario == "missing-index" {
-							probe := original
-							probe.ID = "before-repair"
-							if created, err := repo.CreateArkPrivateAssetBinding(&probe); err == nil || created || !strings.Contains(err.Error(), "ON CONFLICT") {
-								t.Fatalf("missing-index reproduction: created=%v err=%v", created, err)
+							result := db.Exec(`INSERT INTO ark_private_asset_bindings (id, resource_id, project_name)
+								VALUES (?, ?, ?) ON CONFLICT (resource_id, project_name) DO NOTHING`, "before-repair", original.ResourceID, original.ProjectName)
+							if err := result.Error; err == nil || !strings.Contains(err.Error(), "ON CONFLICT") {
+								t.Fatalf("missing-index reproduction: %v", err)
 							}
 						}
 					}
@@ -141,8 +142,8 @@ func TestArkPrivateAssetBindingMigration(t *testing.T) {
 					if !reflect.DeepEqual(history, afterHistory) {
 						t.Fatal("upgrade rewrote historical migration records")
 					}
-					if !db.Migrator().HasIndex(&model.ArkPrivateAssetBinding{}, arkBindingIdentityIndex) {
-						t.Fatal("binding identity index is missing")
+					if !db.Migrator().HasIndex(&model.ArkPrivateAssetBinding{}, scopedArkBindingIdentityIndex) {
+						t.Fatal("scoped binding identity index is missing")
 					}
 					if scenario == "missing-table" {
 						if created, err := repo.CreateArkPrivateAssetBinding(&original); err != nil || !created {
@@ -156,7 +157,7 @@ func TestArkPrivateAssetBindingMigration(t *testing.T) {
 					if created, err := repo.CreateArkPrivateAssetBinding(&duplicate); err != nil || created {
 						t.Fatalf("ON CONFLICT must reuse existing binding: created=%v err=%v", created, err)
 					}
-					stored, err := repo.ArkPrivateAssetBinding(original.ResourceID, original.ProjectName)
+					stored, err := repo.ArkPrivateAssetBinding(original.ResourceID, original.ProjectName, original.ArkScope)
 					if err != nil || !reflect.DeepEqual(before, stored) {
 						t.Fatalf("existing approval changed: before=%+v after=%+v err=%v", before, stored, err)
 					}

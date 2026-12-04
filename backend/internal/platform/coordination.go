@@ -65,6 +65,7 @@ type Coordinator struct {
 	localMu    sync.Mutex
 	localRate  map[string]localRateEntry
 	localSlots map[string]map[string]time.Time
+	uploads    map[string]*providerUploadQueue
 }
 
 var fixedWindowScript = redis.NewScript(`

@@ -9,6 +9,8 @@ export const ARK_SOURCE_LABEL: Record<string, string> = { liveness: "H5 认证",
 
 export const ARK_ASSET_STATUS: Record<ArkAssetStatus, { label: string; tone: AdminStatusTone }> = {
     pending_review: { label: "待审核", tone: "warning" },
+    upload_queued: { label: "排队上传", tone: "info" },
+    submitting: { label: "正在提交方舟", tone: "info" },
     rejected: { label: "已驳回", tone: "error" },
     processing: { label: "方舟审核中", tone: "info" },
     active: { label: "已通过", tone: "success" },

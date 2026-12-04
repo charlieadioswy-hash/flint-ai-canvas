@@ -35,6 +35,7 @@ type ArkPrivateAssetForm = {
     callbackBaseUrl: string;
     region: string;
     projectName: string;
+    defaultGroupId: string;
     accessKeyId: string;
     accessKeySecret: string;
 };
@@ -56,6 +57,7 @@ type ArkPrivateAssetPayload = Pick<
     | "callbackBaseUrl"
     | "region"
     | "projectName"
+    | "defaultGroupId"
     | "accessKeyId"
     | "accessKeySecret"
 >;
@@ -236,6 +238,7 @@ function ArkPrivateAssetsSettingsForm() {
     const save = async (values: ArkPrivateAssetForm) => {
         if (!setting) return;
         const expected = normalizeArkPrivateAssetPayload(values);
+        if (expected.defaultGroupId === (setting.defaultGroupId || "")) delete expected.defaultGroupId;
         const expectedHasSecret = nextSecretPresence(expected, setting);
         setSaving(true);
         setSaveError("");
@@ -388,6 +391,9 @@ function ArkPrivateAssetsSettingsForm() {
                             <Form.Item name="accessKeySecret" label={setting.hasAccessKeySecret ? `IAM SecretKey（${configuredSecretText}）` : "IAM SecretKey"} extra={setting.hasAccessKeySecret ? "AccessKey 不变时留空可保留原密钥。" : undefined}>
                                 <Input.Password autoComplete="new-password" placeholder={setting.hasAccessKeySecret ? "留空保留原密钥" : "仅保存在服务端"} />
                             </Form.Item>
+                            <Form.Item name="defaultGroupId" label="默认可信素材组 ID" extra="留空时自动创建。建组结果未确认时，填写在方舟核对过的素材组 ID。">
+                                <Input autoComplete="off" placeholder="group-…" maxLength={120} />
+                            </Form.Item>
                         </div>
                     </SettingsSectionCard>
                 </div>
@@ -539,6 +545,7 @@ function toFormValues(setting: AdminArkPrivateAssetSetting): ArkPrivateAssetForm
         callbackBaseUrl: setting.callbackBaseUrl || "",
         region: setting.region || "",
         projectName: setting.projectName || "",
+        defaultGroupId: setting.defaultGroupId || "",
         accessKeyId: setting.accessKeyId || "",
         accessKeySecret: "",
     };
@@ -566,6 +573,7 @@ function normalizeArkPrivateAssetPayload(values: Partial<ArkPrivateAssetForm>): 
         callbackBaseUrl: values.callbackBaseUrl?.trim().replace(/\/+$/, "") || "",
         region: values.region?.trim().toLowerCase() || "",
         projectName: values.projectName?.trim() || "",
+        defaultGroupId: values.defaultGroupId?.trim() || "",
         accessKeyId: values.accessKeyId?.trim() || "",
         accessKeySecret: values.accessKeySecret?.trim() || "",
     };
@@ -587,6 +595,7 @@ const COMPARED_FIELDS = [
     "callbackBaseUrl",
     "region",
     "projectName",
+    "defaultGroupId",
     "accessKeyId",
 ] as const;
 
@@ -626,7 +635,7 @@ function nextSecretPresence(values: ArkPrivateAssetPayload, setting: AdminArkPri
 
 function arkPrivateAssetResponseMatches(setting: AdminArkPrivateAssetSetting, expected: ArkPrivateAssetPayload, expectedHasSecret: boolean) {
     const saved = normalizeArkPrivateAssetPayload(toFormValues(setting));
-    return COMPARED_FIELDS.every((field) => saved[field] === expected[field]) && setting.hasAccessKeySecret === expectedHasSecret;
+    return COMPARED_FIELDS.every((field) => (field === "defaultGroupId" && expected[field] === undefined) || saved[field] === expected[field]) && setting.hasAccessKeySecret === expectedHasSecret;
 }
 
 function isAdminArkPrivateAssetSetting(value: unknown): value is AdminArkPrivateAssetSetting {

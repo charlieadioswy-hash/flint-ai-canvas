@@ -1117,9 +1117,17 @@ Agent 的聊天列表缓存只负责 UI 恢复；运行、技能快照、审批�
 
 ## 方舟素材库
 
+方舟的 `CreateAsset` 请求进入平台素材上传队列。视频参考图自动同步、画布手动同步和素材组提交共享额度，默认每分钟最多 3 次。已有 `asset://` 引用直接用于生成，审核状态通过 `GetAsset` 查询。方舟拒绝上传并返回 HTTP 429 时，队列按 `Retry-After` 暂缓提交，符合重试条件的请求重新排队。
+
+画布手动同步使用 `POST /api/resources/:id/ark-private-asset` 将本人图片提交到后台队列，并立即获得 `{ sync: { id, resourceId, status } }`。相同发起人、资源和方舟配置的活动请求返回同一个任务。发起人可用 `GET /api/resources/:id/ark-private-asset/:syncId` 查询 `upload_queued`、`processing`、`active` 或 `failed`，失败时返回 `sync.error`。每个同步任务从首次等待审核时开始计时，同一素材的审核查询共享轮询间隔并遵循方舟的 `Retry-After`。
+
+管理员可在「资源与策略 → 平台素材上传」调整每分钟额度。`GET/PUT /api/admin/settings/runtime-policy` 中，`request.arkUploadPerMinute` 控制方舟，`request.providerUploadPerMinute` 控制其他平台的默认额度，每个平台独立计数，默认 100 次。队列按滚动一分钟计算并分散请求，配置 Redis 的实例共享额度。生成任务等待时显示「等待平台素材上传」。
+
 所有素材组都建在平台配置的方舟账号下，分三类：`real` 真人人像（本人 H5 活体认证生成）、`virtual` 虚拟人像（直接建组）、`ip` 版权 IP（只能由管理员创建并授权）。`scope=user` 为用户自建、只属于本人；`scope=platform` 为管理员创建，按授权（全部用户或指定用户）只读使用。
 
 管理员配置 `GET/PATCH /api/admin/settings/ark-private-assets`：`site`（`volcengine` / `byteplus`，决定控制面 `ark.<region>.volcengineapi.com` 或 `ark.<region>.byteplusapi.com`）、`enabled`（可信素材自动同步，与素材组相互独立）、`realEnabled` / `virtualEnabled`（开放用户自建真人 / 虚拟素材组）、`realGroupLimit` / `virtualGroupLimit`（每人上限 1–200，真人包含认证中的会话）、`billingEnabled` 与 `realGroupPriceMicrocredits` / `virtualGroupPriceMicrocredits`（按组一次性收费，0–10¹² 微积分）、`realReviewRequired` / `virtualReviewRequired`（用户上传先经平台审核）、`realAuthorizationDays`（真人授权有效期 1–3650 天，从认证完成起算）和 `callbackBaseUrl`（站点公网根地址，空时使用 `CANVAS_PUBLIC_BASE_URL`）。上限与天数传 0 表示保持原值。保存写入管理员审计 `ark_private_assets.update`。更换站点、Region、ProjectName 或 AccessKey 会使已有素材组标记为不可用（`available=false`）。
+
+`defaultGroupId` 用于指定与当前方舟账号和项目对应的默认可信素材组。首次同步且该字段为空时由后台创建。建组结果未确认时，管理员可核对方舟侧的素材组并填写其 ID，使新的同步请求继续处理。
 
 收费走 `billing_orders`（场景 `ark_asset_group`）：真人在发起认证时冻结、认证成功后扣除，失败、过期或取消退回；虚拟在 `CreateAssetGroup` 成功后扣除，失败退回。平台积分功能关闭或平台素材组不收费，删除素材组不退款。后台 worker 每 30 秒结束过期会话、退回滞留冻结并刷新方舟审核中的素材。
 
@@ -1127,7 +1135,7 @@ Agent 的聊天列表缓存只负责 UI 恢复；运行、技能快照、审批�
 
 | 接口                                          | 说明                                                                                                                                                                                                                                                                                                                                                                 |
 | --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ------- | --------- | ------- | -------------------------------------------- |
-| `GET /api/ark-portraits`                      | `{ enabled, site, config, usage, groups, sessions }`；未开放时 `enabled=false`。`config` 为生效中的开放、上限、价格、审核与有效期；`groups` 含自建组和授权给本人的平台组（`owned`、`expiresAt`、`expiryStatus`），`groups[].assets[]` 含 `status`（`pending_review` / `rejected` / `processing` / `active` / `failed`）、`arkAssetId`、`libraryAssetId`、`inLibrary` |
+| `GET /api/ark-portraits`                      | `{ enabled, site, config, usage, groups, sessions }`；未开放时 `enabled=false`。`config` 为生效中的开放、上限、价格、审核与有效期；`groups` 含自建组和授权给本人的平台组（`owned`、`expiresAt`、`expiryStatus`），`groups[].assets[]` 含 `status`（`pending_review` / `upload_queued` / `submitting` / `rejected` / `processing` / `active` / `failed`）、`arkAssetId`、`libraryAssetId`、`inLibrary` |
 | `POST /api/ark-portraits/sessions`            | `{ name, lang }` 冻结真人建组费用后调用 `CreateVisualValidateSession`，返回 `session.h5Link`（只在本次响应返回，不落库）与 `reservedMicrocredits`                                                                                                                                                                                                                    |
 | `GET /api/ark-portraits/sessions/:id`         | 只读本地会话状态，供电脑端每 3 秒轮询；不调用方舟                                                                                                                                                                                                                                                                                                                    |
 | `POST /api/ark-portraits/sessions/:id/check`  | 回调未到达时用 `GetVisualValidateResult` 换取素材组；未完成返回 409                                                                                                                                                                                                                                                                                                  |
@@ -1136,7 +1144,7 @@ Agent 的聊天列表缓存只负责 UI 恢复；运行、技能快照、审批�
 | `POST /api/ark-portraits/groups`              | `{ kind: "virtual", name, description }` 新建虚拟素材组（先冻结、成功后扣费）                                                                                                                                                                                                                                                                                        |
 | `PATCH /api/ark-portraits/groups/:id`         | `{ name, description }` 修改自建组                                                                                                                                                                                                                                                                                                                                   |
 | `DELETE /api/ark-portraits/groups/:id`        | 先 `DeleteAssetGroup`，成功后删除本地组与素材，并取消素材库中对应图片的认证                                                                                                                                                                                                                                                                                          |
-| `POST /api/ark-portraits/groups/:id/assets`   | `{ resourceId, name, libraryAssetId? }` 向自建组上传图片（≤30MB）。需审核时为 `pending_review`，否则直接 `CreateAsset`。`libraryAssetId` 表示从素材库提交认证：须为本人已上传到云端的同一资源，已在审核中或同一文件已通过时拒绝                                                                                                                                      |
+| `POST /api/ark-portraits/groups/:id/assets`   | `{ resourceId, name, libraryAssetId? }` 向自建组上传图片（≤30MB）。需平台审核时为 `pending_review`，免审核时返回 `upload_queued`，由 worker 提交方舟。`libraryAssetId` 表示从素材库提交认证：须为本人已上传到云端的同一资源，已在审核中或同一文件已通过时拒绝                                                                                                                                      |
 | `POST /api/ark-portraits/assets/:id/refresh`  | `GetAsset` 刷新方舟审核状态                                                                                                                                                                                                                                                                                                                                          |
 | `DELETE /api/ark-portraits/assets/:id`        | 先 `DeleteAsset`，成功后删除本地记录并取消素材库认证                                                                                                                                                                                                                                                                                                                 |
 | `POST /api/ark-portraits/assets/:id/library`  | 把已通过的图片加入素材库「方舟认证」分类，返回 `{ assetId }`；平台素材复制成本人资源                                                                                                                                                                                                                                                                                 |
@@ -1144,19 +1152,25 @@ Agent 的聊天列表缓存只负责 UI 恢复；运行、技能快照、审批�
 
 自建组的图片通过方舟审核后，服务端直接写入素材库：从素材库提交的图片原地移入 `ark` 分类（`previousCategory` 记录原分类），组内直接上传的图片新建素材 `ark-<素材ID>`。素材 payload 带 `arkAssetId` 与 `arkCertification`（`kind`、`scope`、`portraitAssetId`、`groupId`、`groupName`、`arkGroupId`、`certifiedAt`、`expiresAt`、`previousCategory`）。`ark` 分类只能由服务端写入，`PUT` 素材时客户端不能把其他分类改成 `ark`。
 
-管理员接口（service 校验管理员权限）：
+以下接口由服务端校验管理员权限。
 
-| 接口                                                           | 说明                                                                                                                                                                               |
-| -------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------- |
-| `GET /api/admin/ark-portraits/groups`                          | `kind`、`scope`、`expiry`（`valid` / `expiring` / `expired`）、`keyword`、分页；返回 `items`、`stats`（各类型数量、30 天内到期、已过期）、`pendingReview` 与管理员进行中的真人认证 |
-| `POST /api/admin/ark-portraits/groups`                         | `{ kind, name, description, groupId?, grantAll, grantUserIds }`；`groupId` 为空时在方舟新建（虚拟 / 版权 IP），非空时登记控制台已有的组（真人须为 LivenessFace）                   |
-| `GET` / `PATCH` / `DELETE /api/admin/ark-portraits/groups/:id` | 详情含全部素材与上传者；`PATCH` 可改名称、说明、平台组授权（`grantAll`、`grantUserIds`）和真人组 `expiresAt`                                                                       |
-| `POST /api/admin/ark-portraits/groups/:id/assets`              | 向平台组上传图片，免审核直接提交方舟                                                                                                                                               |
-| `DELETE /api/admin/ark-portraits/assets/:id`                   | 删除任一素材                                                                                                                                                                       |
-| `POST /api/admin/ark-portraits/sessions`                       | 为平台真人素材组发起 H5 认证，不收费                                                                                                                                               |
-| `GET /api/admin/ark-portraits/reviews`                         | `status=pending_review                                                                                                                                                             | rejected` 的用户上传 |
-| `POST /api/admin/ark-portraits/reviews/approve`                | `{ ids }` 逐条 `CreateAsset`；失败的保持待审核，在 `failed[]` 返回原因                                                                                                             |
-| `POST /api/admin/ark-portraits/reviews/reject`                 | `{ ids, reason }` 驳回，原因展示给用户                                                                                                                                             |
+| 接口 | 说明 |
+| --- | --- |
+| `GET /api/admin/ark-portraits/groups` | `kind`、`scope`、`expiry`（`valid` / `expiring` / `expired`）、`keyword`、分页。返回 `items`、`stats`（各类型数量、30 天内到期、已过期）、`pendingReview` 与管理员进行中的真人认证 |
+| `POST /api/admin/ark-portraits/groups` | `{ kind, name, description, groupId?, grantAll, grantUserIds }`。若 `groupId` 为空就在方舟新建（虚拟 / 版权 IP），否则登记控制台已有的组（真人须为 LivenessFace） |
+| `GET` / `PATCH` / `DELETE /api/admin/ark-portraits/groups/:id` | 详情含全部素材与上传者。`PATCH` 可改名称、说明、平台组授权（`grantAll`、`grantUserIds`）和真人组 `expiresAt` |
+| `POST /api/admin/ark-portraits/groups/:id/assets` | 将平台组上传加入方舟队列，返回 `upload_queued`。后台提交时复核管理员权限 |
+| `DELETE /api/admin/ark-portraits/assets/:id` | 删除素材。素材处于 `submitting` 时返回 409 |
+| `POST /api/admin/ark-portraits/sessions` | 为平台真人素材组发起 H5 认证，不收费 |
+| `GET /api/admin/ark-portraits/reviews` | 查询 `status=pending_review` 或 `status=rejected` 的用户上传 |
+| `POST /api/admin/ark-portraits/reviews/approve` | 接收 `{ ids }`，返回 `{ batch }`。后台按上传额度逐条提交方舟 |
+| `GET /api/admin/ark-portraits/reviews/approval-batches` | 返回当前管理员的活动批次和最近 20 个已结束批次 `{ batches }` |
+| `GET /api/admin/ark-portraits/reviews/approval-batches/:id` | 查询当前管理员提交的单个批次 `{ batch }` |
+| `POST /api/admin/ark-portraits/reviews/reject` | `{ ids, reason }` 驳回，原因展示给用户 |
+
+审批批次包括 `id`、`assetIds`、`status`、`result`、`createdAt` 及批次失败时的 `error`。等待上传时状态为 `queued`，处理中为 `running`。批次处理完所有条目后状态为 `succeeded`，逐条结果保存在 `result.succeeded`（成功提交的素材 ID）和 `result.failed`（`{ id, error }`）。排队期间仍可驳回或删除素材，后台会跳过已处理的条目。提交结果不明确时，批次会记录原因，供管理员在方舟素材库核对。
+
+每份审批成功的素材对应一条 `ark_asset.approve` 审计记录，目标为素材 ID。素材状态和审计一并保存，批次恢复时复用已提交的结果。
 
 生成任务的参考图、视频和音频中出现 `asset://<id>` 时：属于他人自建组、未授权的平台组或已过期真人组的 ID 返回 403；未登记的 ID（方舟公共数字人等）不受限制。
 

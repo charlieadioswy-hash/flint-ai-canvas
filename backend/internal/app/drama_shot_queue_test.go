@@ -42,6 +42,17 @@ func TestDramaQueueIncludesDirectShotMediaTask(t *testing.T) {
 		t.Fatalf("expected direct task wait reason %q, got %q", task.Stage, job.Wait)
 	}
 	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{
+		"status": model.TaskStatusRunning, "stage": model.TaskStageWaitingProviderUpload,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if job := queue(model.DramaJobRunning); job.ProviderStage != model.TaskStageWaitingProviderUpload {
+		t.Fatalf("expected queued upload stage before provider submission: %+v", job)
+	}
+	if detail, err := s.DramaJobDetail(user, project, id); err != nil || detail.Job.ProviderStage != model.TaskStageWaitingProviderUpload {
+		t.Fatalf("expected queued upload stage in shot task detail: %+v, %v", detail.Job, err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{
 		"status": model.TaskStatusRunning, "stage": "上游生成中", "provider_request_id": "provider-job",
 	}).Error; err != nil {
 		t.Fatal(err)

@@ -9,7 +9,7 @@ import { CachedResourceImage } from "@/components/cached-resource-image";
 import { StatusBadge } from "@/components/ui/base/badges";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { currentLocale } from "@/i18n";
-import { arkAssetStatusTone, arkCertificationBadgeKey, arkCertificationExpired, formatArkDate, type ArkLibraryProgress } from "@/lib/ark-assets";
+import { arkAssetProcessing, arkAssetStatusTone, arkCertificationBadgeKey, arkCertificationExpired, formatArkDate, type ArkLibraryProgress } from "@/lib/ark-assets";
 import { cn } from "@/lib/utils";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useThemePack } from "@/themes/use-theme-pack";
@@ -373,7 +373,7 @@ function ArkArchiveSection({ asset, progress, onCertify, onManage }: { asset: Li
     const { t } = useTranslation();
     const copyText = useCopyText();
     const certification = asset.arkCertification;
-    const pending = !certification && (progress?.status === "pending_review" || progress?.status === "processing");
+    const pending = !certification && (progress?.status === "pending_review" || arkAssetProcessing(progress?.status));
     const failed = !certification && (progress?.status === "rejected" || progress?.status === "failed");
     const expired = arkCertificationExpired(certification);
     return (

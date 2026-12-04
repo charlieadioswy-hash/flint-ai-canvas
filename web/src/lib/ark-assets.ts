@@ -40,9 +40,13 @@ export function arkGroupWritable(group: ArkPortraitGroup) {
     return group.owned && group.available && group.expiryStatus !== "expired";
 }
 
+export function arkAssetProcessing(status: string | undefined) {
+    return status === "upload_queued" || status === "submitting" || status === "processing";
+}
+
 export function arkAssetStatusTone(status: ArkAssetStatus | string): "neutral" | "success" | "warning" | "error" | "loading" {
     if (status === "active") return "success";
-    if (status === "processing") return "loading";
+    if (arkAssetProcessing(status)) return "loading";
     if (status === "pending_review") return "warning";
     if (status === "rejected" || status === "failed") return "error";
     return "neutral";

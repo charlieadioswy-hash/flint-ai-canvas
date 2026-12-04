@@ -460,7 +460,7 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
             review: "Uploads are reviewed",
             noReview: "Uploads skip review",
             pendingReview: "{{count}} awaiting review",
-            processing: "{{count}} in Ark review",
+            processing: "{{count}} queued or in review",
         },
         scope: {
             owned: "Created by me",
@@ -557,6 +557,8 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
         asset: {
             status: {
                 pending_review: "Awaiting review",
+                upload_queued: "Queued for upload",
+                submitting: "Submitting to Ark",
                 rejected: "Rejected",
                 processing: "In Ark review",
                 active: "Approved",
@@ -580,7 +582,7 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
             badSize: "{{name}} is {{width}}×{{height}}. Each side must be between 300 and 6000 px.",
             unreadable: "Couldn't read the size of {{name}}",
             submitted: "{{count}} images submitted for platform review",
-            submittedToArk: "{{count}} images sent to Ark for review",
+            queued: "{{count}} images queued for upload to Ark",
             pickTitle: "Choose images to certify",
             pickConfirm: "Submit ({{count}})",
             pickConfirmEmpty: "Submit",
@@ -609,6 +611,8 @@ export const enUS: DeepStringRecord<typeof zhCN> = {
             ip: "Ark licensed IP",
             expired: "Ark authorization expired",
             pending_review: "Certification in review",
+            upload_queued: "Queued for upload",
+            submitting: "Submitting to Ark",
             processing: "In Ark review",
             rejected: "Certification rejected",
             failed: "Certification failed",

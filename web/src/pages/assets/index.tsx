@@ -32,7 +32,7 @@ import { arkPortraitOverviewQueryKey, getArkPortraitOverview } from "@/services/
 import { useArkLibraryReconcile } from "@/hooks/use-ark-library-reconcile";
 import { useCopyText } from "@/hooks/use-copy-text";
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { arkLibraryProgressMap } from "@/lib/ark-assets";
+import { arkAssetProcessing, arkLibraryProgressMap } from "@/lib/ark-assets";
 import { ARK_ASSET_CATEGORY, ASSET_ASSIGNABLE_CATEGORY_OPTIONS, ASSET_CATEGORY_LABELS, ASSET_CATEGORY_OPTIONS, defaultAssetCategoryForKind, normalizeAssetCategory } from "@/lib/asset-category";
 import { downloadBrowserMedia } from "@/services/browser-download";
 import { flushAssetStorePersistence, useAssetStore, type AssetCategory, type AssetKind, type ImageAsset, type ModelAsset } from "@/stores/use-asset-store";
@@ -155,7 +155,7 @@ export default function AssetsPage() {
         queryFn: ({ signal }) => getArkPortraitOverview(signal),
         enabled: Boolean(userId) && !workspaceTeamId,
         staleTime: 60_000,
-        refetchInterval: (query) => (query.state.data?.groups.some((group) => group.owned && group.assets.some((asset) => asset.status === "processing")) ? 30_000 : false),
+        refetchInterval: (query) => (query.state.data?.groups.some((group) => group.owned && group.assets.some((asset) => arkAssetProcessing(asset.status))) ? 30_000 : false),
     });
     const arkEnabled = Boolean(arkQuery.data?.enabled);
     const arkProgress = useMemo(() => arkLibraryProgressMap(arkQuery.data), [arkQuery.data]);

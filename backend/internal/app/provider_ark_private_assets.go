@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
+	"yingce/backend/internal/repository"
 
 	"github.com/volcengine/volc-sdk-golang/base"
 	"gorm.io/gorm"
@@ -21,11 +23,14 @@ import (
 const (
 	arkPrivateAssetAPIVersion       = "2024-01-01"
 	arkPrivateAssetGroupType        = "AIGC"
+	arkPrivateAssetStatusQueued     = "upload_queued"
+	arkPrivateAssetStatusGroup      = "creating_group"
 	arkPrivateAssetStatusNew        = "creating"
 	arkPrivateAssetStatusWait       = "processing"
 	arkPrivateAssetStatusLive       = "active"
 	arkPrivateAssetStatusFail       = "failed"
 	arkPrivateAssetPollLimit        = 3 * time.Minute
+	arkPrivateAssetPollInterval     = 2 * time.Second
 	arkPrivateAssetWriteAttempts    = 3
 	arkPrivateAssetWriteRetryBudget = 2 * time.Minute
 )
@@ -64,7 +69,7 @@ func (s *Service) prepareArkPrivateAssetReferences(ctx context.Context, userID s
 	if !hasOwnedReference {
 		return nil
 	}
-	settingRecord, setting, err := s.readArkPrivateAssetSetting()
+	_, setting, err := s.readArkPrivateAssetSetting()
 	if err != nil {
 		return err
 	}
@@ -75,8 +80,11 @@ func (s *Service) prepareArkPrivateAssetReferences(ctx context.Context, userID s
 	if !automaticSyncEnabled {
 		return nil
 	}
-	if taskID := taskExecutionID(ctx); taskID != "" {
-		_ = s.repo.UpdateTaskProgress(taskID, "正在准备参考素材", 0)
+	task, _ := ctx.Value(mediaExecutionTaskKey{}).(model.Task)
+	if task.ID != "" {
+		if err := s.repo.UpdateTaskProgressForLease(task.ID, task.LeaseOwner, "正在准备参考素材", 0); err != nil {
+			return err
+		}
 	}
 	for index := range input.ReferenceImages {
 		reference := &input.ReferenceImages[index]
@@ -97,15 +105,15 @@ func (s *Service) prepareArkPrivateAssetReferences(ctx context.Context, userID s
 		if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(resource.MimeType)), "image/") {
 			return errors.New("方舟可信素材库当前只支持上传图片参考素材")
 		}
-		assetID, err := s.ensureArkPrivateAsset(ctx, userID, resource, settingRecord, &setting)
+		assetID, err := s.ensureArkPrivateAsset(ctx, userID, resource, &setting)
 		if err != nil {
 			return err
 		}
 		reference.URL = "asset://" + assetID
 		reference.DataURL = ""
 	}
-	if taskID := taskExecutionID(ctx); taskID != "" {
-		_ = s.repo.UpdateTaskProgress(taskID, "作品创作中", 0)
+	if task.ID != "" {
+		return s.repo.UpdateTaskProgressForLease(task.ID, task.LeaseOwner, "作品创作中", 0)
 	}
 	return nil
 }
@@ -138,168 +146,230 @@ func arkPrivateAssetResourceID(reference providerMedia) string {
 	return strings.TrimSpace(strings.TrimPrefix(reference.StorageKey, "resource:"))
 }
 
-type ArkPrivateAssetSyncResult struct {
-	ResourceID string `json:"resourceId"`
-	Status     string `json:"status"`
-}
-
-// SyncResourceToArkPrivateAsset 是用户显式触发的参考图预同步入口。
-// 它与任务 worker 共用团队资源归属、就绪状态和审核规则，客户端不能借此向方舟提交任意 URL。
-func (s *Service) SyncResourceToArkPrivateAsset(ctx context.Context, actor *model.User, resourceID string) (*ArkPrivateAssetSyncResult, error) {
-	resourceID = strings.TrimSpace(resourceID)
-	if resourceID == "" {
-		return nil, BadAuthRequest("请选择要同步的图片素材")
-	}
-	resource, err := s.Resource(actor.ID, resourceID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, NotFound("图片素材不存在或无权访问")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if resource.Status != model.ResourceStatusReady {
-		return nil, BadAuthRequest("图片素材尚未上传完成")
-	}
-	if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(resource.MimeType)), "image/") {
-		return nil, BadAuthRequest("方舟可信素材库当前只支持上传图片素材")
-	}
-	settingRecord, setting, err := s.readArkPrivateAssetSetting()
-	if err != nil {
-		return nil, err
-	}
-	if !setting.Enabled || setting.AccessKeyID == "" || setting.AccessKeySecret == "" {
-		return nil, BadAuthRequest("方舟可信素材库尚未配置，请由管理员在方舟素材库设置中填写启用的 IAM AK/SK")
-	}
-	if _, err := s.ensureArkPrivateAsset(ctx, actor.ID, resource, settingRecord, &setting); err != nil {
-		return nil, err
-	}
-	return &ArkPrivateAssetSyncResult{ResourceID: resource.ID, Status: arkPrivateAssetStatusLive}, nil
-}
-
-func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, resource *model.Resource, settingRecord *model.SystemSetting, setting *arkPrivateAssetSettingValue) (string, error) {
-	binding, err := s.repo.ArkPrivateAssetBinding(resource.ID, setting.ProjectName)
-	if err == nil {
-		if shouldResumeArkPrivateAssetPolling(binding) {
-			// 素材已创建成功，只是旧版 GetAsset 参数错误导致轮询失败；恢复轮询，
-			// 不重新上传素材，也不会创建重复的方舟资产。
-			binding.Status = arkPrivateAssetStatusWait
-			binding.Error = ""
-			if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-				return "", err
-			}
-			return s.waitForArkPrivateAsset(ctx, binding, setting)
-		}
-		if !shouldRetryArkPrivateAssetBinding(binding) {
-			return s.waitForArkPrivateAsset(ctx, binding, setting)
-		}
-		// 早期字段解析未识别方舟返回的 Id。仅重试尚未创建素材或素材组的记录，
-		// 审核拒绝等真实业务失败仍保持终态，避免重复上传。
-		binding.Status = arkPrivateAssetStatusNew
-		binding.Error = ""
-		if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-			return "", err
-		}
-	}
-	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return "", err
-		}
-		binding = &model.ArkPrivateAssetBinding{
-			ID:          newID(),
-			UserID:      userID,
-			ResourceID:  resource.ID,
-			ProjectName: setting.ProjectName,
-			Status:      arkPrivateAssetStatusNew,
-		}
-		created, err := s.repo.CreateArkPrivateAssetBinding(binding)
-		if err != nil {
-			return "", err
-		}
-		if !created {
-			binding, err = s.repo.ArkPrivateAssetBinding(resource.ID, setting.ProjectName)
+func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, resource *model.Resource, setting *arkPrivateAssetSettingValue) (string, error) {
+	scope := arkAssetCredentialScope(*setting)
+	remaining := arkPrivateAssetWriteRetryBudget
+	for ctx.Err() == nil {
+		binding, err := s.repo.ArkPrivateAssetBinding(resource.ID, setting.ProjectName, scope)
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			_, err = s.repo.CreateArkPrivateAssetBinding(&model.ArkPrivateAssetBinding{
+				ID: newID(), UserID: userID, ResourceID: resource.ID, ProjectName: setting.ProjectName, ArkScope: scope,
+				Status: arkPrivateAssetStatusQueued, AssetGroupID: setting.DefaultGroupID,
+			})
 			if err != nil {
 				return "", err
 			}
-			return s.waitForArkPrivateAsset(ctx, binding, setting)
+			continue
 		}
-	}
-
-	// 重试时复用已建成的素材组，避免管理员调整配置清空 DefaultGroupID 后重复建组。
-	groupID := strings.TrimSpace(binding.AssetGroupID)
-	if groupID == "" {
-		groupID, err = s.ensureArkPrivateAssetGroup(ctx, settingRecord, setting)
 		if err != nil {
+			return "", err
+		}
+		if shouldResumeArkPrivateAssetPolling(binding) {
+			// 素材已创建成功，只是旧版 GetAsset 参数错误导致轮询失败；恢复轮询，
+			// 不重新上传素材，也不会创建重复的方舟资产。
+			if _, err := s.repo.ClaimArkPrivateAssetBinding(binding, arkPrivateAssetStatusWait); err != nil {
+				return "", err
+			}
+			continue
+		}
+		// Older versions recorded group failures without an asset group ID. A
+		// configured group lets those bindings proceed without repeating the write.
+		if binding.Status == arkPrivateAssetStatusFail && binding.ArkAssetID == "" &&
+			((binding.AssetGroupID == "" && setting.DefaultGroupID != "") || strings.Contains(binding.Error, "方舟素材库上传限流")) {
+			binding.AssetGroupID = firstNonEmpty(binding.AssetGroupID, setting.DefaultGroupID)
+			binding.UploadRejections = 0
+			if _, err := s.repo.ClaimArkPrivateAssetBinding(binding, arkPrivateAssetStatusQueued); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if binding.Status == arkPrivateAssetStatusQueued && firstNonEmpty(binding.AssetGroupID, setting.DefaultGroupID) == "" {
+			if _, err := s.repo.ClaimArkPrivateAssetBinding(binding, arkPrivateAssetStatusGroup); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if binding.Status == arkPrivateAssetStatusGroup {
+			groupID, err := s.ensureArkPrivateAssetGroup(ctx, setting)
+			if delay := providerUploadDelay(err); delay > 0 && ctx.Value(providerUploadSchedulerKey{}) == nil {
+				if err := sleepContext(ctx, delay); err != nil {
+					return "", err
+				}
+				continue
+			}
+			if err != nil {
+				return "", err
+			}
+			binding.AssetGroupID = groupID
+			if _, err := s.repo.ClaimArkPrivateAssetBinding(binding, arkPrivateAssetStatusQueued); err != nil {
+				return "", err
+			}
+			continue
+		}
+		if binding.Status != arkPrivateAssetStatusQueued {
+			id, err := s.waitForArkPrivateAsset(ctx, binding, setting)
+			if errors.Is(err, errArkBindingQueued) {
+				continue
+			}
+			return id, err
+		}
+		binding.AssetGroupID = firstNonEmpty(binding.AssetGroupID, setting.DefaultGroupID)
+		response, sent, err := s.sendArkAsset(ctx, *setting, resource, map[string]interface{}{
+			"GroupId": binding.AssetGroupID, "AssetType": "Image",
+			"Name": "ark-private-asset-" + resource.ID, "ProjectName": setting.ProjectName,
+		}, func() error {
+			claimed, err := s.repo.ClaimArkPrivateAssetBinding(binding, arkPrivateAssetStatusNew)
+			if err != nil {
+				return err
+			}
+			if !claimed {
+				return errArkBindingQueued
+			}
+			return nil
+		})
+		if errors.Is(err, errArkBindingQueued) {
+			continue
+		}
+		if err != nil {
+			if binding.Status != arkPrivateAssetStatusNew {
+				return "", err
+			}
+			if !sent || arkAssetRequestRejected(err) {
+				var limited arkPrivateAssetRateLimitError
+				if errors.As(err, &limited) {
+					binding.UploadRejections++
+					delay, pauseErr := s.pauseAfterArkUploadRejection(context.WithoutCancel(ctx), limited, binding.UploadRejections)
+					scheduled := ctx.Value(providerUploadSchedulerKey{}) != nil
+					retry := pauseErr == nil && binding.UploadRejections < arkPrivateAssetWriteAttempts && (scheduled || delay <= remaining)
+					if !retry {
+						binding.UploadRejections = 0
+					}
+					if releaseErr := s.releaseArkPrivateAssetBinding(binding); releaseErr != nil {
+						return "", errors.Join(err, pauseErr, releaseErr)
+					}
+					if pauseErr != nil {
+						return "", errors.Join(err, pauseErr)
+					}
+					if !retry {
+						return "", arkPrivateAssetRateLimitError{upstream: limited.upstream, message: "方舟素材库上传限流，请稍后重试"}
+					}
+					if scheduled {
+						return "", providerUploadPending{delay: delay}
+					}
+					remaining -= delay
+					continue
+				}
+				return "", errors.Join(err, s.releaseArkPrivateAssetBinding(binding))
+			}
 			return "", s.failArkPrivateAssetBinding(binding, err)
 		}
+		assetID := arkPrivateAssetResponseField(response, "AssetId", "AssetID", "asset_id", "Id", "ID", "id")
+		if assetID == "" {
+			return "", s.failArkPrivateAssetBinding(binding, errors.New("方舟素材库没有返回素材 ID"))
+		}
+		binding.ArkAssetID, binding.Status, binding.Error = assetID, arkPrivateAssetStatusWait, ""
+		if err := s.repo.FinishArkPrivateAssetBindingUpload(binding, arkPrivateAssetStatusNew); err != nil {
+			return "", err
+		}
+		return s.waitForArkPrivateAsset(ctx, binding, setting)
 	}
-	binding.AssetGroupID = groupID
-	resourceURL, err := s.providerResourceURL(resource, time.Now().Add(time.Hour))
-	if err != nil {
-		return "", s.failArkPrivateAssetBinding(binding, fmt.Errorf("生成方舟素材临时地址失败：%w", err))
-	}
-	response, err := callArkPrivateAssetAPI(ctx, *setting, "CreateAsset", map[string]interface{}{
-		"GroupId":     groupID,
-		"URL":         resourceURL,
-		"AssetType":   "Image",
-		"Name":        "ark-private-asset-" + resource.ID,
-		"ProjectName": setting.ProjectName,
-	})
-	if err != nil {
-		return "", s.failArkPrivateAssetBinding(binding, fmt.Errorf("上传方舟可信素材失败：%w", err))
-	}
-	assetID := arkPrivateAssetResponseField(response, "AssetId", "AssetID", "asset_id", "Id", "ID", "id")
-	if assetID == "" {
-		return "", s.failArkPrivateAssetBinding(binding, errors.New("方舟素材库没有返回素材 ID"))
-	}
-	binding.ArkAssetID = assetID
-	binding.Status = arkPrivateAssetStatusWait
-	binding.Error = ""
-	if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-		return "", err
-	}
-	return s.waitForArkPrivateAsset(ctx, binding, setting)
+	return "", ctx.Err()
 }
 
-func (s *Service) ensureArkPrivateAssetGroup(ctx context.Context, settingRecord *model.SystemSetting, setting *arkPrivateAssetSettingValue) (string, error) {
-	if strings.TrimSpace(setting.DefaultGroupID) != "" {
-		return setting.DefaultGroupID, nil
+var errArkBindingQueued = errors.New("方舟素材绑定已进入上传队列")
+
+func (s *Service) ensureArkPrivateAssetGroup(ctx context.Context, setting *arkPrivateAssetSettingValue) (string, error) {
+	scope := arkAssetCredentialScope(*setting)
+	for ctx.Err() == nil {
+		record, current, err := s.readArkPrivateAssetSetting()
+		if err != nil {
+			return "", err
+		}
+		if arkAssetCredentialScope(current) != scope || !current.Enabled || !current.credentialsReady() {
+			return "", errors.New("方舟素材库配置已变更，请重新提交任务")
+		}
+		*setting = current
+		if current.DefaultGroupID != "" {
+			return current.DefaultGroupID, nil
+		}
+		if started := current.DefaultGroupCreationStartedAt; started != nil {
+			if time.Since(*started) < providerHTTPTimeout {
+				return "", providerUploadPending{delay: arkPrivateAssetPollInterval}
+			}
+			return "", errors.New("方舟默认素材组创建结果未确认，请在后台填写已核对的默认素材组 ID")
+		}
+		groupID, err := s.createArkPrivateAssetDefaultGroup(ctx, record, current)
+		if errors.Is(err, repository.ErrTaskStateConflict) {
+			continue
+		}
+		if err == nil {
+			setting.DefaultGroupID = groupID
+		}
+		return groupID, err
 	}
-	response, err := callArkPrivateAssetAPI(ctx, *setting, "CreateAssetGroup", map[string]interface{}{
+	return "", ctx.Err()
+}
+
+func (s *Service) createArkPrivateAssetDefaultGroup(ctx context.Context, record *model.SystemSetting, current arkPrivateAssetSettingValue) (string, error) {
+	call, cancel := context.WithTimeout(ctx, providerHTTPTimeout)
+	defer cancel()
+	req, err := newArkPrivateAssetRequest(call, current, "CreateAssetGroup", map[string]interface{}{
 		"Name":        "ark-private-assets",
 		"Description": "自动导入的方舟可信素材",
 		"GroupType":   arkPrivateAssetGroupType,
-		"ProjectName": setting.ProjectName,
+		"ProjectName": current.ProjectName,
 	})
 	if err != nil {
-		return "", fmt.Errorf("创建方舟素材组失败：%w", err)
+		return "", err
+	}
+	started := time.Now()
+	current.DefaultGroupCreationStartedAt = &started
+	replacement := *record
+	claimed, err := s.saveArkPrivateAssetSettingIfCurrent(&replacement, current, record)
+	if err != nil {
+		return "", err
+	}
+	if !claimed {
+		return "", repository.ErrTaskStateConflict
+	}
+	response, err := doArkPrivateAssetRequest(req, "CreateAssetGroup")
+	if err != nil {
+		if arkAssetRequestRejected(err) {
+			// An explicit rejection confirms that Ark did not create the group.
+			_, clearErr := s.finishArkPrivateAssetDefaultGroup(current, "")
+			return "", fmt.Errorf("创建方舟素材组失败：%w", errors.Join(err, clearErr))
+		}
+		return "", fmt.Errorf("方舟默认素材组创建结果未确认，请在后台填写已核对的默认素材组 ID：%w", err)
 	}
 	groupID := arkPrivateAssetResponseField(response, "GroupId", "GroupID", "group_id", "Id", "ID", "id")
 	if groupID == "" {
-		return "", errors.New("方舟素材库没有返回素材组 ID")
+		return "", errors.New("方舟默认素材组创建结果未确认，请在后台填写已核对的默认素材组 ID")
 	}
-	setting.DefaultGroupID = groupID
-	if settingRecord == nil {
-		settingRecord = &model.SystemSetting{Key: arkPrivateAssetSettingKey}
-	}
-	if err := s.saveArkPrivateAssetSetting(settingRecord, *setting); err != nil {
-		return "", err
-	}
-	return groupID, nil
+	return s.finishArkPrivateAssetDefaultGroup(current, groupID)
 }
 
-// shouldRetryArkPrivateAssetBinding 判断失败的素材绑定能否安全重试。
-// 素材组尚未建成（两个 ID 均为空）时任何失败都可重试：网络中断、区域配错、
-// 套餐未开通都发生在建组之前，且绝无重复上传风险。素材组已建、素材未建时仅重试
-// 创建素材阶段的失败，最坏情况是组内多出一份素材。审核拒绝发生在拿到素材 ID 之后，
-// ArkAssetID 非空，天然不会进入重试路径。
-func shouldRetryArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding) bool {
-	if binding == nil || strings.ToLower(strings.TrimSpace(binding.Status)) != arkPrivateAssetStatusFail || binding.ArkAssetID != "" {
-		return false
+func (s *Service) finishArkPrivateAssetDefaultGroup(claim arkPrivateAssetSettingValue, groupID string) (string, error) {
+	for {
+		record, current, err := s.readArkPrivateAssetSetting()
+		if err != nil {
+			return "", err
+		}
+		if arkAssetCredentialScope(claim) != arkAssetCredentialScope(current) {
+			return "", errors.New("方舟素材库配置已变更，请重新提交任务")
+		}
+		if current.DefaultGroupID != "" {
+			return current.DefaultGroupID, nil
+		}
+		if current.DefaultGroupCreationStartedAt == nil || !current.DefaultGroupCreationStartedAt.Equal(*claim.DefaultGroupCreationStartedAt) {
+			return "", repository.ErrTaskStateConflict
+		}
+		current.DefaultGroupID, current.DefaultGroupCreationStartedAt = groupID, nil
+		replacement := *record
+		changed, err := s.saveArkPrivateAssetSettingIfCurrent(&replacement, current, record)
+		if err != nil || changed {
+			return groupID, err
+		}
 	}
-	if binding.AssetGroupID == "" {
-		return true
-	}
-	return strings.Contains(binding.Error, "上传方舟可信素材失败") || strings.Contains(binding.Error, "方舟素材库没有返回素材 ID")
 }
 
 func shouldResumeArkPrivateAssetPolling(binding *model.ArkPrivateAssetBinding) bool {
@@ -310,9 +380,16 @@ func shouldResumeArkPrivateAssetPolling(binding *model.ArkPrivateAssetBinding) b
 }
 
 func (s *Service) waitForArkPrivateAsset(ctx context.Context, binding *model.ArkPrivateAssetBinding, setting *arkPrivateAssetSettingValue) (string, error) {
-	deadline := time.Now().Add(arkPrivateAssetPollLimit)
-	for time.Now().Before(deadline) {
-		switch strings.ToLower(strings.TrimSpace(binding.Status)) {
+	scheduled := ctx.Value(providerUploadSchedulerKey{}) != nil
+	var auditDeadline time.Time
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		delay := arkPrivateAssetPollInterval
+		switch binding.Status {
+		case arkPrivateAssetStatusQueued:
+			return "", errArkBindingQueued
 		case arkPrivateAssetStatusLive:
 			if strings.TrimSpace(binding.ArkAssetID) == "" {
 				return "", errors.New("方舟可信素材记录缺少素材 ID")
@@ -329,88 +406,187 @@ func (s *Service) waitForArkPrivateAsset(ctx context.Context, binding *model.Ark
 				return "", errors.New(binding.Error)
 			}
 			return "", fmt.Errorf("方舟可信素材审核失败：%s", defaultString(binding.Error, "请更换拥有使用权的虚拟人物素材后重试"))
-		}
-		if binding.ArkAssetID != "" {
-			response, err := callArkPrivateAssetAPI(ctx, *setting, "GetAsset", map[string]interface{}{
-				"Id":          binding.ArkAssetID,
-				"ProjectName": setting.ProjectName,
-			})
+		case arkPrivateAssetStatusNew:
+			if time.Since(binding.UpdatedAt) >= providerHTTPTimeout {
+				return "", errors.New("方舟可信素材提交结果未确认，请核对方舟素材库")
+			}
+		case arkPrivateAssetStatusWait:
+			if binding.ArkAssetID == "" {
+				return "", errors.New("方舟可信素材记录缺少素材 ID")
+			}
+			if auditDeadline.IsZero() {
+				var err error
+				auditDeadline, err = s.arkPrivateAssetAuditDeadline(ctx, binding.ID)
+				if err != nil {
+					return "", err
+				}
+			}
+			if time.Until(auditDeadline) <= 0 {
+				return "", errors.New("等待方舟可信素材审核超时，请稍后重新提交")
+			}
+			var err error
+			delay, err = s.pollArkPrivateAsset(ctx, binding, setting, auditDeadline)
 			if err != nil {
-				return "", fmt.Errorf("查询方舟可信素材审核状态失败：%w", err)
+				return "", err
 			}
-			status := strings.ToLower(arkPrivateAssetResponseField(response, "Status", "status"))
-			switch status {
-			case "active":
-				binding.Status = arkPrivateAssetStatusLive
-				binding.Error = ""
-				if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-					return "", err
-				}
-				return binding.ArkAssetID, nil
-			case "failed":
-				message := arkPrivateAssetResponseField(response, "ErrorMessage", "Message", "message")
-				binding.Status = arkPrivateAssetStatusFail
-				binding.Error = defaultString(message, "方舟未通过素材审核")
-				if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-					return "", err
-				}
-				return "", fmt.Errorf("方舟可信素材审核失败：%s", binding.Error)
-			case "":
-				return "", errors.New("方舟可信素材状态缺失")
+			if delay == 0 {
+				continue
 			}
+			delay = max(time.Millisecond, min(delay, time.Until(auditDeadline)))
+		default:
+			return "", fmt.Errorf("方舟可信素材状态无效：%s", binding.Status)
 		}
-		if err := sleepContext(ctx, 2*time.Second); err != nil {
+		if scheduled {
+			return "", providerUploadPending{delay: delay}
+		}
+		if err := sleepContext(ctx, delay); err != nil {
 			return "", err
 		}
-		latest, err := s.repo.ArkPrivateAssetBinding(binding.ResourceID, binding.ProjectName)
+		latest, err := s.repo.ArkPrivateAssetBinding(binding.ResourceID, binding.ProjectName, binding.ArkScope)
 		if err != nil {
 			return "", err
 		}
 		binding = latest
 	}
-	return "", errors.New("方舟可信素材审核超时，请稍后重新提交视频任务")
+}
+
+type arkResourceSyncJobKey struct{}
+
+func (s *Service) arkPrivateAssetAuditDeadline(ctx context.Context, bindingID string) (time.Time, error) {
+	now := time.Now()
+	if job, _ := ctx.Value(arkResourceSyncJobKey{}).(*model.ArkPortraitApprovalBatch); job != nil {
+		if job.AuditStartedAt == nil {
+			if err := s.repo.StartArkResourceSyncAudit(job, now); err != nil {
+				return time.Time{}, err
+			}
+		}
+		return job.AuditStartedAt.Add(arkPrivateAssetPollLimit), nil
+	}
+	checkpoint, err := loadTaskProviderUploads(ctx)
+	if err != nil {
+		return time.Time{}, err
+	}
+	key := "ark-audit-start:" + bindingID
+	if saved := checkpoint.results[key]; saved != "" {
+		started, err := time.Parse(time.RFC3339Nano, saved)
+		return started.Add(arkPrivateAssetPollLimit), err
+	}
+	return now.Add(arkPrivateAssetPollLimit), checkpoint.save(key, now.Format(time.RFC3339Nano))
+}
+
+func (s *Service) pollArkPrivateAsset(ctx context.Context, binding *model.ArkPrivateAssetBinding, setting *arkPrivateAssetSettingValue, deadline time.Time) (time.Duration, error) {
+	if binding.AuditNextPollAt != nil {
+		if delay := time.Until(*binding.AuditNextPollAt); delay > 0 {
+			return delay, nil
+		}
+	}
+	if binding.AuditLeaseUntil != nil && time.Until(*binding.AuditLeaseUntil) > 0 {
+		return arkPrivateAssetPollInterval, nil
+	}
+	now := time.Now().Truncate(time.Microsecond)
+	requestDeadline := now.Add(providerHTTPTimeout)
+	if deadline.Before(requestDeadline) {
+		requestDeadline = deadline
+	}
+	claimed, err := s.repo.ClaimArkPrivateAssetAudit(binding, now, requestDeadline.Add(15*time.Second))
+	if err != nil || !claimed {
+		return arkPrivateAssetPollInterval, err
+	}
+	call, cancel := context.WithDeadline(ctx, requestDeadline)
+	defer cancel()
+	response, pollErr := callArkPrivateAssetAPI(call, *setting, "GetAsset", map[string]interface{}{
+		"Id": binding.ArkAssetID, "ProjectName": setting.ProjectName,
+	})
+	delay := arkPrivateAssetPollInterval
+	if pollErr != nil {
+		var upstream providerHTTPError
+		if errors.As(pollErr, &upstream) && upstream.StatusCode == http.StatusTooManyRequests {
+			delay = max(delay, upstream.RetryAfter)
+			pollErr = nil
+		} else {
+			pollErr = fmt.Errorf("查询方舟可信素材审核状态失败：%w", pollErr)
+		}
+	} else {
+		switch strings.ToLower(arkPrivateAssetResponseField(response, "Status", "status")) {
+		case "active":
+			binding.Status, binding.Error, delay = arkPrivateAssetStatusLive, "", 0
+		case "failed":
+			message := arkPrivateAssetResponseField(response, "ErrorMessage", "Message", "message")
+			binding.Status, binding.Error, delay = arkPrivateAssetStatusFail, defaultString(message, "方舟未通过素材审核"), 0
+		case "":
+			pollErr = errors.New("方舟可信素材状态缺失")
+		}
+	}
+	binding.AuditNextPollAt = nil
+	if delay > 0 {
+		next := time.Now().Add(delay)
+		binding.AuditNextPollAt = &next
+	}
+	finished, err := s.repo.FinishArkPrivateAssetAudit(binding)
+	if err != nil {
+		return 0, errors.Join(pollErr, err)
+	}
+	if !finished {
+		return arkPrivateAssetPollInterval, nil
+	}
+	return delay, pollErr
 }
 
 func (s *Service) failArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding, reason error) error {
 	binding.Status = arkPrivateAssetStatusFail
-	binding.Error = reason.Error()
-	if err := s.repo.SaveArkPrivateAssetBinding(binding); err != nil {
-		return err
+	binding.Error = "方舟可信素材提交结果未确认，请核对方舟素材库：" + safeArkPortraitError(reason)
+	if err := s.repo.FinishArkPrivateAssetBindingUpload(binding, arkPrivateAssetStatusNew); err != nil {
+		return errors.Join(reason, err)
 	}
-	return reason
+	return errors.New(binding.Error)
 }
 
-func callArkPrivateAssetAPI(ctx context.Context, setting arkPrivateAssetSettingValue, action string, payload map[string]interface{}) (map[string]interface{}, error) {
-	// Foreground requests keep their existing response time; generation workers can wait for quota.
-	if taskExecutionID(ctx) == "" || action != "CreateAsset" {
-		return requestArkPrivateAssetAPI(ctx, setting, action, payload)
-	}
-	return callArkPrivateAssetAPIWithWait(ctx, setting, action, payload, sleepContext)
+func (s *Service) releaseArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding) error {
+	binding.Status, binding.Error = arkPrivateAssetStatusQueued, ""
+	return s.repo.FinishArkPrivateAssetBindingUpload(binding, arkPrivateAssetStatusNew)
 }
 
-func callArkPrivateAssetAPIWithWait(ctx context.Context, setting arkPrivateAssetSettingValue, action string, payload map[string]interface{}, wait func(context.Context, time.Duration) error) (map[string]interface{}, error) {
-	remaining := arkPrivateAssetWriteRetryBudget
-	for attempt := 1; ; attempt++ {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		response, err := requestArkPrivateAssetAPI(ctx, setting, action, payload)
-		var httpErr providerHTTPError
-		if err == nil || action != "CreateAsset" || !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusTooManyRequests {
-			return response, err
-		}
-		delay := httpErr.RetryAfter
-		if delay <= 0 {
-			delay = time.Duration(attempt)*30*time.Second + rand.N(5*time.Second)
-		}
-		if attempt == arkPrivateAssetWriteAttempts || delay > remaining {
-			return nil, arkPrivateAssetRateLimitError{upstream: httpErr, message: "方舟素材库上传限流，请稍后重试"}
-		}
-		if err := wait(ctx, delay); err != nil {
-			return nil, err
-		}
-		remaining -= delay
+func (s *Service) sendArkAsset(ctx context.Context, setting arkPrivateAssetSettingValue, resource *model.Resource, payload map[string]interface{}, claim func() error) (map[string]interface{}, bool, error) {
+	resourceURL, err := s.providerResourceURL(resource, time.Now().Add(time.Hour))
+	if err != nil {
+		return nil, false, fmt.Errorf("生成方舟素材临时地址失败：%w", err)
 	}
+	payload["URL"] = resourceURL
+	call, cancel := context.WithTimeout(ctx, providerHTTPTimeout)
+	defer cancel()
+	sent := false
+	call = context.WithValue(call, providerUploadPlatformKey{}, providerUploadRequest{
+		service: s, platform: platform.ArkUploadPlatform, onDispatch: func() { sent = true },
+	})
+	req, err := newArkPrivateAssetRequest(call, setting, "CreateAsset", payload)
+	if err != nil {
+		return nil, false, err
+	}
+	if err := call.Err(); err != nil {
+		return nil, false, err
+	}
+	if err := claim(); err != nil {
+		return nil, false, err
+	}
+	response, err := doArkPrivateAssetRequest(req, "CreateAsset")
+	return response, sent, err
+}
+
+func arkAssetRequestRejected(err error) bool {
+	var upstream providerHTTPError
+	return errors.As(err, &upstream) && upstream.StatusCode >= 400 && upstream.StatusCode < 500 && upstream.StatusCode != http.StatusRequestTimeout
+}
+
+func arkUploadRetryDelay(limited arkPrivateAssetRateLimitError, attempt int) time.Duration {
+	if delay := limited.upstream.RetryAfter; delay > 0 {
+		return delay
+	}
+	return time.Duration(attempt)*30*time.Second + rand.N(5*time.Second)
+}
+
+func (s *Service) pauseAfterArkUploadRejection(ctx context.Context, limited arkPrivateAssetRateLimitError, attempt int) (time.Duration, error) {
+	delay := arkUploadRetryDelay(limited, attempt)
+	return delay, s.platformDomain().PauseProviderUploads(ctx, platform.ArkUploadPlatform, delay)
 }
 
 type arkPrivateAssetRateLimitError struct {
@@ -429,10 +605,21 @@ type arkPrivateAssetAPIError struct {
 func (e arkPrivateAssetAPIError) Error() string { return e.message }
 func (e arkPrivateAssetAPIError) Unwrap() error { return e.upstream }
 
-func requestArkPrivateAssetAPI(ctx context.Context, setting arkPrivateAssetSettingValue, action string, payload map[string]interface{}) (map[string]interface{}, error) {
+func callArkPrivateAssetAPI(ctx context.Context, setting arkPrivateAssetSettingValue, action string, payload map[string]interface{}) (map[string]interface{}, error) {
+	req, err := newArkPrivateAssetRequest(ctx, setting, action, payload)
+	if err != nil {
+		return nil, err
+	}
+	return doArkPrivateAssetRequest(req, action)
+}
+
+func newArkPrivateAssetRequest(ctx context.Context, setting arkPrivateAssetSettingValue, action string, payload map[string]interface{}) (*http.Request, error) {
 	// 素材库控制面调用不是模型生成；不能继承视频任务的请求审计或账单上下文，
 	// 否则创建素材组、上传素材和审核查询会被误记为可计费的视频调用。
 	ctx = withoutProviderAnalytics(ctx)
+	if action == "CreateAsset" {
+		ctx = withProviderRequestKind(ctx, "upload")
+	}
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -461,8 +648,12 @@ func requestArkPrivateAssetAPI(ctx context.Context, setting arkPrivateAssetSetti
 		Region:          setting.Region,
 		Service:         "ark",
 	}
+	return credentials.Sign(req), nil
+}
+
+func doArkPrivateAssetRequest(req *http.Request, action string) (map[string]interface{}, error) {
 	var response map[string]interface{}
-	if err := doJSON(credentials.Sign(req), &response); err != nil {
+	if err := doJSON(req, &response); err != nil {
 		// doJSON 对非 2xx 响应只按状态码生成通用提示（401/403 会被说成“模型服务鉴权失败”），
 		// 方舟把真实原因（如 SubscriptionRequired）放在响应体的 ResponseMetadata.Error 里，必须还原。
 		var httpErr providerHTTPError

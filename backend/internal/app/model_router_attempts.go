@@ -53,7 +53,7 @@ func (s *Service) beginTaskRouteAttempt(task *model.Task) (*model.RouteAttempt, 
 			if existing.ProviderRequestID != "" || task.ProviderRequestID != "" {
 				if task.ProviderRequestID == "" {
 					task.ProviderRequestID = existing.ProviderRequestID
-					if err := s.repo.UpdateTaskProviderState(task.ID, task.ProviderRequestID, task.PollStage, task.NextPollAt); err != nil {
+					if err := s.repo.RestoreTaskProviderRequestID(task); err != nil {
 						return nil, err
 					}
 				}
@@ -64,12 +64,12 @@ func (s *Service) beginTaskRouteAttempt(task *model.Task) (*model.RouteAttempt, 
 			if existing.ProviderRequestID != "" || task.ProviderRequestID != "" {
 				if task.ProviderRequestID == "" {
 					task.ProviderRequestID = existing.ProviderRequestID
-					if err := s.repo.UpdateTaskProviderState(task.ID, task.ProviderRequestID, task.PollStage, task.NextPollAt); err != nil {
+					if err := s.repo.RestoreTaskProviderRequestID(task); err != nil {
 						return nil, err
 					}
 				}
 				existing.DispatchState = "accepted"
-				if err := s.repo.SaveRouteAttempt(existing); err != nil {
+				if err := s.repo.SaveRouteAttemptForLease(existing, task, "submission_unknown"); err != nil {
 					return nil, err
 				}
 				return existing, nil
@@ -95,12 +95,12 @@ func (s *Service) beginTaskRouteAttempt(task *model.Task) (*model.RouteAttempt, 
 	return s.createRouteAttempt(task, routed, len(attempts)+1)
 }
 
-func (s *Service) markRouteAttemptDispatching(attempt *model.RouteAttempt) error {
+func (s *Service) markRouteAttemptDispatching(task *model.Task, attempt *model.RouteAttempt) error {
 	if attempt == nil || attempt.DispatchState != "not_sent" {
 		return nil
 	}
 	// A stale worker must not dispatch the same selected attempt a second time.
-	if err := s.repo.MarkRouteAttemptDispatching(attempt.ID); err != nil {
+	if err := s.repo.MarkRouteAttemptDispatching(attempt.ID, task); err != nil {
 		return routeDispatchUncertainError{"提交状态未能独占确认，为避免重复扣费已停止自动重发"}
 	}
 	attempt.Status, attempt.DispatchState = "dispatching", "submission_unknown"
@@ -486,10 +486,11 @@ func (s *Service) resolveArchivedTaskRoute(task *model.Task, intent ModelRequest
 	return &RoutedModel{LogicalModel: *logicalModel, Revision: *revision, Route: *route, ChannelModel: *channelModel, CapabilitySpec: capabilitySpec, Defaults: defaults, Intent: intent}, nil
 }
 
-func (s *Service) finishTaskRouteAttempt(attempt *model.RouteAttempt, task *model.Task, taskErr error) {
+func (s *Service) finishTaskRouteAttempt(attempt *model.RouteAttempt, task *model.Task, taskErr error) error {
 	if attempt == nil {
-		return
+		return nil
 	}
+	previousState := attempt.DispatchState
 	now := time.Now()
 	attempt.CompletedAt = &now
 	if task != nil {
@@ -504,15 +505,16 @@ func (s *Service) finishTaskRouteAttempt(attempt *model.RouteAttempt, task *mode
 		attempt.FailureCode = routeFailureCode(taskErr)
 		if attempt.ProviderRequestID != "" {
 			attempt.DispatchState = "accepted"
-		} else if safeRouteRejection(taskErr) {
+		} else if (attempt.DispatchState == "not_sent" && !isRouteDispatchUncertain(taskErr)) || safeRouteRejection(taskErr) {
 			attempt.DispatchState = "rejected_no_job"
 		} else {
 			attempt.DispatchState = "submission_unknown"
 		}
 	}
-	if err := s.repo.SaveRouteAttempt(attempt); err != nil {
-		log.Printf("route attempt terminal state save failed attempt_id=%s task_id=%s: %v", attempt.ID, attempt.TaskID, err)
+	if err := s.repo.SaveRouteAttemptForLease(attempt, task, previousState); err != nil {
+		return fmt.Errorf("保存路由尝试 %s 的终态：%w", attempt.ID, err)
 	}
+	return nil
 }
 
 func routeFailureCode(err error) string {

@@ -460,7 +460,7 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
             review: "アップロードは審査あり",
             noReview: "アップロードは審査なし",
             pendingReview: "{{count}} 件が審査待ち",
-            processing: "{{count}} 件が Ark 審査中",
+            processing: "{{count}} 件が Ark で処理中",
         },
         scope: {
             owned: "自分が作成",
@@ -557,6 +557,8 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
         asset: {
             status: {
                 pending_review: "審査待ち",
+                upload_queued: "アップロード待ち",
+                submitting: "Ark に送信中",
                 rejected: "却下",
                 processing: "Ark 審査中",
                 active: "承認済み",
@@ -580,7 +582,7 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
             badSize: "{{name}} は {{width}}×{{height}} です。各辺は 300〜6000 px にしてください。",
             unreadable: "{{name}} のサイズを読み取れませんでした",
             submitted: "{{count}} 枚を提出しました。プラットフォームの審査待ちです",
-            submittedToArk: "{{count}} 枚を Ark の審査に送信しました",
+            queued: "{{count}} 枚を Ark のアップロードキューに追加しました",
             pickTitle: "認証する画像を選択",
             pickConfirm: "提出（{{count}}）",
             pickConfirmEmpty: "提出",
@@ -609,6 +611,8 @@ export const jaJP: DeepStringRecord<typeof zhCN> = {
             ip: "Ark 版権 IP",
             expired: "Ark 認可期限切れ",
             pending_review: "認証の審査待ち",
+            upload_queued: "アップロード待ち",
+            submitting: "Ark に送信中",
             processing: "Ark 審査中",
             rejected: "認証は却下",
             failed: "認証不承認",

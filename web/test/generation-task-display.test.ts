@@ -73,6 +73,16 @@ describe("生成任务取消边界", () => {
         expect(canCancelGenerationTask({ status: "running", stage: "后端接管任务" })).toBe(true);
     });
 
+    test("等待平台素材时展示排队进度并允许取消", () => {
+        const waiting = { status: "running", stage: "等待平台素材上传", providerProgress: 0 } as const;
+        expect(canCancelGenerationTask(waiting)).toBe(true);
+        expect(generationTaskPhase(waiting)).toBe("queued");
+        expect(generationTaskStatusLabel(waiting)).toBe("排队中");
+        expect(generationPhaseLabel("queued", "video", waiting.stage)).toBe(waiting.stage);
+        expect(generationTaskStageLabel(waiting)).toBe(waiting.stage);
+        expect(generationTaskShowsProgress(waiting)).toBe(false);
+    });
+
     test("进入上游提交阶段后立即隐藏取消入口", () => {
         for (const stage of ["调用生成模型", "正在连接上游", "上游生成中", "后台仍在生成", "等待上游任务同步", "generating", "submitting", "submitted", "submission_unknown"]) {
             expect(canCancelGenerationTask({ status: "running", stage })).toBe(false);

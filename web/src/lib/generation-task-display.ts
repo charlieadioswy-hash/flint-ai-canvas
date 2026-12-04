@@ -10,7 +10,8 @@ export const statusLabel: Record<TaskStatus, string> = {
 
 type GenerationTaskDisplayTarget = Pick<GenerationTask, "status" | "stage" | "mediaStage" | "progress" | "providerProgress" | "providerRequestId" | "providerCancelStatus" | "canCancel">;
 
-const cancellablePreSubmissionStages = new Set(["queued", "等待队列调度", "后端接管任务", "正在准备创作"]);
+const waitingProviderUploadStage = "等待平台素材上传";
+const cancellablePreSubmissionStages = new Set(["queued", "等待队列调度", "后端接管任务", "正在准备创作", waitingProviderUploadStage]);
 
 /**
  * 只有在第三方请求尚未提交时允许取消。
@@ -69,6 +70,7 @@ export function generationTaskStatusLabel(task: GenerationTaskDisplayTarget) {
     if (generationTaskSaving(task) && task.status === "failed") return "保存未完成";
     if (generationTaskSaving(task) && (task.status === "queued" || task.status === "running")) return "保存中";
     if (isGenerationTaskSubmissionUncertain(task)) return "提交结果待确认";
+    if (task.status === "running" && task.stage === waitingProviderUploadStage) return "排队中";
     return statusLabel[task.status];
 }
 
@@ -119,12 +121,13 @@ type GenerationPhaseTarget = { status?: string; stage?: string; mediaStage?: Gen
 /** 三段进度依次对应：提交与排队、模型生成、保存到素材库。 */
 export const GENERATION_PHASE_STEPS = ["排队", "生成", "保存"] as const;
 
-const queuedPhaseStages = new Set(["queued", "等待队列调度"]);
+const queuedPhaseStages = new Set(["queued", "等待队列调度", waitingProviderUploadStage]);
 
 /** 平台自己写入的阶段；除此之外的中文 stage 来自上游（例如拼车渠道的“候车 · 前面 3 条”）。 */
 const platformStages = new Set([
     "queued",
     "等待队列调度",
+    waitingProviderUploadStage,
     "后端接管任务",
     "正在准备创作",
     "正在准备参考素材",
@@ -196,7 +199,7 @@ export function generationPhaseLabel(phase: GenerationPhase, kind?: GenerationMe
         case "submitting":
             return "正在提交";
         case "queued":
-            return upstreamGenerationStage(stage) || "排队中";
+            return stage === waitingProviderUploadStage ? stage : upstreamGenerationStage(stage) || "排队中";
         case "preparing":
             return "准备生成";
         case "generating":
@@ -238,7 +241,7 @@ export function generationTaskShowsProgress(task: GenerationTaskDisplayTarget) {
 export function generationTaskProgress(task: GenerationTaskDisplayTarget): number | undefined {
     if (task.status !== "queued" && task.status !== "running") return undefined;
     if (task.mediaStage || isGenerationTaskSubmissionUncertain(task)) return undefined;
-    if (upstreamQueueStage(task.stage)) return undefined;
+    if (task.stage === waitingProviderUploadStage || upstreamQueueStage(task.stage)) return undefined;
     if (["保存 3D 模型文件", "3D 生成失败", "恢复原 3D 任务"].includes(task.stage || "")) return undefined;
     const progress = task.providerProgress;
     if (typeof progress !== "number" || !Number.isFinite(progress) || progress < 0 || progress >= 100) return undefined;

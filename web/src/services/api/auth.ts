@@ -377,6 +377,7 @@ export type AdminArkPrivateAssetSetting = {
     callbackBaseUrl: string;
     region: string;
     projectName: string;
+    defaultGroupId?: string;
     accessKeyId: string;
     accessKeySecret?: string;
     hasAccessKeySecret: boolean;
@@ -431,6 +432,8 @@ export type RuntimeTaskPolicy = {
 export type RuntimeRequestPolicy = {
     taskCreatePerMinute: number;
     resourceUploadPerMinute: number;
+    arkUploadPerMinute: number;
+    providerUploadPerMinute: number;
     resourceImportPerMinute: number;
     assetWritePerMinute: number;
     canvasWritePerMinute: number;

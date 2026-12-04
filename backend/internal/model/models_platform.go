@@ -1,6 +1,11 @@
 package model
 
-import "time"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"time"
+)
 
 type UserDailyActivity struct {
 	ID                string     `json:"id" gorm:"primaryKey;size:64"`
@@ -26,19 +31,34 @@ type SystemSetting struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// ArkPrivateAssetBinding caches the approved Ark private-library asset for an
-// immutable local Resource. Ark asset IDs are scoped to one Ark Project.
+// ArkAssetCredentialScope identifies the Ark project accessed by a credential.
+func ArkAssetCredentialScope(site, region, projectName, accessKeyID string) string {
+	site = strings.ToLower(strings.TrimSpace(site))
+	if site == "" {
+		site = "volcengine"
+	}
+	value := strings.Join([]string{site, strings.ToLower(strings.TrimSpace(region)), strings.TrimSpace(projectName), strings.TrimSpace(accessKeyID)}, "\x00")
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+// ArkPrivateAssetBinding stores an immutable resource's upload and audit state
+// for one Ark credential scope.
 type ArkPrivateAssetBinding struct {
-	ID           string    `json:"id" gorm:"primaryKey;size:36"`
-	UserID       string    `json:"userId" gorm:"index;size:36"`
-	ResourceID   string    `json:"resourceId" gorm:"index;uniqueIndex:idx_ark_private_asset_binding_resource_project,priority:1;size:36"`
-	ProjectName  string    `json:"projectName" gorm:"uniqueIndex:idx_ark_private_asset_binding_resource_project,priority:2;size:160"`
-	AssetGroupID string    `json:"assetGroupId" gorm:"index;size:120"`
-	ArkAssetID   string    `json:"arkAssetId" gorm:"index;size:120"`
-	Status       string    `json:"status" gorm:"index;size:24"`
-	Error        string    `json:"error" gorm:"type:text"`
-	CreatedAt    time.Time `json:"createdAt"`
-	UpdatedAt    time.Time `json:"updatedAt"`
+	ID               string     `json:"id" gorm:"primaryKey;size:36"`
+	UserID           string     `json:"userId" gorm:"index;size:36"`
+	ResourceID       string     `json:"resourceId" gorm:"index;uniqueIndex:idx_ark_private_asset_binding_scope,priority:1;size:36"`
+	ProjectName      string     `json:"projectName" gorm:"uniqueIndex:idx_ark_private_asset_binding_scope,priority:2;size:160"`
+	ArkScope         string     `json:"-" gorm:"size:64;not null;default:'';uniqueIndex:idx_ark_private_asset_binding_scope,priority:3"`
+	AssetGroupID     string     `json:"assetGroupId" gorm:"index;size:120"`
+	ArkAssetID       string     `json:"arkAssetId" gorm:"index;size:120"`
+	Status           string     `json:"status" gorm:"index;size:24"`
+	Error            string     `json:"error" gorm:"type:text"`
+	UploadRejections int        `json:"-" gorm:"not null;default:0"`
+	AuditNextPollAt  *time.Time `json:"-"`
+	AuditLeaseUntil  *time.Time `json:"-"`
+	CreatedAt        time.Time  `json:"createdAt"`
+	UpdatedAt        time.Time  `json:"updatedAt"`
 }
 
 // ArkPortraitSession 是一次方舟真人认证（H5 活体）会话。State 是回调地址里的一次性随机凭据，
@@ -91,20 +111,49 @@ type ArkPortraitGroup struct {
 // ArkPortraitAsset 是素材组内的一份素材。需要平台审核时先为 pending_review，管理员通过后才提交方舟；
 // 方舟审核通过（active）后，LibraryAssetID 指向素材库中被认证的素材。
 type ArkPortraitAsset struct {
-	ID             string     `json:"id" gorm:"primaryKey;size:36"`
-	UserID         string     `json:"userId" gorm:"index;size:36"`
-	GroupID        string     `json:"groupId" gorm:"index;size:36"`
-	ResourceID     string     `json:"resourceId" gorm:"index;size:36"`
-	ArkAssetID     string     `json:"arkAssetId" gorm:"index;size:120"`
-	AssetType      string     `json:"assetType" gorm:"size:16"`
-	Name           string     `json:"name" gorm:"size:120"`
-	Status         string     `json:"status" gorm:"index;size:24"`
-	Error          string     `json:"error,omitempty" gorm:"size:1000"`
-	LibraryAssetID string     `json:"libraryAssetId,omitempty" gorm:"size:80;not null;default:'';index"`
-	ReviewedBy     string     `json:"reviewedBy,omitempty" gorm:"size:36;not null;default:''"`
-	ReviewedAt     *time.Time `json:"reviewedAt,omitempty"`
-	CreatedAt      time.Time  `json:"createdAt"`
-	UpdatedAt      time.Time  `json:"updatedAt"`
+	ID              string     `json:"id" gorm:"primaryKey;size:36"`
+	UserID          string     `json:"userId" gorm:"index;size:36"`
+	GroupID         string     `json:"groupId" gorm:"index;size:36"`
+	ResourceID      string     `json:"resourceId" gorm:"index;size:36"`
+	ArkAssetID      string     `json:"arkAssetId" gorm:"index;size:120"`
+	AssetType       string     `json:"assetType" gorm:"size:16"`
+	Name            string     `json:"name" gorm:"size:120"`
+	Status          string     `json:"status" gorm:"index;size:24"`
+	Error           string     `json:"error,omitempty" gorm:"size:1000"`
+	LibraryAssetID  string     `json:"libraryAssetId,omitempty" gorm:"size:80;not null;default:'';index"`
+	ReviewedBy      string     `json:"reviewedBy,omitempty" gorm:"size:36;not null;default:''"`
+	ReviewedAt      *time.Time `json:"reviewedAt,omitempty"`
+	ApprovalBatchID string     `json:"-" gorm:"size:36"`
+	CreatedAt       time.Time  `json:"createdAt"`
+	UpdatedAt       time.Time  `json:"updatedAt"`
+}
+
+const (
+	ArkUploadReviewBatch  = "review"
+	ArkUploadPortrait     = "portrait"
+	ArkUploadResourceSync = "resource_sync"
+)
+
+// ArkPortraitApprovalBatch is also the durable queue for single-asset uploads and
+// canvas resource syncs. Each kind shares the same worker lease and retry schedule.
+type ArkPortraitApprovalBatch struct {
+	ID               string  `gorm:"primaryKey;size:36"`
+	RequestedBy      string  `gorm:"size:36;index"`
+	Kind             string  `gorm:"size:24;not null;default:review"`
+	ArkScope         string  `gorm:"size:64;not null;default:''"`
+	ResourceID       string  `gorm:"size:36;not null;default:''"`
+	ActiveSyncKey    *string `gorm:"size:64;uniqueIndex"`
+	AuditStartedAt   *time.Time
+	Status           TaskStatus `gorm:"size:24;index:idx_ark_approval_claim,priority:1"`
+	AssetIDsJSON     string     `gorm:"type:text"`
+	ResultJSON       string     `gorm:"type:text"`
+	Error            string     `gorm:"type:text"`
+	UploadRejections int
+	NextAttemptAt    *time.Time `gorm:"index:idx_ark_approval_claim,priority:2"`
+	LeaseOwner       string     `gorm:"size:120"`
+	LeaseExpiresAt   *time.Time
+	CreatedAt        time.Time
+	UpdatedAt        time.Time
 }
 
 // BillingSceneArkAssetGroup 是方舟素材组费用的计费场景：按组一次性收费，不关联生成任务。

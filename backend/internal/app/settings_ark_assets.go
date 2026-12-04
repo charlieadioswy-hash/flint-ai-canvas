@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 
@@ -32,22 +33,23 @@ const (
 type ArkPrivateAssetSettingRequest struct {
 	Enabled bool `json:"enabled"`
 	// RealEnabled / VirtualEnabled 分别开放用户自助创建真人、虚拟素材组；与可信素材自动同步（Enabled）相互独立。
-	RealEnabled                   bool   `json:"realEnabled"`
-	VirtualEnabled                bool   `json:"virtualEnabled"`
-	RealGroupLimit                int    `json:"realGroupLimit"`
-	VirtualGroupLimit             int    `json:"virtualGroupLimit"`
-	BillingEnabled                bool   `json:"billingEnabled"`
-	RealGroupPriceMicrocredits    int64  `json:"realGroupPriceMicrocredits"`
-	VirtualGroupPriceMicrocredits int64  `json:"virtualGroupPriceMicrocredits"`
-	RealReviewRequired            bool   `json:"realReviewRequired"`
-	VirtualReviewRequired         bool   `json:"virtualReviewRequired"`
-	RealAuthorizationDays         int    `json:"realAuthorizationDays"`
-	Site                          string `json:"site"`
-	CallbackBaseURL               string `json:"callbackBaseUrl"`
-	Region                        string `json:"region"`
-	ProjectName                   string `json:"projectName"`
-	AccessKeyID                   string `json:"accessKeyId"`
-	AccessKeySecret               string `json:"accessKeySecret"`
+	RealEnabled                   bool    `json:"realEnabled"`
+	VirtualEnabled                bool    `json:"virtualEnabled"`
+	RealGroupLimit                int     `json:"realGroupLimit"`
+	VirtualGroupLimit             int     `json:"virtualGroupLimit"`
+	BillingEnabled                bool    `json:"billingEnabled"`
+	RealGroupPriceMicrocredits    int64   `json:"realGroupPriceMicrocredits"`
+	VirtualGroupPriceMicrocredits int64   `json:"virtualGroupPriceMicrocredits"`
+	RealReviewRequired            bool    `json:"realReviewRequired"`
+	VirtualReviewRequired         bool    `json:"virtualReviewRequired"`
+	RealAuthorizationDays         int     `json:"realAuthorizationDays"`
+	Site                          string  `json:"site"`
+	CallbackBaseURL               string  `json:"callbackBaseUrl"`
+	Region                        string  `json:"region"`
+	ProjectName                   string  `json:"projectName"`
+	AccessKeyID                   string  `json:"accessKeyId"`
+	AccessKeySecret               string  `json:"accessKeySecret"`
+	DefaultGroupID                *string `json:"defaultGroupId"`
 }
 
 type PublicArkPrivateAssetSetting struct {
@@ -67,6 +69,7 @@ type PublicArkPrivateAssetSetting struct {
 	Region                        string    `json:"region"`
 	ProjectName                   string    `json:"projectName"`
 	AccessKeyID                   string    `json:"accessKeyId"`
+	DefaultGroupID                string    `json:"defaultGroupId"`
 	HasAccessKeySecret            bool      `json:"hasAccessKeySecret"`
 	UpdatedBy                     string    `json:"updatedBy"`
 	CreatedAt                     time.Time `json:"createdAt"`
@@ -74,24 +77,29 @@ type PublicArkPrivateAssetSetting struct {
 }
 
 type arkPrivateAssetSettingValue struct {
-	Enabled                       bool   `json:"enabled"`
-	RealEnabled                   bool   `json:"realEnabled"`
-	VirtualEnabled                bool   `json:"virtualEnabled"`
-	RealGroupLimit                int    `json:"realGroupLimit"`
-	VirtualGroupLimit             int    `json:"virtualGroupLimit"`
-	BillingEnabled                bool   `json:"billingEnabled"`
-	RealGroupPriceMicrocredits    int64  `json:"realGroupPriceMicrocredits"`
-	VirtualGroupPriceMicrocredits int64  `json:"virtualGroupPriceMicrocredits"`
-	RealReviewRequired            bool   `json:"realReviewRequired"`
-	VirtualReviewRequired         bool   `json:"virtualReviewRequired"`
-	RealAuthorizationDays         int    `json:"realAuthorizationDays"`
-	Site                          string `json:"site"`
-	CallbackBaseURL               string `json:"callbackBaseUrl"`
-	Region                        string `json:"region"`
-	ProjectName                   string `json:"projectName"`
-	AccessKeyID                   string `json:"accessKeyId"`
-	AccessKeySecret               string `json:"accessKeySecret"`
-	DefaultGroupID                string `json:"defaultGroupId"`
+	Enabled                       bool       `json:"enabled"`
+	RealEnabled                   bool       `json:"realEnabled"`
+	VirtualEnabled                bool       `json:"virtualEnabled"`
+	RealGroupLimit                int        `json:"realGroupLimit"`
+	VirtualGroupLimit             int        `json:"virtualGroupLimit"`
+	BillingEnabled                bool       `json:"billingEnabled"`
+	RealGroupPriceMicrocredits    int64      `json:"realGroupPriceMicrocredits"`
+	VirtualGroupPriceMicrocredits int64      `json:"virtualGroupPriceMicrocredits"`
+	RealReviewRequired            bool       `json:"realReviewRequired"`
+	VirtualReviewRequired         bool       `json:"virtualReviewRequired"`
+	RealAuthorizationDays         int        `json:"realAuthorizationDays"`
+	Site                          string     `json:"site"`
+	CallbackBaseURL               string     `json:"callbackBaseUrl"`
+	Region                        string     `json:"region"`
+	ProjectName                   string     `json:"projectName"`
+	AccessKeyID                   string     `json:"accessKeyId"`
+	AccessKeySecret               string     `json:"accessKeySecret"`
+	DefaultGroupID                string     `json:"defaultGroupId"`
+	DefaultGroupCreationStartedAt *time.Time `json:"defaultGroupCreationStartedAt,omitempty"`
+}
+
+func arkAssetCredentialScope(setting arkPrivateAssetSettingValue) string {
+	return model.ArkAssetCredentialScope(setting.Site, setting.Region, setting.ProjectName, setting.AccessKeyID)
 }
 
 // credentialsReady 表示站点、项目与 IAM 凭据完整，可以调用方舟控制面。
@@ -154,26 +162,36 @@ func (s *Service) UpdateArkPrivateAssetSetting(actor *model.User, req ArkPrivate
 	if err != nil {
 		return nil, err
 	}
-	if next.Site != current.Site || next.Region != current.Region || next.ProjectName != current.ProjectName || next.AccessKeyID != current.AccessKeyID {
-		// Asset groups belong to one Ark Project and credential scope. Recreate
-		// lazily after either boundary changes.
-		next.DefaultGroupID = ""
-	} else {
+	if arkAssetCredentialScope(next) == arkAssetCredentialScope(current) {
 		next.DefaultGroupID = current.DefaultGroupID
+		next.DefaultGroupCreationStartedAt = current.DefaultGroupCreationStartedAt
+	}
+	if req.DefaultGroupID != nil {
+		next.DefaultGroupID = strings.TrimSpace(*req.DefaultGroupID)
+		if len(next.DefaultGroupID) > 120 || strings.ContainsAny(next.DefaultGroupID, " \t\r\n") {
+			return nil, BadAuthRequest("方舟默认素材组 ID 格式无效")
+		}
+		if next.DefaultGroupID != "" {
+			next.DefaultGroupCreationStartedAt = nil
+		}
 	}
 	setting := &model.SystemSetting{Key: arkPrivateAssetSettingKey, UpdatedBy: actor.ID}
 	if currentSetting != nil {
 		setting.CreatedAt = currentSetting.CreatedAt
 	}
-	if err := s.saveArkPrivateAssetSetting(setting, next); err != nil {
+	changed, err := s.saveArkPrivateAssetSettingIfCurrent(setting, next, currentSetting)
+	if err != nil {
 		return nil, err
+	}
+	if !changed {
+		return nil, NewAppError(http.StatusConflict, "方舟素材库配置已更新，请刷新后重试")
 	}
 	if err := s.appendAdminAudit(actor, "ark_private_assets.update", "system_setting", arkPrivateAssetSettingKey, "更新方舟素材库配置", map[string]any{
 		"enabled": next.Enabled, "realEnabled": next.RealEnabled, "virtualEnabled": next.VirtualEnabled,
 		"billingEnabled": next.BillingEnabled, "realGroupPriceMicrocredits": next.RealGroupPriceMicrocredits, "virtualGroupPriceMicrocredits": next.VirtualGroupPriceMicrocredits,
 		"realGroupLimit": next.RealGroupLimit, "virtualGroupLimit": next.VirtualGroupLimit,
 		"realReviewRequired": next.RealReviewRequired, "virtualReviewRequired": next.VirtualReviewRequired, "realAuthorizationDays": next.RealAuthorizationDays,
-		"site": next.Site, "region": next.Region, "projectName": next.ProjectName,
+		"site": next.Site, "region": next.Region, "projectName": next.ProjectName, "defaultGroupId": next.DefaultGroupID,
 	}); err != nil {
 		return nil, err
 	}
@@ -203,26 +221,40 @@ func (s *Service) readArkPrivateAssetSetting() (*model.SystemSetting, arkPrivate
 	value.AccessKeySecret = secret
 	value = normalizeArkPrivateAssetSetting(value)
 	if needsMigration {
-		if err := s.saveArkPrivateAssetSetting(setting, value); err != nil {
+		replacement := *setting
+		changed, err := s.saveArkPrivateAssetSettingIfCurrent(&replacement, value, setting)
+		if err != nil {
 			return nil, arkPrivateAssetSettingValue{}, err
 		}
+		if !changed {
+			return s.readArkPrivateAssetSetting()
+		}
+		setting = &replacement
 	}
 	return setting, value, nil
 }
 
-func (s *Service) saveArkPrivateAssetSetting(setting *model.SystemSetting, value arkPrivateAssetSettingValue) error {
+func (s *Service) saveArkPrivateAssetSettingIfCurrent(setting *model.SystemSetting, value arkPrivateAssetSettingValue, previous *model.SystemSetting) (bool, error) {
+	encoded, err := s.encodeArkPrivateAssetSetting(value)
+	if err != nil {
+		return false, err
+	}
+	setting.ValueJSON = encoded
+	return s.repo.SaveSystemSettingIfCurrent(setting, previous)
+}
+
+func (s *Service) encodeArkPrivateAssetSetting(value arkPrivateAssetSettingValue) (string, error) {
 	stored := normalizeArkPrivateAssetSetting(value)
 	var err error
 	stored.AccessKeySecret, err = s.encryptSettingSecret(stored.AccessKeySecret)
 	if err != nil {
-		return err
+		return "", err
 	}
 	encoded, err := json.Marshal(stored)
 	if err != nil {
-		return err
+		return "", err
 	}
-	setting.ValueJSON = string(encoded)
-	return s.repo.SaveSystemSetting(setting)
+	return string(encoded), nil
 }
 
 func arkPrivateAssetSettingFromRequest(req ArkPrivateAssetSettingRequest, current arkPrivateAssetSettingValue) (arkPrivateAssetSettingValue, error) {
@@ -352,6 +384,7 @@ func publicArkPrivateAssetSetting(setting *model.SystemSetting, value arkPrivate
 		Region:                        value.Region,
 		ProjectName:                   value.ProjectName,
 		AccessKeyID:                   value.AccessKeyID,
+		DefaultGroupID:                value.DefaultGroupID,
 		HasAccessKeySecret:            value.AccessKeySecret != "",
 	}
 	if setting != nil {

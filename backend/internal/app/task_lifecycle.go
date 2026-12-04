@@ -230,14 +230,25 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 		return nil, BadAuthRequest("第三方请求已提交，任务不可取消")
 	}
 	originalStatus := task.Status
+	uploadWaiting := task.Stage == model.TaskStageWaitingProviderUpload && task.ProviderRequestID == "" && task.MediaStage == ""
+	notSubmitted := (originalStatus == model.TaskStatusQueued || uploadWaiting) && task.ProviderRequestID == "" && task.MediaStage == ""
+	if uploadWaiting || (originalStatus == model.TaskStatusRunning && intent.Source == model.TaskCancellationUserRequest) {
+		// A user cancellation must still match the stage before generation submission.
+		intent.ExpectedStage = task.Stage
+	}
 	now := time.Now()
 	if intent.RequestedAt.IsZero() {
 		intent.RequestedAt = now
 	}
 	task.Error = "任务已取消"
-	recordTaskDiagnostic(task, "cancellation", "task_cancelled", taskSubmissionOutcome(task, originalStatus == model.TaskStatusQueued), "reconcile_cancellation", nil)
+	recordTaskDiagnostic(task, "cancellation", "task_cancelled", taskSubmissionOutcome(task, notSubmitted), "reconcile_cancellation", nil)
 	intent.Diagnostic = *task.Diagnostic
-	cancelled, err := s.repo.CancelTaskIfStatus(userID, id, task.Status, now, intent)
+	var cancelled bool
+	if notSubmitted {
+		cancelled, err = s.repo.CancelTaskAndRefund(task, now, intent, "任务取消且尚未提交上游；来源："+intent.Source)
+	} else {
+		cancelled, err = s.repo.CancelTaskIfStatus(userID, id, task.Status, now, intent)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -279,16 +290,9 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 			}
 			cancel()
 		}
-	} else {
-		var billingErr error
-		if originalStatus == model.TaskStatusQueued {
-			billingErr = s.taskBilling().RefundBilling(task.BillingOrderID, "任务取消且尚未开始执行；来源："+intent.Source)
-		} else {
-			// running 任务可能已经发起上游调用但尚未把 request ID 写回，不能
-			// 直接退款后放任上游继续生成，先冻结为待核对更安全。
-			billingErr = s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "取消时上游请求 ID 尚未确认，费用待核对；来源："+intent.Source)
-		}
-		if billingErr != nil {
+	} else if !notSubmitted {
+		// running 任务可能已发起调用，等核对 request ID 后再处理积分。
+		if billingErr := s.taskBilling().MarkBillingUncertain(task.BillingOrderID, "取消时上游请求 ID 尚未确认，费用待核对；来源："+intent.Source); billingErr != nil {
 			_ = s.log(task.UserID, task.ID, "error", "取消任务后处理积分失败，已保留人工核对线索", billingErr.Error())
 		}
 	}
@@ -316,7 +320,7 @@ func taskStageAllowsUserCancellation(status model.TaskStatus, stage string) bool
 		return status == model.TaskStatusQueued
 	case "queued", "等待队列调度":
 		return true
-	case "后端接管任务", "正在准备创作":
+	case "后端接管任务", "正在准备创作", model.TaskStageWaitingProviderUpload:
 		return status == model.TaskStatusRunning || status == model.TaskStatusQueued
 	default:
 		return false

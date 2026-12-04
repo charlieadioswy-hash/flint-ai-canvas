@@ -142,6 +142,7 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), taskExecutionTimeout(task, policy.Task))
 	defer cancel()
+	ctx = context.WithValue(ctx, providerUploadSchedulerKey{}, true)
 	leaseDone := make(chan struct{})
 	leaseLost := make(chan error, 1)
 	taskID, leaseOwner := task.ID, task.LeaseOwner
@@ -298,6 +299,9 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	default:
 	}
 	result, canvasOps, err := routeResult.result, routeResult.canvasOps, routeResult.err
+	if delay := providerUploadDelay(err); delay > 0 {
+		return s.repo.DeferRunningTaskForProviderPoll(task.ID, task.LeaseOwner, model.TaskStageWaitingProviderUpload, delay)
+	}
 	latestMedia, readErr := s.repo.Task(task.ID)
 	if readErr != nil {
 		return readErr
@@ -316,9 +320,9 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 		_, err = s.finalizeCharacterTurnaroundTask(*task, result)
 	}
 	if err != nil {
-		channelSlotFailedBeforeRequest := false
+		notSubmitted := routeResult.preparationFailed
 		if code, _ := ChannelSlotFailureDetails(err); code != "" {
-			channelSlotFailedBeforeRequest = true
+			notSubmitted = true
 		}
 		// 续租使用独立 context；执行超时不能覆盖真实租约失效，否则旧 worker
 		// 可能在新 worker 接管后继续结算或写入终态。
@@ -378,7 +382,7 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 		}
 		err = taskExecutionFailure(task, err, deadlineExpired)
 		s.noteAgentMemoryCompactTask(*task, nil, err)
-		return terminal.handleExecutionFailure(task, err, providerSucceeded, channelSlotFailedBeforeRequest)
+		return terminal.handleExecutionFailure(task, err, providerSucceeded, notSubmitted)
 	}
 	latest, err := s.repo.Task(task.ID)
 	if err != nil {

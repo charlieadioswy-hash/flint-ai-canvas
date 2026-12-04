@@ -949,6 +949,31 @@ paths:
       responses:
         "200": {$ref: "#/components/responses/Envelope"}
         "401": {$ref: "#/components/responses/Error"}
+  /resources/{id}/ark-private-asset:
+    post:
+      tags: [resources]
+      summary: 将本人图片加入方舟可信素材同步队列
+      description: 相同发起人、资源和方舟配置的活动请求复用同一个任务。返回的 data.sync 包含 id、resourceId、status。
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/Envelope"}
+        "400": {$ref: "#/components/responses/Error"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
+        "429": {$ref: "#/components/responses/Error"}
+  /resources/{id}/ark-private-asset/{syncId}:
+    get:
+      tags: [resources]
+      summary: 查询本人提交的方舟可信素材同步任务
+      description: 返回的 data.sync.status 为 upload_queued、processing、active 或 failed。失败时包含 data.sync.error。
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+        - {in: path, name: syncId, required: true, schema: {type: string}}
+      responses:
+        "200": {$ref: "#/components/responses/Envelope"}
+        "401": {$ref: "#/components/responses/Error"}
+        "404": {$ref: "#/components/responses/Error"}
   /resources/{id}/moderation-checks:
     post:
       tags: [resources]

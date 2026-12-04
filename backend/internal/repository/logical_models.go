@@ -251,11 +251,32 @@ func (r *Repository) SaveLogicalModelRoute(item *model.LogicalModelRoute) error 
 func (r *Repository) CreateRouteAttempt(item *model.RouteAttempt) error {
 	return r.db.Create(item).Error
 }
-func (r *Repository) SaveRouteAttempt(item *model.RouteAttempt) error { return r.db.Save(item).Error }
+func (r *Repository) routeAttemptForTaskLease(id, dispatchState string, task *model.Task) *gorm.DB {
+	query := r.db.Model(&model.RouteAttempt{}).Where("id = ? AND dispatch_state = ?", id, dispatchState)
+	if task != nil {
+		active := taskLeaseWriter(r.db.Model(&model.Task{}), task.LeaseOwner).
+			Select("id").Where("id = ? AND status = ? AND route_run = ?", task.ID, model.TaskStatusRunning, task.RouteRun)
+		query = query.Where("route_run = ? AND task_id IN (?)", task.RouteRun, active)
+	}
+	return query
+}
 
-func (r *Repository) MarkRouteAttemptDispatching(id string) error {
-	result := r.db.Model(&model.RouteAttempt{}).Where("id = ? AND dispatch_state = ?", id, "not_sent").
-		Updates(map[string]any{"status": "dispatching", "dispatch_state": "submission_unknown"})
+func (r *Repository) SaveRouteAttemptForLease(item *model.RouteAttempt, task *model.Task, previousState string) error {
+	result := r.routeAttemptForTaskLease(item.ID, previousState, task).Updates(map[string]any{
+		"status": item.Status, "dispatch_state": item.DispatchState, "provider_request_id": item.ProviderRequestID,
+		"failure_code": item.FailureCode, "failure_message": item.FailureMessage, "completed_at": item.CompletedAt,
+	})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrTaskStateConflict
+	}
+	return nil
+}
+
+func (r *Repository) MarkRouteAttemptDispatching(id string, task *model.Task) error {
+	result := r.routeAttemptForTaskLease(id, "not_sent", task).Updates(map[string]any{"status": "dispatching", "dispatch_state": "submission_unknown"})
 	if result.Error != nil {
 		return result.Error
 	}

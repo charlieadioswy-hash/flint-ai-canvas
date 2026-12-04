@@ -132,6 +132,20 @@ func (r *Repository) UpdateTaskProviderState(id string, providerRequestID string
 	return r.db.Model(&model.Task{}).Where("id = ?", id).Updates(updates).Error
 }
 
+func (r *Repository) RestoreTaskProviderRequestID(task *model.Task) error {
+	result := taskLeaseWriter(r.db.Model(&model.Task{}), task.LeaseOwner).
+		Where("id = ? AND status = ? AND route_run = ?", task.ID, model.TaskStatusRunning, task.RouteRun).
+		Where("provider_request_id IS NULL OR provider_request_id = '' OR provider_request_id = ?", task.ProviderRequestID).
+		Update("provider_request_id", task.ProviderRequestID)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrTaskStateConflict
+	}
+	return nil
+}
+
 func (r *Repository) DeferRunningTaskForProviderPoll(id string, owner string, stage string, delay time.Duration) error {
 	now := time.Now()
 	result := taskLeaseWriter(r.db.Model(&model.Task{}), owner).
@@ -302,6 +316,10 @@ func (r *Repository) UpdateTaskExecutionDiagnostic(userID, taskID, diagnosticJSO
 }
 
 func (r *Repository) CancelTaskIfStatus(userID string, id string, expected model.TaskStatus, now time.Time, intents ...model.TaskCancellationIntent) (bool, error) {
+	return cancelTaskIfStatus(r.db.Model(&model.Task{}), userID, id, expected, now, intents...)
+}
+
+func cancelTaskIfStatus(query *gorm.DB, userID string, id string, expected model.TaskStatus, now time.Time, intents ...model.TaskCancellationIntent) (bool, error) {
 	updates := map[string]any{
 		"status": model.TaskStatusCancelled, "stage": "任务已取消", "error": "任务已取消", "completed_at": &now,
 		"provider_progress": nil,
@@ -316,10 +334,41 @@ func (r *Repository) CancelTaskIfStatus(userID string, id string, expected model
 		updates["cancellation_source"], updates["cancellation_actor_id"], updates["cancellation_requested_at"] = intent.Source, intent.ActorID, intent.RequestedAt
 		updates["execution_diagnostic_json"] = string(diagnostic)
 	}
-	result := r.db.Model(&model.Task{}).
-		Where("id = ? AND user_id = ? AND status = ?", id, userID, expected).
-		Updates(updates)
+	query = query.Where("id = ? AND user_id = ? AND status = ?", id, userID, expected)
+	if len(intents) > 0 && intents[0].ExpectedStage != "" {
+		query = query.Where("stage = ?", intents[0].ExpectedStage)
+	}
+	result := query.Updates(updates)
 	return result.RowsAffected == 1, result.Error
+}
+
+func (r *Repository) CancelTaskAndRefund(task *model.Task, now time.Time, intent model.TaskCancellationIntent, note string) (bool, error) {
+	cancel := func(tx *gorm.DB) (bool, error) {
+		query := tx.Model(&model.Task{}).
+			Where("COALESCE(provider_request_id, '') = '' AND COALESCE(media_stage, '') = '' AND COALESCE(billing_order_id, '') = ?", task.BillingOrderID)
+		return cancelTaskIfStatus(query, task.UserID, task.ID, task.Status, now, intent)
+	}
+	if task.BillingOrderID == "" {
+		return cancel(r.db)
+	}
+	var cancelled bool
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		// Match the team, task, order, account lock order used by billing reconciliation.
+		if err := lockTeamForBilling(tx, task.BillingOrderID); err != nil {
+			return err
+		}
+		var err error
+		cancelled, err = cancel(tx)
+		if err != nil || !cancelled {
+			return err
+		}
+		var order model.BillingOrder
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&order, "id = ? AND task_id = ?", task.BillingOrderID, task.ID).Error; err != nil {
+			return err
+		}
+		return refundBillingOrder(tx, order, note)
+	})
+	return cancelled && err == nil, err
 }
 
 // 上游取消先落库再发请求；条件更新保证并发和重复取消只有一个调用方取得发送权。

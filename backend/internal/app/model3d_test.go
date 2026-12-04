@@ -541,8 +541,21 @@ func TestModel3DMultiviewReferencesAndCancellation(t *testing.T) {
 	front = addImageModerationResource(t, s, "3d-user", "front-resource-2")
 	req.RequestID = "multiview"
 	req.Views.Front = front.ID
-	createModel3DTest(t, s, req)
+	view = createModel3DTest(t, s, req)
 	processModel3DTest(t, s)
+	stored, err := s.repo.Task(view.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Stage == model.TaskStageWaitingProviderUpload {
+		if stored.NextPollAt == nil || stored.LeaseOwner != "" || strings.Join(mock.uploads, ",") != "front" {
+			t.Fatalf("multiview upload did not defer after its first reference: %+v, %v", stored, mock.uploads)
+		}
+		if err := sleepContext(t.Context(), time.Until(*stored.NextPollAt)); err != nil {
+			t.Fatal(err)
+		}
+		processModel3DTest(t, s)
+	}
 	if strings.Join(mock.uploads, ",") != "front,back" {
 		t.Fatalf("view mapping changed: %v", mock.uploads)
 	}

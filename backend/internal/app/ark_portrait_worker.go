@@ -16,6 +16,7 @@ const (
 // startArkPortraitWorker 定期结束过期的真人认证会话并退回冻结积分，同时查询方舟审核中的素材，
 // 通过后写入素材库；用户不必停留在页面上。
 func (s *Service) startArkPortraitWorker() {
+	s.startArkPortraitApprovalWorker()
 	s.runWorkerLoop(func(ctx context.Context) {
 		ticker := time.NewTicker(arkPortraitWorkerInterval)
 		defer ticker.Stop()

@@ -284,7 +284,7 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 			return nil, err
 		}
 		if err := s.prepareArkPrivateAssetReferences(ctx, userID, &input); err != nil {
-			return nil, err
+			return nil, providerPreparationError{Err: err}
 		}
 	}
 	if input.Mode == "video" && input.VideoCapability != nil {

@@ -84,7 +84,7 @@ func runProtocolAdapterTaskWithPolicy(ctx context.Context, input canvasGeneratio
 		}
 		request.Extra["idempotencyKey"] = key
 		if err := uploadProtocolMedia(ctx, input, adapter, &request); err != nil {
-			return nil, err
+			return nil, providerPreparationError{Err: err}
 		}
 		spec, err := adapter.BuildCreate(ctx, protocol.RequestContext{BaseURL: input.Config.BaseURL, Request: request})
 		if err != nil {
@@ -287,7 +287,7 @@ func protocolCapabilityMatches(metadata protocol.Metadata, capability protocol.C
 // ParseCreate 当 JSON 解析（上游如 DeepSeek /anthropic 的 thinking 流只在宿主解析器里
 // 才能还原出正文）。
 func finishDeclarativeTextCreate(ctx context.Context, input canvasGenerationInput, adapter protocol.Adapter, request protocol.GenerationRequest, spec protocol.RequestSpec, policy videoPollPolicy) (map[string]interface{}, error) {
-	data, streamedResult, err := executeProtocolCreateRequest(ctx, input, spec)
+	data, streamedResult, err := executeProtocolCreateRequest(withProviderRequestKind(ctx, "create"), input, spec)
 	if err != nil {
 		return nil, err
 	}

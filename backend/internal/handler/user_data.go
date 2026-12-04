@@ -252,7 +252,20 @@ func registerAccountResourceExtras(r *gin.RouterGroup, svc *service.Service) {
 		if !available || !enforceRateLimit(c, "resources-ark-private-asset:"+user.ID, policy.Request.ResourceImportPerMinute, time.Minute) {
 			return
 		}
-		result, err := svc.SyncResourceToArkPrivateAsset(c.Request.Context(), user, c.Param("id"))
+		result, err := svc.SyncResourceToArkPrivateAsset(user, c.Param("id"))
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"sync": result})
+	})
+	r.GET("/resources/:id/ark-private-asset/:syncId", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		result, err := svc.ArkResourceSync(user, c.Param("id"), c.Param("syncId"))
 		if err != nil {
 			failService(c, err)
 			return

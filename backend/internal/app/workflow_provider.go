@@ -130,20 +130,30 @@ func (s *Service) runRunningHubWorkflow(ctx context.Context, input canvasGenerat
 	if err := validateWorkflowMediaInputs(workflowFields, input); err != nil {
 		return nil, err
 	}
+	uploads, err := loadTaskProviderUploads(ctx)
+	if err != nil {
+		return nil, err
+	}
 	files := map[string]string{}
-	for _, media := range append(append(append([]providerMedia{}, input.ReferenceImages...), input.ReferenceVideos...), input.ReferenceAudios...) {
-		name, err := s.uploadRunningHubMedia(ctx, root, input.Config, media)
-		if err != nil {
-			return nil, err
+	mediaInputs := append(append(append([]providerMedia{}, input.ReferenceImages...), input.ReferenceVideos...), input.ReferenceAudios...)
+	if input.Mask != nil {
+		mediaInputs = append(mediaInputs, *input.Mask)
+	}
+	for _, media := range mediaInputs {
+		key := providerUploadResultKey(ctx, "runninghub", root, input.Config.RunningHubUploadKey,
+			providerUploadMediaKey(media.StorageKey, firstNonEmpty(media.DataURL, media.URL)))
+		name, found := uploads.results[key]
+		if !found {
+			var err error
+			name, err = s.uploadRunningHubMedia(ctx, root, input.Config, media)
+			if err != nil {
+				return nil, err
+			}
+			if err := uploads.save(key, name); err != nil {
+				return nil, fmt.Errorf("保存 RunningHub 素材上传进度失败：%w", err)
+			}
 		}
 		files[media.ID] = name
-	}
-	if input.Mask != nil {
-		name, err := s.uploadRunningHubMedia(ctx, root, input.Config, *input.Mask)
-		if err != nil {
-			return nil, err
-		}
-		files[input.Mask.ID] = name
 	}
 	nodeInfo, err := runningHubNodeInfoWithWorkflow(workflowFields, files, input, mappingWorkflow)
 	if err != nil {
@@ -268,7 +278,8 @@ func (s *Service) uploadRunningHubMedia(ctx context.Context, root string, config
 	if err := writer.Close(); err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(withProviderRequestKind(ctx, "upload"), http.MethodPost, root+"/task/openapi/upload", body)
+	uploadCtx := withProviderUploadPlatform(withProviderRequestKind(ctx, "upload"), s, "runninghub")
+	req, err := http.NewRequestWithContext(uploadCtx, http.MethodPost, root+"/task/openapi/upload", body)
 	if err != nil {
 		return "", err
 	}

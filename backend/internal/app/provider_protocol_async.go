@@ -42,7 +42,16 @@ func uploadProtocolMedia(ctx context.Context, input canvasGenerationInput, adapt
 	for _, kind := range uploader.UploadKinds() {
 		allowed[kind] = true
 	}
-	uploaded := map[string]string{}
+	uploaded, err := loadTaskProviderUploads(ctx)
+	if err != nil {
+		return err
+	}
+	platform := "protocol:" + adapter.Metadata().ID
+	uploadCtx := withProviderUploadPlatform(withProviderRequestKind(ctx, "upload"), nil, platform)
+	uploadConfig := input.Config
+	if input.Config.InterfaceType == string(model.ChannelInterfaceEvoLinkSeedAudio) {
+		uploadConfig.BaseURL = "https://files-api.evolink.ai"
+	}
 	assign := func(items []protocol.MediaReference) error {
 		for index := range items {
 			item := &items[index]
@@ -50,25 +59,24 @@ func uploadProtocolMedia(ctx context.Context, input canvasGenerationInput, adapt
 			if !allowed[item.Kind] || value == "" {
 				continue
 			}
-			key := item.Kind + "\x00" + value
-			id, done := uploaded[key]
+			mediaKey := item.Kind + "\x00" + providerUploadMediaKey(metadataString(item.Metadata, "storageKey"), value)
+			key := providerUploadResultKey(ctx, platform, uploadConfig.BaseURL, uploadConfig.APIKey, mediaKey)
+			id, done := uploaded.results[key]
 			if !done {
 				spec, err := uploader.BuildUpload(ctx, protocol.RequestContext{BaseURL: input.Config.BaseURL, Request: *request}, *item)
 				if err != nil {
 					return err
 				}
-				uploadConfig := input.Config
-				if input.Config.InterfaceType == string(model.ChannelInterfaceEvoLinkSeedAudio) {
-					uploadConfig.BaseURL = "https://files-api.evolink.ai"
-				}
-				body, err := executeProtocolRequest(withProviderRequestKind(ctx, "upload"), uploadConfig, spec)
+				body, err := executeProtocolRequest(uploadCtx, uploadConfig, spec)
 				if err != nil {
 					return fmt.Errorf("上传参考素材失败：%w", err)
 				}
 				if id, err = uploader.ParseUpload(ctx, body); err != nil {
 					return err
 				}
-				uploaded[key] = id
+				if err := uploaded.save(key, id); err != nil {
+					return fmt.Errorf("保存平台素材上传进度失败：%w", err)
+				}
 			}
 			metadata := make(map[string]any, len(item.Metadata)+1)
 			for name, field := range item.Metadata {

@@ -14,19 +14,22 @@ type taskRouteExecutor struct {
 }
 
 type taskRouteExecutionPort interface {
-	markRouteAttemptDispatching(attempt *model.RouteAttempt) error
+	markRouteAttemptDispatching(task *model.Task, attempt *model.RouteAttempt) error
 	processTask(ctx context.Context, task model.Task) (map[string]interface{}, []map[string]interface{}, error)
 	refreshTaskProviderState(task *model.Task) error
-	finishTaskRouteAttempt(attempt *model.RouteAttempt, task *model.Task, taskErr error)
+	finishTaskRouteAttempt(attempt *model.RouteAttempt, task *model.Task, taskErr error) error
 	nextRouteAttemptAfterFailure(task *model.Task, attempt *model.RouteAttempt, taskErr error) (*model.RouteAttempt, error)
 	log(userID string, taskID string, level string, message string, payload string) error
 }
+
+type generationDispatchKey struct{}
 
 type taskRouteExecutionResult struct {
 	result            map[string]interface{}
 	canvasOps         []map[string]interface{}
 	err               error
 	providerSucceeded bool
+	preparationFailed bool
 }
 
 func newTaskRouteExecutor(s *Service) *taskRouteExecutor {
@@ -44,22 +47,45 @@ func (s *Service) routeExecutor() *taskRouteExecutor {
 func (e *taskRouteExecutor) execute(ctx context.Context, task *model.Task, attempt *model.RouteAttempt) (taskRouteExecutionResult, error) {
 	var execution taskRouteExecutionResult
 	for {
-		if dispatchErr := e.port.markRouteAttemptDispatching(attempt); dispatchErr != nil {
-			execution.err = dispatchErr
-			break
+		executionCtx := withProviderSubmissionKey(ctx, attempt)
+		var dispatchErr error
+		markDispatch := func() error {
+			dispatchErr = e.port.markRouteAttemptDispatching(task, attempt)
+			return dispatchErr
 		}
-		execution.result, execution.canvasOps, execution.err = e.port.processTask(withProviderSubmissionKey(ctx, attempt), *task)
+		switch {
+		case task.Type == "canvas_text", task.Type == "canvas_image", task.Type == "canvas_audio", isVideoTaskType(task.Type):
+			// These modes can upload references before the billable generation request.
+			executionCtx = context.WithValue(executionCtx, generationDispatchKey{}, markDispatch)
+		default:
+			if execution.err = markDispatch(); execution.err != nil {
+				return execution, nil
+			}
+		}
+		execution.result, execution.canvasOps, execution.err = e.port.processTask(executionCtx, *task)
+		if dispatchErr != nil {
+			return taskRouteExecutionResult{err: dispatchErr}, nil
+		}
+		if providerUploadDelay(execution.err) > 0 {
+			return execution, nil
+		}
 		if stateErr := e.port.refreshTaskProviderState(task); stateErr != nil {
 			return taskRouteExecutionResult{}, stateErr
 		}
 		var deliveryFailure *mediaRecoveryError
 		if errors.As(execution.err, &deliveryFailure) {
 			// The provider succeeded. Delivery must never enter route failover.
-			e.port.finishTaskRouteAttempt(attempt, task, nil)
+			if err := e.port.finishTaskRouteAttempt(attempt, task, nil); err != nil {
+				return taskRouteExecutionResult{}, err
+			}
 			execution.providerSucceeded = true
 			return execution, nil
 		}
-		e.port.finishTaskRouteAttempt(attempt, task, execution.err)
+		var preparationErr providerPreparationError
+		execution.preparationFailed = attempt != nil && attempt.DispatchState == "not_sent" && task.ProviderRequestID == "" && errors.As(execution.err, &preparationErr)
+		if err := e.port.finishTaskRouteAttempt(attempt, task, execution.err); err != nil {
+			return taskRouteExecutionResult{}, err
+		}
 		if execution.err == nil {
 			break
 		}

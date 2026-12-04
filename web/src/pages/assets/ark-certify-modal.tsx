@@ -79,8 +79,8 @@ export function ArkCertifyModal({ asset, onClose }: { asset: ImageAsset | null; 
                 const created = await createArkVirtualGroup({ name: newName.trim() });
                 targetId = created.group.id;
             }
-            await createArkPortraitAsset(targetId, { resourceId, name: asset.title, libraryAssetId: asset.id });
-            message.success(t("library.ark.certify.submitted"));
+            const { asset: submitted } = await createArkPortraitAsset(targetId, { resourceId, name: asset.title, libraryAssetId: asset.id });
+            message.success(submitted.status === "upload_queued" ? t("library.ark.upload.queued", { count: 1 }) : t("library.ark.certify.submitted"));
             onClose();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("library.ark.actionFailed"));

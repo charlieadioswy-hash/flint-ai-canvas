@@ -20,16 +20,19 @@ import (
 	"gorm.io/gorm"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 )
 
 type fakeArkPortraitControlPlane struct {
-	mu          sync.Mutex
-	callbackURL string
-	actions     []string
-	bodies      []map[string]any
-	assetStatus string
-	groupSeq    int
-	assetSeq    int
+	mu                   sync.Mutex
+	callbackURL          string
+	actions              []string
+	bodies               []map[string]any
+	assetStatus          string
+	assetReadRetryAfter  string
+	assetWriteRetryAfter string
+	groupSeq             int
+	assetSeq             int
 }
 
 func (f *fakeArkPortraitControlPlane) handler(t *testing.T) http.HandlerFunc {
@@ -43,6 +46,7 @@ func (f *fakeArkPortraitControlPlane) handler(t *testing.T) http.HandlerFunc {
 		f.actions = append(f.actions, action)
 		f.bodies = append(f.bodies, body)
 		status := f.assetStatus
+		readRetryAfter, writeRetryAfter := f.assetReadRetryAfter, f.assetWriteRetryAfter
 		f.mu.Unlock()
 		if body["ProjectName"] != "portrait-project" {
 			t.Errorf("%s ProjectName = %v", action, body["ProjectName"])
@@ -72,12 +76,22 @@ func (f *fakeArkPortraitControlPlane) handler(t *testing.T) http.HandlerFunc {
 			if !strings.HasPrefix(body["GroupId"].(string), "group-") || body["AssetType"] != "Image" || !strings.HasPrefix(body["URL"].(string), "https://") {
 				t.Errorf("CreateAsset body = %#v", body)
 			}
+			if writeRetryAfter != "" {
+				w.Header().Set("Retry-After", writeRetryAfter)
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			f.mu.Lock()
 			f.assetSeq++
 			id := f.assetSeq
 			f.mu.Unlock()
 			_, _ = w.Write([]byte(`{"Result":{"Id":"asset-2026110` + string(rune('0'+id)) + `-portrait"}}`))
 		case "GetAsset":
+			if readRetryAfter != "" {
+				w.Header().Set("Retry-After", readRetryAfter)
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			_, _ = w.Write([]byte(`{"Result":{"Status":"` + status + `"}}`))
 		case "DeleteAsset", "DeleteAssetGroup":
 			_, _ = w.Write([]byte(`{"Result":{}}`))
@@ -120,6 +134,14 @@ func arkPortraitTestService(t *testing.T, mutate ...func(*arkPrivateAssetSetting
 	t.Setenv("CANVAS_ALLOW_PRIVATE_UPSTREAMS", "true")
 	t.Setenv("CANVAS_PUBLIC_BASE_URL", "https://canvas.example.test")
 	s, db, _, _ := creationTestService(t)
+	s.coordinator = platform.NewCoordinatorWithRedis(nil, "ark-test")
+	s.platform = platform.New(s.repo, s.coordinator, platformHost{svc: s})
+	// Most tests exercise the portrait lifecycle without waiting for production pacing.
+	policy := defaultRuntimePolicy()
+	policy.Request.ArkUploadPerMinute = 6_000
+	if _, err := s.UpdateRuntimePolicySetting(&model.User{ID: "admin", Role: model.UserRoleAdmin}, policy); err != nil {
+		t.Fatal(err)
+	}
 	fake := &fakeArkPortraitControlPlane{assetStatus: "Processing"}
 	server := httptest.NewServer(fake.handler(t))
 	t.Cleanup(server.Close)
@@ -134,9 +156,7 @@ func arkPortraitTestService(t *testing.T, mutate ...func(*arkPrivateAssetSetting
 	for _, apply := range mutate {
 		apply(&setting)
 	}
-	if err := s.saveArkPrivateAssetSetting(&model.SystemSetting{Key: arkPrivateAssetSettingKey}, setting); err != nil {
-		t.Fatal(err)
-	}
+	saveArkTestSetting(t, s, nil, setting)
 	if err := os.MkdirAll(filepath.Join(s.dataDir, "resources"), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -156,6 +176,343 @@ func arkPortraitTestService(t *testing.T, mutate ...func(*arkPrivateAssetSetting
 		}
 	}
 	return s, db, fake
+}
+
+func saveArkTestSetting(t *testing.T, s *Service, current *model.SystemSetting, value arkPrivateAssetSettingValue) {
+	t.Helper()
+	next := model.SystemSetting{Key: arkPrivateAssetSettingKey}
+	if current != nil {
+		next = *current
+	}
+	if changed, err := s.saveArkPrivateAssetSettingIfCurrent(&next, value, current); err != nil || !changed {
+		t.Fatalf("save Ark test configuration: %v, %v", changed, err)
+	}
+}
+
+func TestArkVideoAndPortraitUploadsShareQueue(t *testing.T) {
+	s, db, fake := arkPortraitTestService(t, func(setting *arkPrivateAssetSettingValue) {
+		setting.Enabled = true
+		setting.DefaultGroupID = "group-video"
+		setting.VirtualReviewRequired = false
+	})
+	if _, err := s.ResetRuntimePolicySetting(&model.User{ID: "admin", Role: model.UserRoleAdmin}); err != nil {
+		t.Fatal(err)
+	}
+	fake.setAssetStatus("Active")
+	if err := db.Create(&model.ArkPrivateAssetBinding{
+		ID: "failed-binding", UserID: "user", ResourceID: "portrait-res", ProjectName: "portrait-project", AssetGroupID: "group-video",
+		ArkScope: model.ArkAssetCredentialScope(arkSiteVolcengine, "cn-beijing", "portrait-project", "ak"),
+		Status:   arkPrivateAssetStatusFail, Error: "上传方舟可信素材失败：方舟素材库上传限流，请稍后重试",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	input := canvasGenerationInput{
+		Mode:            "video",
+		Config:          providerConfig{InterfaceType: string(model.ChannelInterfaceVolcengineArkVideo)},
+		ReferenceImages: []providerMedia{{StorageKey: "resource:portrait-res"}},
+	}
+	if err := s.prepareArkPrivateAssetReferences(t.Context(), "user", &input); err != nil {
+		t.Fatal(err)
+	}
+	if url := input.ReferenceImages[0].URL; !strings.HasPrefix(url, "asset://asset-") {
+		t.Fatalf("prepared video reference = %q", url)
+	}
+	user := &model.User{ID: "other", Role: model.UserRoleUser}
+	group, err := s.CreateArkVirtualGroup(t.Context(), user, ArkGroupInput{Name: "排队人像"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := s.CreateArkPortraitAsset(t.Context(), user, group.ID, ArkAssetUploadInput{ResourceID: "other-res"})
+	if err != nil || asset.Status != arkPortraitAssetQueued {
+		t.Fatalf("portrait upload was not queued: %+v, %v", asset, err)
+	}
+	if worked, err := s.processNextArkPortraitApproval(t.Context()); err != nil || !worked {
+		t.Fatalf("process queued portrait: %v, %v", worked, err)
+	}
+	saved, err := s.repo.ArkPortraitAsset(asset.ID)
+	if err != nil || saved.Status != arkPortraitAssetQueued || saved.ArkAssetID != "" {
+		t.Fatalf("queued portrait did not yield: %+v, %v", saved, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.assetSeq != 1 {
+		t.Fatalf("queued portrait unexpectedly reached Ark: %v", fake.actions)
+	}
+}
+
+func TestArkApprovalBatchRespectsRejectionAndDeletionWhileQueued(t *testing.T) {
+	s, db, fake := arkPortraitTestService(t, func(setting *arkPrivateAssetSettingValue) {
+		setting.VirtualReviewRequired = true
+	})
+	ctx := t.Context()
+	user := &model.User{ID: "user", Role: model.UserRoleUser}
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	group, err := s.CreateArkVirtualGroup(ctx, user, ArkGroupInput{Name: "待审核组"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ids []string
+	for _, name := range []string{"待驳回", "待删除", "批准"} {
+		asset, err := s.CreateArkPortraitAsset(ctx, user, group.ID, ArkAssetUploadInput{ResourceID: "portrait-res", Name: name})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, asset.ID)
+	}
+	if err := s.platformDomain().PauseProviderUploads(ctx, platform.ArkUploadPlatform, time.Minute); err != nil {
+		t.Fatal(err)
+	}
+	batch, err := s.AdminApproveArkAssets(admin, ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if worked, err := s.processNextArkPortraitApproval(ctx); err != nil || !worked {
+		t.Fatalf("defer batch: %v, %v", worked, err)
+	}
+	saved, err := s.repo.ArkPortraitApprovalBatchForAdmin(admin.ID, batch.ID)
+	if err != nil || saved.Status != model.TaskStatusQueued || saved.NextAttemptAt == nil || saved.LeaseOwner != "" || saved.LeaseExpiresAt != nil {
+		t.Fatalf("deferred batch = %+v, %v", saved, err)
+	}
+	if worked, err := s.processNextArkPortraitApproval(ctx); err != nil || worked {
+		t.Fatalf("batch reclaimed before due: %v, %v", worked, err)
+	}
+	if result, err := s.AdminRejectArkAssets(admin, ids[:1], "审核驳回"); err != nil || len(result.Succeeded) != 1 {
+		t.Fatalf("reject queued asset: %+v, %v", result, err)
+	}
+	if err := s.DeleteArkPortraitAsset(ctx, user, ids[1]); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(saved).Update("next_attempt_at", time.Now().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	// Resume the durable batch after the queue is ready on another worker.
+	restarted := &Service{repo: s.repo, dataDir: s.dataDir, workerID: "next-worker"}
+	restarted.coordinator = platform.NewCoordinatorWithRedis(nil, "ark-test-resumed")
+	for range ids {
+		if worked, err := restarted.processNextArkPortraitApproval(ctx); err != nil || !worked {
+			t.Fatalf("resume batch: %v, %v", worked, err)
+		}
+	}
+	batches, err := restarted.AdminArkApprovalBatches(admin)
+	if err != nil || len(batches) != 1 {
+		t.Fatalf("approval batches = %+v, %v", batches, err)
+	}
+	result := batches[0].Result
+	if batches[0].Status != model.TaskStatusSucceeded || len(result.Succeeded) != 1 || result.Succeeded[0] != ids[2] || len(result.Failed) != 2 || result.Failed[0].ID != ids[0] || result.Failed[1].ID != ids[1] {
+		t.Fatalf("approval batch = %+v", batches[0])
+	}
+	if asset, err := s.repo.ArkPortraitAsset(ids[0]); err != nil || asset.Status != arkPortraitAssetRejected || asset.ArkAssetID != "" {
+		t.Fatalf("rejected asset = %+v, %v", asset, err)
+	}
+	if _, err := s.repo.ArkPortraitAsset(ids[1]); err != gorm.ErrRecordNotFound {
+		t.Fatalf("deleted asset lookup = %v", err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.assetSeq != 1 {
+		t.Fatalf("unexpected Ark uploads: %v", fake.actions)
+	}
+}
+
+func TestArkApprovalBatchRecoversInterruptedSubmissionAfterAccessRevoked(t *testing.T) {
+	s, db, fake := arkPortraitTestService(t)
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	interrupted := model.ArkPortraitAsset{ID: "interrupted", Status: arkPortraitAssetPendingReview}
+	waiting := model.ArkPortraitAsset{ID: "waiting", Status: arkPortraitAssetPendingReview}
+	for _, asset := range []*model.ArkPortraitAsset{&interrupted, &waiting} {
+		if err := s.repo.CreateArkPortraitAsset(asset); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch, err := s.AdminApproveArkAssets(admin, []string{interrupted.ID, waiting.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.repo.ClaimArkPortraitApprovalBatch("interrupted-worker", time.Minute)
+	if err != nil || claim == nil {
+		t.Fatalf("claim batch: %+v, %v", claim, err)
+	}
+	interrupted.Status, interrupted.ApprovalBatchID = arkPortraitAssetSubmitting, batch.ID
+	if claimed, err := s.repo.UpdateArkPortraitAssetForUpload(&interrupted, claim, arkPortraitAssetPendingReview, nil); err != nil || !claimed {
+		t.Fatalf("claim asset: %v, %v", claimed, err)
+	}
+	if err := db.Model(claim).Update("lease_expires_at", time.Now().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(admin).Update("role", model.UserRoleUser).Error; err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if worked, err := s.processNextArkPortraitApproval(t.Context()); err != nil || !worked {
+			t.Fatalf("resume interrupted approval: %v, %v", worked, err)
+		}
+	}
+	stored, err := s.repo.ArkPortraitApprovalBatchForAdmin(admin.ID, batch.ID)
+	if err != nil || stored.Status != model.TaskStatusFailed || stored.Error != errArkApprovalPermission.Error() {
+		t.Fatalf("revoked approval = %+v, %v", stored, err)
+	}
+	view, err := arkApprovalBatchView(stored)
+	if err != nil || len(view.Result.Failed) != 1 || view.Result.Failed[0].ID != interrupted.ID || !strings.Contains(view.Result.Failed[0].Error, "提交结果未确认") {
+		t.Fatalf("interrupted approval result = %+v, %v", view, err)
+	}
+	if asset, err := s.repo.ArkPortraitAsset(interrupted.ID); err != nil || asset.Status != arkPortraitAssetFailed {
+		t.Fatalf("interrupted asset = %+v, %v", asset, err)
+	}
+	if asset, err := s.repo.ArkPortraitAsset(waiting.ID); err != nil || asset.Status != arkPortraitAssetPendingReview {
+		t.Fatalf("waiting asset = %+v, %v", asset, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.assetSeq != 0 {
+		t.Fatalf("unexpected Ark uploads: %v", fake.actions)
+	}
+}
+
+func TestArkApprovalAuditSurvivesBatchLeaseRecovery(t *testing.T) {
+	s, db, fake := arkPortraitTestService(t)
+	admin, err := s.repo.User("admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	user := &model.User{ID: "user"}
+	group, err := s.CreateArkVirtualGroup(t.Context(), user, ArkGroupInput{Name: "审核组"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := s.CreateArkPortraitAsset(t.Context(), user, group.ID, ArkAssetUploadInput{ResourceID: "portrait-res"})
+	if err != nil || asset.Status != arkPortraitAssetPendingReview {
+		t.Fatalf("create pending portrait: %+v, %v", asset, err)
+	}
+	batch, err := s.AdminApproveArkAssets(admin, []string{asset.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, err := s.repo.ClaimArkPortraitApprovalBatch("interrupted-after-audit", time.Minute)
+	if err != nil || claim == nil || claim.ID != batch.ID {
+		t.Fatalf("claim approval: %+v, %v", claim, err)
+	}
+	outcome, err := s.processArkPortraitUploadItem(t.Context(), claim, asset.ID, admin)
+	if err != nil || outcome.failure != nil || outcome.delay > 0 {
+		t.Fatalf("approve asset: %+v, %v", outcome, err)
+	}
+	auditCount := func() int64 {
+		t.Helper()
+		var count int64
+		if err := db.Model(&model.AdminAuditEvent{}).Where("action = ? AND target_id = ?", "ark_asset.approve", asset.ID).Count(&count).Error; err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	if got := auditCount(); got != 1 {
+		t.Fatalf("found %d approval events before batch progress was written", got)
+	}
+	if err := db.Model(claim).Update("lease_expires_at", time.Now().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	saved, err := s.repo.ArkPortraitAsset(asset.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved.Status = arkPortraitAssetFailed
+	if changed, err := s.repo.UpdateArkPortraitAssetForUpload(saved, claim, arkPortraitAssetProcessing, nil); err != nil || changed {
+		t.Fatalf("expired claim overwrote portrait completion: %v, %v", changed, err)
+	}
+	if worked, err := s.processNextArkPortraitApproval(t.Context()); err != nil || !worked {
+		t.Fatalf("reclaim approval: %v, %v", worked, err)
+	}
+	finished, err := s.AdminArkApprovalBatch(admin, batch.ID)
+	if err != nil || finished.Status != model.TaskStatusSucceeded || len(finished.Result.Succeeded) != 1 || auditCount() != 1 {
+		t.Fatalf("approval recovery duplicated or lost the result: %+v, %v", finished, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.assetSeq != 1 {
+		t.Fatalf("approval recovery repeated the upload: %v", fake.actions)
+	}
+}
+
+func TestArkQueuedPortraitFollowsCurrentReviewPolicy(t *testing.T) {
+	s, _, fake := arkPortraitTestService(t, func(setting *arkPrivateAssetSettingValue) {
+		setting.VirtualReviewRequired = false
+	})
+	user := &model.User{ID: "user"}
+	group, err := s.CreateArkVirtualGroup(t.Context(), user, ArkGroupInput{Name: "待启用审核"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := s.CreateArkPortraitAsset(t.Context(), user, group.ID, ArkAssetUploadInput{ResourceID: "portrait-res"})
+	if err != nil || asset.Status != arkPortraitAssetQueued {
+		t.Fatalf("queue portrait: %+v, %v", asset, err)
+	}
+	record, setting, err := s.readArkPrivateAssetSetting()
+	if err != nil {
+		t.Fatal(err)
+	}
+	setting.VirtualReviewRequired = true
+	saveArkTestSetting(t, s, record, setting)
+	if worked, err := s.processNextArkPortraitApproval(t.Context()); err != nil || !worked {
+		t.Fatalf("process queued portrait: %v, %v", worked, err)
+	}
+	saved, err := s.repo.ArkPortraitAsset(asset.ID)
+	if err != nil || saved.Status != arkPortraitAssetPendingReview || saved.ArkAssetID != "" {
+		t.Fatalf("queued portrait did not follow new review policy: %+v, %v", saved, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if fake.assetSeq != 0 {
+		t.Fatalf("portrait bypassed platform review: %v", fake.actions)
+	}
+}
+
+func TestArkPortraitUploadPersistsQuotaRejectionsAcrossClaims(t *testing.T) {
+	s, db, fake := arkPortraitTestService(t, func(setting *arkPrivateAssetSettingValue) {
+		setting.VirtualReviewRequired = false
+	})
+	user := &model.User{ID: "user"}
+	group, err := s.CreateArkVirtualGroup(t.Context(), user, ArkGroupInput{Name: "限流重试"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	asset, err := s.CreateArkPortraitAsset(t.Context(), user, group.ID, ArkAssetUploadInput{ResourceID: "portrait-res"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	fake.assetWriteRetryAfter = "45"
+	fake.mu.Unlock()
+	for attempt := 1; attempt <= arkPrivateAssetWriteAttempts; attempt++ {
+		worker := &Service{repo: s.repo, dataDir: s.dataDir, workerID: newID(), coordinator: platform.NewCoordinatorWithRedis(nil, "ark-429")}
+		if worked, err := worker.processNextArkPortraitApproval(t.Context()); err != nil || !worked {
+			t.Fatalf("process retry %d: %v, %v", attempt, worked, err)
+		}
+		delay, err := worker.platformDomain().TryProviderUpload(t.Context(), platform.ArkUploadPlatform)
+		if err != nil || delay < 40*time.Second {
+			t.Fatalf("retry %d did not pause the shared upload queue: %v, %v", attempt, delay, err)
+		}
+		saved, err := s.repo.ArkPortraitAsset(asset.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if attempt == arkPrivateAssetWriteAttempts {
+			if saved.Status != arkPortraitAssetFailed || !strings.Contains(saved.Error, "限流") {
+				t.Fatalf("exhausted retries were not visible on the portrait: %+v", saved)
+			}
+			break
+		}
+		var job model.ArkPortraitApprovalBatch
+		if err := db.First(&job, "id = ?", saved.ApprovalBatchID).Error; err != nil || job.UploadRejections != attempt ||
+			job.NextAttemptAt == nil || time.Until(*job.NextAttemptAt) < 40*time.Second || saved.Status != arkPortraitAssetQueued {
+			t.Fatalf("upload did not persist retry %d: %+v, %+v, %v", attempt, saved, job, err)
+		}
+		if err := db.Model(&job).Update("next_attempt_at", time.Now().Add(-time.Second)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.actions) != 1+arkPrivateAssetWriteAttempts || fake.assetSeq != 0 {
+		t.Fatalf("unexpected Ark calls: %v", fake.actions)
+	}
 }
 
 func arkTestBalance(t *testing.T, db *gorm.DB, userID string) model.CreditAccount {
@@ -254,16 +611,23 @@ func TestArkRealGroupChargesOnVerificationReviewsUploadsAndCertifiesLibrary(t *t
 	if _, err := s.CreateArkPortraitAsset(ctx, user, group.ID, ArkAssetUploadInput{ResourceID: "portrait-res", LibraryAssetID: "library-1"}); err == nil {
 		t.Fatal("the same library asset must not be submitted twice")
 	}
-	if _, err := s.AdminApproveArkAssets(ctx, user, []string{asset.ID}); err == nil {
+	if _, err := s.AdminApproveArkAssets(user, []string{asset.ID}); err == nil {
 		t.Fatal("review is admin only")
 	}
 	queue, err := s.AdminArkReviewQueue(admin, "", 1, 20)
 	if err != nil || queue.Total != 1 || queue.Items[0].Uploader == nil || queue.Items[0].Group == nil {
 		t.Fatalf("review queue = %#v, %v", queue, err)
 	}
-	approved, err := s.AdminApproveArkAssets(ctx, admin, []string{asset.ID})
-	if err != nil || len(approved.Succeeded) != 1 || len(approved.Failed) != 0 {
-		t.Fatalf("approve = %#v, %v", approved, err)
+	batch, err := s.AdminApproveArkAssets(admin, []string{asset.ID})
+	if err != nil || batch.Status != model.TaskStatusQueued || len(batch.Result.Succeeded) != 0 {
+		t.Fatalf("enqueue approval = %#v, %v", batch, err)
+	}
+	if worked, err := s.processNextArkPortraitApproval(ctx); err != nil || !worked {
+		t.Fatalf("process approval = %v, %v", worked, err)
+	}
+	approved, err := s.AdminArkApprovalBatch(admin, batch.ID)
+	if err != nil || approved.Status != model.TaskStatusSucceeded || len(approved.Result.Succeeded) != 1 || len(approved.Result.Failed) != 0 {
+		t.Fatalf("approval result = %#v, %v", approved, err)
 	}
 
 	fake.setAssetStatus("Active")
@@ -400,8 +764,11 @@ func TestArkVirtualGroupRefundsWhenCreationFailsAndRespectsLimit(t *testing.T) {
 		t.Fatalf("virtual group limit = %v", err)
 	}
 	asset, err := s.CreateArkPortraitAsset(ctx, user, group.ID, ArkAssetUploadInput{ResourceID: "portrait-res", Name: "立绘"})
-	if err != nil || asset.Status != arkPortraitAssetProcessing {
+	if err != nil || asset.Status != arkPortraitAssetQueued {
 		t.Fatalf("review-free upload = %#v, %v", asset, err)
+	}
+	if worked, err := s.processNextArkPortraitApproval(ctx); err != nil || !worked {
+		t.Fatalf("process review-free upload: %v, %v", worked, err)
 	}
 	fake.setAssetStatus("Active")
 	refreshed, err := s.RefreshArkPortraitAsset(ctx, user, asset.ID)
@@ -434,8 +801,11 @@ func TestArkPlatformGroupGrantsControlVisibilityAndReferences(t *testing.T) {
 		t.Fatalf("platform group = %#v", group)
 	}
 	asset, err := s.AdminCreateArkPortraitAsset(ctx, admin, group.ID, ArkAssetUploadInput{ResourceID: "admin-res", Name: "主形象"})
-	if err != nil || asset.Status != arkPortraitAssetProcessing {
+	if err != nil || asset.Status != arkPortraitAssetQueued {
 		t.Fatalf("admin upload = %#v, %v", asset, err)
+	}
+	if worked, err := s.processNextArkPortraitApproval(ctx); err != nil || !worked {
+		t.Fatalf("process admin upload: %v, %v", worked, err)
 	}
 	fake.setAssetStatus("Active")
 	s.runArkPortraitMaintenance(ctx)

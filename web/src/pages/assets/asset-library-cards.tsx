@@ -11,7 +11,7 @@ import { AssetMediaPreview } from "@/components/asset-media-preview";
 import { AudioPreviewBar, CharacterAssetCover } from "@/components/assets/asset-rich-cover";
 import { useAudioSampleRate } from "@/hooks/use-audio-sample-rate";
 import { translate } from "@/i18n";
-import { arkCertificationBadgeKey, arkCertificationExpired, type ArkLibraryProgress } from "@/lib/ark-assets";
+import { arkAssetStatusTone, arkCertificationBadgeKey, arkCertificationExpired, type ArkLibraryProgress } from "@/lib/ark-assets";
 import { assetCategoryLabel } from "@/lib/asset-category";
 import { type LibraryAsset, assetKindIcons } from "./asset-library-format";
 import { assetKindLabel, assetProjectLabel, assetSummary, assetSummaryDetail, formatAssetClock, formatAssetTime } from "./asset-library-format";
@@ -252,7 +252,7 @@ function ArkCoverBadge({ asset, progress }: { asset: LibraryAsset; progress?: Ar
         );
     }
     if (!progress || progress.status === "active") return null;
-    const tone = progress.status === "processing" ? "loading" : progress.status === "pending_review" ? "warning" : "error";
+    const tone = arkAssetStatusTone(progress.status);
     const Icon = tone === "error" ? ShieldX : Clock3;
     return (
         <span className="assets-cover-badge is-ark" data-tone={tone}>

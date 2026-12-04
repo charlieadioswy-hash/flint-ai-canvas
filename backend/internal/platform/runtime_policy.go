@@ -26,6 +26,11 @@ const (
 	defaultChannelConcurrency       = 8
 )
 
+const (
+	defaultArkUploadPerMinute      = 3
+	defaultProviderUploadPerMinute = 100
+)
+
 // 画布 Agent 单步的输出上限与执行时限。上限是"每次模型调用"的边界（思考 + 正文 + 工具参数），
 // 时限是"这一次调用最多等多久"的墙钟；两者一起决定单步最坏耗时。0 在两个口径下都是"该边界不生效"：
 // 上限为 0 表示不限制输出（只由执行时限兜底），时限为 0 表示沿用文本任务超时。
@@ -103,6 +108,8 @@ type RuntimeTaskPolicy struct {
 type RuntimeRequestPolicy struct {
 	TaskCreatePerMinute        int   `json:"taskCreatePerMinute"`
 	ResourceUploadPerMinute    int   `json:"resourceUploadPerMinute"`
+	ArkUploadPerMinute         int   `json:"arkUploadPerMinute"`
+	ProviderUploadPerMinute    int   `json:"providerUploadPerMinute"`
 	ResourceImportPerMinute    int   `json:"resourceImportPerMinute"`
 	AssetWritePerMinute        int   `json:"assetWritePerMinute"`
 	CanvasWritePerMinute       int   `json:"canvasWritePerMinute"`
@@ -189,6 +196,8 @@ func DefaultRuntimePolicy() RuntimePolicySetting {
 		Request: RuntimeRequestPolicy{
 			TaskCreatePerMinute:        30,
 			ResourceUploadPerMinute:    30,
+			ArkUploadPerMinute:         defaultArkUploadPerMinute,
+			ProviderUploadPerMinute:    defaultProviderUploadPerMinute,
 			ResourceImportPerMinute:    30,
 			AssetWritePerMinute:        120,
 			CanvasWritePerMinute:       120,
@@ -232,6 +241,7 @@ func selfUseRuntimePolicy() RuntimePolicySetting {
 	value.Request = RuntimeRequestPolicy{
 		TaskCreatePerMinute:     maxRuntimeRate,
 		ResourceUploadPerMinute: maxRuntimeRate, ResourceImportPerMinute: maxRuntimeRate,
+		ArkUploadPerMinute: defaultArkUploadPerMinute, ProviderUploadPerMinute: defaultProviderUploadPerMinute,
 		AssetWritePerMinute: maxRuntimeRate, CanvasWritePerMinute: maxRuntimeRate,
 		RegisterPerHour: maxRuntimeRate, EmailCodePerHour: maxRuntimeRate,
 		LoginIPPerTenMinutes: maxRuntimeRate, LoginAccountPerTenMinutes: maxRuntimeRate,
@@ -466,6 +476,7 @@ func validateRuntimePolicy(value RuntimePolicySetting) error {
 	for label, item := range map[string]int{
 		"任务创建频控": request.TaskCreatePerMinute,
 		"资源上传频控": request.ResourceUploadPerMinute, "资源导入频控": request.ResourceImportPerMinute,
+		"方舟素材上传频控": request.ArkUploadPerMinute, "其他平台素材上传频控": request.ProviderUploadPerMinute,
 		"素材写入频控": request.AssetWritePerMinute,
 		"画布写入频控": request.CanvasWritePerMinute, "注册频控": request.RegisterPerHour,
 		"验证码频控": request.EmailCodePerHour, "登录 IP 频控": request.LoginIPPerTenMinutes,

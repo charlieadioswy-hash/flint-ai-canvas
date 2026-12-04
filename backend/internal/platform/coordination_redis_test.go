@@ -12,10 +12,11 @@ import (
 )
 
 // 只运行临时 Unix socket Redis，不读取 REDIS_URL，不连接部署环境。
-func TestRuntimeCoordinatorRedisLeasePreservesLongestTTL(t *testing.T) {
+func runtimeCoordinatorTestRedis(t *testing.T) *redis.Client {
+	t.Helper()
 	binary, err := exec.LookPath("redis-server")
 	if err != nil {
-		t.Skip("redis-server unavailable; real Redis lease integration not run")
+		t.Skip("redis-server unavailable; real Redis coordination integration not run")
 	}
 	// macOS 的 Unix socket 路径有长度限制，不使用包含长测试名的 t.TempDir。
 	dir, err := os.MkdirTemp("", "canvas-redis-")
@@ -39,6 +40,12 @@ func TestRuntimeCoordinatorRedisLeasePreservesLongestTTL(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	return client
+}
+
+func TestRuntimeCoordinatorRedisLeasePreservesLongestTTL(t *testing.T) {
+	client := runtimeCoordinatorTestRedis(t)
+	ctx := t.Context()
 	c := &Coordinator{redis: client, instanceID: "isolated-test"}
 	long, ok, err := c.AcquireLease(ctx, "workers", 2, 45*time.Minute)
 	if err != nil || !ok {
@@ -83,4 +90,31 @@ func TestRuntimeCoordinatorRedisLeasePreservesLongestTTL(t *testing.T) {
 		t.Fatalf("old release removed new owner: %v", err)
 	}
 	assertLongestTTL()
+}
+
+func TestProviderUploadQueueSharesRedisQuotaAndPause(t *testing.T) {
+	client := runtimeCoordinatorTestRedis(t)
+	first := NewCoordinatorWithRedis(client, "worker-1")
+	second := NewCoordinatorWithRedis(client, "worker-2")
+	ctx := t.Context()
+	if delay, err := first.admitProviderUpload(ctx, first.providerUploadQueue(ArkUploadPlatform), ArkUploadPlatform, 3); err != nil || delay != 0 {
+		t.Fatalf("first worker admission = %s, %v", delay, err)
+	}
+	queue := second.providerUploadQueue(ArkUploadPlatform)
+	if delay, err := second.admitProviderUpload(ctx, queue, ArkUploadPlatform, 3); err != nil || delay < 15*time.Second || delay > 20*time.Second {
+		t.Fatalf("second worker did not see the first worker's upload: %s, %v", delay, err)
+	}
+	if err := (&Service{Coordinator: first}).PauseProviderUploads(ctx, ArkUploadPlatform, 50*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if err := (&Service{Coordinator: second}).PauseProviderUploads(ctx, ArkUploadPlatform, 30*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if delay, err := second.admitProviderUpload(ctx, queue, ArkUploadPlatform, 3); err != nil || delay < 45*time.Second || delay > 50*time.Second {
+		t.Fatalf("second worker did not see the longest upstream pause: %s, %v", delay, err)
+	}
+	const other = "another-provider"
+	if delay, err := second.admitProviderUpload(ctx, second.providerUploadQueue(other), other, 100); err != nil || delay != 0 {
+		t.Fatalf("independent platform was delayed: %s, %v", delay, err)
+	}
 }

@@ -92,8 +92,7 @@ func (r *Repository) TaskModels(userID string, ids []string) (map[string]string,
 	return result, nil
 }
 
-// RunningTaskStages 返回用户在途任务里、已被上游接收的任务的进度文案（如“候车 · 前面 3 条”），
-// 只用于调度视图展示；没有上游任务 ID 的任务不返回。
+// RunningTaskStages 为调度视图返回素材上传等待和上游任务的进度。
 func (r *Repository) RunningTaskStages(userID string, ids []string) (map[string]string, error) {
 	result := make(map[string]string, len(ids))
 	if len(ids) == 0 {
@@ -104,7 +103,7 @@ func (r *Repository) RunningTaskStages(userID string, ids []string) (map[string]
 		Stage string
 	}
 	if err := r.db.Model(&model.Task{}).Select("id", "stage").
-		Where("user_id = ? AND id IN ? AND status = ? AND provider_request_id <> ''", userID, ids, model.TaskStatusRunning).
+		Where("user_id = ? AND id IN ? AND status = ? AND (provider_request_id <> '' OR stage = ?)", userID, ids, model.TaskStatusRunning, model.TaskStageWaitingProviderUpload).
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}

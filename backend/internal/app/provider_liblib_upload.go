@@ -328,7 +328,8 @@ func uploadLiblibImage(ctx context.Context, config providerConfig, data []byte, 
 		return "", err
 	}
 	// OSS receives only its temporary form credentials, never channel AK/SK or headers.
-	req, err := http.NewRequestWithContext(withProviderRequestKind(ctx, "upload"), http.MethodPost, s.PostURL, bytes.NewReader(body))
+	uploadCtx := withProviderUploadPlatform(withProviderRequestKind(ctx, "upload"), nil, "liblib")
+	req, err := http.NewRequestWithContext(uploadCtx, http.MethodPost, s.PostURL, bytes.NewReader(body))
 	if err != nil {
 		return "", err
 	}

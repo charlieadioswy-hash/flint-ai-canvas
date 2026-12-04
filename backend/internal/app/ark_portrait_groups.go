@@ -182,7 +182,7 @@ type ArkAssetUploadInput struct {
 }
 
 // CreateArkPortraitAsset 把用户自己的图片加入自建素材组。需要平台审核时先进入审核队列，管理员通过后才提交方舟。
-func (s *Service) CreateArkPortraitAsset(ctx context.Context, actor *model.User, groupID string, input ArkAssetUploadInput) (*ArkPortraitAssetView, error) {
+func (s *Service) CreateArkPortraitAsset(_ context.Context, actor *model.User, groupID string, input ArkAssetUploadInput) (*ArkPortraitAssetView, error) {
 	if actor == nil {
 		return nil, Unauthorized("请先登录")
 	}
@@ -209,12 +209,12 @@ func (s *Service) CreateArkPortraitAsset(ctx context.Context, actor *model.User,
 		Name: truncateRunes(firstNonEmpty(strings.TrimSpace(input.Name), "portrait-"+resource.ID), 120), Status: arkPortraitAssetPendingReview,
 		LibraryAssetID: libraryAssetID,
 	}
-	if !setting.reviewRequired(group.Kind) {
-		if err := s.submitArkPortraitAsset(ctx, setting, *group, asset, resource); err != nil {
-			return nil, err
-		}
+	if setting.reviewRequired(group.Kind) {
+		err = s.repo.CreateArkPortraitAsset(asset)
+	} else {
+		err = s.enqueueArkPortraitAsset(asset, setting)
 	}
-	if err := s.repo.CreateArkPortraitAsset(asset); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	view := arkPortraitAssetView(*asset)
@@ -238,6 +238,10 @@ func (s *Service) arkUploadableResource(userID string, group *model.ArkPortraitG
 	if count >= maxArkPortraitAssetsPerGroup {
 		return nil, BadAuthRequest(fmt.Sprintf("每个素材组最多 %d 份素材", maxArkPortraitAssetsPerGroup))
 	}
+	return s.arkPortraitImageResource(userID, resourceID)
+}
+
+func (s *Service) arkPortraitImageResource(userID, resourceID string) (*model.Resource, error) {
 	resource, err := s.Resource(userID, strings.TrimSpace(resourceID))
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, NotFound("素材文件不存在或无权访问")
@@ -259,18 +263,8 @@ func (s *Service) arkUploadableResource(userID string, group *model.ArkPortraitG
 
 // validateArkLibrarySubmission 确认要认证的素材库图片属于用户、引用同一资源，且没有正在进行或已完成的认证。
 func (s *Service) validateArkLibrarySubmission(userID string, libraryAssetID string, resourceID string) error {
-	record, err := s.repo.AssetForUser(userID, libraryAssetID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return NotFound("素材库素材不存在")
-	}
-	if err != nil {
+	if err := s.validateArkLibrarySubmissionSource(userID, libraryAssetID, resourceID); err != nil {
 		return err
-	}
-	if record.Kind != "image" || !strings.Contains(record.PayloadJSON, `"resource:`+resourceID+`"`) {
-		return BadAuthRequest("只能提交素材库中已上传到云端的图片")
-	}
-	if record.Category == model.AssetCategoryArk {
-		return BadAuthRequest("该素材已完成方舟认证")
 	}
 	existing, err := s.repo.ArkPortraitSubmissionForLibraryAsset(userID, libraryAssetID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -289,27 +283,20 @@ func (s *Service) validateArkLibrarySubmission(userID string, libraryAssetID str
 	return BadAuthRequest("该素材已提交方舟认证，请等待审核结果")
 }
 
-// submitArkPortraitAsset 调用方舟 CreateAsset 提交素材，成功后进入方舟审核（processing）。
-func (s *Service) submitArkPortraitAsset(ctx context.Context, setting arkPrivateAssetSettingValue, group model.ArkPortraitGroup, asset *model.ArkPortraitAsset, resource *model.Resource) error {
-	resourceURL, err := s.providerResourceURL(resource, time.Now().Add(time.Hour))
+func (s *Service) validateArkLibrarySubmissionSource(userID, libraryAssetID, resourceID string) error {
+	record, err := s.repo.AssetForUser(userID, libraryAssetID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return NotFound("素材库素材不存在")
+	}
 	if err != nil {
-		return fmt.Errorf("生成素材临时地址失败：%w", err)
+		return err
 	}
-	response, err := callArkPrivateAssetAPI(ctx, setting, "CreateAsset", map[string]interface{}{
-		"GroupId":     group.GroupID,
-		"URL":         resourceURL,
-		"AssetType":   asset.AssetType,
-		"Name":        asset.Name,
-		"ProjectName": group.ProjectName,
-	})
-	if err != nil {
-		return BadAuthRequest("提交方舟素材失败：" + safeArkPortraitError(err))
+	if record.Kind != "image" || !strings.Contains(record.PayloadJSON, `"resource:`+resourceID+`"`) {
+		return BadAuthRequest("只能提交素材库中已上传到云端的图片")
 	}
-	arkAssetID := arkPrivateAssetResponseField(response, "Id", "AssetId", "ID")
-	if !strings.HasPrefix(arkAssetID, "asset-") {
-		return NewAppError(http.StatusBadGateway, "方舟未返回有效的素材 ID")
+	if record.Category == model.AssetCategoryArk {
+		return BadAuthRequest("该素材已完成方舟认证")
 	}
-	asset.ArkAssetID, asset.Status, asset.Error = arkAssetID, arkPortraitAssetProcessing, ""
 	return nil
 }
 
@@ -350,17 +337,17 @@ func (s *Service) refreshArkPortraitAssetStatus(ctx context.Context, setting ark
 	switch strings.ToLower(arkPrivateAssetResponseField(response, "Status", "status")) {
 	case "active":
 		asset.Status, asset.Error = arkPortraitAssetActive, ""
-		if err := s.repo.SaveArkPortraitAsset(asset); err != nil {
-			return err
-		}
-		return s.syncArkLibraryAfterActive(asset, group)
 	case "failed":
 		asset.Status = arkPortraitAssetFailed
 		asset.Error = truncateRunes(defaultString(arkPrivateAssetResponseField(response, "ErrorMessage", "Message", "message"), arkAssetFailureHint(group.Kind)), 1000)
-		return s.repo.SaveArkPortraitAsset(asset)
 	default:
 		return s.repo.TouchArkPortraitAsset(asset.ID)
 	}
+	changed, err := s.repo.UpdateArkPortraitAssetReview(asset, arkPortraitAssetProcessing, asset.ApprovalBatchID)
+	if err != nil || !changed || asset.Status == arkPortraitAssetFailed {
+		return err
+	}
+	return s.syncArkLibraryAfterActive(asset, group)
 }
 
 func arkAssetFailureHint(kind string) string {
@@ -383,7 +370,18 @@ func (s *Service) DeleteArkPortraitAsset(ctx context.Context, actor *model.User,
 }
 
 func (s *Service) deleteArkPortraitAsset(ctx context.Context, asset *model.ArkPortraitAsset, group *model.ArkPortraitGroup) error {
-	if asset.ArkAssetID != "" {
+	if asset.Status == arkPortraitAssetSubmitting {
+		return NewAppError(http.StatusConflict, "素材正在提交方舟，请稍后删除")
+	}
+	if asset.ArkAssetID == "" {
+		deleted, err := s.repo.DeleteUnsubmittedArkPortraitAsset(asset.ID, asset.Status)
+		if err != nil {
+			return err
+		}
+		if !deleted {
+			return NewAppError(http.StatusConflict, "素材状态已变化，请刷新后重试")
+		}
+	} else {
 		setting, err := s.arkCredentialSetting()
 		if err != nil {
 			return err
@@ -393,9 +391,9 @@ func (s *Service) deleteArkPortraitAsset(ctx context.Context, asset *model.ArkPo
 				return BadAuthRequest("删除方舟素材失败：" + safeArkPortraitError(err))
 			}
 		}
-	}
-	if err := s.repo.DeleteArkPortraitAsset(asset.ID); err != nil {
-		return err
+		if err := s.repo.DeleteArkPortraitAsset(asset.ID); err != nil {
+			return err
+		}
 	}
 	s.uncertifyArkLibraryAssets(*asset)
 	return nil

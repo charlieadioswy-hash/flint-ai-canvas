@@ -27,8 +27,9 @@ type TaskExecutionDiagnostic struct {
 }
 
 type TaskCancellationIntent struct {
-	Source      string
-	ActorID     string
-	RequestedAt time.Time
-	Diagnostic  TaskExecutionDiagnostic
+	Source        string
+	ActorID       string
+	RequestedAt   time.Time
+	Diagnostic    TaskExecutionDiagnostic
+	ExpectedStage string
 }

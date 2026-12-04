@@ -53,6 +53,8 @@ const (
 	arkPortraitSessionExpired     = "expired"
 	arkPortraitSessionCancelled   = "cancelled"
 	arkPortraitAssetPendingReview = "pending_review"
+	arkPortraitAssetQueued        = "upload_queued"
+	arkPortraitAssetSubmitting    = "submitting"
 	arkPortraitAssetRejected      = "rejected"
 	arkPortraitAssetProcessing    = "processing"
 	arkPortraitAssetActive        = "active"

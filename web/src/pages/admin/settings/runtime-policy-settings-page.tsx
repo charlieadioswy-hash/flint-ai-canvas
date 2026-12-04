@@ -1,5 +1,5 @@
 import { App, Button, Form, InputNumber, Skeleton } from "antd";
-import { AlertTriangle, Database, Gauge, Infinity as InfinityIcon, Network, RefreshCw, RotateCcw, Save, ShieldCheck, TimerReset, Orbit } from "lucide-react";
+import { AlertTriangle, Database, Gauge, Infinity as InfinityIcon, Network, RefreshCw, RotateCcw, Save, ShieldCheck, TimerReset, Orbit, Upload } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useBlocker } from "react-router";
 
@@ -111,6 +111,11 @@ const rateFields: PolicyField[] = [
     { group: "request", name: "customRelayPerMinute", label: "自定义渠道中转", extra: "每账号每分钟使用自定义渠道的请求数。", unit: "次/分钟", max: 999_999 },
 ];
 
+const providerUploadFields: PolicyField[] = [
+    { group: "request", name: "arkUploadPerMinute", label: "方舟素材库", extra: "视频参考图和手动提交共用此额度，默认 3 次/分钟。", unit: "次/分钟", max: 999_999 },
+    { group: "request", name: "providerUploadPerMinute", label: "其他平台", extra: "各平台独立计数，默认各 100 次/分钟。", unit: "次/分钟", max: 999_999 },
+];
+
 const relayFields: PolicyField[] = [
     { group: "request", name: "customRelayConcurrency", label: "自定义渠道并发", extra: "单账号同时进行的自定义渠道请求数。", unit: "个", max: 999 },
     { group: "request", name: "customRelayRequestMB", label: "自定义渠道请求体", extra: "中转到自定义上游的请求体上限。", unit: "MB", max: 999 },
@@ -153,6 +158,7 @@ const policySections: PolicySectionDefinition[] = [
         status: <AdminStatusBadge label="保存后热更新" tone="info" />,
     },
     { id: "policy-rate", icon: <ShieldCheck className="size-4" aria-hidden="true" />, title: "业务频控", shortTitle: "业务频控", description: "账号与 IP 维度的固定窗口请求限制。", fields: rateFields },
+    { id: "policy-provider-upload", icon: <Upload className="size-4" aria-hidden="true" />, title: "平台素材上传", shortTitle: "平台上传", description: "发送到生成平台的素材按平台排队。", fields: providerUploadFields },
     { id: "policy-relay", icon: <Network className="size-4" aria-hidden="true" />, title: "渠道中转与熔断", shortTitle: "中转与熔断", description: "请求体、响应体、并发、超时和上游故障保护。", fields: relayFields },
 ];
 const allPolicyFields = policySections.flatMap((section) => section.fields);
@@ -295,7 +301,7 @@ export default function RuntimePolicySettingsPage() {
             title: "填入自用模式上限？",
             content: (
                 <div className="admin-runtime-policy-confirm-copy">
-                    <p>这会把全部 42 项配额、并发、频控和超时填到允许范围的高值，并把熔断等待缩短到 1 秒。</p>
+                    <p>这会填入配额、并发、业务频控和超时的高值，将熔断等待设为 1 秒，并填入平台素材上传的默认限额。</p>
                     <p>{dirty ? `当前 ${dirtyFields.length} 项暂存调整会被覆盖。` : "只会改动本页草稿，点击保存修改后生效。"}</p>
                 </div>
             ),

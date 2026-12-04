@@ -6,6 +6,8 @@ import (
 	"gorm.io/gorm"
 )
 
+const TaskStageWaitingProviderUpload = "等待平台素材上传"
+
 type Task struct {
 	CanCancel *bool `json:"canCancel,omitempty" gorm:"-"`
 	// Only EnsureCloudAgent sets this after creating the execution in the same
@@ -58,6 +60,7 @@ type Task struct {
 	LeaseExpiresAt            *time.Time           `json:"-" gorm:"index;index:idx_tasks_claim,priority:2"`
 	InputJSON                 string               `json:"inputJson" gorm:"type:text"`
 	ResultJSON                string               `json:"resultJson" gorm:"type:text"`
+	ProviderUploadEncrypted   string               `json:"-" gorm:"type:text"`
 	// MediaRecoveryJSON is an encrypted server-only checkpoint, never a public result.
 	MediaRecoveryJSON string     `json:"-" gorm:"type:text"`
 	MediaStage        string     `json:"mediaStage,omitempty" gorm:"size:24"`

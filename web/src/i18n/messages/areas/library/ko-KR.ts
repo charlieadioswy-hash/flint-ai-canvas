@@ -460,7 +460,7 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
             review: "업로드 심사 필요",
             noReview: "업로드 심사 없음",
             pendingReview: "{{count}}건 심사 대기",
-            processing: "{{count}}건 Ark 심사 중",
+            processing: "{{count}}건 Ark 처리 중",
         },
         scope: {
             owned: "내가 만든 그룹",
@@ -557,6 +557,8 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
         asset: {
             status: {
                 pending_review: "심사 대기",
+                upload_queued: "업로드 대기",
+                submitting: "Ark에 제출 중",
                 rejected: "반려됨",
                 processing: "Ark 심사 중",
                 active: "승인됨",
@@ -580,7 +582,7 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
             badSize: "{{name}}의 크기는 {{width}}×{{height}}입니다. 각 변은 300–6000px이어야 합니다.",
             unreadable: "{{name}}의 크기를 읽을 수 없습니다",
             submitted: "{{count}}장을 제출했습니다. 플랫폼 심사를 기다리는 중입니다",
-            submittedToArk: "{{count}}장을 Ark 심사에 제출했습니다",
+            queued: "{{count}}장을 Ark 업로드 대기열에 추가했습니다",
             pickTitle: "인증할 이미지 선택",
             pickConfirm: "제출 ({{count}})",
             pickConfirmEmpty: "제출",
@@ -609,6 +611,8 @@ export const koKR: DeepStringRecord<typeof zhCN> = {
             ip: "Ark 저작권 IP",
             expired: "Ark 승인 만료",
             pending_review: "인증 심사 대기",
+            upload_queued: "업로드 대기",
+            submitting: "Ark에 제출 중",
             processing: "Ark 심사 중",
             rejected: "인증 반려",
             failed: "인증 미승인",

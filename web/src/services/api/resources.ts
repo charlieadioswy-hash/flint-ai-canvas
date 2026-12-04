@@ -76,8 +76,10 @@ export type AccountFileStorageUsage = {
 };
 
 export type ArkPrivateAssetSync = {
+    id: string;
     resourceId: string;
-    status: "active" | string;
+    status: "upload_queued" | "processing" | "active" | "failed";
+    error?: string;
 };
 
 export type ResourceUploadMeta = {
@@ -246,8 +248,13 @@ export async function getAccountFileStorageUsage() {
     return data.usage;
 }
 
-export async function syncResourceToArkPrivateAsset(id: string) {
-    const data = await http.post<{ sync: ArkPrivateAssetSync }>(`/resources/${encodeURIComponent(id)}/ark-private-asset`);
+export async function syncResourceToArkPrivateAsset(id: string, signal?: AbortSignal) {
+    const data = await http.post<{ sync: ArkPrivateAssetSync }>(`/resources/${encodeURIComponent(id)}/ark-private-asset`, undefined, { signal });
+    return data.sync;
+}
+
+export async function getArkPrivateAssetSync(resourceId: string, syncId: string, signal?: AbortSignal) {
+    const data = await http.get<{ sync: ArkPrivateAssetSync }>(`/resources/${encodeURIComponent(resourceId)}/ark-private-asset/${encodeURIComponent(syncId)}`, { signal });
     return data.sync;
 }
 

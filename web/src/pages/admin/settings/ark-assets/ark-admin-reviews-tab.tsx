@@ -2,9 +2,9 @@ import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-quer
 import { App, Button, Input } from "antd";
 import type { ColumnsType } from "antd/es/table";
 import { Check, RefreshCw, X } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
-import { approveAdminArkAssets, arkPortraitAssetFileUrl, listAdminArkReviews, rejectAdminArkAssets, type AdminArkReviewResult, type ArkPortraitAsset } from "@/services/api/ark-portraits";
+import { approveAdminArkAssets, arkPortraitAssetFileUrl, listAdminArkApprovalBatches, listAdminArkReviews, rejectAdminArkAssets, type AdminArkApprovalBatch, type AdminArkReviewResult, type ArkPortraitAsset } from "@/services/api/ark-portraits";
 import { AdminBatchBar, AdminDataTable, AdminRowActions, AdminTableEmpty, PaginationBar } from "../../components/admin-ui";
 import { AdminSegmented } from "../../ui/controls";
 import { AdminModal } from "../../ui/overlays";
@@ -13,7 +13,13 @@ import { adminArkGroupsQueryKey } from "./ark-admin-groups-tab";
 
 type ReviewStatus = "pending_review" | "rejected";
 
-/** 用户上传审核：通过后才提交方舟（CreateAsset）；提交失败的保留待审核并逐条提示原因。 */
+const adminArkApprovalBatchesKey = ["admin-ark-approval-batches"];
+const batchStatusLabel = { queued: "排队中", running: "处理中", succeeded: "已完成", failed: "处理失败" };
+
+function isActiveApprovalBatch(batch: AdminArkApprovalBatch) {
+    return batch.status === "queued" || batch.status === "running";
+}
+
 export function ArkAdminReviewsTab() {
     const { message, modal } = App.useApp();
     const queryClient = useQueryClient();
@@ -30,10 +36,24 @@ export function ArkAdminReviewsTab() {
         placeholderData: keepPreviousData,
     });
     const data = query.data;
+    const approvalBatches = useQuery({
+        queryKey: adminArkApprovalBatchesKey,
+        queryFn: ({ signal }) => listAdminArkApprovalBatches(signal),
+        refetchInterval: (state) => (state.state.data?.batches.some(isActiveApprovalBatch) ? 3_000 : false),
+    });
+    const batches = approvalBatches.data?.batches;
+    const queuedIds = new Set(batches?.filter(isActiveApprovalBatch).flatMap((batch) => batch.assetIds.slice(batch.result.succeeded.length + batch.result.failed.length)));
+
+    useEffect(() => {
+        if (!batches) return;
+        void queryClient.invalidateQueries({ queryKey: ["admin-ark-reviews"] });
+        void queryClient.invalidateQueries({ queryKey: adminArkGroupsQueryKey });
+    }, [batches, queryClient]);
 
     const refresh = () => {
         void queryClient.invalidateQueries({ queryKey: ["admin-ark-reviews"] });
         void queryClient.invalidateQueries({ queryKey: adminArkGroupsQueryKey });
+        void queryClient.invalidateQueries({ queryKey: adminArkApprovalBatchesKey });
     };
 
     const report = (verb: string, result: AdminArkReviewResult) => {
@@ -57,10 +77,18 @@ export function ArkAdminReviewsTab() {
     };
 
     const approve = async (ids: string[]) => {
-        if (!ids.length) return;
+        const availableIds = ids.filter((id) => !queuedIds.has(id));
+        if (working || !availableIds.length) return;
         setWorking(true);
         try {
-            report("通过", await approveAdminArkAssets(ids));
+            const { batch } = await approveAdminArkAssets(availableIds);
+            await queryClient.cancelQueries({ queryKey: adminArkApprovalBatchesKey });
+            queryClient.setQueryData<{ batches: AdminArkApprovalBatch[] }>(adminArkApprovalBatchesKey, (previous) => ({
+                batches: [batch, ...(previous?.batches.filter((item) => item.id !== batch.id) ?? [])],
+            }));
+            setSelected((current) => current.filter((id) => !batch.assetIds.includes(id)));
+            message.success(`已将 ${batch.assetIds.length} 份素材加入上传队列`);
+            void queryClient.invalidateQueries({ queryKey: adminArkApprovalBatchesKey });
         } catch (error) {
             message.error(error instanceof Error ? error.message : "审核失败");
         } finally {
@@ -116,7 +144,7 @@ export function ArkAdminReviewsTab() {
                       width: 150,
                       render: (_: unknown, asset: ArkPortraitAsset) => (
                           <AdminRowActions
-                              primary={{ label: "通过", icon: <Check className="size-3.5" />, disabled: working, onClick: () => approve([asset.id]) }}
+                              primary={{ label: queuedIds.has(asset.id) ? "已排队" : "通过", icon: <Check className="size-3.5" />, disabled: working || queuedIds.has(asset.id), onClick: () => approve([asset.id]) }}
                               actions={[{ key: "reject", label: "驳回", icon: <X className="size-3.5" />, danger: true, disabled: working, onClick: () => setRejecting([asset.id]) }]}
                           />
                       ),
@@ -151,8 +179,8 @@ export function ArkAdminReviewsTab() {
                 batchActions={
                     status === "pending_review" ? (
                         <AdminBatchBar count={selected.length} onClear={() => setSelected([])}>
-                            <Button size="small" type="primary" icon={<Check className="size-3.5" />} loading={working} onClick={() => void approve(selected)}>
-                                通过并提交方舟
+                            <Button size="small" type="primary" icon={<Check className="size-3.5" />} loading={working} disabled={selected.every((id) => queuedIds.has(id))} onClick={() => void approve(selected)}>
+                                通过并加入上传队列
                             </Button>
                             <Button size="small" danger icon={<X className="size-3.5" />} disabled={working} onClick={() => setRejecting(selected)}>
                                 驳回
@@ -185,6 +213,34 @@ export function ArkAdminReviewsTab() {
                     ) : null
                 }
             />
+            {approvalBatches.isError ? <p role="status">审批批次加载失败，请刷新页面。</p> : null}
+            {batches?.length ? (
+                <section aria-label="审批批次" className="space-y-2">
+                    <h3 className="text-sm font-medium">审批批次</h3>
+                    {batches.map((batch) => (
+                        <details key={batch.id} className="text-sm">
+                            <summary className="cursor-pointer">
+                                {formatArkAdminDate(batch.createdAt, true)} · {batchStatusLabel[batch.status]} · {batch.result.succeeded.length + batch.result.failed.length}/{batch.assetIds.length} 份已处理
+                            </summary>
+                            <div className="space-y-1 py-2 pl-5">
+                                <p>
+                                    已提交 {batch.result.succeeded.length} 份，失败 {batch.result.failed.length} 份。
+                                </p>
+                                {batch.error ? <p>{batch.error}</p> : null}
+                                {batch.result.failed.length ? (
+                                    <ul className="list-disc space-y-1 pl-5">
+                                        {batch.result.failed.map((item) => (
+                                            <li key={item.id}>
+                                                {data?.items.find((asset) => asset.id === item.id)?.name || item.id}：{item.error}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                ) : null}
+                            </div>
+                        </details>
+                    ))}
+                </section>
+            ) : null}
             <AdminModal
                 open={Boolean(rejecting)}
                 title={`驳回 ${rejecting?.length || 0} 份素材`}

@@ -91,6 +91,7 @@ func Models() []any {
 		&model.ArkPortraitSession{},
 		&model.ArkPortraitGroup{},
 		&model.ArkPortraitAsset{},
+		&model.ArkPortraitApprovalBatch{},
 		&model.ArkPortraitGroupGrant{},
 		&model.UserOSSSetting{},
 		&model.StorageLocation{},

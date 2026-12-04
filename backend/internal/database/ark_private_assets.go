@@ -1,20 +1,26 @@
 package database
 
 import (
+	"encoding/json"
 	"fmt"
+	"strings"
 
 	"yingce/backend/internal/model"
 
 	"gorm.io/gorm"
 )
 
+const legacyArkPrivateAssetBindingIndex = "idx_ark_private_asset_binding_resource_project"
+
 // Existing databases do not rerun the baseline AutoMigrate when model indexes change.
 func migrateArkPrivateAssetBindingIdentity(tx *gorm.DB) error {
 	binding := &model.ArkPrivateAssetBinding{}
 	if !tx.Migrator().HasTable(binding) {
-		return tx.AutoMigrate(binding)
+		if err := tx.AutoMigrate(binding); err != nil {
+			return err
+		}
 	}
-	const index = "idx_ark_private_asset_binding_resource_project"
+	const index = legacyArkPrivateAssetBindingIndex
 	if tx.Migrator().HasIndex(binding, index) {
 		indexes, err := tx.Migrator().GetIndexes(binding)
 		if err != nil {
@@ -66,5 +72,57 @@ func migrateArkPrivateAssetBindingIdentity(tx *gorm.DB) error {
 	if duplicates > 0 {
 		return fmt.Errorf("ark_private_asset_bindings 存在 %d 组重复的 (resource_id, project_name)，请先核对方舟素材 ID 与审核状态并处理重复绑定后重试迁移；未删除任何绑定", duplicates)
 	}
-	return tx.Migrator().CreateIndex(binding, index)
+	return tx.Exec("CREATE UNIQUE INDEX " + index + " ON ark_private_asset_bindings(resource_id, project_name)").Error
+}
+
+func migrateArkPrivateAssetBindingScope(tx *gorm.DB) error {
+	binding := &model.ArkPrivateAssetBinding{}
+	migrator := tx.Migrator()
+	if !migrator.HasTable(binding) {
+		return migrator.AutoMigrate(binding)
+	}
+	if !migrator.HasColumn(binding, "ArkScope") {
+		if err := migrator.AddColumn(binding, "ArkScope"); err != nil {
+			return err
+		}
+	}
+	var record model.SystemSetting
+	if migrator.HasTable(&record) {
+		if err := tx.Where("key = ?", "ark_private_assets").Limit(1).Find(&record).Error; err != nil {
+			return err
+		}
+	}
+	if strings.TrimSpace(record.ValueJSON) != "" {
+		var setting struct {
+			Site           string `json:"site"`
+			Region         string `json:"region"`
+			ProjectName    string `json:"projectName"`
+			AccessKeyID    string `json:"accessKeyId"`
+			DefaultGroupID string `json:"defaultGroupId"`
+		}
+		if err := json.Unmarshal([]byte(record.ValueJSON), &setting); err != nil {
+			return fmt.Errorf("解析方舟素材库配置：%w", err)
+		}
+		project := strings.TrimSpace(setting.ProjectName)
+		if project != "" && strings.TrimSpace(setting.Region) != "" && strings.TrimSpace(setting.AccessKeyID) != "" {
+			scope := model.ArkAssetCredentialScope(setting.Site, setting.Region, project, setting.AccessKeyID)
+			// A different group can belong to a previously configured account with the same project name.
+			// Retain those rows for historical references. Rows without group IDs preserve their recovery state.
+			if err := tx.Model(binding).Where("project_name = ? AND ark_scope = ''", project).
+				Where("COALESCE(asset_group_id, '') IN ('', ?)", strings.TrimSpace(setting.DefaultGroupID)).
+				UpdateColumn("ark_scope", scope).Error; err != nil {
+				return err
+			}
+		}
+	}
+	const scopedIndex = "idx_ark_private_asset_binding_scope"
+	if !migrator.HasIndex(binding, scopedIndex) {
+		if err := migrator.CreateIndex(binding, scopedIndex); err != nil {
+			return err
+		}
+	}
+	if migrator.HasIndex(binding, legacyArkPrivateAssetBindingIndex) {
+		return migrator.DropIndex(binding, legacyArkPrivateAssetBindingIndex)
+	}
+	return nil
 }

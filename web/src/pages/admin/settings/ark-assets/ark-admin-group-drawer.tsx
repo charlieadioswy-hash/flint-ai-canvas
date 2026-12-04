@@ -5,6 +5,7 @@ import { ImagePlus, Save, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
 import { useCopyText } from "@/hooks/use-copy-text";
+import { arkAssetProcessing } from "@/lib/ark-assets";
 import { arkPortraitAssetFileUrl, createAdminArkAsset, deleteAdminArkAsset, deleteAdminArkGroup, getAdminArkGroup, updateAdminArkGroup, type ArkPortraitGroup } from "@/services/api/ark-portraits";
 import { ARK_IMAGE_ACCEPT, uploadArkGroupImages } from "@/services/ark-asset-upload";
 import { AdminStatusBadge } from "../../components/admin-ui";
@@ -27,12 +28,17 @@ export function ArkAdminGroupDrawer({ groupId, onClose, onChanged }: { groupId: 
     const fileInput = useRef<HTMLInputElement>(null);
     const [draft, setDraft] = useState<Draft | null>(null);
     const [working, setWorking] = useState("");
-    const query = useQuery({ queryKey: ["admin-ark-group", groupId], queryFn: ({ signal }) => getAdminArkGroup(groupId!, signal), enabled: Boolean(groupId) });
+    const query = useQuery({
+        queryKey: ["admin-ark-group", groupId],
+        queryFn: ({ signal }) => getAdminArkGroup(groupId!, signal),
+        enabled: Boolean(groupId),
+        refetchInterval: (query) => (query.state.data?.group.assets.some((asset) => arkAssetProcessing(asset.status)) ? 6000 : false),
+    });
     const group = query.data?.group;
 
     useEffect(() => {
         if (group) setDraft(draftFrom(group));
-    }, [group]);
+    }, [group?.id, group?.name, group?.description, group?.grantAll, group?.grantUsers, group?.expiresAt]);
 
     const refresh = async () => {
         await queryClient.invalidateQueries({ queryKey: ["admin-ark-group", groupId] });
@@ -71,7 +77,7 @@ export function ArkAdminGroupDrawer({ groupId, onClose, onChanged }: { groupId: 
             if (!group || !files.length) return;
             try {
                 const submitted = await uploadArkGroupImages(files, (input) => createAdminArkAsset(group.id, input));
-                message.success(`已提交 ${submitted.length} 张图片，方舟审核中`);
+                message.success(`已将 ${submitted.length} 张图片加入方舟上传队列`);
             } finally {
                 await refresh();
             }

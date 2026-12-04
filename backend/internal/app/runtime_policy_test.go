@@ -221,12 +221,17 @@ func TestRuntimePolicySaveAndResetTakeEffectImmediately(t *testing.T) {
 	actor := &model.User{ID: "admin", Role: model.UserRoleAdmin}
 	policy := defaultRuntimePolicy()
 	policy.Task.ActiveTaskLimit = 17
+	policy.Request.ArkUploadPerMinute = 5
+	policy.Request.ProviderUploadPerMinute = 120
 	if _, err := svc.UpdateRuntimePolicySetting(actor, policy); err != nil {
 		t.Fatal(err)
 	}
 	effective, err := svc.RuntimePolicy()
 	if err != nil || effective.Task.ActiveTaskLimit != 17 {
 		t.Fatalf("effective active task limit = %d, error = %v", effective.Task.ActiveTaskLimit, err)
+	}
+	if effective.Request.ArkUploadPerMinute != 5 || effective.Request.ProviderUploadPerMinute != 120 {
+		t.Fatalf("configured platform upload limits = %+v", effective.Request)
 	}
 	if _, err := svc.ResetRuntimePolicySetting(actor); err != nil {
 		t.Fatal(err)
@@ -235,9 +240,12 @@ func TestRuntimePolicySaveAndResetTakeEffectImmediately(t *testing.T) {
 	if err != nil || effective.Task.ActiveTaskLimit != 5 {
 		t.Fatalf("reset active task limit = %d, error = %v", effective.Task.ActiveTaskLimit, err)
 	}
+	if effective.Request.ArkUploadPerMinute != 3 || effective.Request.ProviderUploadPerMinute != 100 {
+		t.Fatalf("default platform upload limits = %+v", effective.Request)
+	}
 }
 
-func TestRuntimePolicyBackfillsRecycleBinRetentionForLegacyJSON(t *testing.T) {
+func TestRuntimePolicyBackfillsDefaultsForLegacyJSON(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -256,6 +264,9 @@ func TestRuntimePolicyBackfillsRecycleBinRetentionForLegacyJSON(t *testing.T) {
 	}
 	resource := value["resource"].(map[string]any)
 	delete(resource, "recycleBinRetentionDays")
+	request := value["request"].(map[string]any)
+	delete(request, "arkUploadPerMinute")
+	delete(request, "providerUploadPerMinute")
 	encoded, err = json.Marshal(value)
 	if err != nil {
 		t.Fatal(err)
@@ -270,5 +281,8 @@ func TestRuntimePolicyBackfillsRecycleBinRetentionForLegacyJSON(t *testing.T) {
 	}
 	if policy.Resource.RecycleBinRetentionDays != 30 {
 		t.Fatalf("legacy recycle bin retention = %d, want 30", policy.Resource.RecycleBinRetentionDays)
+	}
+	if policy.Request.ArkUploadPerMinute != 3 || policy.Request.ProviderUploadPerMinute != 100 {
+		t.Fatalf("legacy platform upload limits = %+v", policy.Request)
 	}
 }

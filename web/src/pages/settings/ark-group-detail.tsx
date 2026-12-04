@@ -96,7 +96,7 @@ export function ArkGroupDetail({ group, config, progress, onChanged, onDeleted }
             if (!files.length) return;
             try {
                 const submitted = await uploadArkGroupImages(files, (input) => createArkPortraitAsset(group.id, input));
-                message.success(t(reviewRequired ? "library.ark.upload.submitted" : "library.ark.upload.submittedToArk", { count: submitted.length }));
+                message.success(t(reviewRequired ? "library.ark.upload.submitted" : "library.ark.upload.queued", { count: submitted.length }));
             } finally {
                 // 中途失败时已提交的图片保留在组内，仍需刷新列表。
                 await onChanged();
@@ -151,7 +151,7 @@ export function ArkGroupDetail({ group, config, progress, onChanged, onDeleted }
         } finally {
             if (submitted) await onChanged();
         }
-        message.success(t(reviewRequired ? "library.ark.upload.submitted" : "library.ark.upload.submittedToArk", { count: submitted }));
+        message.success(t(reviewRequired ? "library.ark.upload.submitted" : "library.ark.upload.queued", { count: submitted }));
         setPickerOpen(false);
     };
 

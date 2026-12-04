@@ -369,27 +369,32 @@ func TestCloudAgentReliabilityIdleSnapshotReadCost(t *testing.T) {
 
 func TestCloudAgentReliabilityDirectChannelDispatchGuard(t *testing.T) {
 	s, _, root := reliableAgentRoot(t)
-	task, err := s.repo.TaskForUser("user", root.ID)
-	if err != nil {
-		t.Fatal(err)
+	task, err := s.repo.ClaimNextTask("dispatch-guard", time.Minute)
+	if err != nil || task == nil || task.ID != root.ID {
+		t.Fatalf("claim direct task %s: %+v, %v", root.ID, task, err)
 	}
-	task.Attempts = 1
 	attempt, err := s.beginTaskRouteAttempt(task)
 	if err != nil || attempt == nil {
 		t.Fatalf("missing attempt %v", err)
 	}
 	stale := *attempt
-	if err = s.markRouteAttemptDispatching(attempt); err != nil {
+	if err = s.markRouteAttemptDispatching(task, attempt); err != nil {
 		t.Fatal(err)
 	}
-	if err = s.markRouteAttemptDispatching(&stale); !isRouteDispatchUncertain(err) {
+	if err = s.markRouteAttemptDispatching(task, &stale); !isRouteDispatchUncertain(err) {
 		t.Fatalf("stale dispatch allowed: %v", err)
 	}
 	task.Attempts = 2
 	if _, err = s.beginTaskRouteAttempt(task); !isRouteDispatchUncertain(err) {
 		t.Fatalf("ambiguous retry allowed: %v", err)
 	}
-	task.ProviderRequestID = "provider-original"
+	if err := s.repo.UpdateTaskProviderState(task.ID, "provider-original", "polling", nil); err != nil {
+		t.Fatal(err)
+	}
+	task, err = s.repo.TaskForUser("user", root.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	recovered, err := s.beginTaskRouteAttempt(task)
 	if err != nil {
 		t.Fatal(err)

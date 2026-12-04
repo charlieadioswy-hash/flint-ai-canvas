@@ -23,7 +23,8 @@ import { canvasAssetHandoffIds, creationHandoffImageTurns } from "@/lib/canvas/c
 import { useEffectiveConfig } from "@/stores/use-config-store";
 import { createCanvasGenerationLiveProjectAdapter, isCanvasGenerationDurableAckError, registerCanvasGenerationLiveProject } from "@/services/canvas-generation-consumer";
 import { getActiveUserScope } from "@/lib/user-scope";
-import { getResource, getResourceAccess, resolveResourceAccessURL, resourceFileUrl, resourceIdFromStorageKey, syncResourceToArkPrivateAsset } from "@/services/api/resources";
+import { getArkPrivateAssetSync, getResource, getResourceAccess, resolveResourceAccessURL, resourceFileUrl, resourceIdFromStorageKey, syncResourceToArkPrivateAsset, type ArkPrivateAssetSync } from "@/services/api/resources";
+import { delay } from "@/services/api/video-response";
 import { uploadImage } from "@/services/image-storage";
 import { imageMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { isCanvasImageSourceNode } from "@/lib/canvas/canvas-image-source";
@@ -338,7 +339,17 @@ function CanvasViewportPage() {
     const [tapNowImportOpen, setTapNowImportOpen] = useState(false);
     const [nodeSearchOpen, setNodeSearchOpen] = useState(false);
     const [toolbarNodeId, setToolbarNodeId] = useState<string | null>(null);
-    const [arkPrivateAssetUploadNodeId, setArkPrivateAssetUploadNodeId] = useState<string | null>(null);
+    const arkSyncControllers = useRef(new Map<string, AbortController>());
+    useEffect(() => {
+        const controllers = arkSyncControllers.current;
+        return () => {
+            for (const [nodeId, controller] of controllers) {
+                controller.abort();
+                message.destroy(`ark-private-asset-${nodeId}`);
+            }
+            controllers.clear();
+        };
+    }, [canvasStorageScope, message, projectId]);
     const [nodeImageSettingsOpen, setNodeImageSettingsOpen] = useState(false);
     const [dialogNodeId, setDialogNodeId] = useState<string | null>(null);
     const [textEditorNodeId, setTextEditorNodeId] = useState<string | null>(null);
@@ -2016,37 +2027,72 @@ function CanvasViewportPage() {
         [message, releaseCopiedNodesPastePriority],
     );
 
+    const trackArkPrivateAssetSync = useCallback(
+        async (nodeId: string, sync: ArkPrivateAssetSync, controller: AbortController) => {
+            const key = `ark-private-asset-${nodeId}`;
+            try {
+                let previousStatus: ArkPrivateAssetSync["status"] | undefined;
+                while (!controller.signal.aborted && (sync.status === "upload_queued" || sync.status === "processing")) {
+                    if (sync.status !== previousStatus) {
+                        message.info({ key, content: sync.status === "upload_queued" ? "已加入方舟上传队列" : "图片已提交，等待方舟审核", duration: 4 });
+                        previousStatus = sync.status;
+                    }
+                    await delay(5000, controller.signal);
+                    sync = await getArkPrivateAssetSync(sync.resourceId, sync.id, controller.signal);
+                }
+                if (controller.signal.aborted) return;
+                if (sync.status === "active") {
+                    message.success({ key, content: "已同步到方舟素材库，Seedance 将自动复用该素材", duration: 4 });
+                } else {
+                    message.error({ key, content: sync.error || "上传到方舟素材库失败", duration: 5 });
+                }
+            } catch {
+                if (!controller.signal.aborted) {
+                    message.warning({ key, content: "暂时无法查询方舟同步状态，可再次点击上传查看", duration: 5 });
+                }
+            } finally {
+                if (arkSyncControllers.current.get(nodeId) === controller) arkSyncControllers.current.delete(nodeId);
+            }
+        },
+        [message],
+    );
+
     const uploadNodeImageToArkPrivateAsset = useCallback(
         async (node: CanvasNodeData) => {
             if (node.type !== CanvasNodeType.Image || !node.metadata?.content) {
                 message.warning("请选择一张可用图片后再上传");
                 return;
             }
-            if (arkPrivateAssetUploadNodeId === node.id) return;
+            if (arkSyncControllers.current.has(node.id)) return;
             const feedbackKey = `ark-private-asset-${node.id}`;
-            setArkPrivateAssetUploadNodeId(node.id);
-            message.loading({ key: feedbackKey, content: "正在保存并上传到方舟素材库...", duration: 0 });
+            const controller = new AbortController();
+            arkSyncControllers.current.set(node.id, controller);
+            message.loading({ key: feedbackKey, content: "正在保存图片并加入方舟上传队列...", duration: 0 });
             try {
                 let resourceID = resourceIdFromStorageKey(node.metadata.storageKey);
                 let persistedNode = node;
                 if (!resourceID) {
                     const uploaded = await uploadImage(node.metadata.content);
+                    if (controller.signal.aborted) return;
                     resourceID = resourceIdFromStorageKey(uploaded.storageKey);
                     if (!resourceID) throw new Error("图片未能保存到系统素材库，请检查对象存储配置后重试");
                     handleConfigNodeChange(node.id, imageMetadata(uploaded));
                     persistedNode = { ...node, metadata: { ...node.metadata, ...imageMetadata(uploaded) } };
                 }
                 const asset = await ensureCanvasNodeAsset({ canvasId: projectId, domainProjectId: currentProject?.projectId, node: persistedNode, source: "canvas-manual" });
+                if (controller.signal.aborted) return;
                 handleConfigNodeChange(node.id, { assetId: asset.assetId });
-                await syncResourceToArkPrivateAsset(resourceID);
-                message.success({ key: feedbackKey, content: "已同步到方舟素材库，Seedance 将自动复用该素材", duration: 4 });
+                const sync = await syncResourceToArkPrivateAsset(resourceID, controller.signal);
+                if (controller.signal.aborted) return;
+                void trackArkPrivateAssetSync(node.id, sync, controller);
             } catch (error) {
-                message.error({ key: feedbackKey, content: error instanceof Error ? error.message : "上传到方舟素材库失败", duration: 5 });
-            } finally {
-                setArkPrivateAssetUploadNodeId((current) => (current === node.id ? null : current));
+                if (arkSyncControllers.current.get(node.id) === controller) arkSyncControllers.current.delete(node.id);
+                if (!controller.signal.aborted) {
+                    message.error({ key: feedbackKey, content: error instanceof Error ? error.message : "上传到方舟素材库失败", duration: 5 });
+                }
             }
         },
-        [arkPrivateAssetUploadNodeId, currentProject?.projectId, handleConfigNodeChange, message, projectId],
+        [currentProject?.projectId, handleConfigNodeChange, message, projectId, trackArkPrivateAssetSync],
     );
 
     const confirmUploadNodeImageToArkPrivateAsset = useCallback(

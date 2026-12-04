@@ -459,7 +459,7 @@ export const zhCN = {
             review: "上传需平台审核",
             noReview: "上传免审核",
             pendingReview: "{{count}} 份待审核",
-            processing: "{{count}} 份方舟审核中",
+            processing: "{{count}} 份方舟处理中",
         },
         scope: {
             owned: "我创建的",
@@ -556,6 +556,8 @@ export const zhCN = {
         asset: {
             status: {
                 pending_review: "待平台审核",
+                upload_queued: "排队上传",
+                submitting: "正在提交方舟",
                 rejected: "已驳回",
                 processing: "方舟审核中",
                 active: "已通过",
@@ -579,7 +581,7 @@ export const zhCN = {
             badSize: "{{name}} 为 {{width}}×{{height}}，边长需在 300–6000 像素之间",
             unreadable: "{{name}} 无法读取尺寸",
             submitted: "已提交 {{count}} 张图片，等待平台审核",
-            submittedToArk: "已提交 {{count}} 张图片，方舟审核中",
+            queued: "已将 {{count}} 张图片加入方舟上传队列",
             pickTitle: "选择要认证的图片",
             pickConfirm: "提交认证（{{count}}）",
             pickConfirmEmpty: "提交认证",
@@ -608,6 +610,8 @@ export const zhCN = {
             ip: "方舟版权 IP",
             expired: "方舟授权过期",
             pending_review: "认证待审核",
+            upload_queued: "排队上传",
+            submitting: "正在提交方舟",
             processing: "方舟审核中",
             rejected: "认证被驳回",
             failed: "认证未通过",

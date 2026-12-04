@@ -23,6 +23,7 @@ func (s *Service) processTask(ctx context.Context, task model.Task) (map[string]
 	ctx = withTaskExecutionID(ctx, task.ID)
 	ctx = withProviderAnalytics(ctx, s, task)
 	ctx = context.WithValue(ctx, mediaExecutionTaskKey{}, task)
+	ctx = context.WithValue(ctx, taskProviderUploadStateKey{}, &taskProviderUploadState{})
 
 	if task.Type == "canvas_text" || task.Type == "canvas_image" || task.Type == "canvas_video" || task.Type == "canvas_audio" {
 		result, err := s.processCanvasGenerationTask(ctx, task.UserID, task.ProjectID, task.Type, task.Prompt, task.InputJSON)

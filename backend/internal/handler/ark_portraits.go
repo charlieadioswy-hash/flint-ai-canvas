@@ -403,12 +403,38 @@ func registerAdminArkPortraitRoutes(r *gin.RouterGroup, svc *service.Service) {
 		if !bindArkJSON(c, &req) {
 			return
 		}
-		result, err := svc.AdminApproveArkAssets(c.Request.Context(), user, req.IDs)
+		batch, err := svc.AdminApproveArkAssets(user, req.IDs)
 		if err != nil {
 			failService(c, err)
 			return
 		}
-		ok(c, result)
+		ok(c, gin.H{"batch": batch})
+	})
+	r.GET("/admin/ark-portraits/reviews/approval-batches", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		batches, err := svc.AdminArkApprovalBatches(user)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"batches": batches})
+	})
+	r.GET("/admin/ark-portraits/reviews/approval-batches/:id", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		batch, err := svc.AdminArkApprovalBatch(user, c.Param("id"))
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"batch": batch})
 	})
 	r.POST("/admin/ark-portraits/reviews/reject", func(c *gin.Context) {
 		user, err := currentUser(c, svc)

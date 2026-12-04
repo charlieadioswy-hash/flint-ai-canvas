@@ -149,6 +149,17 @@ func (r *Repository) SaveSystemSetting(setting *model.SystemSetting) error {
 	return r.db.Save(setting).Error
 }
 
+func (r *Repository) SaveSystemSettingIfCurrent(setting, previous *model.SystemSetting) (bool, error) {
+	if previous == nil {
+		result := r.db.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "key"}}, DoNothing: true}).Create(setting)
+		return result.RowsAffected == 1, result.Error
+	}
+	setting.UpdatedAt = time.Now()
+	result := r.db.Model(&model.SystemSetting{}).Where("key = ? AND value_json = ?", setting.Key, previous.ValueJSON).
+		Updates(map[string]any{"value_json": setting.ValueJSON, "updated_by": setting.UpdatedBy, "updated_at": setting.UpdatedAt})
+	return result.RowsAffected == 1, result.Error
+}
+
 func (r *Repository) SystemSettingsWithPrefix(prefix string, limit int) ([]model.SystemSetting, error) {
 	var settings []model.SystemSetting
 	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(prefix)
@@ -167,20 +178,19 @@ func (r *Repository) SaveSystemSettings(settings ...*model.SystemSetting) error 
 	})
 }
 
-func (r *Repository) ArkPrivateAssetBinding(resourceID string, projectName string) (*model.ArkPrivateAssetBinding, error) {
+func (r *Repository) ArkPrivateAssetBinding(resourceID, projectName, arkScope string) (*model.ArkPrivateAssetBinding, error) {
 	var binding model.ArkPrivateAssetBinding
-	if err := r.db.Where("resource_id = ? AND project_name = ?", resourceID, projectName).First(&binding).Error; err != nil {
+	if err := r.db.Where("resource_id = ? AND project_name = ? AND ark_scope = ?", resourceID, projectName, arkScope).First(&binding).Error; err != nil {
 		return nil, err
 	}
 	return &binding, nil
 }
 
 // CreateArkPrivateAssetBinding establishes a single uploader for a resource
-// and Ark Project. Other workers can wait for that binding instead of
-// importing the same image repeatedly.
+// within one Ark credential scope.
 func (r *Repository) CreateArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding) (bool, error) {
 	result := r.db.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "resource_id"}, {Name: "project_name"}},
+		Columns:   []clause.Column{{Name: "resource_id"}, {Name: "project_name"}, {Name: "ark_scope"}},
 		DoNothing: true,
 	}).Create(binding)
 	if result.Error != nil {
@@ -189,10 +199,50 @@ func (r *Repository) CreateArkPrivateAssetBinding(binding *model.ArkPrivateAsset
 	return result.RowsAffected == 1, nil
 }
 
-func (r *Repository) SaveArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding) error {
-	return r.db.Save(binding).Error
+func (r *Repository) ClaimArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding, nextStatus string) (bool, error) {
+	now := time.Now()
+	result := r.db.Model(&model.ArkPrivateAssetBinding{}).
+		Where("id = ? AND status = ? AND updated_at = ?", binding.ID, binding.Status, binding.UpdatedAt).
+		Updates(map[string]any{"status": nextStatus, "asset_group_id": binding.AssetGroupID, "error": "", "upload_rejections": binding.UploadRejections, "updated_at": now})
+	if result.Error == nil && result.RowsAffected == 1 {
+		binding.Status, binding.Error, binding.UpdatedAt = nextStatus, "", now
+	}
+	return result.RowsAffected == 1, result.Error
 }
 
+func (r *Repository) FinishArkPrivateAssetBindingUpload(binding *model.ArkPrivateAssetBinding, expectedStatus string) error {
+	now := time.Now()
+	result := r.db.Model(&model.ArkPrivateAssetBinding{}).Where("id = ? AND status = ?", binding.ID, expectedStatus).
+		Updates(map[string]any{"status": binding.Status, "error": binding.Error, "asset_group_id": binding.AssetGroupID,
+			"ark_asset_id": binding.ArkAssetID, "upload_rejections": binding.UploadRejections, "updated_at": now})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrTaskStateConflict
+	}
+	binding.UpdatedAt = now
+	return nil
+}
+
+func (r *Repository) ClaimArkPrivateAssetAudit(binding *model.ArkPrivateAssetBinding, now, until time.Time) (bool, error) {
+	result := r.db.Model(&model.ArkPrivateAssetBinding{}).
+		Where("id = ? AND status = ? AND ark_asset_id = ?", binding.ID, "processing", binding.ArkAssetID).
+		Where("(audit_lease_until IS NULL OR audit_lease_until <= ?) AND (audit_next_poll_at IS NULL OR audit_next_poll_at <= ?)", now, now).
+		UpdateColumn("audit_lease_until", until)
+	if result.Error == nil && result.RowsAffected == 1 {
+		binding.AuditLeaseUntil = &until
+	}
+	return result.RowsAffected == 1, result.Error
+}
+
+func (r *Repository) FinishArkPrivateAssetAudit(binding *model.ArkPrivateAssetBinding) (bool, error) {
+	result := r.db.Model(&model.ArkPrivateAssetBinding{}).
+		Where("id = ? AND status = ? AND ark_asset_id = ? AND audit_lease_until = ? AND audit_lease_until > ?",
+			binding.ID, "processing", binding.ArkAssetID, binding.AuditLeaseUntil, time.Now()).
+		Updates(map[string]any{"status": binding.Status, "error": binding.Error, "audit_next_poll_at": binding.AuditNextPollAt, "audit_lease_until": nil})
+	return result.RowsAffected == 1, result.Error
+}
 func (r *Repository) DeleteSystemSetting(key string) error {
 	return r.db.Delete(&model.SystemSetting{}, "key = ?", key).Error
 }

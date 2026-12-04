@@ -97,6 +97,12 @@ func (w *taskWorkerCoordinator) processModel3DTask(task *model.Task, ctx context
 			if err := s.repo.UpdateTaskProgressForLease(task.ID, task.LeaseOwner, "上传 3D 参考图片", 0); err != nil {
 				return err
 			}
+			if err := s.waitForProviderUpload(ctx, config.Type); err != nil {
+				if delay := providerUploadDelay(err); delay > 0 {
+					return s.repo.DeferRunningTaskForProviderPoll(task.ID, task.LeaseOwner, model.TaskStageWaitingProviderUpload, delay)
+				}
+				return fail("model_upload_failed", model3d.UploadFailureMessage(err), "rejected")
+			}
 			call, cancel := model3DCallContext(ctx, config)
 			token, uploadErr := provider.Upload(call, config, image)
 			cancel()

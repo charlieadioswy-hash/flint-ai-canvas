@@ -559,6 +559,47 @@ func (r *Repository) SaveArkPortraitAsset(asset *model.ArkPortraitAsset) error {
 	return r.db.Save(asset).Error
 }
 
+func (r *Repository) UpdateArkPortraitAssetReview(asset *model.ArkPortraitAsset, expectedStatus, expectedBatch string) (bool, error) {
+	query := r.db.Model(&model.ArkPortraitAsset{}).Where("id = ? AND status = ?", asset.ID, expectedStatus)
+	if expectedBatch != "" {
+		query = query.Where("approval_batch_id = ?", expectedBatch)
+	}
+	return updateArkPortraitAssetReview(query, asset)
+}
+
+func (r *Repository) UpdateArkPortraitAssetForUpload(asset *model.ArkPortraitAsset, batch *model.ArkPortraitApprovalBatch, expectedStatus string, audit *model.AdminAuditEvent) (bool, error) {
+	update := func(tx *gorm.DB) (bool, error) {
+		lease := arkUploadBatchForLease(tx, batch).Select("1")
+		query := tx.Model(&model.ArkPortraitAsset{}).
+			Where("id = ? AND status = ? AND EXISTS (?)", asset.ID, expectedStatus, lease)
+		if expectedStatus != "pending_review" {
+			query = query.Where("approval_batch_id = ?", batch.ID)
+		}
+		return updateArkPortraitAssetReview(query, asset)
+	}
+	if audit == nil {
+		return update(r.db)
+	}
+	var changed bool
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		var err error
+		changed, err = update(tx)
+		if err != nil || !changed {
+			return err
+		}
+		return tx.Create(audit).Error
+	})
+	return changed && err == nil, err
+}
+
+func updateArkPortraitAssetReview(query *gorm.DB, asset *model.ArkPortraitAsset) (bool, error) {
+	result := query.Updates(map[string]any{
+		"status": asset.Status, "ark_asset_id": asset.ArkAssetID, "error": asset.Error,
+		"reviewed_by": asset.ReviewedBy, "reviewed_at": asset.ReviewedAt, "approval_batch_id": asset.ApprovalBatchID,
+	})
+	return result.RowsAffected == 1, result.Error
+}
+
 func (r *Repository) ArkPortraitAsset(id string) (*model.ArkPortraitAsset, error) {
 	var asset model.ArkPortraitAsset
 	if err := r.db.First(&asset, "id = ?", id).Error; err != nil {
@@ -591,10 +632,15 @@ func (r *Repository) DeleteArkPortraitAsset(id string) error {
 	return r.db.Where("id = ?", id).Delete(&model.ArkPortraitAsset{}).Error
 }
 
+func (r *Repository) DeleteUnsubmittedArkPortraitAsset(id, status string) (bool, error) {
+	result := r.db.Where("id = ? AND status = ? AND COALESCE(ark_asset_id, '') = ''", id, status).Delete(&model.ArkPortraitAsset{})
+	return result.RowsAffected == 1, result.Error
+}
+
 // ArkPortraitSubmissionForLibraryAsset 返回素材库素材仍在审核、处理中或已通过的认证记录。
 func (r *Repository) ArkPortraitSubmissionForLibraryAsset(userID string, libraryAssetID string) (*model.ArkPortraitAsset, error) {
 	var asset model.ArkPortraitAsset
-	err := r.db.Where("user_id = ? AND library_asset_id = ? AND status IN ?", userID, libraryAssetID, []string{"pending_review", "processing", "active"}).Order("created_at desc").First(&asset).Error
+	err := r.db.Where("user_id = ? AND library_asset_id = ? AND status IN ?", userID, libraryAssetID, []string{"pending_review", "upload_queued", "submitting", "processing", "active"}).Order("created_at desc").First(&asset).Error
 	if err != nil {
 		return nil, err
 	}

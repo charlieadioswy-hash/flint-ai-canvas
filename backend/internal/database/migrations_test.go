@@ -117,6 +117,90 @@ func TestMigrateSchemaV137PreservesExistingSceneRevisions(t *testing.T) {
 	}
 }
 
+func TestMigrateSchemaV138PreservesExistingTasksAndArkAssets(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-provider-upload-v138?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{ID: "task", Status: model.TaskStatusRunning, ProviderRequestID: "provider-task"}
+	binding := model.ArkPrivateAssetBinding{ID: "binding", ResourceID: "ref", ProjectName: "project", AssetGroupID: "group-current", ArkAssetID: "asset-binding", Status: "active"}
+	asset := model.ArkPortraitAsset{ID: "portrait", GroupID: "group", ArkAssetID: "asset-portrait", Status: "processing"}
+	setting := model.SystemSetting{Key: "ark_private_assets", ValueJSON: `{"region":"CN-BEIJING","projectName":"project","accessKeyId":"key","defaultGroupId":"group-current"}`}
+	priorBinding := model.ArkPrivateAssetBinding{ID: "prior-binding", ResourceID: "prior-ref", ProjectName: "project", AssetGroupID: "group-previous", ArkAssetID: "prior-asset", Status: "active"}
+	if err := db.Create(&setting).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&priorBinding).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropIndex(&binding, "idx_ark_private_asset_binding_scope"); err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range []struct {
+		row    any
+		column string
+	}{{&task, "ProviderUploadEncrypted"}, {&binding, "UploadRejections"}, {&asset, "ApprovalBatchID"}} {
+		if err := db.Create(item.row).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Migrator().DropColumn(item.row, item.column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, column := range []string{"AuditLeaseUntil", "AuditNextPollAt", "ArkScope"} {
+		if err := db.Migrator().DropColumn(&binding, column); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Exec("CREATE UNIQUE INDEX " + legacyArkPrivateAssetBindingIndex + " ON ark_private_asset_bindings(resource_id, project_name)").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Migrator().DropTable(&model.ArkPortraitApprovalBatch{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version = ?", 138).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatalf("upgrade from v137: %v", err)
+	}
+	if err := db.First(&task).Error; err != nil || task.Status != model.TaskStatusRunning || task.ProviderRequestID != "provider-task" || task.ProviderUploadEncrypted != "" {
+		t.Fatalf("migrated task = %+v, %v", task, err)
+	}
+	if err := db.First(&binding).Error; err != nil || binding.ArkAssetID != "asset-binding" || binding.UploadRejections != 0 ||
+		binding.ArkScope != model.ArkAssetCredentialScope("volcengine", "cn-beijing", "project", "key") ||
+		binding.AuditLeaseUntil != nil || binding.AuditNextPollAt != nil ||
+		!db.Migrator().HasColumn(&binding, "AuditLeaseUntil") || !db.Migrator().HasColumn(&binding, "AuditNextPollAt") {
+		t.Fatalf("migrated binding = %+v, %v", binding, err)
+	}
+	if err := db.First(&priorBinding).Error; err != nil || priorBinding.ArkAssetID != "prior-asset" || priorBinding.ArkScope != "" {
+		t.Fatalf("historical binding incorrectly assigned to the current credentials: %+v, %v", priorBinding, err)
+	}
+	newBinding := model.ArkPrivateAssetBinding{ID: "new-binding", ResourceID: "ref", ProjectName: "project", ArkScope: "other-scope"}
+	if err := db.Create(&newBinding).Error; err != nil {
+		t.Fatalf("same project and resource could not bind in another account: %v", err)
+	}
+	if err := db.First(&asset).Error; err != nil || asset.Status != "processing" || asset.ArkAssetID != "asset-portrait" || asset.ApprovalBatchID != "" {
+		t.Fatalf("migrated portrait = %+v, %v", asset, err)
+	}
+	batch := model.ArkPortraitApprovalBatch{ID: "batch", Status: model.TaskStatusQueued}
+	if err := db.Create(&batch).Error; err != nil || batch.Kind != model.ArkUploadReviewBatch {
+		t.Fatalf("approval batch storage after upgrade: %v", err)
+	}
+	key := "sync-key"
+	sync := model.ArkPortraitApprovalBatch{ID: "sync", Kind: model.ArkUploadResourceSync, Status: model.TaskStatusQueued, ActiveSyncKey: &key}
+	if err := db.Create(&sync).Error; err != nil {
+		t.Fatalf("sync job storage after upgrade: %v", err)
+	}
+	sync.ID = "duplicate"
+	if err := db.Create(&sync).Error; err == nil {
+		t.Fatal("migration did not enforce a unique active sync key")
+	}
+}
+
 type channelModelProtocolV58 struct {
 	ID       string `gorm:"primaryKey;size:36"`
 	Protocol string `gorm:"size:32;index"`

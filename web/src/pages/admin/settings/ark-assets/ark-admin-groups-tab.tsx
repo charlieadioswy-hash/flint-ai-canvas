@@ -110,6 +110,7 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
                             <strong>{counts.active || 0}</strong> 张已通过
                         </span>
                         {counts.pending_review ? <AdminStatusBadge label={`${counts.pending_review} 待审`} tone="warning" /> : null}
+                        {counts.upload_queued ? <AdminStatusBadge label={`${counts.upload_queued} 排队上传`} tone="info" /> : null}
                         {counts.processing ? <AdminStatusBadge label={`${counts.processing} 审核中`} tone="info" /> : null}
                     </div>
                 );

@@ -4,7 +4,7 @@ import { apiBaseURL, compactApiParams, http } from "@/services/api/request";
 export type ArkGroupKind = "real" | "virtual" | "ip";
 /** user 为用户自建、只属于本人；platform 为管理员创建、按授权只读使用。 */
 export type ArkGroupScope = "user" | "platform";
-export type ArkAssetStatus = "pending_review" | "rejected" | "processing" | "active" | "failed";
+export type ArkAssetStatus = "pending_review" | "upload_queued" | "submitting" | "rejected" | "processing" | "active" | "failed";
 export type ArkExpiryStatus = "none" | "valid" | "expiring" | "expired";
 
 export type ArkUserSummary = { id: string; username: string; displayName: string };
@@ -200,13 +200,25 @@ export function createAdminArkSession(input: { name: string; description?: strin
 
 export type AdminArkReviewPage = { items: ArkPortraitAsset[]; total: number; page: number; pageSize: number };
 export type AdminArkReviewResult = { succeeded: string[]; failed: Array<{ id: string; error: string }> };
+export type AdminArkApprovalBatch = {
+    id: string;
+    assetIds: string[];
+    status: "queued" | "running" | "succeeded" | "failed";
+    result: AdminArkReviewResult;
+    error?: string;
+    createdAt: string;
+};
 
 export function listAdminArkReviews(query: { status?: "pending_review" | "rejected"; page: number; pageSize: number }, signal?: AbortSignal) {
     return http.get<AdminArkReviewPage>("/admin/ark-portraits/reviews", { params: compactApiParams(query), signal });
 }
 
 export function approveAdminArkAssets(ids: string[]) {
-    return http.post<AdminArkReviewResult>("/admin/ark-portraits/reviews/approve", { ids });
+    return http.post<{ batch: AdminArkApprovalBatch }>("/admin/ark-portraits/reviews/approve", { ids });
+}
+
+export function listAdminArkApprovalBatches(signal?: AbortSignal) {
+    return http.get<{ batches: AdminArkApprovalBatch[] }>("/admin/ark-portraits/reviews/approval-batches", { signal });
 }
 
 export function rejectAdminArkAssets(ids: string[], reason: string) {

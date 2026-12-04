@@ -24,7 +24,7 @@ type taskRouteExecutionStubResult struct {
 	err       error
 }
 
-func (p *taskRouteExecutionPortStub) markRouteAttemptDispatching(attempt *model.RouteAttempt) error {
+func (p *taskRouteExecutionPortStub) markRouteAttemptDispatching(_ *model.Task, attempt *model.RouteAttempt) error {
 	p.dispatchCalls = append(p.dispatchCalls, attempt.RouteID)
 	return nil
 }
@@ -40,12 +40,13 @@ func (p *taskRouteExecutionPortStub) refreshTaskProviderState(*model.Task) error
 	return nil
 }
 
-func (p *taskRouteExecutionPortStub) finishTaskRouteAttempt(attempt *model.RouteAttempt, _ *model.Task, taskErr error) {
+func (p *taskRouteExecutionPortStub) finishTaskRouteAttempt(attempt *model.RouteAttempt, _ *model.Task, taskErr error) error {
 	if taskErr == nil {
 		p.finished = append(p.finished, attempt.RouteID+":succeeded")
-		return
+		return nil
 	}
 	p.finished = append(p.finished, attempt.RouteID+":failed")
+	return nil
 }
 
 func (p *taskRouteExecutionPortStub) nextRouteAttemptAfterFailure(_ *model.Task, attempt *model.RouteAttempt, _ error) (*model.RouteAttempt, error) {

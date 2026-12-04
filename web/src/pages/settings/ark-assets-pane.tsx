@@ -11,7 +11,7 @@ import { StatusBadge } from "@/components/ui/base/badges";
 import { formatCredits } from "@/constant/credits";
 import { currentLocale } from "@/i18n";
 import { useArkLibraryReconcile } from "@/hooks/use-ark-library-reconcile";
-import { ARK_GROUP_KINDS, arkGroupLimit, arkGroupPrice, arkGroupQuotaLeft, arkKindEnabled, arkLibraryProgressMap, arkReviewRequired, formatArkDate, formatArkTime } from "@/lib/ark-assets";
+import { ARK_GROUP_KINDS, arkAssetProcessing, arkGroupLimit, arkGroupPrice, arkGroupQuotaLeft, arkKindEnabled, arkLibraryProgressMap, arkReviewRequired, formatArkDate, formatArkTime } from "@/lib/ark-assets";
 import { cn } from "@/lib/utils";
 import { arkPortraitOverviewQueryKey, getArkPortraitOverview, type ArkGroupKind, type ArkPortraitGroup, type ArkPortraitSession } from "@/services/api/ark-portraits";
 
@@ -44,7 +44,7 @@ export function ArkAssetsPane() {
         queryKey: arkPortraitOverviewQueryKey,
         queryFn: ({ signal }) => getArkPortraitOverview(signal),
         // 有方舟审核中的素材时定时刷新；平台审核需要等管理员处理，不做高频轮询。
-        refetchInterval: (query) => (query.state.data?.groups.some((group) => group.owned && group.assets.some((asset) => asset.status === "processing")) ? 6_000 : false),
+        refetchInterval: (query) => (query.state.data?.groups.some((group) => group.owned && group.assets.some((asset) => arkAssetProcessing(asset.status))) ? 6_000 : false),
     });
     const overview = overviewQuery.data;
     useArkLibraryReconcile(overview);
@@ -115,7 +115,7 @@ export function ArkAssetsPane() {
     const quotaLeft = arkGroupQuotaLeft(overview, kind);
     const kindEnabled = arkKindEnabled(config, kind);
     const pendingReview = kindGroups.reduce((sum, group) => sum + (group.owned ? group.assets.filter((asset) => asset.status === "pending_review").length : 0), 0);
-    const processing = kindGroups.reduce((sum, group) => sum + (group.owned ? group.assets.filter((asset) => asset.status === "processing").length : 0), 0);
+    const processing = kindGroups.reduce((sum, group) => sum + (group.owned ? group.assets.filter((asset) => arkAssetProcessing(asset.status)).length : 0), 0);
     const createDisabledReason = !kindEnabled ? t("library.ark.create.disabled") : quotaLeft <= 0 ? t("library.ark.create.limitReached", { limit: arkGroupLimit(config, kind) }) : "";
     const pendingSessions = kind === "real" ? overview.sessions : [];
 

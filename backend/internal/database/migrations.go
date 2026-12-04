@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 137
+const CurrentSchemaVersion int64 = 138
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -518,6 +518,29 @@ var schemaMigrations = []migration{
 			return nil
 		}
 		return tx.Migrator().AddColumn(&model.DramaSceneRevision{}, "NewShotDurationsJSON")
+	}},
+	{version: 138, name: "provider_upload_scheduling", checksum: "sha256:provider-upload-scheduling-v1", apply: func(tx *gorm.DB) error {
+		migrator := tx.Migrator()
+		for _, column := range []struct {
+			entity any
+			name   string
+		}{
+			{&model.Task{}, "ProviderUploadEncrypted"},
+			{&model.ArkPrivateAssetBinding{}, "UploadRejections"},
+			{&model.ArkPrivateAssetBinding{}, "AuditNextPollAt"},
+			{&model.ArkPrivateAssetBinding{}, "AuditLeaseUntil"},
+			{&model.ArkPortraitAsset{}, "ApprovalBatchID"},
+		} {
+			if migrator.HasTable(column.entity) && !migrator.HasColumn(column.entity, column.name) {
+				if err := migrator.AddColumn(column.entity, column.name); err != nil {
+					return err
+				}
+			}
+		}
+		if err := migrateArkPrivateAssetBindingScope(tx); err != nil {
+			return err
+		}
+		return tx.AutoMigrate(&model.ArkPortraitApprovalBatch{})
 	}},
 }
 

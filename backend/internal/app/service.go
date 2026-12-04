@@ -422,6 +422,7 @@ func (s *Service) refreshTaskProviderState(task *model.Task) error {
 	}
 	task.PollStage = latest.PollStage
 	task.NextPollAt = latest.NextPollAt
+	task.ProviderUploadEncrypted = latest.ProviderUploadEncrypted
 	task.ProviderCancelStatus = latest.ProviderCancelStatus
 	task.ProviderCancelError = latest.ProviderCancelError
 	task.ProviderCancelAttempts = latest.ProviderCancelAttempts

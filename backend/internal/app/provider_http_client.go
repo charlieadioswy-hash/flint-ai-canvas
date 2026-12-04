@@ -308,6 +308,34 @@ func doBinaryWithConsumer(req *http.Request, onChunk func(string, []byte)) ([]by
 	}
 	ApplyDefaultOutboundHeaders(req)
 	client := OutboundHTTPClientWithProxy(requestTimeout, channelProxyURL)
+	if upload, ok := req.Context().Value(providerUploadPlatformKey{}).(providerUploadRequest); ok &&
+		(requestKind == "upload" || (requestKind == "" && upload.service != nil)) {
+		service := upload.service
+		if service == nil {
+			service = runtimeService
+		}
+		if service != nil {
+			if err := service.waitForProviderUpload(req.Context(), upload.platform); err != nil {
+				return nil, "", err
+			}
+		}
+		if upload.onDispatch != nil {
+			if err := req.Context().Err(); err != nil {
+				return nil, "", err
+			}
+			upload.onDispatch()
+		}
+	} else if runtimeService != nil {
+		kind := firstNonEmpty(requestKind, providerRequestKind(req.Method, req.URL.Path))
+		if mark, ok := req.Context().Value(generationDispatchKey{}).(func() error); ok && (kind == "create" || kind == "repair") {
+			if err := req.Context().Err(); err != nil {
+				return nil, "", err
+			}
+			if err := mark(); err != nil {
+				return nil, "", err
+			}
+		}
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		err = providerConnectionError(err)
