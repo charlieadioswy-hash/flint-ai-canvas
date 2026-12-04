@@ -122,7 +122,8 @@ func migrateArkPrivateAssetBindingScope(tx *gorm.DB) error {
 		}
 	}
 	if migrator.HasIndex(binding, legacyArkPrivateAssetBindingIndex) {
-		return migrator.DropIndex(binding, legacyArkPrivateAssetBindingIndex)
+		// The GORM PostgreSQL migrator emits CURRENT_SCHEMA() as an invalid DROP INDEX qualifier.
+		return tx.Exec("DROP INDEX IF EXISTS " + legacyArkPrivateAssetBindingIndex).Error
 	}
 	return nil
 }
