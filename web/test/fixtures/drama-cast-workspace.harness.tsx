@@ -1595,7 +1595,7 @@ test("media status and lock polling preserve unsaved appearance, prompt and styl
     );
 });
 
-test("主体自动保存完成后可切换锁定，随后编辑沿用新版本", async () => {
+test("资产详情隐藏锁定形象开关，锁定状态刷新后保存沿用新版本", async () => {
     const target = { ...hero, imageOptionsJson: JSON.stringify({ subjectReferenceIds: ["subject-reference"] }) };
     let current = { ...target };
     const update = spyOn(api, "updateDramaCast").mockImplementation(async (_projectId, _castId, patch) => {
@@ -1605,18 +1605,19 @@ test("主体自动保存完成后可切换锁定，随后编辑沿用新版本",
     const generation = spyGeneration();
     await render(<PanelHarness items={[target]} />);
     const editor = host.querySelector(".drama-view-side")!;
+    expect(editor.textContent).not.toContain("锁定形象");
     await fill("外貌描述", "保留草稿中的白色风衣", editor);
     await fill("参考图生成提示词", "保留草稿中的暖色侧光", editor);
     await click("移除主体参考 1", editor);
-    expect(editor.querySelector<HTMLButtonElement>('.drama-switch-label [role="switch"]')?.disabled).toBe(true);
     await waitForAutoSave();
-    await act(async () => editor.querySelector<HTMLButtonElement>('.drama-switch-label [role="switch"]')!.click());
-    await settleUntil(() => update.mock.calls.length === 2);
-    expect(update.mock.calls[1][2]).toEqual({ locked: true });
+    expect(update).toHaveBeenCalledTimes(1);
+    current = { ...current, locked: true, revision: 3 };
+    await render(<PanelHarness items={[current]} />);
+    expect(editor.textContent).not.toContain("锁定形象");
     await fill("外貌描述", "保留草稿中的白色风衣和银纽扣", editor);
     await waitForAutoSave();
-    await settleUntil(() => update.mock.calls.length === 3);
-    expect(update.mock.calls[2][2]).toEqual(expect.objectContaining({ expectedCastRevision: 3, appearance: "保留草稿中的白色风衣和银纽扣", imageOptions: expect.objectContaining({ subjectReferenceIds: [] }) }));
+    await settleUntil(() => update.mock.calls.length === 2);
+    expect(update.mock.calls[1][2]).toEqual(expect.objectContaining({ expectedCastRevision: 3, appearance: "保留草稿中的白色风衣和银纽扣", imageOptions: expect.objectContaining({ subjectReferenceIds: [] }) }));
     expectNoGeneration(generation);
 });
 

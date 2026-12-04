@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Checkbox, Dropdown, Input, InputNumber, Select, Switch } from "antd";
+import { App, Button, Checkbox, Dropdown, Input, InputNumber, Select } from "antd";
 import { useBlocker } from "react-router";
 import {
     AlertCircle,
@@ -744,13 +744,6 @@ function CastEditorForm({
             saveInFlight.current = false;
         },
     });
-    const lock = useMutation({
-        mutationFn: (locked: boolean) => updateDramaCast(projectId, cast.id, { locked }),
-        onSuccess: ({ cast: updated }) => {
-            acceptIndependentUpdate(updated);
-            onChanged();
-        },
-    });
     const regenerate = useMutation({
         mutationFn: async (isCurrent: () => boolean) => {
             const acceptedQuote = imageQuote.data;
@@ -814,8 +807,8 @@ function CastEditorForm({
         const label = `${cast.lookName || cast.name} · ${kindLabel}参考图`;
         setPreviewImage({ resourceId, alt: take ? `${label} · V${take.version}` : label });
     };
-    const editBlocked = Boolean(selectedView) || regenerate.isPending || upload.isPending || libraryPickPending || viewBusy || lock.isPending || lookState.busy || regenerationGuard.busy || mediaBusy(cast.imageStatus);
-    const saving = autoSave.isPending || regenerate.isPending || upload.isPending || libraryPickPending || referenceUploadPending || lock.isPending || lookState.busy || regenerationGuard.busy;
+    const editBlocked = Boolean(selectedView) || regenerate.isPending || upload.isPending || libraryPickPending || viewBusy || lookState.busy || regenerationGuard.busy || mediaBusy(cast.imageStatus);
+    const saving = autoSave.isPending || regenerate.isPending || upload.isPending || libraryPickPending || referenceUploadPending || lookState.busy || regenerationGuard.busy;
     const busy = saving || viewBusy || mediaBusy(cast.imageStatus) || dirty;
     const dropDisabled = selectedView ? selectedView.dropDisabled : busy || mainDropDisabled;
     const mainActions = [
@@ -984,11 +977,6 @@ function CastEditorForm({
                     <span className="drama-eyebrow">
                         {kindLabel}设定{selectedView ? " · 在主视图编辑" : ""}
                     </span>
-                    <label className="drama-switch-label">
-                        <Lock className="size-3.5" />
-                        锁定形象
-                        <Switch size="small" checked={cast.locked} disabled={busy} loading={lock.isPending} onChange={(checked) => lock.mutate(checked)} />
-                    </label>
                 </div>
                 <div className="drama-editor-assistance" inert={Boolean(selectedView)}>
                     {tools}
