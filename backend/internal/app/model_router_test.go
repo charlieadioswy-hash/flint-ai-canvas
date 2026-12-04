@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -31,6 +32,37 @@ func TestRouteCooldownIsScopedToModelServiceRateLimits(t *testing.T) {
 				t.Fatalf("same-channel model blocked = %v, want %v (failure code %q)", blocked, test.wantBlocked, attempt.FailureCode)
 			}
 		})
+	}
+}
+
+func TestArkUploadExhaustionStopsLogicalRouteFallback(t *testing.T) {
+	s, db := newMediaRecoveryTestService(t)
+	leaseExpiresAt := time.Now().Add(time.Minute)
+	task := &model.Task{
+		ID: "ark-video", UserID: "media-user", Type: "canvas_video", Status: model.TaskStatusRunning,
+		LogicalModelID: "logical-video", RouteRun: 1, LeaseOwner: "worker-a", LeaseExpiresAt: &leaseExpiresAt,
+	}
+	if err := db.Create(task).Error; err != nil {
+		t.Fatal(err)
+	}
+	attempt := &model.RouteAttempt{
+		ID: "ark-route-attempt", TaskID: task.ID, RouteRun: task.RouteRun, AttemptNumber: 1,
+		Status: "selected", DispatchState: "not_sent", StartedAt: time.Now(),
+	}
+	if err := s.repo.CreateRouteAttempt(attempt); err != nil {
+		t.Fatal(err)
+	}
+	upstream := providerHTTPError{StatusCode: http.StatusTooManyRequests}
+	exhausted := providerPreparationError{Err: arkPrivateAssetUploadExhaustedError{upstream: upstream}}
+	if err := s.finishTaskRouteAttempt(attempt, task, exhausted); err != nil {
+		t.Fatal(err)
+	}
+	if next, err := s.nextRouteAttemptAfterFailure(task, attempt, exhausted); err != nil || next != nil {
+		t.Fatalf("exhausted upload tried a fallback: %+v, %v", next, err)
+	}
+	var resumedFailure arkPrivateAssetUploadExhaustedError
+	if next, err := s.beginTaskRouteAttempt(task); !errors.As(err, &resumedFailure) || next != nil {
+		t.Fatalf("worker did not recover the terminal upload result: %+v, %v", next, err)
 	}
 }
 

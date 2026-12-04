@@ -20,7 +20,7 @@ import { prepareScreenUV, prepareScreenSubject, prepareScreenDisplayMask } from 
 import { forkScreenProjectDraft, switchScreenProjectDraft, setScreenProjectDelivery, updateScreenProjectDraft, updateScreenProjectRefinement } from "./screen-project-storage";
 import { exportScreenVersion } from "./screen-delivery";
 import { screenWizardLiblibPromptError, screenWizardEffectivePrompt } from "./screen-wizard-prompt-optimization";
-import { optimizeScreenWizardPrompts, screenPromptOptimizationModel, type ScreenPromptReference } from "./screen-wizard-prompt-task";
+import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, screenPromptOptimizationRequirements, type ScreenPromptReference } from "./screen-wizard-prompt-task";
 import { screenProjectVersionNodes } from "./screen-project-library";
 import { screenVersionLabels } from "./screen-version-label";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
@@ -154,6 +154,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const draftId = useRef(canvasId);
     const project = projects.find((item) => item.id === (canvasId || draftId.current));
     const [model, setModelValue] = useState("");
+    const [promptTextModel, setPromptTextModel] = useState("");
     const [sizeSelection, setSizeSelection] = useState<{ value: string; mode: ScreenOutputSizeMode } | null>(null);
     const [quality, setQuality] = useState("auto");
     const [imageResolution, setImageResolution] = useState("auto");
@@ -497,7 +498,8 @@ export function useScreenCreation(): ScreenStudioProps {
     const controls = screenStructureControls(baseConfig, model, advanced, Boolean(outputMask));
     const { primary, secondary } = "error" in controls ? {} : controls;
     const uvOnlyControl = !fixedStructureControls && mask && !outputMask ? primary : undefined;
-    let disabledReason = screenModelError(baseConfig, model, Boolean(outputMask));
+    const imageModelError = screenModelError(baseConfig, model, Boolean(outputMask));
+    let disabledReason = imageModelError;
     if (!disabledReason && protocol === "liblib-image") disabledReason = liblibLoraConfigurationError(advanced.additionalNetwork, profile?.lora, protocol);
     if (!disabledReason && !mask) disabledReason = "请上传屏幕 UV 结构图";
     if (!disabledReason && !screenGenerationText(prompt)) disabledReason = "请输入画面描述";
@@ -551,21 +553,31 @@ export function useScreenCreation(): ScreenStudioProps {
     const workingIssue = isGenerationStep && structureInput && !workingStructure ? analysis?.error || "正在分析屏幕结构工作图…" : "";
     const optimizationReferences = useMemo(() => {
         const images: ScreenPromptReference[] = [];
-        if (mask && workingStructure) images.push({ role: "structure", image: mask });
+        if (mask) images.push({ role: "structure", image: mask });
         if (subjectImage?.storageKey) images.push({ role: "subject", image: subjectImage });
         return images;
-    }, [mask, workingStructure, subjectImage]);
+    }, [mask, subjectImage]);
+    const hasSubjectReference = Boolean(subjectImage?.storageKey);
+    const optimizationChoices = useMemo(() => (isGenerationStep ? screenPromptOptimizationChoices(baseConfig) : []), [baseConfig, isGenerationStep]);
     const optimizationModel = useMemo(
         () =>
-            isGenerationStep && workingStructure
+            isGenerationStep
                 ? screenPromptOptimizationModel(
                       baseConfig,
                       optimizationReferences.map(({ role }) => role),
-                      Boolean(workingStructure.geometry),
+                      promptTextModel,
                   )
                 : undefined,
-        [baseConfig, optimizationReferences, isGenerationStep, workingStructure],
+        [baseConfig, optimizationReferences, isGenerationStep, promptTextModel],
     );
+    let promptOptimizationIssue = workingIssue;
+    if (promptTextModel && !optimizationChoices.includes(promptTextModel)) {
+        promptOptimizationIssue = "所选文本模型当前不可用，请重新选择。";
+    } else if (!optimizationModel && hasSubjectReference) {
+        promptOptimizationIssue = promptTextModel ? "所选文本模型无法读取主体参考图，请选择支持图片输入的文本模型。" : "暂无可读取主体参考图的文本模型。";
+    } else if (optimizationModel && !structureInput) {
+        promptOptimizationIssue = mask ? imageModelError || sizeError || "请先选择有效的输出尺寸。" : "请先上传屏幕 UV 结构图或透明蒙版。";
+    }
     const attachedOptimizationReferences = optimizationReferences.filter(({ role }) => optimizationModel?.referenceRoles.includes(role));
     const submissionPrompt = (positive: string, geometry: ScreenUVGeometry | undefined = workingStructure?.geometry) => {
         if (!mask) return positive;
@@ -1109,7 +1121,14 @@ export function useScreenCreation(): ScreenStudioProps {
         fixedStructureControls,
         prompt,
         automaticPrompt,
-        promptOptimizationUnavailableReason: workingIssue || undefined,
+        promptOptimizationUnavailableReason: promptOptimizationIssue || undefined,
+        promptOptimizationPicker: {
+            config: baseConfig,
+            value: optimizationModel?.model || "",
+            choices: optimizationChoices,
+            requirements: hasSubjectReference ? screenPromptOptimizationRequirements(1) : undefined,
+            onChange: setPromptTextModel,
+        },
         promptOptimization:
             optimizationModel && workingStructure && workingSignal
                 ? {

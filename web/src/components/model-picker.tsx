@@ -27,6 +27,7 @@ type ModelPickerProps = {
     className?: string;
     popoverClassName?: string;
     fullWidth?: boolean;
+    disabled?: boolean;
     placeholder?: string;
     onMissingConfig?: () => void;
     showSelectedPrice?: boolean;
@@ -51,6 +52,7 @@ export function ModelPicker({
     className,
     popoverClassName,
     fullWidth = false,
+    disabled = false,
     placeholder = "选择模型",
     onMissingConfig,
     showSelectedPrice = true,
@@ -70,7 +72,9 @@ export function ModelPicker({
     // 双保险：即使 store merge 写出非法 theme，这里也兜底到 dark，避免 "reading 'node'" 崩溃
     const rawTheme = useActiveTheme();
     const theme = (canvasThemes[rawTheme as keyof typeof canvasThemes] ?? canvasThemes.dark) as CanvasTheme;
-    const [open, setOpen] = useState(false);
+    const [expanded, setOpen] = useState(false);
+    const open = expanded && !disabled;
+    const menuOpen = useRef(open);
     const popoverRef = usePopoverAnchorAlign(open);
     const [availableHeight, setAvailableHeight] = useState(0);
     const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
@@ -113,6 +117,12 @@ export function ModelPicker({
     // 仅 adaptiveTrigger 入口使用（其余入口仍走原来的 pickerModelDisplayName/pickerModelOptionLabel 整串）。
     // 收纳本身由 canvas-cloud-agent.css 的容器查询完成，与同排「自动/技能/默认」控件同一套写法。
     const currentLabelParts = adaptiveTrigger && current ? triggerLabelParts(config, current, creationVariant, showConfiguredModelName) : null;
+
+    useLayoutEffect(() => {
+        // 弹层关闭期间可能保留上次渲染的选项，点击回调以当前状态为准。
+        menuOpen.current = open;
+        if (disabled && expanded) setOpen(false);
+    }, [disabled, expanded, open]);
 
     useLayoutEffect(() => {
         if (!open) return;
@@ -166,6 +176,7 @@ export function ModelPicker({
     }, [open]);
 
     const setPickerOpen = (nextOpen: boolean) => {
+        if (nextOpen && disabled) return;
         if (nextOpen && !options.length && !catalogPending) onMissingConfig?.();
         if (nextOpen) window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
         if (nextOpen) {
@@ -323,7 +334,7 @@ export function ModelPicker({
                                                     className="canvas-model-picker-option disabled:cursor-not-allowed disabled:opacity-45"
                                                     style={{ background: selected ? theme.toolbar.activeBg : "transparent", color: theme.node.text }}
                                                     onClick={() => {
-                                                        if (!model) return;
+                                                        if (!model || !menuOpen.current) return;
                                                         onChange(model);
                                                         setOpen(false);
                                                         window.requestAnimationFrame(() => triggerRef.current?.focus());
@@ -397,6 +408,7 @@ export function ModelPicker({
                 <button
                     ref={triggerRef}
                     type="button"
+                    disabled={disabled}
                     className={cn("canvas-composer-model-picker", fullWidth ? "w-full" : "min-w-36 max-w-full", className)}
                     aria-haspopup="listbox"
                     aria-expanded={open}

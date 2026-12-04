@@ -12,12 +12,16 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+const routeFailureArkAssetUploadExhausted = "ark_asset_upload_exhausted"
+const routeFailureArkAssetUploadState = "ark_asset_upload_state"
 
 func (s *Service) createRouteAttempt(task *model.Task, routed *RoutedModel, attemptNumber int) (*model.RouteAttempt, error) {
 	id, err := s.repo.NextPrefixedID("ATTEMPT")
@@ -76,6 +80,9 @@ func (s *Service) beginTaskRouteAttempt(task *model.Task) (*model.RouteAttempt, 
 			}
 			return nil, routeDispatchUncertainError{"上一次提交结果不明确，为避免重复扣费已停止自动重发"}
 		case "rejected_no_job":
+			if err := arkUploadPreparationFailure(existing); err != nil {
+				return nil, err
+			}
 			if task.LogicalModelID == "" {
 				return nil, errors.New("上游已拒绝本次请求，请检查渠道配置后再试")
 			}
@@ -101,10 +108,30 @@ func (s *Service) markRouteAttemptDispatching(task *model.Task, attempt *model.R
 	}
 	// A stale worker must not dispatch the same selected attempt a second time.
 	if err := s.repo.MarkRouteAttemptDispatching(attempt.ID, task); err != nil {
+		if stored, readErr := s.repo.RouteAttempt(attempt.ID); readErr == nil {
+			if failure := arkUploadPreparationFailure(stored); failure != nil {
+				return failure
+			}
+		}
 		return routeDispatchUncertainError{"提交状态未能独占确认，为避免重复扣费已停止自动重发"}
 	}
 	attempt.Status, attempt.DispatchState = "dispatching", "submission_unknown"
 	return nil
+}
+
+func arkUploadPreparationFailure(attempt *model.RouteAttempt) error {
+	switch attempt.FailureCode {
+	case routeFailureArkAssetUploadExhausted:
+		return providerPreparationError{Err: arkPrivateAssetUploadExhaustedError{
+			upstream: providerHTTPError{StatusCode: http.StatusTooManyRequests},
+		}}
+	case routeFailureArkAssetUploadState:
+		return providerPreparationError{Err: arkPrivateAssetUploadStateError{
+			err: errors.New(attempt.FailureMessage),
+		}}
+	default:
+		return nil
+	}
 }
 
 type routeDispatchUncertainError struct{ message string }
@@ -339,6 +366,10 @@ func (s *Service) nextRouteAttemptAfterFailure(task *model.Task, attempt *model.
 	if task == nil || task.LogicalModelID == "" || attempt == nil || attempt.DispatchState != "rejected_no_job" {
 		return nil, nil
 	}
+	// Terminal Ark preparation failures belong to the task, not the model route.
+	if arkUploadPreparationFailure(attempt) != nil {
+		return nil, nil
+	}
 	if errors.Is(taskErr, context.Canceled) || errors.Is(taskErr, context.DeadlineExceeded) {
 		return nil, nil
 	}
@@ -490,6 +521,9 @@ func (s *Service) finishTaskRouteAttempt(attempt *model.RouteAttempt, task *mode
 	if attempt == nil {
 		return nil
 	}
+	if attempt.DispatchState == "rejected_no_job" && arkUploadPreparationFailure(attempt) != nil {
+		return nil // The Ark upload committed this unsent result with its binding.
+	}
 	previousState := attempt.DispatchState
 	now := time.Now()
 	attempt.CompletedAt = &now
@@ -520,6 +554,14 @@ func (s *Service) finishTaskRouteAttempt(attempt *model.RouteAttempt, task *mode
 func routeFailureCode(err error) string {
 	if code, _ := ChannelSlotFailureDetails(err); code != "" {
 		return code
+	}
+	var arkAssetExhausted arkPrivateAssetUploadExhaustedError
+	if errors.As(err, &arkAssetExhausted) {
+		return routeFailureArkAssetUploadExhausted
+	}
+	var arkAssetState arkPrivateAssetUploadStateError
+	if errors.As(err, &arkAssetState) {
+		return routeFailureArkAssetUploadState
 	}
 	var arkAssetLimit arkPrivateAssetRateLimitError
 	if errors.As(err, &arkAssetLimit) {

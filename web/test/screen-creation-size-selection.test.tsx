@@ -507,6 +507,73 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
+    test("手动选择文本模型后，提示词优化使用该模型及其参考图能力", async () => {
+        const optimization = await import("../src/pages/screen-creation/screen-wizard-prompt-task");
+        const textModels = ["prompt-plain", "prompt-vision"];
+        const textChannel = configModule.createModelChannel({
+            id: "prompt-text-channel",
+            scope: "system",
+            baseUrl: "https://provider.example",
+            apiKey: "system",
+            interfaceType: "chat-completion",
+            models: textModels,
+            modelCosts: textModels.map((model, maxImages) => ({
+                model,
+                capability: "text",
+                protocol: "chat-completion",
+                billingMode: "token",
+                inputTokenPriceMicrocredits: 0,
+                outputTokenPriceMicrocredits: 0,
+                cachedTokenPriceMicrocredits: 0,
+                capabilityConfig: { version: 1, text: { contextWindowTokens: 32768, maxOutputTokens: 4096, references: { promptMaxChars: 32768, maxImages, maxImageBytes: 1024 * 1024, maxVideos: 0, maxVideoBytes: 0 } } },
+            })),
+        });
+        const [plain, vision] = textModels.map((model) => configModule.encodeChannelModel(textChannel.id, model));
+        const catalog = spyOn(configModule, "useEffectiveConfig").mockReturnValue({ ...config, textModel: plain, channels: [channel, textChannel] });
+        const optimize = spyOn(optimization, "optimizeScreenWizardPrompts").mockResolvedValue({ positive: "A music box", negative: "" });
+        const prepareSubject = spyOn(wizardMedia, "prepareScreenSubject").mockImplementation(async (file) => {
+            const original = { storageKey: "", name: file.name, blob: file, url: "", width: 320, height: 240 };
+            return { original, image: original };
+        });
+        try {
+            await withScreen("/screen-creation", async (screen, upload) => {
+                await upload("1280x720");
+                await act(async () => screen().goStep(4));
+                expect(screen().promptOptimizationPicker?.value).toBe(vision);
+                const context = screen().promptOptimization!.context;
+                await act(async () => screen().promptOptimizationPicker!.onChange(plain));
+                expect(screen().promptOptimizationPicker?.value).toBe(plain);
+                expect(screen().promptOptimization!.context).not.toBe(context);
+                await screen().promptOptimization!.run({ positive: "八音盒", negative: "" }, new AbortController().signal);
+                expect(optimize.mock.calls[0][1]).toBe(plain);
+                expect(optimize.mock.calls[0][3]).toEqual([]);
+
+                await act(async () => screen().uploadSubject(new File(["reference"], "subject.png", { type: "image/png" })));
+                expect(screen().promptOptimizationPicker?.requirements?.input?.imageCount).toBe(1);
+                expect(screen().promptOptimization).toBeUndefined();
+                expect(screen().promptOptimizationUnavailableReason).toContain("所选文本模型无法读取主体参考图");
+                await act(async () => screen().promptOptimizationPicker!.onChange(vision));
+                expect(screen().promptOptimizationPicker?.value).toBe(vision);
+                await screen().promptOptimization!.run({ positive: "八音盒", negative: "" }, new AbortController().signal);
+                expect(optimize.mock.calls[1][1]).toBe(vision);
+                expect(optimize.mock.calls[1][3]).toMatchObject([{ role: "subject", image: { storageKey: "resource:subject.png" } }]);
+            });
+
+            catalog.mockReturnValue({ ...config, textModel: plain, channels: [textChannel] });
+            await withScreen("/screen-creation", async (screen, upload) => {
+                await upload("1280x720");
+                await act(async () => screen().goStep(4));
+                expect(screen().promptOptimizationPicker?.value).toBe(vision);
+                expect(screen().promptOptimization).toBeUndefined();
+                expect(screen().promptOptimizationUnavailableReason).toContain("暂无可用的异形屏模型");
+            });
+        } finally {
+            catalog.mockReturnValue(config);
+            optimize.mockRestore();
+            prepareSubject.mockRestore();
+        }
+    });
+
     test("Liblib 只为发送的 UV 约束和 LoRA 预留提示词空间", async () => {
         const [{ createScreenProject }, { useCanvasStore }, sync, optimization] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),

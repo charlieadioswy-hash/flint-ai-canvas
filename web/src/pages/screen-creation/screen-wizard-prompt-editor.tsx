@@ -1,5 +1,5 @@
 import { Button, Input } from "antd";
-import { useId, useLayoutEffect, useRef, useState } from "react";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 
 type Prompts = { positive: string; negative: string };
 
@@ -7,6 +7,7 @@ type Props = {
     sourcePrompt: string;
     prompt: string;
     negativePrompt: string;
+    modelPicker?: (disabled: boolean) => ReactNode;
     onChange: (positive: string, negative: string) => void;
     onOptimize?: (input: Prompts, signal: AbortSignal) => Promise<Prompts>;
     optimizationContext?: string;
@@ -16,7 +17,7 @@ type Props = {
     disabled?: boolean;
 };
 
-export function ScreenWizardPromptEditor({ sourcePrompt, prompt, negativePrompt, onChange, onOptimize, optimizationContext, optimizationHint, optimizationUnavailableReason, showNegative = true, disabled }: Props) {
+export function ScreenWizardPromptEditor({ sourcePrompt, prompt, negativePrompt, modelPicker, onChange, onOptimize, optimizationContext, optimizationHint, optimizationUnavailableReason, showNegative = true, disabled }: Props) {
     const positivePromptId = useId();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
@@ -62,9 +63,12 @@ export function ScreenWizardPromptEditor({ sourcePrompt, prompt, negativePrompt,
                     <label className="screen-creation-field-label" htmlFor={positivePromptId}>
                         发送给模型的正向提示词
                     </label>
-                    <Button size="small" loading={busy} disabled={disabled || Boolean(optimizationUnavailableReason) || !onOptimize} onClick={optimize}>
-                        AI 优化并译为英文
-                    </Button>
+                    <div className="screen-wizard-prompt-actions">
+                        {modelPicker && <div className="screen-wizard-prompt-model">{modelPicker(Boolean(disabled || busy))}</div>}
+                        <Button loading={busy} disabled={disabled || Boolean(optimizationUnavailableReason) || !onOptimize} onClick={optimize}>
+                            AI 优化并译为英文
+                        </Button>
+                    </div>
                 </div>
                 <Input.TextArea id={positivePromptId} value={prompt} aria-label="发送给模型的正向提示词" disabled={disabled} onChange={(event) => edit(event.target.value, negativePrompt)} autoSize={{ minRows: 3, maxRows: 10 }} />
             </div>

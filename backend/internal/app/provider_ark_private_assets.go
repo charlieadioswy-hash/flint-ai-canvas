@@ -9,6 +9,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,7 +32,7 @@ const (
 	arkPrivateAssetStatusFail       = "failed"
 	arkPrivateAssetPollLimit        = 3 * time.Minute
 	arkPrivateAssetPollInterval     = 2 * time.Second
-	arkPrivateAssetWriteAttempts    = 3
+	arkPrivateAssetWriteAttempts    = 10
 	arkPrivateAssetWriteRetryBudget = 2 * time.Minute
 )
 
@@ -218,6 +219,17 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 			"GroupId": binding.AssetGroupID, "AssetType": "Image",
 			"Name": "ark-private-asset-" + resource.ID, "ProjectName": setting.ProjectName,
 		}, func() error {
+			// A worker may have reclaimed the task just before the previous
+			// upload recorded its terminal result and released this binding.
+			if attempt, _ := ctx.Value(taskRouteAttemptKey{}).(*model.RouteAttempt); attempt != nil {
+				stored, err := s.repo.RouteAttempt(attempt.ID)
+				if err != nil {
+					return arkPrivateAssetUploadStateError{err: fmt.Errorf("核对方舟素材上传状态失败：%w", err)}
+				}
+				if err := arkUploadPreparationFailure(stored); err != nil {
+					return err
+				}
+			}
 			claimed, err := s.repo.ClaimArkPrivateAssetBinding(binding, arkPrivateAssetStatusNew)
 			if err != nil {
 				return err
@@ -237,21 +249,10 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 			if !sent || arkAssetRequestRejected(err) {
 				var limited arkPrivateAssetRateLimitError
 				if errors.As(err, &limited) {
-					binding.UploadRejections++
-					delay, pauseErr := s.pauseAfterArkUploadRejection(context.WithoutCancel(ctx), limited, binding.UploadRejections)
 					scheduled := ctx.Value(providerUploadSchedulerKey{}) != nil
-					retry := pauseErr == nil && binding.UploadRejections < arkPrivateAssetWriteAttempts && (scheduled || delay <= remaining)
-					if !retry {
-						binding.UploadRejections = 0
-					}
-					if releaseErr := s.releaseArkPrivateAssetBinding(binding); releaseErr != nil {
-						return "", errors.Join(err, pauseErr, releaseErr)
-					}
-					if pauseErr != nil {
-						return "", errors.Join(err, pauseErr)
-					}
-					if !retry {
-						return "", arkPrivateAssetRateLimitError{upstream: limited.upstream, message: "方舟素材库上传限流，请稍后重试"}
+					delay, recordErr := s.recordArkUploadRejection(ctx, binding, limited, remaining, scheduled)
+					if recordErr != nil {
+						return "", recordErr
 					}
 					if scheduled {
 						return "", providerUploadPending{delay: delay}
@@ -259,7 +260,10 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 					remaining -= delay
 					continue
 				}
-				return "", errors.Join(err, s.releaseArkPrivateAssetBinding(binding))
+				if releaseErr := s.releaseArkPrivateAssetBinding(binding, nil); releaseErr != nil {
+					return "", errors.Join(err, arkPrivateAssetUploadStateError{err: releaseErr})
+				}
+				return "", err
 			}
 			return "", s.failArkPrivateAssetBinding(binding, err)
 		}
@@ -408,7 +412,7 @@ func (s *Service) waitForArkPrivateAsset(ctx context.Context, binding *model.Ark
 			return "", fmt.Errorf("方舟可信素材审核失败：%s", defaultString(binding.Error, "请更换拥有使用权的虚拟人物素材后重试"))
 		case arkPrivateAssetStatusNew:
 			if time.Since(binding.UpdatedAt) >= providerHTTPTimeout {
-				return "", errors.New("方舟可信素材提交结果未确认，请核对方舟素材库")
+				return "", arkPrivateAssetUploadStateError{err: errors.New("方舟可信素材提交结果未确认，请核对方舟素材库")}
 			}
 		case arkPrivateAssetStatusWait:
 			if binding.ArkAssetID == "" {
@@ -541,9 +545,86 @@ func (s *Service) failArkPrivateAssetBinding(binding *model.ArkPrivateAssetBindi
 	return errors.New(binding.Error)
 }
 
-func (s *Service) releaseArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding) error {
-	binding.Status, binding.Error = arkPrivateAssetStatusQueued, ""
-	return s.repo.FinishArkPrivateAssetBindingUpload(binding, arkPrivateAssetStatusNew)
+func (s *Service) recordArkUploadRejection(ctx context.Context, binding *model.ArkPrivateAssetBinding, limited arkPrivateAssetRateLimitError, remaining time.Duration, scheduled bool) (time.Duration, error) {
+	attempt, _ := ctx.Value(taskRouteAttemptKey{}).(*model.RouteAttempt)
+	checkpoint, err := loadTaskProviderUploads(ctx)
+	if err != nil {
+		return 0, s.stopArkUpload(binding, attempt, arkPrivateAssetUploadStateError{err: errors.Join(limited, err)})
+	}
+	// Video executions count their own rejections while sharing the uploaded
+	// asset with other tasks. Manual syncs still use the binding's counter.
+	count := binding.UploadRejections
+	key := "ark-upload-rejections:" + binding.ID
+	if checkpoint.service != nil {
+		count = 0
+		if value := checkpoint.results[key]; value != "" {
+			count, err = strconv.Atoi(value)
+			if err != nil {
+				return 0, s.stopArkUpload(binding, attempt, arkPrivateAssetUploadStateError{err: errors.Join(limited, err)})
+			}
+		}
+	}
+	count++
+	delay := arkUploadRetryDelay(limited, count)
+	pause := func() error {
+		return s.platformDomain().PauseProviderUploads(context.WithoutCancel(ctx), platform.ArkUploadPlatform, delay)
+	}
+	if count >= arkPrivateAssetWriteAttempts || (!scheduled && delay > remaining) {
+		if checkpoint.service == nil {
+			binding.UploadRejections = 0
+		}
+		// Persist the known upload outcome before depending on the cooldown service.
+		terminal := s.stopArkUpload(binding, attempt, arkPrivateAssetUploadExhaustedError{upstream: limited.upstream})
+		return 0, errors.Join(terminal, pause())
+	}
+	if err := pause(); err != nil {
+		return 0, s.stopArkUpload(binding, attempt, arkPrivateAssetUploadStateError{err: errors.Join(limited, err)})
+	}
+	var persist func(*repository.Repository) error
+	if checkpoint.service != nil {
+		checkpoint.results[key] = strconv.Itoa(count)
+		persist = checkpoint.persist
+	} else {
+		binding.UploadRejections = count
+	}
+	if err := s.releaseArkPrivateAssetBinding(binding, persist); err != nil {
+		failure := fmt.Errorf("保存方舟素材上传重试状态失败：%w", err)
+		return 0, s.stopArkUpload(binding, attempt, arkPrivateAssetUploadStateError{err: errors.Join(limited, failure)})
+	}
+	return delay, nil
+}
+
+func (s *Service) stopArkUpload(binding *model.ArkPrivateAssetBinding, attempt *model.RouteAttempt, terminal error) error {
+	if attempt == nil {
+		return errors.Join(terminal, s.releaseArkPrivateAssetBinding(binding, nil))
+	}
+	now := time.Now()
+	final := *attempt
+	final.Status, final.DispatchState, final.CompletedAt = "failed", "rejected_no_job", &now
+	final.FailureCode, final.FailureMessage = routeFailureCode(terminal), truncateRunes(taskFailureMessage(terminal), 1000)
+	// The binding must not become uploadable until the original route has
+	// recorded its stop, even if its worker has already lost the task lease.
+	err := s.releaseArkPrivateAssetBinding(binding, func(repo *repository.Repository) error {
+		return repo.RecordRoutePreparationFailure(&final)
+	})
+	if err == nil {
+		*attempt = final
+	}
+	return errors.Join(terminal, err)
+}
+
+func (s *Service) releaseArkPrivateAssetBinding(binding *model.ArkPrivateAssetBinding, record func(*repository.Repository) error) error {
+	released := *binding
+	released.Status, released.Error = arkPrivateAssetStatusQueued, ""
+	if record == nil {
+		return s.repo.FinishArkPrivateAssetBindingUpload(&released, arkPrivateAssetStatusNew)
+	}
+	return s.repo.Transaction(func(repo *repository.Repository) error {
+		if err := repo.FinishArkPrivateAssetBindingUpload(&released, arkPrivateAssetStatusNew); err != nil {
+			return err
+		}
+		return record(repo)
+	})
 }
 
 func (s *Service) sendArkAsset(ctx context.Context, setting arkPrivateAssetSettingValue, resource *model.Resource, payload map[string]interface{}, claim func() error) (map[string]interface{}, bool, error) {
@@ -596,6 +677,18 @@ type arkPrivateAssetRateLimitError struct {
 
 func (e arkPrivateAssetRateLimitError) Error() string { return e.message }
 func (e arkPrivateAssetRateLimitError) Unwrap() error { return e.upstream }
+
+type arkPrivateAssetUploadExhaustedError struct{ upstream providerHTTPError }
+
+func (e arkPrivateAssetUploadExhaustedError) Error() string {
+	return "方舟素材库上传限流，请稍后重试"
+}
+func (e arkPrivateAssetUploadExhaustedError) Unwrap() error { return e.upstream }
+
+type arkPrivateAssetUploadStateError struct{ err error }
+
+func (e arkPrivateAssetUploadStateError) Error() string { return e.err.Error() }
+func (e arkPrivateAssetUploadStateError) Unwrap() error { return e.err }
 
 type arkPrivateAssetAPIError struct {
 	upstream providerHTTPError

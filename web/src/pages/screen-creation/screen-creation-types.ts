@@ -1,4 +1,5 @@
 import type { ImageCapabilityConfig } from "@/lib/model-capabilities";
+import type { ModelRequirements } from "@/lib/model-selection";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ScreenGenerationSettings } from "@/lib/canvas/irregular-screen-model";
 import type { ScreenProjectStep, ScreenRefinementRound, ScreenRefinementRun, ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
@@ -94,6 +95,7 @@ export type ScreenCreationWorkspaceProps = {
     prompt: string;
     automaticPrompt?: string;
     promptOptimizationUnavailableReason?: string;
+    promptOptimizationPicker?: { config: AiConfig; value: string; choices: string[]; requirements?: ModelRequirements; onChange: (model: string) => void };
     promptOptimization?: {
         run: (input: { positive: string; negative: string }, signal: AbortSignal) => Promise<{ positive: string; negative: string }>;
         context: string;

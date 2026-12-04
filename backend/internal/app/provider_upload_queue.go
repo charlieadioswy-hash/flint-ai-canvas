@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/repository"
 )
 
 type providerUploadSchedulerKey struct{}
@@ -109,6 +110,10 @@ func (c *taskProviderUploads) save(key, value string) error {
 	if c.service == nil {
 		return nil
 	}
+	return c.persist(c.service.repo)
+}
+
+func (c *taskProviderUploads) persist(repo *repository.Repository) error {
 	data, err := json.Marshal(c.results)
 	if err != nil {
 		return err
@@ -117,7 +122,7 @@ func (c *taskProviderUploads) save(key, value string) error {
 	if err != nil {
 		return err
 	}
-	return c.service.repo.SaveTaskProviderUploads(c.task, encrypted)
+	return repo.SaveTaskProviderUploads(c.task, encrypted)
 }
 
 func providerUploadResultKey(ctx context.Context, platform, baseURL, account, media string) string {

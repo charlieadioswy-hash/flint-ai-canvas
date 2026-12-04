@@ -239,13 +239,21 @@ test("the picture prompt opens below the generation input preview in step four",
 
 test("the AI optimization button appears once beside the positive prompt label above its input", () => {
     const document = new Window().document;
-    document.body.innerHTML = render({ step: 4 });
+    const { config, textModels } = refinementFixture();
+    document.body.innerHTML = render({
+        step: 4,
+        promptOptimizationPicker: { config, choices: textModels, value: textModels[1], onChange: noop },
+        promptOptimization: { context: "test context", hint: "使用视觉模型优化", run: async (input) => input },
+    });
     const positive = document.querySelector('textarea[aria-label="发送给模型的正向提示词"]');
     const [optimize, ...duplicates] = [...document.querySelectorAll("button")].filter((button) => button.textContent?.trim() === "AI 优化并译为英文");
-    const header = optimize?.parentElement;
+    const header = optimize?.closest(".screen-wizard-prompt-field-header");
     const label = header?.querySelector("label");
+    const modelPickers = header?.querySelectorAll('button[aria-label="选择文本模型"]');
 
     expect(duplicates).toHaveLength(0);
+    expect(modelPickers).toHaveLength(1);
+    expect([...(header?.querySelectorAll("button") ?? [])]).toEqual([modelPickers?.[0], optimize]);
     expect(label?.textContent).toBe("发送给模型的正向提示词");
     expect(label?.htmlFor).toBe(positive?.id);
     expect(header?.nextElementSibling?.contains(positive)).toBe(true);

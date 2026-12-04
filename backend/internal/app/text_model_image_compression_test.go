@@ -206,45 +206,66 @@ func TestHydrateProviderMediaCompressesImageAboveModelLimit(t *testing.T) {
 	}
 }
 
-func TestHydrateScreenRefinementReviewCompressesOrderedReferences(t *testing.T) {
+func TestHydrateScreenTextTaskCompressesOrderedReferences(t *testing.T) {
+	t.Setenv("CANVAS_PUBLIC_BASE_URL", "https://canvas.example.com")
 	s, db := textModelTestService(t)
 	artwork := textModelTestNoisyPNG(t, 1400, 1000, false)
 	uv := textModelTestNoisyPNG(t, 32, 32, false)
 	textModelTestResource(t, s, db, "refine-artwork", artwork)
 	textModelTestResource(t, s, db, "refine-uv", uv)
 	const modelLimit = 800 * 1024
-	for _, transport := range []string{"", "base64", "url"} {
-		t.Run(defaultString(transport, "protocol default"), func(t *testing.T) {
-			input := canvasGenerationInput{
-				Mode:     "text",
-				Metadata: map[string]any{"source": "irregular-screen-refinement-review"},
-				Config: providerConfig{
-					CapabilityConfig: &ModelCapabilityConfig{Text: &TextCapabilityConfig{References: TextReferenceConfig{MaxImages: 2, MaxImageBytes: modelLimit}}},
-					mediaTransport:   ReferenceMediaTransport{Image: transport},
-				},
-				ReferenceImages: []providerMedia{{StorageKey: "resource:refine-artwork", Name: "Current candidate"}, {StorageKey: "resource:refine-uv", Name: "UV geometry"}},
-			}
-			err := s.hydrateGenerationMedia("user", &input, providerMediaHydrationPolicy{preferURL: true})
-			if transport == "url" {
-				if err == nil || err.Error() != "参考图片文件超过当前模型大小限制" {
-					t.Fatalf("URL-only model should reject the oversized original: %v", err)
+	transports := []struct {
+		name, configured string
+		requireURL       bool
+	}{
+		{name: "protocol default"},
+		{name: "base64", configured: "base64"},
+		{name: "explicit URL", configured: "url"},
+		{name: "required URL", requireURL: true},
+	}
+	for _, source := range []string{"irregular-screen-refinement-review", screenPromptOptimizationSource} {
+		for _, transport := range transports {
+			t.Run(source+"/"+transport.name, func(t *testing.T) {
+				input := canvasGenerationInput{
+					Mode:     "text",
+					Metadata: map[string]any{"source": source},
+					Config: providerConfig{
+						CapabilityConfig: &ModelCapabilityConfig{Text: &TextCapabilityConfig{References: TextReferenceConfig{MaxImages: 2, MaxImageBytes: modelLimit}}},
+						mediaTransport:   ReferenceMediaTransport{Image: transport.configured},
+					},
+					ReferenceImages: []providerMedia{{StorageKey: "resource:refine-artwork", Name: "Current candidate"}, {StorageKey: "resource:refine-uv", Name: "UV geometry"}},
 				}
-				return
-			}
-			if err != nil {
-				t.Fatal(err)
-			}
-			references := protocolImageReferences(input)
-			if len(references) != 2 || references[0].Name != "Current candidate" || references[0].Order != 0 || references[1].Name != "UV geometry" || references[1].Order != 1 {
-				t.Fatal("review reference roles and order changed")
-			}
-			if input.ReferenceImages[0].Bytes > modelLimit || !strings.HasPrefix(references[0].DataURL, "data:image/jpeg;base64,") {
-				t.Fatalf("oversized artwork was not compressed to %d bytes", modelLimit)
-			}
-			if references[1].DataURL != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(uv) {
-				t.Fatal("the UV inside the model limit must be transmitted unchanged")
-			}
-		})
+				policy := providerMediaHydrationPolicy{preferURL: true, requireURL: transport.requireURL}
+				err := s.hydrateGenerationMedia("user", &input, policy)
+				if transport.requireURL || transport.configured == "url" {
+					if err == nil || err.Error() != "参考图片文件超过当前模型大小限制" {
+						t.Fatalf("URL-only model should reject the oversized original: %v", err)
+					}
+					input.ReferenceImages = input.ReferenceImages[1:]
+					if err := s.hydrateGenerationMedia("user", &input, policy); err != nil {
+						t.Fatal(err)
+					}
+					ref := input.ReferenceImages[0]
+					if !strings.HasPrefix(ref.URL, "https://canvas.example.com/") || ref.DataURL != "" || ref.Bytes != int64(len(uv)) {
+						t.Fatal("the UV inside the model limit must use its original resource URL")
+					}
+					return
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				references := protocolImageReferences(input)
+				if len(references) != 2 || references[0].Name != "Current candidate" || references[0].Order != 0 || references[1].Name != "UV geometry" || references[1].Order != 1 {
+					t.Fatal("screen text task reference roles and order changed")
+				}
+				if input.ReferenceImages[0].Bytes > modelLimit || !strings.HasPrefix(references[0].DataURL, "data:image/jpeg;base64,") {
+					t.Fatalf("oversized artwork was not compressed to %d bytes", modelLimit)
+				}
+				if references[1].DataURL != "data:image/png;base64,"+base64.StdEncoding.EncodeToString(uv) {
+					t.Fatal("the UV inside the model limit must be transmitted unchanged")
+				}
+			})
+		}
 	}
 }
 

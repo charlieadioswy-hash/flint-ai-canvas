@@ -23,6 +23,7 @@ type taskRouteExecutionPort interface {
 }
 
 type generationDispatchKey struct{}
+type taskRouteAttemptKey struct{}
 
 type taskRouteExecutionResult struct {
 	result            map[string]interface{}
@@ -57,6 +58,7 @@ func (e *taskRouteExecutor) execute(ctx context.Context, task *model.Task, attem
 		case task.Type == "canvas_text", task.Type == "canvas_image", task.Type == "canvas_audio", isVideoTaskType(task.Type):
 			// These modes can upload references before the billable generation request.
 			executionCtx = context.WithValue(executionCtx, generationDispatchKey{}, markDispatch)
+			executionCtx = context.WithValue(executionCtx, taskRouteAttemptKey{}, attempt)
 		default:
 			if execution.err = markDispatch(); execution.err != nil {
 				return execution, nil
@@ -64,7 +66,8 @@ func (e *taskRouteExecutor) execute(ctx context.Context, task *model.Task, attem
 		}
 		execution.result, execution.canvasOps, execution.err = e.port.processTask(executionCtx, *task)
 		if dispatchErr != nil {
-			return taskRouteExecutionResult{err: dispatchErr}, nil
+			var preparationErr providerPreparationError
+			return taskRouteExecutionResult{err: dispatchErr, preparationFailed: errors.As(dispatchErr, &preparationErr)}, nil
 		}
 		if providerUploadDelay(execution.err) > 0 {
 			return execution, nil
@@ -82,7 +85,8 @@ func (e *taskRouteExecutor) execute(ctx context.Context, task *model.Task, attem
 			return execution, nil
 		}
 		var preparationErr providerPreparationError
-		execution.preparationFailed = attempt != nil && attempt.DispatchState == "not_sent" && task.ProviderRequestID == "" && errors.As(execution.err, &preparationErr)
+		execution.preparationFailed = attempt != nil && task.ProviderRequestID == "" && errors.As(execution.err, &preparationErr) &&
+			(attempt.DispatchState == "not_sent" || arkUploadPreparationFailure(attempt) != nil)
 		if err := e.port.finishTaskRouteAttempt(attempt, task, execution.err); err != nil {
 			return taskRouteExecutionResult{}, err
 		}

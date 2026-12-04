@@ -134,6 +134,7 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
     const { protocol } = screenModelDefaults(controls.config, controls.model);
     const prompt = screenWizardPrompt(fields);
     const sourcePrompt = screenWizardStructuredPrompt(fields);
+    const picker = controls.promptOptimizationPicker;
     const triggerWords = (controls.advanced.additionalNetwork || []).flatMap((selection) => controls.profile?.lora?.models.find((entry) => entry.id.toLowerCase() === selection.modelId.toLowerCase())?.triggerWords || []);
     const triggers = [...new Set(triggerWords)].filter((word) => !prompt.includes(word));
     const editPrompt = (value: string) => {
@@ -151,6 +152,24 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
                         prompt={prompt}
                         negativePrompt={protocol === "liblib-image" ? controls.advanced.negativePrompt : ""}
                         disabled={disabled}
+                        modelPicker={
+                            picker &&
+                            ((pickerDisabled) => (
+                                <ModelPicker
+                                    config={picker.config}
+                                    value={picker.value}
+                                    onChange={picker.onChange}
+                                    disabled={pickerDisabled}
+                                    capability="text"
+                                    modelFilter={(model) => picker.choices.includes(model)}
+                                    requirements={picker.requirements}
+                                    placeholder="选择文本模型"
+                                    fullWidth
+                                    showSelectedPrice={false}
+                                    variant="creation"
+                                />
+                            ))
+                        }
                         onOptimize={controls.promptOptimization?.run}
                         optimizationContext={controls.promptOptimization?.context}
                         optimizationHint={controls.promptOptimization?.hint}

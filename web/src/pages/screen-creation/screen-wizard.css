@@ -226,8 +226,18 @@ button.screen-wizard-image {
     align-items: center;
     gap: 8px;
 }
-.screen-wizard-prompt-field-header > button {
+.screen-wizard-prompt-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    max-width: 100%;
     margin-inline-start: auto;
+}
+.screen-wizard-prompt-model {
+    width: min(11rem, 100%);
+    min-width: 0;
 }
 .screen-wizard-prompt-restore {
     justify-self: end;

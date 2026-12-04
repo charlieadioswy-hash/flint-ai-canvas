@@ -194,6 +194,227 @@ func TestArkUploadQueueDefersPreSubmissionAndResumesAfterRestart(t *testing.T) {
 	}
 }
 
+func TestArkVideoUploadStopsAtExhaustedReference(t *testing.T) {
+	const (
+		maxUploadAttempts = 10
+		firstResourceID   = "portrait-res"
+		limitedResourceID = "limited-ref"
+		laterResourceID   = "later-ref"
+	)
+	s, db, fake := arkPortraitTestService(t, func(setting *arkPrivateAssetSettingValue) {
+		setting.Enabled = true
+		setting.DefaultGroupID = "group-video"
+	})
+	s.activeCancels = make(map[string]context.CancelFunc)
+	allowLoopbackProviderTest(t)
+	features := defaultFeatureAvailability()
+	features.CustomChannelsEnabled = true
+	saveAdmissionFeatures(t, s, features)
+	firstResource, err := s.Resource("user", firstResourceID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var references []providerMedia
+	for _, id := range []string{firstResourceID, limitedResourceID, laterResourceID} {
+		if id != firstResourceID {
+			resource := *firstResource
+			resource.ID = id
+			if err := db.Create(&resource).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+		references = append(references, providerMedia{ID: id, StorageKey: "resource:" + id})
+	}
+	var generationPosts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		generationPosts.Add(1)
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	defer server.Close()
+	input, err := json.Marshal(canvasGenerationInput{
+		Mode: "video", Prompt: "主角回头",
+		Config:          providerConfig{BaseURL: server.URL + "/api/v3", APIKey: "test-key", Model: "doubao-seedance-test", InterfaceType: string(model.ChannelInterfaceVolcengineArkVideo)},
+		ReferenceImages: references,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	task := model.Task{ID: "ark-video-task", UserID: "user", Type: "canvas_video", Status: model.TaskStatusQueued, InputJSON: string(input), BillingOrderID: "video-order", RouteRun: 1}
+	order := model.BillingOrder{ID: task.BillingOrderID, UserID: task.UserID, TaskID: task.ID, IdempotencyKey: task.ID, BillingMode: "fixed_request", AmountMicrocredits: 100, Status: model.BillingStatusReserved}
+	if err := s.repo.ReserveBillingOrder(&order); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := s.taskWorker().processNextTask(); err != nil {
+		t.Fatal(err)
+	}
+	scope := model.ArkAssetCredentialScope(arkSiteVolcengine, "cn-beijing", "portrait-project", "ak")
+	first, err := s.repo.ArkPrivateAssetBinding(firstResourceID, "portrait-project", scope)
+	if err != nil || first.Status != arkPrivateAssetStatusWait {
+		t.Fatalf("first reference should be awaiting review: %+v, %v", first, err)
+	}
+	fake.setAssetStatus("Active")
+	fake.mu.Lock()
+	fake.assetWriteRetryAfter = "45"
+	fake.mu.Unlock()
+	if err := db.Model(first).Update("audit_next_poll_at", time.Now().Add(-time.Second)).Error; err != nil {
+		t.Fatal(err)
+	}
+	wantUploads := []string{"ark-private-asset-" + firstResourceID}
+	for attempt := 1; attempt <= maxUploadAttempts; attempt++ {
+		if err := db.Model(&task).Update("next_poll_at", time.Now().Add(-time.Second)).Error; err != nil {
+			t.Fatal(err)
+		}
+		// A fresh in-memory coordinator advances past the cooldown without sleeping.
+		worker := &Service{repo: s.repo, dataDir: s.dataDir, workerID: newID(), coordinator: platform.NewCoordinatorWithRedis(nil, "upload-restart"), activeCancels: make(map[string]context.CancelFunc)}
+		err := worker.taskWorker().processNextTask()
+		wantUploads = append(wantUploads, "ark-private-asset-"+limitedResourceID)
+		if attempt == maxUploadAttempts {
+			if err == nil || !strings.Contains(err.Error(), "限流") {
+				t.Fatalf("exhausted upload did not fail: %v", err)
+			}
+			break
+		}
+		if err != nil {
+			t.Fatalf("upload %d failed before the retry limit: %v", attempt, err)
+		}
+		waiting, err := s.repo.Task(task.ID)
+		if err != nil || waiting.Stage != model.TaskStageWaitingProviderUpload || waiting.NextPollAt == nil {
+			t.Fatalf("upload %d was not scheduled again: %+v, %v", attempt, waiting, err)
+		}
+	}
+	failed, err := s.repo.Task(task.ID)
+	if err != nil || failed.Status != model.TaskStatusFailed || failed.ProviderRequestID != "" || failed.NextPollAt != nil || generationPosts.Load() != 0 {
+		t.Fatalf("exhausted task did not stop before video submission: %+v, %v", failed, err)
+	}
+	if next, err := s.repo.ClaimNextTask("another-worker", time.Minute); err != nil || next != nil {
+		t.Fatalf("exhausted task was still claimable: %+v, %v", next, err)
+	}
+	refunded, err := s.repo.BillingOrder(order.ID)
+	if err != nil || refunded.Status != model.BillingStatusRefunded {
+		t.Fatalf("unsubmitted video was not refunded: %+v, %v", refunded, err)
+	}
+	var laterBindings int64
+	if err := db.Model(&model.ArkPrivateAssetBinding{}).Where("resource_id = ?", laterResourceID).Count(&laterBindings).Error; err != nil || laterBindings != 0 {
+		t.Fatalf("later reference was touched: %d bindings, %v", laterBindings, err)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	var uploads []string
+	for index, action := range fake.actions {
+		if action == "CreateAsset" {
+			name, _ := fake.bodies[index]["Name"].(string)
+			uploads = append(uploads, name)
+		}
+	}
+	if !reflect.DeepEqual(uploads, wantUploads) {
+		t.Fatalf("CreateAsset uploads = %v, want %v", uploads, wantUploads)
+	}
+}
+
+func TestArkUploadRejectionBudgetAndTerminalReceiptSurviveHandoff(t *testing.T) {
+	s, db := newMediaRecoveryTestService(t)
+	s.coordinator = platform.NewCoordinatorWithRedis(nil, "ark-handoff")
+	binding := &model.ArkPrivateAssetBinding{
+		ID: "shared-binding", ResourceID: "reference", ProjectName: "ark-project",
+		Status: arkPrivateAssetStatusQueued, UploadRejections: 8,
+	}
+	if _, err := s.repo.CreateArkPrivateAssetBinding(binding); err != nil {
+		t.Fatal(err)
+	}
+	createRoute := func(id string) (*model.Task, *model.RouteAttempt) {
+		t.Helper()
+		lease := time.Now().Add(time.Minute)
+		task := &model.Task{
+			ID: id, UserID: "user", Type: "canvas_video", LogicalModelID: "logical-video",
+			Status: model.TaskStatusRunning, RouteRun: 1, LeaseOwner: "worker-a", LeaseExpiresAt: &lease,
+		}
+		if err := db.Create(task).Error; err != nil {
+			t.Fatal(err)
+		}
+		attempt := &model.RouteAttempt{ID: id + "-attempt", TaskID: id, RouteRun: task.RouteRun, AttemptNumber: 1, Status: "selected", DispatchState: "not_sent"}
+		if err := s.repo.CreateRouteAttempt(attempt); err != nil {
+			t.Fatal(err)
+		}
+		return task, attempt
+	}
+	first, firstRoute := createRoute("first")
+	second, secondRoute := createRoute("second")
+	limited := arkPrivateAssetRateLimitError{upstream: providerHTTPError{StatusCode: http.StatusTooManyRequests, RetryAfter: time.Second}}
+	record := func(task *model.Task, attempt *model.RouteAttempt) (time.Duration, error) {
+		t.Helper()
+		stored, err := s.repo.ArkPrivateAssetBinding(binding.ResourceID, binding.ProjectName, binding.ArkScope)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if claimed, err := s.repo.ClaimArkPrivateAssetBinding(stored, arkPrivateAssetStatusNew); err != nil || !claimed {
+			t.Fatalf("claim shared binding: %v, %v", claimed, err)
+		}
+		ctx := context.WithValue(t.Context(), providerUploadSchedulerKey{}, true)
+		ctx = context.WithValue(ctx, mediaExecutionTaskKey{}, *task)
+		ctx = context.WithValue(ctx, taskRouteAttemptKey{}, attempt)
+		ctx = withProviderAnalytics(ctx, s, *task)
+		return s.recordArkUploadRejection(ctx, stored, limited, 0, true)
+	}
+	for rejected := 1; rejected < 10; rejected++ {
+		if delay, err := record(first, firstRoute); err != nil || delay != time.Second {
+			t.Fatalf("first task rejection %d: %v, %v", rejected, delay, err)
+		}
+		var err error
+		first, err = s.repo.Task(first.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if delay, err := record(second, secondRoute); err != nil || delay != time.Second {
+		t.Fatalf("second task inherited another task's retry budget: %v, %v", delay, err)
+	}
+	// The original uploader can receive the 10th 429 after another worker
+	// already claimed the task. The new worker must see the known rejection.
+	if err := db.Model(first).Update("lease_owner", "worker-b").Error; err != nil {
+		t.Fatal(err)
+	}
+	staleRoute := *firstRoute
+	var exhausted arkPrivateAssetUploadExhaustedError
+	if delay, err := record(first, firstRoute); !errors.As(err, &exhausted) || delay != 0 {
+		t.Fatalf("late rejection did not exhaust the first task: %v, %v", delay, err)
+	}
+	resumed, err := s.repo.Task(first.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if attempt, err := s.beginTaskRouteAttempt(resumed); !errors.As(err, &exhausted) || attempt != nil {
+		t.Fatalf("recovery did not see the terminal rejection: %+v, %v", attempt, err)
+	}
+	if err := s.markRouteAttemptDispatching(resumed, &staleRoute); !errors.As(err, &exhausted) {
+		t.Fatalf("a worker that read the original route could still dispatch: %v", err)
+	}
+	stored, err := s.repo.ArkPrivateAssetBinding(binding.ResourceID, binding.ProjectName, binding.ArkScope)
+	if err != nil || stored.Status != arkPrivateAssetStatusQueued || stored.UploadRejections != 8 {
+		t.Fatalf("terminal video receipt changed the reusable binding's manual counter: %+v, %v", stored, err)
+	}
+	if err := db.Exec(`CREATE TRIGGER reject_ark_retry_checkpoint BEFORE UPDATE OF provider_upload_encrypted ON tasks
+		BEGIN SELECT RAISE(ABORT, 'test checkpoint write failure'); END`).Error; err != nil {
+		t.Fatal(err)
+	}
+	second, err = s.repo.Task(second.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var accounting arkPrivateAssetUploadStateError
+	if delay, err := record(second, secondRoute); !errors.As(err, &accounting) || delay != 0 {
+		t.Fatalf("checkpoint write failure should stop upload: %v, %v", delay, err)
+	}
+	if next, err := s.nextRouteAttemptAfterFailure(second, secondRoute, accounting); err != nil || next != nil {
+		t.Fatalf("checkpoint write failure allowed fallback: %+v, %v", next, err)
+	}
+	if next, err := s.beginTaskRouteAttempt(second); !errors.As(err, &accounting) || next != nil {
+		t.Fatalf("worker recovery lost the accounting failure: %+v, %v", next, err)
+	}
+}
+
 func TestStaleTaskLeaseCannotDispatchOrFinishRouteAttempt(t *testing.T) {
 	s, db := newMediaRecoveryTestService(t)
 	task := seedMediaTask(t, db, providerConfig{})

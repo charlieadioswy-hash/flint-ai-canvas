@@ -465,6 +465,7 @@ func TestArkQueuedPortraitFollowsCurrentReviewPolicy(t *testing.T) {
 }
 
 func TestArkPortraitUploadPersistsQuotaRejectionsAcrossClaims(t *testing.T) {
+	const maxUploadAttempts = 10
 	s, db, fake := arkPortraitTestService(t, func(setting *arkPrivateAssetSettingValue) {
 		setting.VirtualReviewRequired = false
 	})
@@ -480,7 +481,7 @@ func TestArkPortraitUploadPersistsQuotaRejectionsAcrossClaims(t *testing.T) {
 	fake.mu.Lock()
 	fake.assetWriteRetryAfter = "45"
 	fake.mu.Unlock()
-	for attempt := 1; attempt <= arkPrivateAssetWriteAttempts; attempt++ {
+	for attempt := 1; attempt <= maxUploadAttempts; attempt++ {
 		worker := &Service{repo: s.repo, dataDir: s.dataDir, workerID: newID(), coordinator: platform.NewCoordinatorWithRedis(nil, "ark-429")}
 		if worked, err := worker.processNextArkPortraitApproval(t.Context()); err != nil || !worked {
 			t.Fatalf("process retry %d: %v, %v", attempt, worked, err)
@@ -493,7 +494,7 @@ func TestArkPortraitUploadPersistsQuotaRejectionsAcrossClaims(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if attempt == arkPrivateAssetWriteAttempts {
+		if attempt == maxUploadAttempts {
 			if saved.Status != arkPortraitAssetFailed || !strings.Contains(saved.Error, "限流") {
 				t.Fatalf("exhausted retries were not visible on the portrait: %+v", saved)
 			}
@@ -510,7 +511,7 @@ func TestArkPortraitUploadPersistsQuotaRejectionsAcrossClaims(t *testing.T) {
 	}
 	fake.mu.Lock()
 	defer fake.mu.Unlock()
-	if len(fake.actions) != 1+arkPrivateAssetWriteAttempts || fake.assetSeq != 0 {
+	if len(fake.actions) != 1+maxUploadAttempts || fake.assetSeq != 0 {
 		t.Fatalf("unexpected Ark calls: %v", fake.actions)
 	}
 }

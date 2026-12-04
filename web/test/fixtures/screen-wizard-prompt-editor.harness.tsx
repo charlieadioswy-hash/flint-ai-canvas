@@ -11,8 +11,11 @@ for (const [key, value] of Object.entries({
     HTMLElement: dom.HTMLElement,
     Element: dom.Element,
     Node: dom.Node,
+    HTMLBodyElement: dom.HTMLBodyElement,
+    HTMLHtmlElement: dom.HTMLHtmlElement,
     SVGElement: dom.SVGElement,
     ShadowRoot: dom.ShadowRoot,
+    CustomEvent: dom.CustomEvent,
     ResizeObserver: dom.ResizeObserver,
     getComputedStyle: dom.getComputedStyle.bind(dom),
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -148,4 +151,91 @@ test("优化在途修改输入时，结果不能覆盖最新文字", async () =>
 
     expect(positive().value).toBe(editedPrompt);
     expect(negative().value).toBe(sourceNegative);
+});
+
+test("键盘启动优化后关闭文本模型弹层，延迟的选项点击不会中断优化", async () => {
+    const { ConfigProvider } = await import("antd");
+    const { ModelPicker } = await import("../../src/components/model-picker");
+    const { createModelChannel, defaultConfig } = await import("../../src/stores/use-config-store");
+    const models = ["gpt-test-a", "gpt-test-b"];
+    const channel = createModelChannel({
+        id: "prompt-picker",
+        scope: "system",
+        baseUrl: "https://provider.example",
+        apiKey: "system",
+        interfaceType: "chat-completion",
+        models,
+        modelCosts: models.map((model) => ({ model, capability: "text", protocol: "chat-completion", billingMode: "token", inputTokenPriceMicrocredits: 0, outputTokenPriceMicrocredits: 0, cachedTokenPriceMicrocredits: 0 })),
+    });
+    const config = { ...defaultConfig, channels: [channel] };
+    let finishOptimization!: (result: Prompts) => void;
+    const pendingOptimization = new Promise<Prompts>((resolve) => {
+        finishOptimization = resolve;
+    });
+    let activeSignal: AbortSignal | undefined;
+    const selections: string[] = [];
+
+    function EditorWithPicker() {
+        const [model, setModel] = useState("prompt-picker::gpt-test-a");
+        const [prompt, setPrompt] = useState(sourcePrompt);
+        return (
+            <ScreenWizardPromptEditor
+                sourcePrompt={sourcePrompt}
+                prompt={prompt}
+                negativePrompt={sourceNegative}
+                onChange={(positive) => setPrompt(positive)}
+                optimizationContext={model}
+                onOptimize={(_input, signal) => {
+                    activeSignal = signal;
+                    return pendingOptimization;
+                }}
+                modelPicker={(disabled) => (
+                    <ModelPicker
+                        config={config}
+                        value={model}
+                        capability="text"
+                        placeholder="选择文本模型"
+                        disabled={disabled}
+                        showSelectedPrice={false}
+                        onChange={(next) => {
+                            selections.push(next);
+                            setModel(next);
+                        }}
+                    />
+                )}
+            />
+        );
+    }
+
+    await act(async () =>
+        root.render(
+            <ConfigProvider theme={{ token: { motion: false } }}>
+                <EditorWithPicker />
+            </ConfigProvider>,
+        ),
+    );
+    const trigger = host.querySelector<HTMLButtonElement>('button[aria-label="选择文本模型"]')!;
+    const optimize = findButton(optimizeLabel);
+    await act(async () => trigger.click());
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    const previousOption = [...document.querySelectorAll<HTMLButtonElement>('button[role="option"]')].find((button) => button.textContent?.includes("gpt-test-b"));
+    expect(previousOption).toBeDefined();
+    expect(host.contains(previousOption!)).toBe(false);
+
+    // 键盘激活按钮会触发 click，没有触发弹层外部关闭逻辑的 pointerdown。
+    await act(async () => {
+        optimize.focus();
+        optimize.dispatchEvent(new dom.MouseEvent("click", { bubbles: true, detail: 0 }));
+    });
+    expect(trigger.disabled).toBe(true);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(activeSignal?.aborted).toBe(false);
+    await act(async () => previousOption!.click());
+    expect(selections).toEqual([]);
+    expect(activeSignal?.aborted).toBe(false);
+
+    await act(async () => finishOptimization({ positive: "Two wooden dancers", negative: sourceNegative }));
+    expect(positive().value).toBe("Two wooden dancers");
+    expect(trigger.disabled).toBe(false);
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
 });

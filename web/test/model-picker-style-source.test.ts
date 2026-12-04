@@ -36,8 +36,7 @@ test("每次打开菜单都展开当前选中模型所属目录，无有效选�
 
 test("选择模型关闭菜单并将焦点返还触发器，支持通过 Escape 和外部点击关闭", async () => {
     const component = await Bun.file(new URL("../src/components/model-picker.tsx", import.meta.url)).text();
-    const selection = component.match(/onClick=\{\(\) => \{\s*if \(!model\) return;([\s\S]*?)\}\}/)?.[1] || "";
-    expect(selection).toContain("onChange(model)");
+    const selection = Array.from(component.matchAll(/onClick=\{\(\) => \{([\s\S]*?)\}\}/g)).find(([, handler]) => handler.includes("onChange(model)"))?.[1] || "";
     expect(selection).toContain("setOpen(false)");
     expect(selection).toContain("focus()");
     expect(component).toContain('event.key === "Escape"');

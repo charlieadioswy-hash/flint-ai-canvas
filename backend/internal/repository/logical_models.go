@@ -251,6 +251,32 @@ func (r *Repository) SaveLogicalModelRoute(item *model.LogicalModelRoute) error 
 func (r *Repository) CreateRouteAttempt(item *model.RouteAttempt) error {
 	return r.db.Create(item).Error
 }
+
+func (r *Repository) RouteAttempt(id string) (*model.RouteAttempt, error) {
+	var item model.RouteAttempt
+	if err := r.db.First(&item, "id = ?", id).Error; err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+// RecordRoutePreparationFailure records a result of an already-claimed upload.
+// It targets the original unsent attempt even if the task's worker lease changed.
+func (r *Repository) RecordRoutePreparationFailure(attempt *model.RouteAttempt) error {
+	result := r.db.Model(&model.RouteAttempt{}).
+		Where("id = ? AND task_id = ? AND route_run = ? AND dispatch_state = ?", attempt.ID, attempt.TaskID, attempt.RouteRun, "not_sent").
+		Updates(map[string]any{
+			"status": attempt.Status, "dispatch_state": attempt.DispatchState, "failure_code": attempt.FailureCode,
+			"failure_message": attempt.FailureMessage, "completed_at": attempt.CompletedAt,
+		})
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrTaskStateConflict
+	}
+	return nil
+}
 func (r *Repository) routeAttemptForTaskLease(id, dispatchState string, task *model.Task) *gorm.DB {
 	query := r.db.Model(&model.RouteAttempt{}).Where("id = ? AND dispatch_state = ?", id, dispatchState)
 	if task != nil {

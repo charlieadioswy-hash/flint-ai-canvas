@@ -1,4 +1,4 @@
-import { modelCompatibilityError } from "@/lib/model-selection";
+import { modelCompatibilityError, type ModelRequirements } from "@/lib/model-selection";
 import { runBackendGenerationTask } from "@/services/api/generation-task";
 import type { ScreenImage } from "@/services/irregular-screen-media";
 import { selectableModelsByCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
@@ -9,17 +9,30 @@ export type ScreenPromptReference = { role: ScreenPromptReferenceRole; image: Sc
 
 const screenPromptReferenceOrder: readonly ScreenPromptReferenceRole[] = ["structure", "subject"];
 
-export function screenPromptOptimizationModel(config: AiConfig, referenceRoles: readonly ScreenPromptReferenceRole[], preferSubject = false) {
+export function screenPromptOptimizationChoices(config: AiConfig) {
     const textConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
     const isReady = useConfigStore.getState().isAiConfigReady;
-    const candidates = selectableModelsByCapability(textConfig, "text").filter((model) => isReady(textConfig, model));
+    return selectableModelsByCapability(textConfig, "text").filter((model) => isReady(textConfig, model));
+}
+
+export function screenPromptOptimizationRequirements(imageCount: number): ModelRequirements {
+    return { capability: "text", input: { textCount: 1, imageCount, videoCount: 0, audioCount: 0, characterCount: 0 } };
+}
+
+export function screenPromptOptimizationModel(config: AiConfig, referenceRoles: readonly ScreenPromptReferenceRole[], selectedModel = ""): { model: string; referenceRoles: ScreenPromptReferenceRole[] } | undefined {
+    const textConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
+    const candidates = screenPromptOptimizationChoices(config);
+    if (selectedModel && !candidates.includes(selectedModel)) return;
     const preferred = candidates.includes(config.textModel) ? [config.textModel, ...candidates.filter((model) => model !== config.textModel)] : candidates;
-    // Measured geometry can guide a one-image model when its only attachment is the subject.
-    const order = preferSubject ? (["subject", "structure"] as const) : screenPromptReferenceOrder;
-    const roles = order.filter((role) => referenceRoles.includes(role));
-    for (let imageCount = roles.length; imageCount >= 0; imageCount--) {
-        const model = preferred.find((candidate) => !modelCompatibilityError(textConfig, candidate, { capability: "text", input: { textCount: 1, imageCount, videoCount: 0, audioCount: 0, characterCount: 0 } }));
-        if (model) return { model, referenceRoles: roles.slice(0, imageCount) };
+    const models = selectedModel ? [selectedModel] : preferred;
+    const roles = screenPromptReferenceOrder.filter((role) => referenceRoles.includes(role));
+    // The image generator does not receive the subject photo. Only the structure can fall back to measured geometry.
+    const hasSubject = roles.includes("subject");
+    const minimumImageCount = hasSubject ? 1 : 0;
+    for (let imageCount = roles.length; imageCount >= minimumImageCount; imageCount--) {
+        const requirements = screenPromptOptimizationRequirements(imageCount);
+        const model = models.find((candidate) => !modelCompatibilityError(textConfig, candidate, requirements));
+        if (model) return { model, referenceRoles: hasSubject && imageCount === 1 ? ["subject"] : roles.slice(0, imageCount) };
     }
 }
 

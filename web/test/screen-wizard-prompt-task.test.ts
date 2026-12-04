@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { optimizeScreenWizardPrompts, screenPromptOptimizationModel, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
+import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
 import { runBackendGenerationTask } from "../src/services/api/generation-task";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
@@ -32,6 +32,7 @@ const channel = createModelChannel({
 });
 const plain = encodeChannelModel(channel.id, "screen-plain");
 const vision = encodeChannelModel(channel.id, "screen-vision");
+const visionPair = encodeChannelModel(channel.id, "screen-vision-pair");
 const config = { ...defaultConfig, channels: [channel], textModel: plain };
 
 test("prefers a text model that can inspect the structure and falls back to text-only inputs", () => {
@@ -42,13 +43,33 @@ test("prefers a text model that can inspect the structure and falls back to text
     expect(screenPromptOptimizationModel({ ...config, channels: [] }, ["structure"])).toBeUndefined();
 });
 
-test("uses the subject for the single vision slot when working geometry is already measured", () => {
+test("requires the subject photo and uses both references when the model supports them", () => {
     const roles = ["subject", "structure"] as const;
-    const choose = (maxImages: number, preferSubject = false) => screenPromptOptimizationModel({ ...config, textModel: vision, channels: [{ ...channel, models: channel.models.slice(0, maxImages + 1) }] }, roles, preferSubject);
-    expect(choose(2)).toMatchObject({ model: encodeChannelModel(channel.id, "screen-vision-pair"), referenceRoles: ["structure", "subject"] });
-    expect(choose(1)).toMatchObject({ model: vision, referenceRoles: ["structure"] });
-    expect(choose(1, true)).toMatchObject({ model: vision, referenceRoles: ["subject"] });
-    expect(choose(0, true)).toMatchObject({ model: plain, referenceRoles: [] });
+    const choose = (maxImages: number) => screenPromptOptimizationModel({ ...config, textModel: vision, channels: [{ ...channel, models: channel.models.slice(0, maxImages + 1) }] }, roles);
+    expect(choose(2)).toMatchObject({ model: visionPair, referenceRoles: ["structure", "subject"] });
+    expect(choose(1)).toMatchObject({ model: vision, referenceRoles: ["subject"] });
+    expect(choose(0)).toBeUndefined();
+});
+
+test("keeps the explicitly chosen text model and adapts attachments to its visual capacity", () => {
+    const roles = ["structure", "subject"] as const;
+    expect(screenPromptOptimizationModel(config, roles)).toEqual({ model: visionPair, referenceRoles: ["structure", "subject"] });
+    expect(screenPromptOptimizationModel(config, roles, plain)).toBeUndefined();
+    expect(screenPromptOptimizationModel(config, ["structure"], plain)).toEqual({ model: plain, referenceRoles: [] });
+    expect(screenPromptOptimizationModel(config, roles, vision)).toEqual({ model: vision, referenceRoles: ["subject"] });
+});
+
+test("lists ready text models for optimization choices", () => {
+    const unready = { ...channel, id: "unready-channel", apiKey: "" };
+    const images = createModelChannel({ id: "image-channel", scope: "system", baseUrl: "https://provider.example", apiKey: "system", interfaceType: "openai-image", models: ["gpt-image-2"] });
+    expect(new Set(screenPromptOptimizationChoices({ ...config, channels: [channel, unready, images] }))).toEqual(new Set([plain, vision, visionPair]));
+    expect(screenPromptOptimizationChoices({ ...config, channels: [unready, images] })).toEqual([]);
+});
+
+test("requires a new selection when the chosen text model leaves the catalog", () => {
+    const available = { ...config, channels: [{ ...channel, models: channel.models.filter((model) => model !== "screen-plain") }] };
+    expect(screenPromptOptimizationModel(available, ["structure"], plain)).toBeUndefined();
+    expect(screenPromptOptimizationModel(available, ["structure"], vision)?.model).toBe(vision);
 });
 
 test("submits the optimizer as a backend text task with the existing screen image resource", async () => {
@@ -92,9 +113,8 @@ test("submits the optimizer as a backend text task with the existing screen imag
 
 test("attaches the UV and subject with distinct roles in the text task and returns standalone scene text", async () => {
     const references = (["subject", "structure"] as const).map((role): ScreenPromptReference => ({ role, image: { storageKey: "resource:" + role, url: "", width: 1280, height: 720 } }));
-    const model = encodeChannelModel(channel.id, "screen-vision-pair");
     const positive = "Two light carved wooden dancers embrace on the pedestal, cheek to cheek. The front lip overlaps the center fold.";
-    const result = await optimizeScreenWizardPrompts(config, model, { positive: "一对木雕舞者在圆台上", negative: "", structure: "uv", supportsNegative: false }, references, new AbortController().signal, async (options) => {
+    const result = await optimizeScreenWizardPrompts(config, visionPair, { positive: "一对木雕舞者在圆台上", negative: "", structure: "uv", supportsNegative: false }, references, new AbortController().signal, async (options) => {
         expect(options.mode).toBe("text");
         expect(options.referenceImages?.map(({ storageKey }) => storageKey)).toEqual(["resource:structure", "resource:subject"]);
         expect(options.prompt).toContain("Image 1 is the UV projection guide");
