@@ -17,6 +17,7 @@ import { workspacePageTitleKey } from "@/lib/workspace-page-title";
 import { teamCredits, teamIdFromPath } from "@/lib/team-query-keys";
 import { openTeamInvitations } from "./team-invitation-center";
 import { openSpaceDirectory } from "./team-space-directory";
+import { WorkspaceBrandHomeLink } from "./workspace-brand-home-link";
 
 export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boolean; onToggleSidebar: () => void }) {
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
@@ -45,9 +46,7 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
                 {sidebarOpen ? <PanelLeftClose className="size-4" /> : <PanelLeftOpen className="size-4" />}
             </button>
             <nav className="app-workspace-topbar-breadcrumb" aria-label={t("shell.breadcrumb")}>
-                <Link to="/" className="font-medium text-foreground/65 transition-colors hover:text-foreground">
-                    {brandName}
-                </Link>
+                <WorkspaceBrandHomeLink className="font-medium text-foreground/65 transition-colors hover:text-foreground">{brandName}</WorkspaceBrandHomeLink>
                 <ChevronRight aria-hidden />
                 <span className="truncate" aria-current="page">
                     {pageTitle}

@@ -1,5 +1,8 @@
 import { teamIdFromPath } from "./team-query-keys";
 
+export const CREATION_HOME_PATH = "/?conversation=home";
+export const NEW_CREATION_CONVERSATION_PATH = "/?conversation=new";
+
 export const workspaceTeamId = typeof window === "undefined" ? undefined : teamIdFromPath(window.location?.pathname || "");
 
 export function workspacePath(path: string, teamId = workspaceTeamId) {

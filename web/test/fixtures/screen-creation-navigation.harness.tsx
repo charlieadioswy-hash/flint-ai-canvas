@@ -35,6 +35,21 @@ const { createMemoryRouter, Outlet, RouterProvider } = await import("react-route
 const { notifyManager, onlineManager, QueryClient, QueryClientProvider, useInfiniteQuery, useQuery } = await import("@tanstack/react-query");
 const libraryApi = await import("../../src/services/api/user-data");
 const antd = await import("antd");
+const useAntdApp = antd.App.useApp;
+const showInfo = mock((_content: unknown) => {});
+const useAppSpy = spyOn(antd.App, "useApp").mockImplementation(() => {
+    const app = useAntdApp();
+    return {
+        ...app,
+        message: {
+            ...app.message,
+            info: (...args) => {
+                showInfo(args[0]);
+                return app.message.info(...args);
+            },
+        },
+    };
+});
 const { useUserStore } = await import("../../src/stores/use-user-store");
 const initialUserState = useUserStore.getInitialState();
 const restoreEntry = mock(async () => ({}));
@@ -94,6 +109,10 @@ mock.module("../../src/lib/workspace-route-modules", () => ({ preloadWorkspaceRo
 mock.module("../../src/services/site-traffic", () => ({ trackSiteTrafficAction: noop }));
 mock.module("../../src/components/layout/workspace-sidebar-history", () => ({ WorkspaceSidebarHistory: () => null }));
 mock.module("../../src/components/layout/workspace-account-card", () => ({ WorkspaceAccountCard: () => null }));
+mock.module("../../src/components/layout/workspace-account-menu", () => ({ WorkspaceAccountMenu: () => null }));
+mock.module("../../src/components/layout/system-announcement-center", () => ({ SystemAnnouncementCenter: () => null }));
+mock.module("../../src/components/feedback/topbar-feedback-button", () => ({ TopbarFeedbackButton: () => null }));
+mock.module("../../src/themes/use-theme-pack", () => ({ useThemePack: () => undefined }));
 mock.module("../../src/components/layout/workspace-sidebar-checkin", () => ({ WorkspaceSidebarCheckin: () => null }));
 mock.module("../../src/components/layout/workspace-sidebar-storage-meter", () => ({ WorkspaceSidebarStorageMeter: () => null }));
 mock.module("../../src/components/brand/brand-logo", () => ({ BrandLogoFrame: () => null }));
@@ -167,7 +186,10 @@ mock.module("../../src/pages/screen-creation/screen-creation-workspace", () => (
 }));
 
 const { WorkspaceSidebarNav } = await import("../../src/components/layout/workspace-sidebar-nav");
+const { WorkspaceTopBar } = await import("../../src/components/layout/workspace-top-bar");
 const { default: ScreenCreationPage } = await import("../../src/pages/screen-creation");
+const { useCreationConversationRoute } = await import("../../src/pages/create/use-creation-conversation-route");
+const { getActiveUserScope } = await import("../../src/lib/user-scope");
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let router: ReturnType<typeof createMemoryRouter>;
@@ -177,6 +199,7 @@ beforeEach(() => {
     useUserStore.setState({ ...initialUserState, user: { id: "user-a", username: "a", displayName: "甲", role: "user", status: "active" } });
     restoreEntry.mockClear();
     onNavigate.mockClear();
+    showInfo.mockClear();
     observeCloudLibrary = false;
     mounts = 0;
     unmounts = 0;
@@ -192,6 +215,7 @@ afterEach(async () => {
     host.remove();
 });
 afterAll(() => {
+    useAppSpy.mockRestore();
     useUserStore.setState(initialUserState);
     dom.happyDOM.abort();
     for (const [key, descriptor] of globals) {
@@ -200,17 +224,44 @@ afterAll(() => {
     }
 });
 
-async function render(path: string) {
+function CreationHome({ busy }: { busy: boolean }) {
+    const [activeId, setActiveId] = useState("saved-conversation");
+    const [ids, setIds] = useState([activeId]);
+    const isEmpty = activeId !== "saved-conversation";
+    const startNew = () => {
+        const id = `empty-conversation-${ids.length}`;
+        setIds([...ids, id]);
+        setActiveId(id);
+        return id;
+    };
+    useCreationConversationRoute({
+        scope: getActiveUserScope(),
+        ready: true,
+        activeId,
+        isEmpty,
+        canSelect: !busy,
+        ids,
+        onSelect: setActiveId,
+        onNew: startNew,
+        onHome: () => (isEmpty ? activeId : startNew()),
+    });
+    return <output>{isEmpty ? "创作起始页" : "已保存的创作对话"}</output>;
+}
+
+async function render(path: string, { collapsed = false, busy = false, topBar = false } = {}) {
     router = createMemoryRouter(
         [
             {
                 element: (
                     <>
-                        <WorkspaceSidebarNav collapsed={false} onNavigate={onNavigate} onOpenSearch={noop} onExpand={noop} onCollapse={noop} />
+                        <WorkspaceSidebarNav collapsed={collapsed} onNavigate={onNavigate} onOpenSearch={noop} onExpand={noop} onCollapse={noop} />
+                        {topBar ? <WorkspaceTopBar sidebarOpen={!collapsed} onToggleSidebar={noop} /> : null}
                         <Outlet />
                     </>
                 ),
                 children: [
+                    { path: "/", element: <CreationHome busy={busy} /> },
+                    { path: "/create", element: <CreationHome busy={busy} /> },
                     { path: "/screen-creation/:canvasId?", element: <ScreenCreationPage /> },
                     { path: "*", element: <p>其他工作区</p> },
                 ],
@@ -221,7 +272,9 @@ async function render(path: string) {
     await act(async () =>
         root.render(
             <QueryClientProvider client={queryClient}>
-                <RouterProvider router={router} />
+                <antd.App>
+                    <RouterProvider router={router} />
+                </antd.App>
             </QueryClientProvider>,
         ),
     );
@@ -264,6 +317,82 @@ async function clickNav(id: string, options: MouseEventInit = {}) {
     await act(async () => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0, ...options })));
     return prevented;
 }
+
+const brandLink = (topBar = false) => host.querySelector<HTMLAnchorElement>(topBar ? ".app-workspace-topbar-breadcrumb > a" : "a.app-workspace-sidebar-brand-button")!;
+async function clickBrand(topBar = false) {
+    const link = brandLink(topBar);
+    expect(link).not.toBeNull();
+    await act(async () => link.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 })));
+}
+
+test.each([
+    { path: "/", collapsed: false, topBar: false },
+    { path: "/create?panel=advanced#preview", collapsed: false, topBar: false },
+    { path: "/?conversation=saved-conversation", collapsed: false, topBar: false },
+    { path: "/screen-creation/scene-a", collapsed: true, topBar: false },
+    { path: "/canvas", collapsed: false, topBar: true },
+])("点击品牌返回创作起始页，浏览器后退恢复原页面：$path", async ({ path, collapsed, topBar }) => {
+    await render(path, { collapsed, topBar });
+    const previous = router.state.location;
+    if (previous.pathname === "/" || previous.pathname === "/create") {
+        expect(new URLSearchParams(previous.search).get("conversation")).toBe("saved-conversation");
+        expect(host.querySelector("output")?.textContent).toBe("已保存的创作对话");
+    }
+    if (previous.pathname === "/create") {
+        expect(new URLSearchParams(previous.search).get("panel")).toBe("advanced");
+        expect(previous.hash).toBe("#preview");
+    }
+
+    await clickBrand(topBar);
+    expect(router.state.location.pathname).toBe("/");
+    expect(router.state.location.search).toBe("?conversation=empty-conversation-1");
+    expect(host.querySelector("output")?.textContent).toBe("创作起始页");
+    expect(onNavigate).toHaveBeenCalledTimes(topBar ? 0 : 1);
+
+    await act(async () => router.navigate(-1));
+    expect(router.state.location).toMatchObject(previous);
+    if (collapsed) expect(input()).not.toBeNull();
+    else if (!topBar) expect(host.querySelector("output")?.textContent).toBe("已保存的创作对话");
+});
+
+test("重复点击侧栏品牌保留空白对话，浏览器后退只需一次", async () => {
+    await render("/");
+    await clickBrand();
+    const empty = router.state.location.search;
+    expect(empty).toBe("?conversation=empty-conversation-1");
+
+    await clickBrand();
+    expect(router.state.location.search).toBe(empty);
+    expect(host.querySelector("output")?.textContent).toBe("创作起始页");
+
+    await act(async () => router.navigate(-1));
+    expect(host.querySelector("output")?.textContent).toBe("已保存的创作对话");
+});
+
+test("重复打开已激活的创作入口不会增加历史条目", async () => {
+    await render("/assets");
+    await clickNav("home");
+    expect(router.state.location.search).toBe("?conversation=saved-conversation");
+
+    await clickNav("home");
+    await act(async () => router.navigate(-1));
+    expect(router.state.location.pathname).toBe("/assets");
+});
+
+test.each([
+    { topBar: false, surface: "侧栏" },
+    { topBar: true, surface: "顶栏" },
+])("有生成任务时 $surface 品牌入口保留当前对话并提示", async ({ topBar }) => {
+    await render("/?conversation=saved-conversation", { busy: true, topBar });
+    const previous = router.state.location;
+    expect(brandLink(topBar).getAttribute("aria-disabled")).toBe("true");
+
+    await clickBrand(topBar);
+    expect(router.state.location).toBe(previous);
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(showInfo).toHaveBeenCalledWith("nav.sidebar.switchUnavailable");
+    expect(host.querySelector("output")?.textContent).toBe("已保存的创作对话");
+});
 
 test.each(["/screen-creation/scene-a?panel=advanced#preview"])("重复鼠标与键盘点击当前入口保留 URL、输入和会话：%s", async (path) => {
     await render(path);

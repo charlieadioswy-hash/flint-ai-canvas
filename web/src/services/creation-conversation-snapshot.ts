@@ -4,7 +4,8 @@ export type CreationConversationSnapshot<T extends StoredCreationConversation> =
 
 type TimestampedConversation = StoredCreationConversation & { updatedAt?: string };
 let snapshot: CreationConversationSnapshot<TimestampedConversation> | null = null;
-let navigation: { scope: string; activeId: string; canSelect: boolean } | null = null;
+type CreationConversationNavigation = { scope: string; activeId: string; canSelect: boolean; isEmpty: boolean };
+let navigation: CreationConversationNavigation | null = null;
 const listeners = new Set<() => void>();
 
 export function subscribeCreationConversationSnapshot(listener: () => void) {
@@ -22,9 +23,9 @@ export function readCreationConversationNavigation(scope: string) {
     return navigation?.scope === scope ? navigation : null;
 }
 
-export function publishCreationConversationNavigation(scope: string, activeId: string, canSelect: boolean) {
-    if (navigation?.scope === scope && navigation.activeId === activeId && navigation.canSelect === canSelect) return;
-    navigation = { scope, activeId, canSelect };
+export function publishCreationConversationNavigation(scope: string, activeId: string, canSelect: boolean, isEmpty: boolean) {
+    if (navigation?.scope === scope && navigation.activeId === activeId && navigation.canSelect === canSelect && navigation.isEmpty === isEmpty) return;
+    navigation = { scope, activeId, canSelect, isEmpty };
     notifySnapshot();
 }
 

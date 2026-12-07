@@ -46,6 +46,7 @@ export function CreationHistoryDrawer({
     open,
     conversations,
     activeId,
+    canSelect,
     onNew,
     onClose,
     onSelect,
@@ -55,6 +56,7 @@ export function CreationHistoryDrawer({
     open: boolean;
     conversations: CreationConversation[];
     activeId: string;
+    canSelect: boolean;
     onNew: () => void;
     onClose: () => void;
     onSelect: (conversation: CreationConversation) => void;
@@ -148,7 +150,7 @@ export function CreationHistoryDrawer({
                         placeholder={t("create.history.searchPlaceholder")}
                         aria-label={t("create.history.searchLabel")}
                     />
-                    <Button icon={<Plus />} onClick={onNew}>
+                    <Button icon={<Plus />} disabled={!canSelect} onClick={onNew}>
                         {t("create.history.new")}
                     </Button>
                 </div>
@@ -192,6 +194,7 @@ export function CreationHistoryDrawer({
                                                 type="button"
                                                 className="creation-history-item-main"
                                                 aria-current={active ? "page" : undefined}
+                                                disabled={!canSelect}
                                                 onClick={() => {
                                                     setMenuOpenId(null);
                                                     onSelect(conversation);

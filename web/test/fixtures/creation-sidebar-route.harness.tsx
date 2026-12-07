@@ -39,14 +39,16 @@ function History({ userId }: { userId: string }) {
 }
 function Page({ ready, busy }: { ready: boolean; busy: boolean }) {
     const [activeId, setActiveId] = useState("text");
+    const isEmpty = activeId === "home-id" || activeId === "new-id";
     const location = useLocation();
     const navigate = useNavigate();
     const selectRoute = useCreationConversationRoute({
         scope: "user-a",
         ready,
         activeId,
+        isEmpty,
         canSelect: !busy,
-        ids: ["text", "video", "new-id"],
+        ids: ["text", "video", "home-id", "new-id"],
         onSelect: (id) => {
             selected.push(id);
             setActiveId(id);
@@ -55,6 +57,11 @@ function Page({ ready, busy }: { ready: boolean; busy: boolean }) {
             newCount++;
             setActiveId("new-id");
             return "new-id";
+        },
+        onHome: () => {
+            if (isEmpty) return activeId;
+            setActiveId("home-id");
+            return "home-id";
         },
     });
     return (
@@ -189,11 +196,12 @@ test("新建只执行一次，URL 替换为真实身份", async () => {
     expect(host.querySelector("output")?.textContent).toBe("new-id|?conversation=new-id");
 });
 
-test("忙碌时拒绝切换，任务结束不自动执行旧请求", async () => {
-    await renderPage("/?conversation=video", true, true);
+test.each(["video", "home"])("忙碌时拒绝切换，任务结束不自动执行旧请求：%s", async (requested) => {
+    await renderPage(`/?conversation=${requested}`, true, true);
     expect(selected).toEqual([]);
     expect(host.querySelector("output")?.textContent).toBe("text|?conversation=text");
-    await renderPage("/?conversation=video", true, false);
+    await renderPage(`/?conversation=${requested}`, true, false);
     expect(selected).toEqual([]);
+    expect(host.querySelector("output")?.textContent).toBe("text|?conversation=text");
     expect(readCreationConversationNavigation("user-a")?.canSelect).toBe(true);
 });

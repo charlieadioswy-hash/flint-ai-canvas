@@ -58,6 +58,7 @@ export function CreationWorkspaceToolbar({
     shots,
     onJumpToShot,
     onNewConversation,
+    canStartNewConversation,
     onOpenHistory,
     onContinueCanvas,
     openingCanvas,
@@ -65,6 +66,7 @@ export function CreationWorkspaceToolbar({
     shots: CreationShotRailEntry[];
     onJumpToShot: (shot: CreationShotRailEntry) => void;
     onNewConversation: () => void;
+    canStartNewConversation: boolean;
     onOpenHistory: () => void;
     onContinueCanvas: () => void;
     openingCanvas: boolean;
@@ -134,7 +136,7 @@ export function CreationWorkspaceToolbar({
                     画布中继续
                 </Button>
                 <Tooltip title="新建创作">
-                    <button type="button" aria-label="新建创作" className="creation-toolbar-action" onClick={onNewConversation}>
+                    <button type="button" aria-label="新建创作" className="creation-toolbar-action" disabled={!canStartNewConversation} onClick={onNewConversation}>
                         <Plus />
                     </button>
                 </Tooltip>

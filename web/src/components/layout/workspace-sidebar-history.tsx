@@ -7,6 +7,7 @@ import { Link } from "react-router";
 import { CachedResourceImage } from "@/components/cached-resource-image";
 import { cn } from "@/lib/utils";
 import { loadCanvasProjectPage } from "@/lib/workspace-route-modules";
+import { NEW_CREATION_CONVERSATION_PATH } from "@/lib/workspace-routes";
 import { listRemoteCanvasProjectsPage, type CanvasLibrarySummary } from "@/services/api/user-data";
 import { resolveBackendApiUrl } from "@/stores/use-config-store";
 import { useCreationSidebarHistory } from "@/hooks/use-creation-sidebar-history";
@@ -75,7 +76,7 @@ function ConversationHistory({ userId, onNavigate }: { userId: string; onNavigat
             loading={history.loading}
             action={
                 <Link
-                    to="/?conversation=new"
+                    to={NEW_CREATION_CONVERSATION_PATH}
                     className="product-icon-button"
                     aria-label={t("nav.sidebar.newConversation")}
                     title={t(history.canSelect ? "nav.sidebar.newConversation" : "nav.sidebar.switchUnavailable")}

@@ -20,6 +20,7 @@ import { useUserStore, type FeatureAvailability } from "@/stores/use-user-store"
 import { useSkillLibraryAccess } from "@/lib/skill-access";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { WorkspaceAccountCard } from "./workspace-account-card";
+import { WorkspaceBrandHomeLink } from "./workspace-brand-home-link";
 import { WorkspaceSidebarCheckin } from "./workspace-sidebar-checkin";
 import { WorkspaceSidebarStorageMeter } from "./workspace-sidebar-storage-meter";
 import { openWorkspaceWallet } from "@/lib/workspace-wallet";
@@ -166,10 +167,10 @@ function WorkspaceSwitcher({ collapsed, onNavigate, onExpand, onCollapse }: { co
             {user && teamsEnabled ? (
                 <TeamSpaceSwitcher collapsed={collapsed} onNavigate={onNavigate} />
             ) : (
-                <Link to="/" onClick={onNavigate} className="app-workspace-sidebar-brand-button group" aria-label={t("shell.brandHome", { brand: appearance.brandName })}>
+                <WorkspaceBrandHomeLink onNavigate={onNavigate} className="app-workspace-sidebar-brand-button group" label={t("shell.brandHome", { brand: appearance.brandName })}>
                     {mark}
                     {!collapsed ? <span className="app-workspace-brand-wordmark truncate">{appearance.brandName}</span> : null}
-                </Link>
+                </WorkspaceBrandHomeLink>
             )}
             <button
                 type="button"
@@ -275,6 +276,7 @@ function NavItem({
             {linkTo ? (
                 <Link
                     to={linkTo}
+                    replace={item.id === "home" && isActive ? true : undefined}
                     viewTransition
                     aria-current={isActive ? "page" : undefined}
                     className={rowClassName}

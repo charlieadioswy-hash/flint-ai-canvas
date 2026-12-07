@@ -206,6 +206,7 @@ export default function CreatePage() {
     const [textStreaming, setTextStreaming] = useState(() => readComposerPref(TEXT_STREAMING_PREF_KEY, true));
     const [textThinkingPrefs, setTextThinkingPrefs] = useState(readThinkingLevelPrefs);
     const [busy, setBusy] = useState(false);
+    const [preparingSubmission, setPreparingSubmission] = useState(false);
     const [referenceReplacementBusy, setReferenceReplacementBusy] = useState(false);
     const [referenceDropBusy, setReferenceDropBusy] = useState(false);
     const referenceDropLock = useRef(false);
@@ -1068,27 +1069,33 @@ export default function CreatePage() {
         });
         const skillReferences = hasSkillLibraryAccess() ? references.flatMap((reference) => (reference.skill ? [reference.skill] : [])) : [];
         let runtime: CreationRuntime;
-        try {
-            runtime = await loadCreationRuntime();
-        } catch (error) {
-            toast.error(error instanceof Error ? error.message : t("create.page.runtimeLoadFailed"));
-            releaseRetryLock();
-            releaseSubmitGate();
-            return;
-        }
         let skillExecution: Awaited<ReturnType<typeof runtime.skillRuntime.prepare>>;
+        // 准备完成前仍使用当前草稿，先锁住对话切换，待任务绑定后即可继续切换。
+        setPreparingSubmission(true);
         try {
-            skillExecution = await runtime.skillRuntime.prepare({
-                profile: "creation",
-                prompt: expandCreationPrompt(text, references, attachments),
-                skills: skillReferences,
-                selectedSkillIds: skillReferences.map((skill) => skill.skillId),
-            });
-        } catch (error) {
-            toast.error(error instanceof Error ? error.message : t("create.page.skillContextFailed"));
-            releaseRetryLock();
-            releaseSubmitGate();
-            return;
+            try {
+                runtime = await loadCreationRuntime();
+            } catch (error) {
+                toast.error(error instanceof Error ? error.message : t("create.page.runtimeLoadFailed"));
+                releaseRetryLock();
+                releaseSubmitGate();
+                return;
+            }
+            try {
+                skillExecution = await runtime.skillRuntime.prepare({
+                    profile: "creation",
+                    prompt: expandCreationPrompt(text, references, attachments),
+                    skills: skillReferences,
+                    selectedSkillIds: skillReferences.map((skill) => skill.skillId),
+                });
+            } catch (error) {
+                toast.error(error instanceof Error ? error.message : t("create.page.skillContextFailed"));
+                releaseRetryLock();
+                releaseSubmitGate();
+                return;
+            }
+        } finally {
+            setPreparingSubmission(false);
         }
         const expandedPrompt = skillExecution.prompt;
         const referenceMetadata = skillExecution.metadata;
@@ -1345,12 +1352,20 @@ export default function CreatePage() {
         void submit(pending.context, pending.lockKey);
     }, [retrySequence]);
 
-    const startNewConversation = () => {
-        if (busy || openingCanvas || !conversationStorageReady) return activeId;
-        const next = newConversation();
+    const canSelectConversation = !busy && !preparingSubmission && !openingCanvas && conversationStorageReady;
+    const startNewConversation = (reuseEmpty = false) => {
+        if (!canSelectConversation) return activeId;
+        const emptyConversation = reuseEmpty && isEmpty ? activeConversation : undefined;
+        const next = emptyConversation || newConversation();
         setAgentMode(false);
         followLatestMessageRef.current = true;
-        setConversations((current) => [next, ...current]);
+        if (emptyConversation) {
+            setLaunchpadCondensed(false);
+            threadScrollRef.current?.scrollTo({ top: 0, behavior: "auto" });
+        } else {
+            setConversations((current) => [next, ...current]);
+        }
+        activeIdRef.current = next.id;
         setActiveId(next.id);
         setPrompt("");
         setAttachments([]);
@@ -1500,9 +1515,10 @@ export default function CreatePage() {
     };
 
     const selectConversation = (conversation: CreationConversation) => {
-        if (busy || openingCanvas || !conversationStorageReady) return;
+        if (!canSelectConversation) return;
         setAgentMode(false);
         followLatestMessageRef.current = true;
+        activeIdRef.current = conversation.id;
         setActiveId(conversation.id);
         setPrompt("");
         setAttachments([]);
@@ -1514,17 +1530,22 @@ export default function CreatePage() {
         scope: activeConversationScope,
         ready: userSessionHydrated && hydrated && conversationStorageReady && conversationScope === activeConversationScope,
         activeId,
-        canSelect: !busy && !openingCanvas,
+        canSelect: canSelectConversation,
+        isEmpty,
         ids: conversations.map((conversation) => conversation.id),
         onSelect: (id) => {
             const conversation = conversationsRef.current.find((item) => item.id === id);
             if (conversation) selectConversation(conversation);
         },
         onNew: startNewConversation,
+        onHome: () => startNewConversation(true),
     });
-    const startNewConversationFromHistory = () => selectConversationRoute(startNewConversation());
+    const startNewConversationFromHistory = () => {
+        if (!canSelectConversation) return;
+        selectConversationRoute(startNewConversation());
+    };
     const selectConversationFromHistory = (conversation: CreationConversation) => {
-        if (busy || openingCanvas || !conversationStorageReady) return;
+        if (!canSelectConversation) return;
         selectConversation(conversation);
         selectConversationRoute(conversation.id);
     };
@@ -1620,6 +1641,8 @@ export default function CreatePage() {
         }
         if (retryPreparingRef.current.has(retryOf)) return;
         retryPreparingRef.current.add(retryOf);
+        const scope = getActiveUserScope();
+        const conversationId = activeId;
         try {
             const runtime = await loadCreationRuntime();
             const attemptGroupId = item.attemptGroupId || item.retryOf || retryOf;
@@ -1627,6 +1650,10 @@ export default function CreatePage() {
                 ...(await runtime.createGenerationRetryContext(retryOf, attemptGroupId)),
                 ...(item.taskIds && item.taskIds.length > 1 ? { retryContextsByBatchIndex: await runtime.createGenerationBatchRetryContexts(item.taskIds, attemptGroupId) } : {}),
             };
+            if (scope !== getActiveUserScope() || conversationId !== activeIdRef.current) {
+                retryPreparingRef.current.delete(retryOf);
+                return;
+            }
             restoreForRetry();
             pendingRetryRef.current = { context, lockKey: retryOf };
             setRetrySequence((current) => current + 1);
@@ -1879,6 +1906,7 @@ export default function CreatePage() {
                     <div className="creation-thread-workbench">
                         <CreationWorkspaceToolbar
                             onNewConversation={startNewConversationFromHistory}
+                            canStartNewConversation={canSelectConversation}
                             onOpenHistory={() => setHistoryOpen(true)}
                             shots={videoShots}
                             onJumpToShot={jumpToShot}
@@ -1920,6 +1948,7 @@ export default function CreatePage() {
                 open={historyOpen}
                 conversations={historyConversations}
                 activeId={activeConversation.id}
+                canSelect={canSelectConversation}
                 onNew={startNewConversationFromHistory}
                 onClose={() => setHistoryOpen(false)}
                 onSelect={selectConversationFromHistory}
