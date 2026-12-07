@@ -41,7 +41,6 @@ const { App, ConfigProvider } = await import("antd");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: MCPManager } = await import("../../src/components/mcp/mcp-manager");
 const { MCPConnectionEditor } = await import("../../src/components/mcp/mcp-connection-editor");
-const { AgentConnectorsBar } = await import("../../src/components/canvas/canvas-cloud-agent-connectors");
 const { http } = await import("../../src/services/api/request");
 const { useUserStore } = await import("../../src/stores/use-user-store");
 const template: MCPServerTemplate = {
@@ -205,20 +204,6 @@ test("旧平台连接可以立即关闭而不需要先添加授权策略", async
     await act(async () => field("向授权用户开放").click());
     await click("保存");
     expect(put.mock.calls[0][1]).toMatchObject({ enabled: false, allowedTools: ["list_issues"], allowedUserIds: [], toolPolicies: {} });
-});
-
-test("连接器保留标题、真实图标列表和常驻市场跳转", async () => {
-    get.mockResolvedValue({ items: [verified] });
-    const destinations: string[] = [];
-    await render(<AgentConnectorsBar onOpenMCP={(destination) => destinations.push(destination)} />);
-    expect(host.textContent).toContain("连接器");
-    const connector = host.querySelector(".agent-connector-item") as HTMLButtonElement;
-    expect(connector.getAttribute("aria-label")).toContain(verified.name);
-    expect(connector.textContent).toBe("");
-    await click("连接器");
-    await act(async () => connector.click());
-    await click("浏览插件市场");
-    expect(destinations).toEqual(["connections", "connections", "market"]);
 });
 
 test("市场安装在同一个弹窗内保存检测、选择工具并启用", async () => {

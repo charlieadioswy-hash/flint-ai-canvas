@@ -77,6 +77,7 @@ let conversationUI: Record<string, any>;
 let historyUI: Record<string, any>;
 let controls: Record<string, any>;
 let outboxUI: Record<string, any>;
+let settingsUI: { initialSection?: string; initialMcpTab?: string; onBack: () => void } | undefined;
 let questionUI: Record<string, any> | undefined;
 let addedSkills: Skill[] = [];
 let modelPicker: { value: string; onChange: (model: string) => void };
@@ -268,7 +269,13 @@ mock.module("@/components/canvas/canvas-cloud-agent-panel-parts", () => ({
 }));
 mock.module("@/components/canvas/canvas-agent-skill-library-modal", () => ({ CanvasAgentSkillLibraryModal: () => null }));
 mock.module("@/components/skills/skill-recommendations-modal", () => ({ SkillRecommendationsModal: () => null }));
-mock.module("@/components/canvas/canvas-cloud-agent-settings", () => ({ CanvasCloudAgentSettings: () => null, agentPermissionLabel: (mode: string) => mode }));
+mock.module("@/components/canvas/canvas-cloud-agent-settings", () => ({
+    CanvasCloudAgentSettings: (props: NonNullable<typeof settingsUI>) => {
+        settingsUI = props;
+        return null;
+    },
+    agentPermissionLabel: (mode: string) => mode,
+}));
 mock.module("@/components/canvas/canvas-cloud-agent-composer", () => ({ AgentContextChip: () => null }));
 mock.module("@/services/cloud-agent-outbox", () => ({
     loadCloudAgentOutbox: async (id: string) => (outboxLoadOverride ? outboxLoadOverride(id) : outboxes.get(id) || null),
@@ -283,7 +290,6 @@ mock.module("@/components/canvas/canvas-cloud-agent-outbox", () => ({
         return <div data-testid="outbox">{props.outbox.items.map((item: any) => item.text).join("\n")}</div>;
     },
 }));
-mock.module("@/components/canvas/canvas-cloud-agent-connectors", () => ({ AgentConnectorsBar: () => null }));
 mock.module("@/components/canvas/use-agent-panel-layout", () => ({ useAgentPanelLayout: () => ({ style: {}, pointerHandlers: {}, reset: silent, onResizeKeyDown: silent }) }));
 
 const { CanvasCloudAgentPanel } = await import("@/components/canvas/canvas-cloud-agent-panel");
@@ -324,6 +330,12 @@ const persist = async () => {
         window.dispatchEvent(new Event("pagehide"));
     });
 };
+function composerMenuItem(key: string) {
+    const items = composer.addMenu.items as Array<{ key?: string; label?: string; onClick?: () => void }>;
+    const item = items.find((candidate) => candidate.key === key);
+    expect(item?.onClick, `找不到操作：${key}`).toBeDefined();
+    return item!;
+}
 type MountOptions = {
     localConversations?: CloudAgentConversation[];
     initialOutbox?: AgentOutbox;
@@ -374,6 +386,7 @@ async function mount(
     if (options.initialOutbox) outboxes.set(initial.id, options.initialOutbox);
     outboxLoadOverride = options.outboxLoad;
     outboxUI = undefined!;
+    settingsUI = undefined;
     questionUI = undefined;
     Object.defineProperty(navigator, "onLine", { configurable: true, value: !options.offline });
     generated = 0;
@@ -548,7 +561,7 @@ test("创作入口带入独立画布对话、技能和图片草稿，上传完�
         await mounted.setHidden(false);
         expect(inserted).toEqual([[file]]);
         expect(composer.prompt).toBe("请围绕 @[node:entry-reference] 创作 @[skill:director-skill]");
-        expect(controls.selectedSkillCount).toBe(1);
+        expect(composerMenuItem("skills").label).toContain("已固定 1 个");
         expect(composer.attachments).toHaveLength(1);
         expect(composer.attachments[0].nodeId).toBe("entry-reference");
         expect(composer.blockReason).toBe("图片还在上传，传完再发送");
@@ -626,9 +639,31 @@ test("普通聊天和窗口聚焦跳过技能查询，输入技能快捷键才�
         expect(skillRequests).toEqual(["installed"]);
         await act(async () => composer.onPromptChange("/分镜"));
         expect(skillRequests).toEqual(["installed"]);
-        await act(async () => controls.onSkillsOpenChange(true));
+        await act(async () => composerMenuItem("skills").onClick!());
         expect(skillRequests).toContain("presets");
         expect(skillRequests).toContain("created");
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("输入区菜单可打开连接器管理或市场，返回后保留草稿", async () => {
+    const mounted = await mount(chat("local", null), []);
+    try {
+        await act(async () => composer.onPromptChange("保留画布草稿"));
+        const destinations = [
+            ["connections", "管理连接器"],
+            ["market", "浏览插件市场"],
+        ];
+        for (const [destination, label] of destinations) {
+            const item = composerMenuItem(destination);
+            expect(item.label).toBe(label);
+            await act(async () => item.onClick!());
+            expect(settingsUI?.initialSection).toBe("mcp");
+            expect(settingsUI?.initialMcpTab).toBe(destination);
+            await act(async () => settingsUI!.onBack());
+            expect(composer.prompt).toBe("保留画布草稿");
+        }
     } finally {
         await mounted.close();
     }

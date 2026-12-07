@@ -4,6 +4,7 @@
 // 停止由 running 驱动，固定在主按钮左侧，与发送互不排斥。
 
 import type { Skill, SkillPreset } from "@/services/api/skills";
+import type { MenuProps } from "antd";
 import {
     ArrowLeft,
     ArrowUp,
@@ -235,7 +236,6 @@ export function AgentChatComposer({
     left,
     submitAccessory,
     tray,
-    footer,
     onStop,
     stopping,
     references = [],
@@ -270,8 +270,8 @@ export function AgentChatComposer({
     onRemoveAttachment?: (id: string) => void;
     /** 上传失败、只存在本机或已从画布删除的附件，用原文件重新上传。 */
     onRetryAttachment?: (id: string) => void;
-    /** 最左侧「+」菜单的其他入口；disabledReason 有值时菜单只显示原因（例如不在画布里）。 */
-    addMenu?: { disabledReason?: string | null; onPickAssets?: () => void; selectionCount?: number; onReferenceSelection?: () => void };
+    /** 「+」菜单的画布入口及会话工具。附件受限时，会话工具仍可使用。 */
+    addMenu?: { disabledReason?: string | null; onPickAssets?: () => void; selectionCount?: number; onReferenceSelection?: () => void; items?: MenuProps["items"] };
     /** 画布选区独占固定一行，避免选中和取消选中时挤动输入框及对话区。 */
     canvasSelection?: { count: number; excluded: boolean; onToggle: () => void };
     /** 输入卡片顶部的其他上下文：页面、看图提示、长文本转换。 */
@@ -285,8 +285,6 @@ export function AgentChatComposer({
     left?: ReactNode;
     /** 发送按钮左侧的附属控件，例如上下文用量环。 */
     submitAccessory?: ReactNode;
-    /** 输入区底部的附加内容（例如连接器条）。 */
-    footer?: ReactNode;
     /** 供「@」插入的画布节点/素材/技能引用候选（可选，默认空，缺省时退化为普通输入框） */
     references?: CanvasResourceReference[];
     /** 供「/」弹出的技能候选（可选） */
@@ -299,12 +297,14 @@ export function AgentChatComposer({
     submitActionLabel?: string;
 }) {
     const fileInputRef = useRef<HTMLInputElement>(null);
+    const addMenuAnchorRef = useRef<HTMLElement>(null);
     const promptInputRef = useRef<CanvasResourceMentionTextareaActions | null>(null);
     useEffect(() => {
         if (focusRequest) promptInputRef.current?.focus();
     }, [focusRequest]);
     const [slash, setSlash] = useState<{ start: number; query: string } | null>(null);
     const [slashIndex, setSlashIndex] = useState(0);
+    const [addMenuOpen, setAddMenuOpen] = useState(false);
     const [previewAttachment, setPreviewAttachment] = useState<CloudAgentChatAttachment | null>(null);
     const [promptHeight, setPromptHeight] = useState(MIN_AGENT_PROMPT_HEIGHT);
     const promptResizeRef = useRef<{ startY: number; startHeight: number } | null>(null);
@@ -461,17 +461,27 @@ export function AgentChatComposer({
         if (prompt.includes(mention)) return;
         onPromptChange(prompt ? `${prompt.replace(/\s+$/u, "")} ${mention} ` : `${mention} `);
     };
-    const addItems = addMenu?.disabledReason
-        ? [{ key: "reason", disabled: true, label: addMenu.disabledReason }]
-        : [
-              { key: "upload", icon: <ImagePlus className="size-3.5" />, label: "上传图片", onClick: () => fileInputRef.current?.click() },
-              ...(addMenu?.onPickAssets ? [{ key: "assets", icon: <FolderOpen className="size-3.5" />, label: "从素材库选择", onClick: addMenu.onPickAssets }] : []),
-              ...(addMenu?.onReferenceSelection && addMenu.selectionCount ? [{ key: "selection", icon: <SquareDashedMousePointer className="size-3.5" />, label: `引用选中的 ${addMenu.selectionCount} 个节点`, onClick: addMenu.onReferenceSelection }] : []),
-          ];
+    const attachmentItems = !onAddFiles
+        ? []
+        : addMenu?.disabledReason
+          ? [{ key: "reason", disabled: true, label: addMenu.disabledReason }]
+          : [
+                { key: "upload", icon: <ImagePlus className="size-3.5" aria-hidden="true" />, label: "上传图片", onClick: () => fileInputRef.current?.click() },
+                ...(addMenu?.onPickAssets ? [{ key: "assets", icon: <FolderOpen className="size-3.5" aria-hidden="true" />, label: "从素材库选择", onClick: addMenu.onPickAssets }] : []),
+                ...(addMenu?.onReferenceSelection && addMenu.selectionCount
+                    ? [{ key: "selection", icon: <SquareDashedMousePointer className="size-3.5" aria-hidden="true" />, label: `引用选中的 ${addMenu.selectionCount} 个节点`, onClick: addMenu.onReferenceSelection }]
+                    : []),
+            ];
+    const toolItems = addMenu?.items ?? [];
+    const addItems: MenuProps["items"] = [...attachmentItems];
+    if (attachmentItems.length && toolItems.length) addItems.push({ type: "divider" });
+    addItems.push(...toolItems);
+    const addLabel = toolItems.length ? "添加与工具" : "添加图片、素材或引用";
+    const addTitle = toolItems.length ? addLabel : addMenu?.disabledReason || "添加：上传图片、从素材库选择、引用选中节点（也可以直接粘贴或拖入图片）";
 
     return (
         <div className="agent-composer-wrap min-w-0 shrink-0" onWheelCapture={(event) => event.stopPropagation()}>
-            {/* 队列托盘由外壳承载；连接器并入输入卡，保持单一表面。 */}
+            {/* 队列托盘与输入卡共享外壳。 */}
             <div className="agent-composer-shell relative" data-has-footer={tray ? "" : undefined}>
                 <AnimatePresence initial={false}>
                     {tray ? (
@@ -672,25 +682,35 @@ export function AgentChatComposer({
                     <div className="agent-composer-toolbar mt-2">
                         <div className="agent-composer-controls flex min-w-0 items-center gap-1">
                             {onAddFiles ? (
-                                <>
-                                    <input
-                                        ref={fileInputRef}
-                                        hidden
-                                        type="file"
-                                        accept="image/png,image/jpeg,image/webp,image/gif"
-                                        multiple
-                                        onChange={(event) => {
-                                            void onAddFiles(event.target.files);
-                                            event.target.value = "";
-                                        }}
-                                    />
-                                    {/* 「+」固定在最左：上传图片、从素材库选择、引用选中节点。 */}
-                                    <Dropdown trigger={["click"]} placement="topLeft" menu={{ items: addItems }}>
-                                        <button type="button" className="agent-composer-add" disabled={disabled} aria-label="添加图片、素材或引用" title={addMenu?.disabledReason || "添加：上传图片、从素材库选择、引用选中节点（也可以直接粘贴或拖入图片）"}>
-                                            <Plus className="size-4" aria-hidden="true" />
-                                        </button>
-                                    </Dropdown>
-                                </>
+                                <input
+                                    ref={fileInputRef}
+                                    hidden
+                                    type="file"
+                                    accept="image/png,image/jpeg,image/webp,image/gif"
+                                    multiple
+                                    onChange={(event) => {
+                                        void onAddFiles(event.target.files);
+                                        event.target.value = "";
+                                    }}
+                                />
+                            ) : null}
+                            {addItems.length ? (
+                                <Dropdown
+                                    ref={addMenuAnchorRef}
+                                    trigger={["click"]}
+                                    placement="topLeft"
+                                    autoFocus
+                                    open={addMenuOpen}
+                                    onOpenChange={(open, { source }) => {
+                                        if (!open && source === "menu") addMenuAnchorRef.current?.focus({ preventScroll: true });
+                                        setAddMenuOpen(open);
+                                    }}
+                                    menu={{ items: addItems }}
+                                >
+                                    <button type="button" className="agent-composer-add" disabled={disabled} aria-label={addLabel} aria-haspopup="menu" aria-expanded={addMenuOpen} title={addTitle}>
+                                        <Plus className="size-4" aria-hidden="true" />
+                                    </button>
+                                </Dropdown>
                             ) : null}
                             {left}
                         </div>
@@ -747,7 +767,6 @@ export function AgentChatComposer({
                             </button>
                         </div>
                     </div>
-                    {footer}
                 </div>
             </div>
             {previewAttachment ? <AgentImagePreview attachment={previewAttachment} onClose={() => setPreviewAttachment(null)} /> : null}

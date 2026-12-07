@@ -2312,7 +2312,7 @@ summary.agent-tool-step:hover {
 }
 
 /* 模型选择器触发器文案渐进收纳（仅画布 Agent 输入框）。
-   与同排「自动 / 技能 / 默认」以及上下文环同一套写法：纯容器查询，零 JS。
+   与同排的权限、推理强度和上下文环使用相同的容器查询方式。
    面板本身已是容器（.canvas-agent-panel { container-type: inline-size }），
    因此这里直接按面板宽度分档，与上游 @container (max-width: 519px) 的既有做法一致。
    两档阈值按「全量文案 + 左侧控件 + 右侧圆环/箭头」的实际占宽留出余量取整，
@@ -4386,14 +4386,8 @@ summary.agent-tool-step:hover {
         justify-content: center;
         padding: 0;
     }
-    .agent-skills-trigger {
-        min-width: 28px;
-        justify-content: center;
-        padding-inline: var(--space-1);
-    }
     .agent-permission-label,
-    .agent-thinking-label,
-    .agent-skills-label {
+    .agent-thinking-label {
         display: none;
     }
 }

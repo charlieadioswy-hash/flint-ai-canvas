@@ -162,14 +162,18 @@ function button(label: string, scope: ParentNode = host) {
 async function click(label: string, scope: ParentNode = host) {
     await act(async () => button(label, scope).click());
 }
-async function menu(label: string) {
-    await click("更多");
-    let item: Element | undefined;
+async function menuItem(label: string) {
+    let item: HTMLElement | undefined;
     await eventually(() => {
-        item = Array.from(document.querySelectorAll('[role="menuitem"]')).find((element) => element.textContent?.includes(label));
+        item = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).find((element) => element.textContent?.includes(label));
         expect(item).toBeDefined();
     });
-    await act(async () => (item as HTMLElement).click());
+    return item!;
+}
+async function menu(label: string, trigger = "更多") {
+    await click(trigger);
+    const item = await menuItem(label);
+    await act(async () => item.click());
 }
 function editor() {
     const field = host.querySelector<HTMLElement>('[aria-label="Agent 输入"]');
@@ -247,20 +251,9 @@ function SidebarFixture() {
                             setPrompt("");
                         }}
                         includeAssetLibrary={false}
-                        left={
-                            <ComposerControls
-                                config={defaultConfig}
-                                selectedModel=""
-                                permissionMode="read_only"
-                                theme={theme}
-                                onPermissionChange={noop}
-                                skillsOpen={skillsOpen}
-                                onSkillsOpenChange={setSkillsOpen}
-                                selectedSkillCount={0}
-                                reasoningMode="off"
-                                onReasoningModeChange={noop}
-                            />
-                        }
+                        onAddFiles={noop}
+                        addMenu={{ items: [{ key: "skills", label: "技能库", onClick: () => setSkillsOpen(true) }] }}
+                        left={<ComposerControls config={defaultConfig} selectedModel="" permissionMode="read_only" onPermissionChange={noop} reasoningMode="off" onReasoningModeChange={noop} />}
                     />
                 </aside>
             )}
@@ -300,7 +293,7 @@ test("管理员空会话恢复原光球、居中欢迎文案和三个入口，�
     expect(host.querySelector(".agent-conversation-starter")).toBeNull();
     expect(document.querySelector(".agent-scene-capsules")).toBeNull();
     expect(button("发送").disabled).toBe(true);
-    expect(button("打开 Skills 技能库").disabled).toBe(false);
+    expect(button("添加与工具").disabled).toBe(false);
     await type("保留我的短片草稿");
     expect(button("发送").disabled).toBe(false);
     await click("发送");
@@ -311,16 +304,65 @@ test("普通用户欢迎页保留三个入口，可打开技能库且不丢失�
     useUserStore.setState({ user: { id: "sidebar-user", username: "sidebar-user", displayName: "侧栏用户", role: "user", status: "active" } });
     await render(<SidebarFixture />);
     expect(host.querySelectorAll(".agent-welcome-actions button")).toHaveLength(3);
-    expect(button("打开 Skills 技能库").disabled).toBe(false);
     expect(host.textContent).toContain("选择技能，开始创作");
     await type("普通用户的短片草稿");
-    await click("选择技能，开始创作");
+    expect(host.querySelector('.agent-composer-toolbar [aria-label*="技能库"]')).toBeNull();
+    await menu("技能库", "添加与工具");
     await eventually(() => expect(document.querySelector('[role="dialog"] .agent-scene-capsules')).not.toBeNull());
     await act(async () => document.querySelector<HTMLButtonElement>(".canvas-agent-skill-library-close")!.click());
     await eventually(() => expect(document.querySelector(".agent-scene-capsules")).toBeNull());
     expect(editorText()).toBe("普通用户的短片草稿");
     await click("发送");
     expect(sent).toEqual(["普通用户的短片草稿"]);
+});
+
+test("添加菜单复用素材入口，画布外只禁用附件操作", async () => {
+    const actions: string[] = [];
+    const composer = (disabledReason?: string) => (
+        <AgentChatComposer
+            prompt="保留草稿"
+            theme={theme}
+            placeholder="描述创作想法"
+            onPromptChange={noop}
+            onSubmit={noop}
+            onAddFiles={noop}
+            addMenu={{
+                disabledReason,
+                onPickAssets: () => actions.push("assets"),
+                selectionCount: 2,
+                onReferenceSelection: () => actions.push("selection"),
+                items: [{ key: "connections", label: "管理连接器", onClick: () => actions.push("connections") }],
+            }}
+        />
+    );
+    await render(composer());
+    const trigger = button("添加与工具");
+    await act(async () => {
+        trigger.focus();
+        trigger.click();
+    });
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    await eventually(() => expect(document.activeElement?.closest('[role="menu"]')).not.toBeNull());
+    await act(async () => document.activeElement!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", keyCode: 27, bubbles: true })));
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
+
+    host.querySelector('input[type="file"]')!.addEventListener("click", () => actions.push("upload"));
+    await menu("上传图片", "添加与工具");
+    await menu("从素材库选择", "添加与工具");
+    await menu("引用选中的 2 个节点", "添加与工具");
+
+    await render(composer("进入画布后才能添加附件"));
+    await click("添加与工具");
+    expect((await menuItem("进入画布后才能添加附件")).getAttribute("aria-disabled")).toBe("true");
+    expect(Array.from(document.querySelectorAll('[role="menuitem"]')).some((item) => item.textContent === "上传图片")).toBe(false);
+    const connections = await menuItem("管理连接器");
+    await act(async () => connections.click());
+
+    expect(actions).toEqual(["upload", "assets", "selection", "connections"]);
+    expect(editorText()).toBe("保留草稿");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(trigger);
 });
 
 test("画布选择状态固定占一行，切换选区保留输入与其他上下文", async () => {

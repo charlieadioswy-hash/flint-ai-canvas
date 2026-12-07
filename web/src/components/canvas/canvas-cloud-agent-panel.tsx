@@ -5,7 +5,7 @@ import { App, Button } from "antd";
 import { appQueryClient } from "@/lib/query-client";
 import { sameAgentRequestTarget, type AgentRequestTarget } from "@/lib/agent-page-context";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { EyeOff, FileText, ImagePlus, MoveDiagonal2, X } from "lucide-react";
+import { Blocks, Cable, EyeOff, FileText, ImagePlus, MoveDiagonal2, Store, X } from "lucide-react";
 import { canvasNodeMentionToken } from "@/lib/canvas/canvas-resource-references";
 import { observeCanvasGestureActive } from "@/lib/canvas/canvas-live-viewport";
 import { CANVAS_IMAGE_ASSET_DND_TYPE } from "@/lib/canvas/canvas-asset-dnd";
@@ -127,8 +127,7 @@ import { useAgentReplyOptionDrafts } from "./canvas-agent-reply-options";
 import { createAgentChoiceHistory } from "@/lib/canvas/agent-reply-options";
 import { CanvasAgentSkillLibraryModal } from "./canvas-agent-skill-library-modal";
 import { useSkillCuration, curationQuery } from "@/components/skills/skill-curation-browser";
-import { CanvasCloudAgentSettings, agentPermissionLabel, type AgentContextKey } from "./canvas-cloud-agent-settings";
-import { AgentConnectorsBar, type AgentMCPDestination } from "./canvas-cloud-agent-connectors";
+import { CanvasCloudAgentSettings, agentPermissionLabel, type AgentContextKey, type AgentMCPSettingsTab } from "./canvas-cloud-agent-settings";
 import { AgentOutboxTray, type AgentOutboxPrimaryAction } from "./canvas-cloud-agent-outbox";
 import { useAgentPanelLayout } from "./use-agent-panel-layout";
 import { useAgentPanelDock } from "./use-agent-panel-dock";
@@ -232,7 +231,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     const reducedMotion = useReducedMotion();
     const [view, setView] = useState<AgentPanelView>("chat");
     const [settingsSection, setSettingsSection] = useState<"mcp" | undefined>();
-    const [settingsMcpTab, setSettingsMcpTab] = useState<AgentMCPDestination>("connections");
+    const [settingsMcpTab, setSettingsMcpTab] = useState<AgentMCPSettingsTab>("connections");
     const [run, setRun] = useState<AgentRun | null>(null);
     const [contextUsage, setContextUsage] = useState<AgentContextUsage>(() => emptyAgentContextUsage(""));
     const [connectionStatus, setConnectionStatus] = useState<"connecting" | "connected" | "reconnecting" | "disconnected">("connecting");
@@ -335,7 +334,6 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     const [scenePresets, setScenePresets] = useState<SkillPreset[]>([]);
     const [presetApplyingId, setPresetApplyingId] = useState("");
     const presetApplyingRef = useRef<string | null>(null);
-    // 连接器条默认展示，关闭后本次会话内不再显示。
     // ---- 输入框附件、选区与长文本（P0-2）----
     const selectionCount = useGlobalAgentStore((state) => (canvasId && state.canvas?.canvasId === canvasId ? state.canvas.selectedNodeIds.length : 0));
     const insertAgentFiles = useGlobalAgentStore((state) => (canvasId && state.canvas?.canvasId === canvasId ? state.canvas.insertAgentFiles : undefined));
@@ -2347,6 +2345,11 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
             return current.trim() ? `${current.replace(/\s+$/u, "")} ${tokens.join(" ")} ` : `${tokens.join(" ")} `;
         });
     };
+    const openMcpSettings = (tab: AgentMCPSettingsTab) => {
+        setSettingsSection("mcp");
+        setSettingsMcpTab(tab);
+        setView("settings");
+    };
     const longTextVisible = Boolean(longTextOffer && insertAgentText && prompt.replace(/\r\n?/gu, "\n").includes(longTextOffer.text.replace(/\r\n?/gu, "\n").trim().slice(0, 200)));
     const convertLongText = () => {
         const offer = longTextOffer;
@@ -2921,15 +2924,6 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                                         onSubmit={handleComposerSubmit}
                                         onEscape={handleComposerEscape}
                                         tray={outboxTray}
-                                        footer={
-                                            <AgentConnectorsBar
-                                                onOpenMCP={(destination) => {
-                                                    setSettingsSection("mcp");
-                                                    setSettingsMcpTab(destination);
-                                                    setView("settings");
-                                                }}
-                                            />
-                                        }
                                         attachments={composerAttachments}
                                         onAddFiles={(files) => {
                                             addComposerFiles(files);
@@ -2937,10 +2931,24 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                                         onRemoveAttachment={removeDraftAttachment}
                                         onRetryAttachment={retryDraftAttachment}
                                         addMenu={{
-                                            disabledReason: insertAgentFiles ? null : notOnCanvasReason,
+                                            disabledReason: insertAgentFiles ? null : "进入画布后可添加图片和素材",
                                             onPickAssets: insertAgentAssets ? () => setAssetPickerOpen(true) : undefined,
                                             selectionCount,
                                             onReferenceSelection: referenceSelection,
+                                            items: [
+                                                ...(canUseSkills
+                                                    ? [
+                                                          {
+                                                              key: "skills",
+                                                              icon: <Blocks className="size-3.5" aria-hidden="true" />,
+                                                              label: selectedSkillIds.length ? `技能库 · 已固定 ${selectedSkillIds.length} 个` : "技能库",
+                                                              onClick: () => setSkillsOpen(true),
+                                                          },
+                                                      ]
+                                                    : []),
+                                                { key: "connections", icon: <Cable className="size-3.5" aria-hidden="true" />, label: "管理连接器", onClick: () => openMcpSettings("connections") },
+                                                { key: "market", icon: <Store className="size-3.5" aria-hidden="true" />, label: "浏览插件市场", onClick: () => openMcpSettings("market") },
+                                            ],
                                         }}
                                         contextBar={contextBar}
                                         canvasSelection={canvasId ? { count: selectionCount, excluded: selectionExcluded, onToggle: () => setSelectionExcluded((value) => !value) } : undefined}
@@ -2973,20 +2981,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                                                 <AgentContextRing view={presentAgentContextUsage(contextUsage)} theme={theme} />
                                             </>
                                         }
-                                        left={
-                                            <ComposerControls
-                                                config={config}
-                                                selectedModel={selectedModel}
-                                                permissionMode={permissionMode}
-                                                theme={theme}
-                                                onPermissionChange={setPermissionMode}
-                                                reasoningMode={reasoningMode}
-                                                onReasoningModeChange={setReasoningMode}
-                                                skillsOpen={skillsOpen}
-                                                onSkillsOpenChange={setSkillsOpen}
-                                                selectedSkillCount={selectedSkillIds.length}
-                                            />
-                                        }
+                                        left={<ComposerControls config={config} selectedModel={selectedModel} permissionMode={permissionMode} onPermissionChange={setPermissionMode} reasoningMode={reasoningMode} onReasoningModeChange={setReasoningMode} />}
                                     />
                                 </motion.div>
                             )}

@@ -1,18 +1,40 @@
 import { afterAll, afterEach, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
+import type { ReactNode } from "react";
 
 const dom = new Window({ url: "http://localhost/" });
-for (const key of ["document", "navigator", "HTMLElement", "HTMLInputElement", "HTMLTextAreaElement", "HTMLSelectElement", "Element", "Node"] as const) {
+for (const key of [
+    "document",
+    "navigator",
+    "HTMLElement",
+    "HTMLBodyElement",
+    "HTMLHtmlElement",
+    "HTMLInputElement",
+    "HTMLTextAreaElement",
+    "HTMLSelectElement",
+    "Element",
+    "Node",
+    "SVGElement",
+    "ShadowRoot",
+    "MutationObserver",
+    "ResizeObserver",
+] as const) {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value: dom[key] });
 }
-Object.assign(globalThis, { window: dom, IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(globalThis, {
+    window: dom,
+    getComputedStyle: dom.getComputedStyle.bind(dom),
+    requestAnimationFrame: dom.requestAnimationFrame.bind(dom),
+    cancelAnimationFrame: dom.cancelAnimationFrame.bind(dom),
+    IS_REACT_ACT_ENVIRONMENT: true,
+});
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { useCanvasKeyboard } = await import("../../src/pages/canvas/use-canvas-keyboard");
 type Options = Parameters<typeof useCanvasKeyboard>[0];
 let root: ReturnType<typeof createRoot> | null = null;
 
-async function mount(overrides: Partial<Options> = {}) {
+async function mount(overrides: Partial<Options> = {}, content?: ReactNode) {
     const noop = () => {};
     const options: Options = {
         nodesRef: { current: [] },
@@ -52,7 +74,12 @@ async function mount(overrides: Partial<Options> = {}) {
     };
     function Harness() {
         useCanvasKeyboard(options);
-        return <button data-testid="canvas">画布</button>;
+        return (
+            <>
+                <button data-testid="canvas">画布</button>
+                {content}
+            </>
+        );
     }
     const host = document.createElement("div");
     document.body.append(host);
@@ -78,10 +105,14 @@ function overlay(className: string, rendered = true) {
     return { element, close };
 }
 
-async function escape(target: Element = document.querySelector('[data-testid="canvas"]')!) {
-    const event = new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+async function keyDown(target: Element, key: string, modifiers: ConstructorParameters<typeof dom.KeyboardEvent>[1] = {}) {
+    const event = new dom.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, ...modifiers });
     await act(async () => target.dispatchEvent(event as unknown as Event));
     return event;
+}
+
+function escape(target: Element = document.querySelector('[data-testid="canvas"]')!) {
+    return keyDown(target, "Escape", { keyCode: 27 });
 }
 
 afterEach(async () => {
@@ -146,25 +177,69 @@ test("可见弹出菜单优先处理 Esc；关闭后无选中可退出专注模�
     expect(options.deselectCanvas).not.toHaveBeenCalled();
 });
 
+test("Agent 添加菜单的按键和粘贴不修改画布，关闭后恢复画布快捷键", async () => {
+    const { ConfigProvider } = await import("antd");
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    const { AgentChatComposer } = await import("@/components/canvas/canvas-cloud-agent-composer");
+    const { canvasThemes } = await import("@/lib/canvas-theme");
+    const noop = () => {};
+    const deleteNodes = mock(noop);
+    const undoCanvas = mock(noop);
+    const pasteSystemClipboard = mock(() => false);
+    await mount(
+        { deleteNodes, undoCanvas, pasteSystemClipboard },
+        <ConfigProvider theme={{ token: { motion: false } }}>
+            <QueryClientProvider client={new QueryClient()}>
+                <aside data-canvas-no-zoom>
+                    <AgentChatComposer prompt="" theme={canvasThemes.light} placeholder="描述创作想法" onPromptChange={noop} onSubmit={noop} onAddFiles={noop} addMenu={{ items: [{ key: "connections", label: "管理连接器", onClick: noop }] }} />
+                </aside>
+            </QueryClientProvider>
+        </ConfigProvider>,
+    );
+
+    const trigger = document.querySelector<HTMLButtonElement>('button[aria-label="添加与工具"]')!;
+    await act(async () => trigger.click());
+    await act(async () => dom.happyDOM.waitUntilComplete());
+    const focused = document.activeElement!;
+    expect(focused.closest('[role="menu"]')).not.toBeNull();
+    await keyDown(focused, "Delete");
+    await keyDown(focused, "Backspace");
+    await keyDown(focused, "z", { metaKey: true });
+    const paste = (target: Element) => act(async () => target.dispatchEvent(new dom.ClipboardEvent("paste", { bubbles: true, cancelable: true }) as unknown as Event));
+    await paste(focused);
+    expect(deleteNodes).not.toHaveBeenCalled();
+    expect(undoCanvas).not.toHaveBeenCalled();
+    expect(pasteSystemClipboard).not.toHaveBeenCalled();
+
+    await escape(focused);
+    expect(document.activeElement).toBe(trigger);
+    const canvas = document.querySelector<HTMLButtonElement>('[data-testid="canvas"]')!;
+    canvas.focus();
+    await keyDown(canvas, "Delete");
+    await keyDown(canvas, "z", { metaKey: true });
+    await paste(canvas);
+    expect(deleteNodes).toHaveBeenCalledWith(new Set(["video"]));
+    expect(undoCanvas).toHaveBeenCalledTimes(1);
+    expect(pasteSystemClipboard).toHaveBeenCalledTimes(1);
+});
+
 test("暂停画布快捷键时，弹窗底部和嵌套弹窗的按键不修改画布，关闭后恢复", async () => {
     const deleteNodes = mock(() => {});
     const undoCanvas = mock(() => {});
     const options = await mount({ deleteNodes, undoCanvas });
     const { close } = overlay("ant-modal-wrap");
     const { close: nestedClose } = overlay("ant-modal-wrap");
-    const key = (target: Element, key: string, metaKey = false) => act(async () => target.dispatchEvent(new dom.KeyboardEvent("keydown", { key, metaKey, bubbles: true, cancelable: true }) as unknown as Event));
-
     await options.setEnabled(false);
-    await key(close, "Delete");
-    await key(nestedClose, "Backspace");
-    await key(nestedClose, "z", true);
+    await keyDown(close, "Delete");
+    await keyDown(nestedClose, "Backspace");
+    await keyDown(nestedClose, "z", { metaKey: true });
     expect(deleteNodes).not.toHaveBeenCalled();
     expect(undoCanvas).not.toHaveBeenCalled();
 
     await options.setEnabled(true);
     const canvas = document.querySelector('[data-testid="canvas"]')!;
-    await key(canvas, "Delete");
-    await key(canvas, "z", true);
+    await keyDown(canvas, "Delete");
+    await keyDown(canvas, "z", { metaKey: true });
     expect(deleteNodes).toHaveBeenCalledWith(new Set(["video"]));
     expect(undoCanvas).toHaveBeenCalledTimes(1);
 });
