@@ -13,6 +13,7 @@ import (
 
 type DramaCastAssistanceRequest struct {
 	Purpose           string           `json:"purpose"`
+	EpisodeID         string           `json:"episodeId,omitempty"`
 	ExpectedRevision  *int64           `json:"expectedRevision"`
 	CastRevision      *int64           `json:"castRevision"`
 	Model             DramaModelChoice `json:"model"`
@@ -25,12 +26,15 @@ type DramaCastAssistanceRequest struct {
 }
 
 type DramaCastAssistancePreflight struct {
-	Ready              bool   `json:"ready"`
-	Reason             string `json:"reason,omitempty"`
-	AmountMicrocredits int64  `json:"amountMicrocredits"`
-	Priced             bool   `json:"priced"`
-	Estimated          bool   `json:"estimated"`
-	ConfirmationToken  string `json:"confirmationToken"`
+	Ready              bool     `json:"ready"`
+	Reason             string   `json:"reason,omitempty"`
+	AmountMicrocredits int64    `json:"amountMicrocredits"`
+	Priced             bool     `json:"priced"`
+	Estimated          bool     `json:"estimated"`
+	ConfirmationToken  string   `json:"confirmationToken"`
+	Sources            []string `json:"sources,omitempty"`
+	EpisodeID          string   `json:"episodeId,omitempty"`
+	EpisodeNumber      int      `json:"episodeNumber,omitempty"`
 }
 
 type DramaCastAssistanceResult struct {
@@ -44,16 +48,24 @@ type DramaCastAssistanceResult struct {
 	ResourceID     string           `json:"resourceId,omitempty"`
 	Error          string           `json:"error,omitempty"`
 	SourceRevision int64            `json:"sourceRevision"`
+	Sources        []string         `json:"sources,omitempty"`
+	EpisodeID      string           `json:"episodeId,omitempty"`
+	EpisodeNumber  int              `json:"episodeNumber,omitempty"`
 	Stale          bool             `json:"stale"`
+	StaleReason    string           `json:"staleReason,omitempty"`
 	CreatedAt      string           `json:"createdAt"`
 }
 
 type dramaCastAssistanceMetadata struct {
-	Source         string `json:"source"`
-	CastID         string `json:"dramaCastId"`
-	Purpose        string `json:"purpose"`
-	SourceRevision int64  `json:"sourceRevision"`
-	RequestHash    string `json:"requestHash"`
+	Source         string   `json:"source"`
+	CastID         string   `json:"dramaCastId"`
+	Purpose        string   `json:"purpose"`
+	SourceRevision int64    `json:"sourceRevision"`
+	Sources        []string `json:"sources,omitempty"`
+	EpisodeID      string   `json:"episodeId,omitempty"`
+	EpisodeNumber  int      `json:"episodeNumber,omitempty"`
+	ContextHash    string   `json:"contextHash,omitempty"`
+	RequestHash    string   `json:"requestHash"`
 }
 
 type dramaCastAssistancePlan struct {
@@ -80,16 +92,23 @@ func dramaCastAssistanceDigest(value any) string {
 	return hex.EncodeToString(digest[:])
 }
 
-func (s *Service) dramaCastAssistanceScope(userID, projectID, castID string) (*model.DramaCast, error) {
-	if _, _, err := s.dramaForUser(userID, projectID); err != nil {
-		return nil, err
+func dramaCastAppearanceContextHash(context dramaCastAppearanceContext) string {
+	return dramaCastAssistanceDigest([]any{context, context.StylePrompt, context.Sources})
+}
+
+func (s *Service) dramaCastAssistanceScope(userID, projectID, castID string) (*model.DramaProduction, *model.DramaCast, error) {
+	_, production, err := s.dramaForUser(userID, projectID)
+	if err != nil {
+		return nil, nil, err
 	}
-	return s.repo.DramaCast(projectID, castID)
+	cast, err := s.repo.DramaCast(projectID, castID)
+	return production, cast, err
 }
 
 func normalizeDramaCastAssistanceRequest(req DramaCastAssistanceRequest) (DramaCastAssistanceRequest, error) {
 	req.Instruction, req.SampleText = strings.TrimSpace(req.Instruction), strings.TrimSpace(req.SampleText)
 	req.VoiceKey, req.SourceResourceID = strings.TrimSpace(req.VoiceKey), strings.TrimSpace(req.SourceResourceID)
+	req.EpisodeID = strings.TrimSpace(req.EpisodeID)
 	if dramaCastAssistanceKind(req.Purpose) == "" {
 		return req, BadAuthRequest("不支持的资产辅助任务")
 	}
@@ -102,14 +121,14 @@ func normalizeDramaCastAssistanceRequest(req DramaCastAssistanceRequest) (DramaC
 	if req.Purpose == "voice_sample" && (req.SampleText == "" || req.VoiceKey == "") {
 		return req, BadAuthRequest("请填写试听文本并选择音色")
 	}
-	if req.Purpose != "voice_sample" && (req.SampleText != "" || req.VoiceKey != "") || req.Purpose != "image_prompt" && req.SourceResourceID != "" {
+	if req.Purpose != "voice_sample" && (req.SampleText != "" || req.VoiceKey != "") || req.Purpose != "image_prompt" && req.SourceResourceID != "" || req.Purpose != "fill_description" && req.EpisodeID != "" {
 		return req, BadAuthRequest("辅助参数与任务类型不一致")
 	}
 	return req, nil
 }
 
 func (s *Service) PreflightDramaCastAssistance(userID, projectID, castID string, req DramaCastAssistanceRequest) (DramaCastAssistancePreflight, error) {
-	if _, err := s.dramaCastAssistanceScope(userID, projectID, castID); err != nil {
+	if _, _, err := s.dramaCastAssistanceScope(userID, projectID, castID); err != nil {
 		return DramaCastAssistancePreflight{}, err
 	}
 	plan, err := s.prepareDramaCastAssistance(s.repo, userID, projectID, castID, req)
@@ -153,7 +172,20 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	if strings.TrimSpace(cast.ImageStylePrompt) != "" {
 		stylePrompt = cast.ImageStylePrompt
 	}
-	mode, prompt, err := dramaCastAssistancePrompt(*cast, req.Purpose, req.Instruction, req.SampleText, stylePrompt)
+	var appearanceContext *dramaCastAppearanceContext
+	if req.Purpose == "fill_description" {
+		context, err := buildDramaCastAppearanceContext(repo, p, cast, req.EpisodeID)
+		if err != nil {
+			return plan, err
+		}
+		appearanceContext = &context
+		stylePrompt = context.StylePrompt
+		plan.view.Sources = context.Sources
+		if context.Episode != nil {
+			plan.view.EpisodeID, plan.view.EpisodeNumber = req.EpisodeID, context.Episode.Number
+		}
+	}
+	mode, prompt, err := dramaCastAssistancePrompt(*cast, req.Purpose, req.Instruction, req.SampleText, stylePrompt, appearanceContext)
 	if err != nil {
 		return plan, err
 	}
@@ -167,6 +199,15 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 		config["audioSeconds"] = dramaAudioReservationSeconds(prompt)
 	}
 	metadata := map[string]any{"source": "drama_cast_assistance", "dramaCastId": castID, "purpose": req.Purpose, "sourceRevision": cast.Revision}
+	if appearanceContext != nil {
+		metadata["contextHash"] = dramaCastAppearanceContextHash(*appearanceContext)
+		if plan.view.EpisodeID != "" {
+			metadata["episodeId"], metadata["episodeNumber"] = plan.view.EpisodeID, plan.view.EpisodeNumber
+		}
+	}
+	if len(plan.view.Sources) > 0 {
+		metadata["sources"] = plan.view.Sources
+	}
 	input := map[string]any{"mode": mode, "prompt": prompt, "config": config, "metadata": metadata}
 	if req.Purpose == "image_prompt" {
 		resource, err := repo.ResourceForUser(userID, req.SourceResourceID)
@@ -192,12 +233,31 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	intent := ModelRequestIntentFromTaskInput(resolved, "canvas_"+mode, mode)
 	var quote *LogicalModelQuote
 	var routeSnapshot []any
-	if mode == "audio" && routed != nil {
-		quote, routeSnapshot, err = s.quoteDramaAudioRoute(userID, routed, intent)
-	} else if req.Model.LogicalModelID != "" {
-		quote, err = s.QuoteLogicalModel(userID, req.Model.LogicalModelID, intent)
-	} else {
-		quote, err = s.QuoteChannelModel(userID, ChannelModelQuoteRequest{ChannelID: req.Model.ChannelID, ModelKey: req.Model.ModelKey, Intent: intent})
+	if req.Purpose == "fill_description" {
+		// Token reservation prices the resolved task payload, including the prompt.
+		// The real submission hash is only known on execute and has the same length.
+		resolved["metadata"].(map[string]any)["requestHash"] = strings.Repeat("0", sha256.Size*2)
+		billingTask := model.Task{Type: "canvas_text", Operation: mode}
+		if routed != nil {
+			billingTask.LogicalModelID = routed.LogicalModel.ID
+			billingTask.LogicalModelRevisionID = routed.Revision.ID
+			billingTask.RouteID = routed.Route.ID
+			billingTask.ChannelModelID = routed.ChannelModel.ID
+		}
+		var order *model.BillingOrder
+		order, err = s.taskBillingOrder(userID, &billingTask, resolved)
+		if order != nil {
+			quote = quoteFromOrder(billingTask.LogicalModelID, order, tokenBillingEstimate{})
+		}
+	}
+	if err == nil && quote == nil {
+		if mode == "audio" && routed != nil {
+			quote, routeSnapshot, err = s.quoteDramaAudioRoute(userID, routed, intent)
+		} else if req.Model.LogicalModelID != "" {
+			quote, err = s.QuoteLogicalModel(userID, req.Model.LogicalModelID, intent)
+		} else {
+			quote, err = s.QuoteChannelModel(userID, ChannelModelQuoteRequest{ChannelID: req.Model.ChannelID, ModelKey: req.Model.ModelKey, Intent: intent})
+		}
 	}
 	if err != nil || quote == nil {
 		return blocked("当前辅助任务无法取得有效报价")
@@ -216,7 +276,11 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	}
 	req.ConfirmationToken, req.ClientOperationID = "", ""
 	plan.view.Ready = true
-	plan.view.ConfirmationToken = dramaCastAssistanceDigest([]any{projectID, cast, p.Revision, p.GuideStep, settings.StylePrompt, req, quote, intent, routeSnapshot})
+	confirmationInputs := []any{projectID, cast, p.Revision, p.GuideStep, settings.StylePrompt, req, quote, intent, routeSnapshot}
+	if appearanceContext != nil {
+		confirmationInputs = append(confirmationInputs, prompt, plan.view.Sources)
+	}
+	plan.view.ConfirmationToken = dramaCastAssistanceDigest(confirmationInputs)
 	plan.request = CreateTaskRequest{ProjectID: projectID, Type: "canvas_" + mode, Operation: mode, Prompt: prompt, LogicalModelID: req.Model.LogicalModelID, Model: req.Model.ModelKey, Input: unresolved}
 	if routeSnapshot != nil {
 		plan.request.expectedRouteID = routed.Route.ID

@@ -11,6 +11,10 @@ func (r *Repository) DramaCastAssistanceTake(projectID, castID, takeID string) (
 	return &take, err
 }
 
+func (r *Repository) RequireDramaCastAssistanceTakeForTask(projectID, castID, kind, taskID string) error {
+	return r.db.Select("id").Where("project_id = ? AND owner_id = ? AND kind = ? AND task_id = ?", projectID, castID, kind, taskID).Take(&model.DramaTake{}).Error
+}
+
 func (r *Repository) ActiveDramaCastAssistance(projectID, castID, kind string) (bool, error) {
 	var count int64
 	err := r.db.Model(&model.DramaTake{}).

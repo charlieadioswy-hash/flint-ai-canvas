@@ -30,17 +30,28 @@ import { DramaModelPicker } from "./drama-model-picker";
 import { MediaThumb } from "./drama-shared";
 import { CastVoicePreview } from "./studio/cast-voice";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
-import { clearCastAssistancePending, readCastAssistancePending, writeCastAssistancePending } from "./workflow-cast-assistance-state";
+import { clearCastAssistancePending, readCastAssistancePending, writeCastAssistancePending, type CastAssistancePending } from "./workflow-cast-assistance-state";
 import "./workflow-cast-assistance.css";
 
 const TITLE: Record<DramaCastAssistancePurpose, string> = { voice_sample: "生成音色试听", fill_description: "AI 补写外观", image_prompt: "图片反推提示词" };
+const DESCRIPTION: Record<DramaCastAssistancePurpose, string> = {
+    voice_sample: "使用所选模型音色合成试听，试听后可绑定为角色声音样本。",
+    fill_description: "草稿可编辑。采用后会更新作品共享的资产外观，原始说明会保留。",
+    image_prompt: "生成可编辑草稿，审阅后手动采用。原始说明始终保留。",
+};
+const ADOPTED: Record<DramaCastAssistancePurpose, string> = {
+    voice_sample: "已绑定角色声音样本",
+    fill_description: "已更新作品共享的资产外观，原始说明已保留",
+    image_prompt: "已采用审阅后的草稿，原始说明已保留",
+};
 const STATUS: Record<string, string> = { queued: "排队中", running: "生成中", succeeded: "已完成", failed: "生成失败", cancelled: "已取消" };
-type Props = { summary: DramaSummary; cast: DramaCast; onChanged: () => void; disabled?: boolean; children?: ReactNode };
-type Quote = { view: DramaCastAssistancePreflight; request: DramaCastAssistanceRequest };
+type Props = { summary: DramaSummary; cast: DramaCast; episodeId?: string; onChanged: () => void; disabled?: boolean; children?: ReactNode };
+type Quote = { view: DramaCastAssistancePreflight; request: CastAssistancePending };
 
 export function WorkflowCastAssistance(props: Props) {
     const [purpose, setPurpose] = useState<DramaCastAssistancePurpose>();
     const userId = useUserStore((state) => state.user?.id || "");
+    const episodeId = purpose === "fill_description" ? props.episodeId || undefined : undefined;
     return (
         <section className="drama-cast-assistance" aria-label="资产 AI 辅助">
             <div className="drama-cast-assistance-actions">
@@ -57,12 +68,31 @@ export function WorkflowCastAssistance(props: Props) {
                 ) : null}
                 {props.children}
             </div>
-            {purpose ? <AssistanceSession key={`${userId}:${props.summary.project.id}:${props.cast.id}:${purpose}`} {...props} purpose={purpose} userId={userId} onClose={() => setPurpose(undefined)} /> : null}
+            {purpose ? <AssistanceSession key={`${userId}:${props.summary.project.id}:${props.cast.id}:${purpose}:${episodeId || ""}`} {...props} episodeId={episodeId} purpose={purpose} userId={userId} onClose={() => setPurpose(undefined)} /> : null}
         </section>
     );
 }
 
-function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose }: Props & { purpose: DramaCastAssistancePurpose; userId: string; onClose: () => void }) {
+function AssistanceSources({ sources }: { sources?: string[] }) {
+    if (!sources?.length) return null;
+    return (
+        <div className="text-sm text-muted-foreground">
+            <p>参考依据</p>
+            <ul className="list-disc pl-5">
+                {sources.map((source) => (
+                    <li key={source}>{source}</li>
+                ))}
+            </ul>
+        </div>
+    );
+}
+
+function appearanceScopeLabel({ episodeId, episodeNumber }: Pick<DramaCastAssistancePreflight, "episodeId" | "episodeNumber">) {
+    if (episodeNumber !== undefined) return `第 ${episodeNumber} 集`;
+    return episodeId ? "单集" : "作品范围";
+}
+
+function AssistanceSession({ summary, cast, episodeId, onChanged, purpose, userId, onClose }: Props & { purpose: DramaCastAssistancePurpose; userId: string; onClose: () => void }) {
     const projectId = summary.project.id;
     const castRevision = cast.revision ?? -1;
     const operation = useDramaOperationScope(projectId);
@@ -81,7 +111,7 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
         sourceResourceId: purpose === "image_prompt" ? cast.imageResourceId || "" : "",
     }));
     const [quote, setQuote] = useState<Quote>();
-    const [pending, setPending] = useState<DramaCastAssistanceRequest>();
+    const [pending, setPending] = useState<CastAssistancePending>();
     const [pendingLoaded, setPendingLoaded] = useState(false);
     const [pendingError, setPendingError] = useState("");
     const [busy, setBusy] = useState("");
@@ -96,15 +126,19 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
     const selectedAudioModel = dramaChoiceToModel(config, "audio", draft.model);
     const voices = audioVoiceOptionsForConfig({ ...config, model: selectedAudioModel });
 
+    const showPending = (request: CastAssistancePending | undefined) => {
+        setPending(request);
+        if (request) setDraft(request);
+        setQuote(undefined);
+    };
     const loadPending = async () => {
         const ticket = operation.capture();
         setPendingLoaded(false);
         setPendingError("");
         try {
-            const saved = await readCastAssistancePending(userId, projectId, cast.id, purpose);
+            const saved = await readCastAssistancePending(userId, projectId, cast.id, purpose, episodeId);
             if (!operation.isCurrent(ticket)) return;
-            setPending(saved);
-            if (saved) setDraft(saved);
+            showPending(saved);
             setPendingLoaded(true);
         } catch (reason) {
             if (operation.isCurrent(ticket)) setPendingError(reason instanceof Error ? reason.message : "读取待确认提交失败");
@@ -112,7 +146,7 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
     };
     useEffect(() => {
         void loadPending();
-        // Each session is keyed by account, project, asset and purpose.
+        // 会话在账号、作品、资产、用途或外观描述的集数切换时重建。
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
     useEffect(() => {
@@ -144,7 +178,7 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
     const check = () =>
         run("preflight", async (ticket) => {
             if (castRevision < 0) throw new Error("资产版本未载入，请关闭后刷新资产");
-            const request = { ...draft, expectedRevision: summary.production.revision, castRevision, confirmationToken: undefined, clientOperationId: undefined };
+            const request = { ...draft, ...(episodeId ? { episodeId } : {}), expectedRevision: summary.production.revision, castRevision, confirmationToken: undefined, clientOperationId: undefined };
             const view = await preflightDramaCastAssistance(projectId, cast.id, request);
             if (operation.isCurrent(ticket)) setQuote({ view, request: { ...request, confirmationToken: view.confirmationToken, clientOperationId: `cast-assist:${createClientUUID()}` } });
         });
@@ -152,34 +186,48 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
         run("execute", async (ticket) => {
             const request = pending || (quote?.view.ready && quote.view.priced ? quote.request : undefined);
             if (!request) return;
-            await writeCastAssistancePending(userId, projectId, cast.id, request);
+            const saved = await writeCastAssistancePending(userId, projectId, cast.id, request);
             if (!operation.isCurrent(ticket)) return;
-            setPending(request);
+            if (saved.clientOperationId !== request.clientOperationId) {
+                showPending(saved);
+                return;
+            }
+            setPending(saved);
             try {
-                const task = await executeDramaCastAssistance(projectId, cast.id, request);
-                await clearCastAssistancePending(userId, projectId, cast.id, purpose);
+                const task = await executeDramaCastAssistance(projectId, cast.id, saved);
+                const remaining = await clearCastAssistancePending(userId, projectId, cast.id, saved);
                 if (!operation.isCurrent(ticket)) return;
-                setPending(undefined);
-                setQuote(undefined);
+                showPending(remaining);
                 setNotice(`任务已提交 · ${STATUS[task.status] || task.stage || "等待更新"}`);
                 await query.refetch();
             } catch (reason) {
                 const rejected = reason instanceof ApiError && [reason.status, reason.code].some((value) => value !== undefined && value >= 400 && value < 500 && value !== 408 && value !== 429);
                 if (rejected) {
-                    await clearCastAssistancePending(userId, projectId, cast.id, purpose);
-                    if (operation.isCurrent(ticket)) {
-                        setPending(undefined);
-                        setQuote(undefined);
-                    }
+                    const remaining = await clearCastAssistancePending(userId, projectId, cast.id, saved);
+                    if (operation.isCurrent(ticket)) showPending(remaining);
                 }
                 throw reason;
             }
+        });
+    const adopt = (takeId: string, text: string) =>
+        run(takeId, async (ticket) => {
+            try {
+                await adoptDramaCastAssistance(projectId, cast.id, { expectedRevision: summary.production.revision, castRevision, takeId, ...(purpose === "voice_sample" ? {} : { text }) });
+            } catch (reason) {
+                if (operation.isCurrent(ticket) && reason instanceof ApiError && (reason.status === 409 || reason.code === 409)) void query.refetch();
+                throw reason;
+            }
+            if (!operation.isCurrent(ticket)) return;
+            setNotice(ADOPTED[purpose]);
+            void client.invalidateQueries({ queryKey: ["voice-profiles"] });
+            onChanged();
+            await query.refetch();
         });
 
     return (
         <AppModal open title={`${cast.lookName || cast.name} · ${TITLE[purpose]}`} onCancel={onClose} footer={null} centered width="min(720px, calc(100vw - 32px))" rootClassName="drama-root" closable={!busy} maskClosable={!busy} keyboard={!busy}>
             <div className="drama-cast-assistance-dialog">
-                <p className="text-sm text-muted-foreground">{purpose === "voice_sample" ? "使用所选模型音色合成试听，试听后可绑定为角色声音样本。" : "生成可编辑草稿，审阅后手动采用。原始说明始终保留。"}</p>
+                <p className="text-sm text-muted-foreground">{DESCRIPTION[purpose]}</p>
                 {castRevision < 0 ? <p role="alert">资产版本未载入，请关闭后刷新资产。</p> : null}
                 <fieldset disabled={disabled} inert={disabled} className="drama-cast-assistance-form">
                     <label>
@@ -239,6 +287,8 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
                 {notice ? <p role="status">{notice}</p> : null}
                 {pending ? <p role="status">提交结果待确认，使用原提交标识查询，避免重复计费。</p> : null}
                 {quote ? <p role="status">{quote.view.ready ? `${quote.view.estimated ? "预计" : "本次"} ${formatDramaCredits(quote.view.amountMicrocredits)} 积分，确认后生成。` : quote.view.reason || "当前无法生成"}</p> : null}
+                {purpose === "fill_description" && quote?.view.ready ? <p className="text-sm text-muted-foreground">参考范围 · {appearanceScopeLabel(quote.view)}</p> : null}
+                <AssistanceSources sources={quote?.view.sources} />
                 <div className="drama-cast-assistance-actions">
                     <Button loading={busy === "preflight"} disabled={disabled || query.isPending || query.isError} onClick={() => void check()}>
                         {results.some((item) => item.status === "failed") ? "重新预检并报价" : "预检并报价"}
@@ -254,20 +304,27 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
                     {query.isPending ? <p role="status">正在读取任务…</p> : null}
                     {!query.isPending && !query.isError && !results.length ? <p className="text-sm text-muted-foreground">还没有该类任务，生成结果不会自动覆盖当前设定。</p> : null}
                     {results.map((result) => {
-                        const stale = result.sourceRevision !== castRevision;
+                        const stale = result.stale || result.sourceRevision !== castRevision;
                         const text = texts[result.id] ?? result.text ?? "";
                         const ready = result.status === "succeeded" && !result.error && !stale && Boolean(purpose === "voice_sample" ? result.resourceId : text.trim());
                         return (
                             <article key={result.id}>
                                 <div className="drama-cast-assistance-result-head">
                                     <strong>版本 {result.version}</strong>
+                                    {purpose === "fill_description" ? (
+                                        <span className="text-muted-foreground">
+                                            参考范围 · {appearanceScopeLabel(result)}
+                                            {result.episodeNumber !== undefined ? "（生成时）" : ""}
+                                        </span>
+                                    ) : null}
                                     <span>
                                         {STATUS[result.status] || result.status}
                                         {["queued", "running"].includes(result.status) ? ` · ${Math.max(0, Math.min(100, result.progress))}%` : ""}
                                     </span>
                                 </div>
-                                {stale ? <p>资产已有修改，此结果仅保留在历史中。</p> : null}
+                                {stale ? <p>{result.staleReason || "资产已有修改，此结果仅保留在历史中。"}</p> : null}
                                 {result.error ? <p role="alert">{result.error}</p> : null}
+                                <AssistanceSources sources={result.sources} />
                                 {result.resourceId ? <CastVoicePreview key={result.resourceId} resourceId={result.resourceId} name={cast.name} /> : null}
                                 {result.text ? (
                                     <Input.TextArea
@@ -279,20 +336,7 @@ function AssistanceSession({ summary, cast, onChanged, purpose, userId, onClose 
                                         onChange={(event) => setTexts((previous) => ({ ...previous, [result.id]: event.target.value }))}
                                     />
                                 ) : null}
-                                <Button
-                                    disabled={!ready || Boolean(busy || pending)}
-                                    loading={busy === result.id}
-                                    onClick={() =>
-                                        void run(result.id, async (ticket) => {
-                                            await adoptDramaCastAssistance(projectId, cast.id, { expectedRevision: summary.production.revision, castRevision, takeId: result.id, ...(purpose === "voice_sample" ? {} : { text }) });
-                                            if (!operation.isCurrent(ticket)) return;
-                                            setNotice(purpose === "voice_sample" ? "已绑定角色声音样本" : "已采用审阅后的草稿，原始说明已保留");
-                                            void client.invalidateQueries({ queryKey: ["voice-profiles"] });
-                                            onChanged();
-                                            await query.refetch();
-                                        })
-                                    }
-                                >
+                                <Button disabled={!ready || Boolean(busy || pending)} loading={busy === result.id} onClick={() => void adopt(result.id, text)}>
                                     {purpose === "voice_sample" ? "采用为角色声音" : purpose === "image_prompt" ? "采用为生图提示词" : "采用为外观描述"}
                                 </Button>
                             </article>

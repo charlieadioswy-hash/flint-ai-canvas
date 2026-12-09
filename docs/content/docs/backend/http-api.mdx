@@ -110,9 +110,11 @@ description: 信封、错误码与 OpenAPI
 
 ### 短剧资产 AI 辅助
 
-`GET /api/dramas/:id/cast/:castId/assistance` 读取资产真实辅助任务与历史结果；`POST …/preflight`、`POST …/execute` 接受 `{purpose,expectedRevision,castRevision,model,instruction,sampleText,voiceKey,sourceResourceId}`。`purpose` 为 `fill_description`（外观草稿）、`image_prompt`（图片反推提示词）或 `voice_sample`（模型音色试听）。预检只返回就绪原因、报价和确认令牌；执行另需 `confirmationToken/clientOperationId`，重新校验作品、资产、报价、预算与资源并原子创建 Task、账单和资产归属的 Take。未知回执沿用原提交标识，失败重做必须重新预检，不允许通用任务重试绕过确认。
+`GET /api/dramas/:id/cast/:castId/assistance` 读取资产真实辅助任务与历史结果。`POST …/preflight`、`POST …/execute` 接受 `{purpose,expectedRevision,castRevision,model,instruction,sampleText,voiceKey,sourceResourceId,episodeId?}`。`purpose` 为 `fill_description`（外观草稿）、`image_prompt`（图片反推提示词）或 `voice_sample`（模型音色试听）。预检返回就绪原因、报价和确认令牌，外观草稿预检及历史结果可含参考依据 `sources?: string[]` 以及发起时的 `episodeId` 和 `episodeNumber`。外观草稿的按量报价使用实际文本输入计算。执行另需 `confirmationToken/clientOperationId`，重新校验作品、资产、报价、预算与资源并原子创建 Task、账单和资产归属的 Take。未知回执沿用原提交标识，失败重做必须重新预检，不允许通用任务重试绕过确认。
 
-文字任务返回可编辑草稿，不自动覆盖设定；反推只接受本人已就绪图片，模型必须支持图片输入。试听使用真实音频模型、音色和不超过 1000 字的朗读文本，不表示声音克隆。`POST …/adopt` 接受 `{expectedRevision,castRevision,takeId,text?}`，只采用本资产成功且来源版本未变化的结果。外观上限 1000 字、生图提示词上限 12000 字；逐字原始说明和未知结构化字段保持，既有图片保留并提示过期，不自动重新生成。声音采用时才绑定 VoiceProfile；未采用的试听也绑定历史 Take，避免被孤儿清理。所有操作保留当前制作阶段。
+可选 `episodeId` 仅用于 `fill_description`，须属于当前作品。单集外观草稿可参考本集梗概、角色设定、相关原文、已关联的正式分镜和作品参考，画风按角色独立设置、本集设置、作品设置依次取值。作品范围的通用草稿优先使用角色设定，并按需补充角色相关原文和已有出场背景。原文按角色姓名或别名取少量相关片段，独立造型按造型名称取材，出场镜头基于已维护的关联。`sources` 列出提供给模型的资料类别。故事上下文参与确认摘要，提交任务时冻结。外观草稿区分有依据的描述和造型建议，由用户编辑并主动采用。
+
+文字任务返回可编辑草稿，不自动覆盖设定；反推只接受本人已就绪图片，模型必须支持图片输入。试听使用真实音频模型、音色和不超过 1000 字的朗读文本，不表示声音克隆。`POST …/adopt` 接受 `{expectedRevision,castRevision,takeId,text?}`，只采用本资产成功且来源版本未变化的结果。外观草稿的参考资料变化后，结果标记为 `stale` 并返回 `staleReason`。采用外观草稿会更新作品共享的资产外观。外观上限 1000 字、生图提示词上限 12000 字；逐字原始说明和未知结构化字段保持，既有图片保留并提示过期，不自动重新生成。声音采用时才绑定 VoiceProfile；未采用的试听也绑定历史 Take，避免被孤儿清理。所有操作保留当前制作阶段。
 
 ### 简易流程逐集推进与影响提示
 

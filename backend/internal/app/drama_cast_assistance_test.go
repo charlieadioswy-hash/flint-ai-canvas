@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -88,6 +89,121 @@ func TestDramaCastAssistanceExplicitTextAdoptionPreservesOriginalDefinition(t *t
 	db.First(&wallet, "user_id = ?", "user")
 	if wallet.ReservedMicrocredits != 100 {
 		t.Fatalf("duplicate charged: %+v", wallet)
+	}
+}
+
+func TestDramaCastAssistanceAppearanceFreezesEpisodeContextAndReportsSources(t *testing.T) {
+	s, db, req := castAssistanceFixture(t)
+	req.EpisodeID = "assist-episode"
+	for _, row := range []any{
+		&model.ProjectUnit{ID: "assist-source", ProjectID: "assist-project", Kind: model.ProjectUnitKindChapter, Title: "夜巡", SourceText: "秦子文穿着褪色的灰外套，提灯走过城门。", Status: model.ProjectUnitStatusReady},
+		&model.ProjectUnit{ID: "assist-other-source", ProjectID: "assist-project", Kind: model.ProjectUnitKindChapter, Position: 1, Title: "庆典", SourceText: "秦子文换上红色庆典礼服，在舞台上致辞。", Status: model.ProjectUnitStatusReady},
+		&model.DramaEpisode{ID: req.EpisodeID, ProjectID: "assist-project", Number: 1, Title: "夜巡", Synopsis: "旧城深夜巡逻", ChapterIDsJSON: `["assist-source"]`, SettingsJSON: `{"styleName":"年代纪实","stylePrompt":"低饱和年代纪实"}`},
+		&model.DramaEpisode{ID: "assist-other-episode", ProjectID: "assist-project", Number: 2, Title: "庆典", ChapterIDsJSON: `["assist-other-source"]`},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	preflight, err := s.PreflightDramaCastAssistance("user", "assist-project", "assist-cast", req)
+	if err != nil || !preflight.Ready || len(preflight.Sources) < 3 || preflight.EpisodeID != req.EpisodeID || preflight.EpisodeNumber != 1 {
+		t.Fatalf("appearance preflight = %+v, %v", preflight, err)
+	}
+	req.ConfirmationToken, req.ClientOperationID = preflight.ConfirmationToken, "assist-episode-appearance"
+	if err := db.Model(&model.ProjectUnit{}).Where("id = ?", "assist-source").Update("source_text", "秦子文穿着褪色的蓝外套，提灯走过城门。").Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ExecuteDramaCastAssistance("user", "assist-project", "assist-cast", req); !isAppErrorStatus(err, 409) {
+		t.Fatalf("changed source accepted the old confirmation: %v", err)
+	}
+	preflight, err = s.PreflightDramaCastAssistance("user", "assist-project", "assist-cast", req)
+	if err != nil || !preflight.Ready || preflight.ConfirmationToken == req.ConfirmationToken {
+		t.Fatalf("updated preflight = %+v, %v", preflight, err)
+	}
+	req.ConfirmationToken = preflight.ConfirmationToken
+	task, err := s.ExecuteDramaCastAssistance("user", "assist-project", "assist-cast", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, text := range []string{"低饱和年代纪实", "旧城深夜巡逻", "褪色的蓝外套", "26岁", "造型建议"} {
+		if !strings.Contains(task.Prompt, text) {
+			t.Errorf("prompt missing %q: %s", text, task.Prompt)
+		}
+	}
+	for _, text := range []string{"褪色的灰外套", "红色庆典礼服"} {
+		if strings.Contains(task.Prompt, text) {
+			t.Errorf("prompt unexpectedly contains %q: %s", text, task.Prompt)
+		}
+	}
+	history, err := s.DramaCastAssistance("user", "assist-project", "assist-cast")
+	if err != nil || len(history) != 1 || !slices.Equal(history[0].Sources, preflight.Sources) || history[0].EpisodeID != req.EpisodeID || history[0].EpisodeNumber != 1 {
+		t.Fatalf("history did not retain preflight sources: %+v, %v", history, err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "result_json": `{"text":"褪色的蓝外套"}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	newTitle := "庆典（修改）"
+	if _, err := s.UpdateDramaChapter("user", "assist-project", "assist-other-source", UpdateDramaChapterRequest{Title: &newTitle, ExpectedRevision: req.ExpectedRevision}); err != nil {
+		t.Fatal(err)
+	}
+	history, err = s.DramaCastAssistance("user", "assist-project", "assist-cast")
+	if err != nil || len(history) != 1 || history[0].Stale {
+		t.Fatalf("unrelated episode made the result stale: %+v, %v", history, err)
+	}
+	current, err := s.repo.DramaProduction("assist-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	newText := "秦子文换上褪色的黑外套，提灯走过城门。"
+	if _, err := s.UpdateDramaChapter("user", "assist-project", "assist-source", UpdateDramaChapterRequest{Text: &newText, ExpectedRevision: &current.Revision}); err != nil {
+		t.Fatal(err)
+	}
+	current, err = s.repo.DramaProduction("assist-project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.AdoptDramaCastAssistance("user", "assist-project", "assist-cast", DramaCastAssistanceAdoptRequest{ExpectedRevision: &current.Revision, CastRevision: req.CastRevision, TakeID: history[0].ID, Text: "褪色的蓝外套"}); !isAppErrorStatus(err, 409) {
+		t.Fatalf("changed source accepted the old result despite a current production revision: %v", err)
+	}
+	history, err = s.DramaCastAssistance("user", "assist-project", "assist-cast")
+	if err != nil || len(history) != 1 || !history[0].Stale || !strings.Contains(history[0].StaleReason, "参考资料") {
+		t.Fatalf("changed source did not mark the result stale: %+v, %v", history, err)
+	}
+	if err := db.Delete(&model.DramaEpisode{}, "id = ?", req.EpisodeID).Error; err != nil {
+		t.Fatal(err)
+	}
+	history, err = s.DramaCastAssistance("user", "assist-project", "assist-cast")
+	if err != nil || len(history) != 1 || !history[0].Stale || history[0].EpisodeNumber != 1 {
+		t.Fatalf("deleted source episode lost its historical scope: %+v, %v", history, err)
+	}
+}
+
+func TestDramaCastAssistanceReplaysConcurrentSubmissionAfterPreflightBecomesBlocked(t *testing.T) {
+	s, db, req := castAssistanceFixture(t)
+	req = confirmCastAssistance(t, s, req, "assist-concurrent")
+	first, err := s.ExecuteDramaCastAssistance("user", "assist-project", "assist-cast", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a concurrent winner committing after the other request's first lookup.
+	hidden := false
+	const callback = "assistance:hide_initial_lookup"
+	if err := db.Callback().Query().After("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if task, ok := tx.Statement.Dest.(*model.Task); ok && task.ID == first.ID && !hidden {
+			hidden = true
+			tx.AddError(gorm.ErrRecordNotFound)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Callback().Query().Remove(callback) })
+	replayed, err := s.ExecuteDramaCastAssistance("user", "assist-project", "assist-cast", req)
+	if err != nil || !hidden || replayed.ID != first.ID {
+		t.Fatalf("concurrent submission did not recover the original task: %+v, %v", replayed, err)
+	}
+	var wallet model.CreditAccount
+	if err := db.First(&wallet, "user_id = ?", "user").Error; err != nil || wallet.ReservedMicrocredits != 100 {
+		t.Fatalf("concurrent submission reserved credits twice: %+v, %v", wallet, err)
 	}
 }
 

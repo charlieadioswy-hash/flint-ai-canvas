@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,8 +14,8 @@ import (
 	"yingce/backend/internal/repository"
 )
 
-func (s *Service) ExecuteDramaCastAssistance(userID, projectID, castID string, req DramaCastAssistanceRequest) (*model.Task, error) {
-	if _, err := s.dramaCastAssistanceScope(userID, projectID, castID); err != nil {
+func (s *Service) ExecuteDramaCastAssistance(userID, projectID, castID string, req DramaCastAssistanceRequest) (result *model.Task, resultErr error) {
+	if _, _, err := s.dramaCastAssistanceScope(userID, projectID, castID); err != nil {
 		return nil, err
 	}
 	if req.ConfirmationToken == "" || req.ClientOperationID == "" {
@@ -27,6 +28,14 @@ func (s *Service) ExecuteDramaCastAssistance(userID, projectID, castID string, r
 	if task, err := s.replayDramaCastAssistance(userID, projectID, castID, submission); task != nil || err != nil {
 		return task, err
 	}
+	// The same submission can commit after the first lookup and before preflight or admission finishes.
+	defer func() {
+		if resultErr != nil {
+			if task, err := s.replayDramaCastAssistance(userID, projectID, castID, submission); task != nil || err != nil {
+				result, resultErr = task, err
+			}
+		}
+	}()
 	plan, err := s.prepareDramaCastAssistance(s.repo, userID, projectID, castID, req)
 	if err != nil {
 		return nil, dramaGuideError(err)
@@ -86,9 +95,6 @@ func (s *Service) ExecuteDramaCastAssistance(userID, projectID, castID string, r
 	})
 	s.storageMu.Unlock()
 	if err != nil {
-		if replay, replayErr := s.replayDramaCastAssistance(userID, projectID, castID, submission); replay != nil || replayErr != nil {
-			return replay, replayErr
-		}
 		if errors.Is(err, repository.ErrActiveTaskLimit) {
 			return nil, BadAuthRequest(fmt.Sprintf("同时排队或运行的任务最多 %d 个，请等待已有任务完成", policy.Task.ActiveTaskLimit))
 		}
@@ -126,24 +132,23 @@ func (s *Service) replayDramaCastAssistance(userID, projectID, castID string, su
 	if err != nil || metadata.RequestHash != submission.Hash || metadata.CastID != castID || task.ProjectID != projectID {
 		return nil, dramaGuideConflict("同一提交标识的辅助任务内容不同，请重新提交")
 	}
-	takes, err := s.repo.DramaTakes(projectID, castID, dramaCastAssistanceKind(metadata.Purpose), 100)
+	err = s.repo.RequireDramaCastAssistanceTakeForTask(projectID, castID, dramaCastAssistanceKind(metadata.Purpose), task.ID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, dramaGuideConflict("辅助任务缺少资产来源绑定")
+	}
 	if err != nil {
 		return nil, err
 	}
-	for _, take := range takes {
-		if take.TaskID == task.ID {
-			return taskForOutput(*task), nil
-		}
-	}
-	return nil, dramaGuideConflict("辅助任务缺少资产来源绑定")
+	return taskForOutput(*task), nil
 }
 
 func (s *Service) DramaCastAssistance(userID, projectID, castID string) ([]DramaCastAssistanceResult, error) {
-	cast, err := s.dramaCastAssistanceScope(userID, projectID, castID)
+	production, cast, err := s.dramaCastAssistanceScope(userID, projectID, castID)
 	if err != nil {
 		return nil, err
 	}
 	results := []DramaCastAssistanceResult{}
+	contextHashes := map[string]string{}
 	for _, purpose := range []string{"fill_description", "image_prompt", "voice_sample"} {
 		takes, err := s.repo.DramaTakes(projectID, castID, dramaCastAssistanceKind(purpose), 20)
 		if err != nil {
@@ -158,8 +163,21 @@ func (s *Service) DramaCastAssistance(userID, projectID, castID string) ([]Drama
 			if err != nil || metadata.CastID != castID || metadata.Purpose != purpose || task.ProjectID != projectID {
 				return nil, BadAuthRequest("辅助任务来源与资产不一致")
 			}
-			result := DramaCastAssistanceResult{ID: take.ID, TaskID: task.ID, Purpose: purpose, Version: take.Version, Status: task.Status, Progress: task.Progress, Error: task.Error, SourceRevision: metadata.SourceRevision, Stale: cast.Revision != metadata.SourceRevision, CreatedAt: take.CreatedAt.Format(time.RFC3339)}
+			result := DramaCastAssistanceResult{ID: take.ID, TaskID: task.ID, Purpose: purpose, Version: take.Version, Status: task.Status, Progress: task.Progress, Error: task.Error, SourceRevision: metadata.SourceRevision, Sources: metadata.Sources, EpisodeID: metadata.EpisodeID, EpisodeNumber: metadata.EpisodeNumber, Stale: cast.Revision != metadata.SourceRevision, CreatedAt: take.CreatedAt.Format(time.RFC3339)}
 			if task.Status == model.TaskStatusSucceeded {
+				if !result.Stale && metadata.ContextHash != "" {
+					current, checked := contextHashes[metadata.EpisodeID]
+					if !checked {
+						current, err = currentDramaCastAppearanceContextHash(s.repo, production, cast, metadata.EpisodeID)
+						if err != nil {
+							return nil, err
+						}
+						contextHashes[metadata.EpisodeID] = current
+					}
+					if current != metadata.ContextHash {
+						result.Stale, result.StaleReason = true, "外观参考资料已变化，此结果仅保留在历史中。"
+					}
+				}
 				if purpose == "voice_sample" {
 					resourceID := dramaTaskResource(task)
 					resource, err := s.repo.ResourceForUser(userID, resourceID)
@@ -181,6 +199,19 @@ func (s *Service) DramaCastAssistance(userID, projectID, castID string) ([]Drama
 	return results, nil
 }
 
+func currentDramaCastAppearanceContextHash(repo *repository.Repository, production *model.DramaProduction, cast *model.DramaCast, episodeID string) (string, error) {
+	context, err := buildDramaCastAppearanceContext(repo, production, cast, episodeID)
+	var lookup *AppError
+	if errors.As(err, &lookup) && lookup.Status == http.StatusNotFound {
+		// A source episode may have been deleted after a draft was generated.
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	return dramaCastAppearanceContextHash(context), nil
+}
+
 type DramaCastAssistanceAdoptRequest struct {
 	ExpectedRevision *int64 `json:"expectedRevision"`
 	CastRevision     *int64 `json:"castRevision"`
@@ -189,7 +220,7 @@ type DramaCastAssistanceAdoptRequest struct {
 }
 
 func (s *Service) AdoptDramaCastAssistance(userID, projectID, castID string, req DramaCastAssistanceAdoptRequest) (DramaSummary, error) {
-	if _, err := s.dramaCastAssistanceScope(userID, projectID, castID); err != nil {
+	if _, _, err := s.dramaCastAssistanceScope(userID, projectID, castID); err != nil {
 		return DramaSummary{}, err
 	}
 	if req.ExpectedRevision == nil || req.CastRevision == nil || req.TakeID == "" {
@@ -218,6 +249,19 @@ func (s *Service) AdoptDramaCastAssistance(userID, projectID, castID string, req
 		}
 		if metadata.SourceRevision != cast.Revision {
 			return dramaGuideConflict("资产已修改，此结果保留在历史中，请按新设定重新生成")
+		}
+		if metadata.ContextHash != "" {
+			production, err := repo.DramaProduction(projectID)
+			if err != nil {
+				return err
+			}
+			current, err := currentDramaCastAppearanceContextHash(repo, production, cast, metadata.EpisodeID)
+			if err != nil {
+				return err
+			}
+			if current != metadata.ContextHash {
+				return dramaGuideConflict("外观参考资料已变化，请按最新资料重新生成")
+			}
 		}
 		fields := map[string]any{}
 		if metadata.Purpose == "voice_sample" {

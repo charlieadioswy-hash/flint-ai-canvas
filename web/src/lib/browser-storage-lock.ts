@@ -1,4 +1,4 @@
-export type BrowserStorageLockNamespace = "generation-effect" | "canvas-storage";
+export type BrowserStorageLockNamespace = "generation-effect" | "canvas-storage" | "drama-cast-assistance";
 export type BrowserStorageLockGuard = { signal: AbortSignal; assertHeld(): void };
 export type BrowserStorageLockedOperation<T> = (guard?: BrowserStorageLockGuard) => Promise<T>;
 
@@ -75,10 +75,19 @@ async function withIndexedDbLock<T>(namespace: BrowserStorageLockNamespace, key:
                 request.onsuccess = () => {
                     if (!started) {
                         started = true;
-                        void Promise.resolve().then(() => operation(guard)).then(
-                            (value) => { result = value; finished = true; },
-                            (error) => { failed = true; failure = error; finished = true; },
-                        );
+                        void Promise.resolve()
+                            .then(() => operation(guard))
+                            .then(
+                                (value) => {
+                                    result = value;
+                                    finished = true;
+                                },
+                                (error) => {
+                                    failed = true;
+                                    failure = error;
+                                    finished = true;
+                                },
+                            );
                     }
                     if (!finished) keepAlive();
                 };

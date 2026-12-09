@@ -44,6 +44,8 @@ const { CastImageFields } = await import("../../src/pages/projects/studio/cast-i
 const { castImageOptionsDraft, mergeCastImageOptions, castImageReferenceError } = await import("../../src/pages/projects/studio/cast-image-options");
 const { composeDramaStyleId, findDramaStyle } = await import("../../src/lib/drama/drama-styles");
 const api = await import("../../src/services/api/drama");
+const assistanceApi = await import("../../src/services/api/drama-cast-assistance");
+const assistanceState = await import("../../src/pages/projects/workflow-cast-assistance-state");
 const viewApi = await import("../../src/services/api/drama-cast-views");
 const characterApi = await import("../../src/services/api/drama-character-library");
 const { dramaKeys } = await import("../../src/lib/drama/drama-query-keys");
@@ -1074,6 +1076,29 @@ test("造型工作区保留辅助功能，不显示基础资产信息入口", as
     expect(editor.querySelector(".drama-cast-assistance-actions")?.textContent).toContain("图片反推提示词");
     expect(editor.querySelector(".drama-cast-assistance-actions")?.textContent).not.toContain("信息与出镜");
     expect(characterApi.getDramaCharacterUsage).not.toHaveBeenCalled();
+});
+
+test("资产工作区将当前集传入补写外观预检", async () => {
+    const models = { text: { channelId: "system", modelKey: "text" }, image: {}, video: {} };
+    const summary = { ...dialogSummary, production: { ...dialogSummary.production, settings: { ...dialogSummary.production.settings, models } } };
+    spyOn(api, "getDramaModels").mockResolvedValue({ defaults: models, options: { text: [], image: [], video: [] } });
+    spyOn(assistanceState, "readCastAssistancePending").mockResolvedValue(undefined);
+    spyOn(assistanceApi, "getDramaCastAssistance").mockResolvedValue([]);
+    const preflight = spyOn(assistanceApi, "preflightDramaCastAssistance").mockResolvedValue({
+        ready: true,
+        priced: true,
+        estimated: true,
+        amountMicrocredits: 1_000_000,
+        confirmationToken: "episode-quote",
+        sources: ["本集梗概"],
+    });
+    await render(<DialogHarness castId={hero.id} items={[hero]} episodeId="episode-b" summary={summary} />);
+    await click("AI 补写外观", document.querySelector(".drama-cast-dialog")!);
+    const assistance = document.querySelector(".drama-cast-assistance-dialog")!;
+    await settleUntil(() => !button("预检并报价", assistance).disabled);
+    await click("预检并报价", assistance);
+    expect(preflight).toHaveBeenCalledWith("current", hero.id, expect.objectContaining({ purpose: "fill_description", episodeId: "episode-b", model: models.text }));
+    expect(assistance.querySelector("li")?.textContent).toBe("本集梗概");
 });
 
 test("查看并关闭人物信息后可直接退出资产详情", async () => {

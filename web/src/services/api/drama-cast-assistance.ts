@@ -5,6 +5,7 @@ import type { GenerationTask } from "./task-center";
 export type DramaCastAssistancePurpose = "voice_sample" | "fill_description" | "image_prompt";
 export type DramaCastAssistanceRequest = {
     purpose: DramaCastAssistancePurpose;
+    episodeId?: string;
     expectedRevision: number;
     castRevision: number;
     model: DramaModelChoice;
@@ -18,6 +19,9 @@ export type DramaCastAssistanceRequest = {
 export type DramaCastAssistancePreflight = {
     ready: boolean;
     reason?: string;
+    episodeId?: string;
+    episodeNumber?: number;
+    sources?: string[];
     amountMicrocredits: number;
     priced: boolean;
     estimated: boolean;
@@ -27,14 +31,18 @@ export type DramaCastAssistanceResult = {
     id: string;
     taskId: string;
     purpose: DramaCastAssistancePurpose;
+    episodeId?: string;
+    episodeNumber?: number;
     version: number;
     status: string;
     progress: number;
     text?: string;
+    sources?: string[];
     resourceId?: string;
     error?: string;
     sourceRevision: number;
     stale: boolean;
+    staleReason?: string;
     createdAt: string;
 };
 

@@ -94,7 +94,7 @@ function AdvancedDramaStudioPage() {
     const [placement, setPlacement] = useState<EpisodePlacement>();
     const [deleting, setDeleting] = useState<DramaEpisodeRow | null>(null);
     const [assetDialog, setAssetDialog] = useState<"export" | "import" | null>(null);
-    const [castSelection, setCastSelection] = useState<{ projectId: string; id: string }>();
+    const [castSelection, setCastSelection] = useState<{ projectId: string; id: string; episodeId: string }>();
     // 窄屏只显示一栏：集列表与制作区用分段切换（宽屏两栏并排，不受影响）。
     const [mobilePane, setMobilePane] = useState<"episodes" | "production">("production");
     const invalidate = useDramaInvalidate(projectId);
@@ -801,7 +801,7 @@ function AdvancedDramaStudioPage() {
                                 onReprocess={(segment) => reprocessSegment.mutate(segment.index)}
                                 defaultVideoModel={production.settings.models.video}
                                 videoResolution={production.settings.videoResolution}
-                                onOpenCast={(id) => setCastSelection({ projectId, id })}
+                                onOpenCast={(id) => setCastSelection({ projectId, id, episodeId })}
                                 onOpenCanvas={(segment, target) => void canvas.open({ kind: "segment", episodeId, segmentIndex: segment.index }, target)}
                                 onChanged={() => void invalidate(episodeId)}
                                 canvasEditorMenu
@@ -812,10 +812,11 @@ function AdvancedDramaStudioPage() {
 
                     {castSelection?.projectId === projectId ? (
                         <CastEditorDialog
-                            key={`${projectId}:${castSelection.id}`}
+                            key={`${projectId}:${castSelection.episodeId}:${castSelection.id}`}
                             summary={summary}
                             cast={cast}
                             castId={castSelection.id}
+                            appearanceEpisodeId={castSelection.episodeId}
                             onClose={() => setCastSelection(undefined)}
                             onChanged={() => {
                                 void invalidate();

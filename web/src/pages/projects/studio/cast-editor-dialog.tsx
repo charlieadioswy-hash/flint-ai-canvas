@@ -16,6 +16,7 @@ export type CastEditorDialogProps = {
     cast: DramaCast[];
     castId?: string;
     episodeId?: string;
+    appearanceEpisodeId?: string;
     onClose: () => void;
     onChanged: () => void;
     children?: ReactNode;
@@ -27,7 +28,7 @@ export function CastEditorDialog(props: CastEditorDialogProps) {
     return props.castId ? <CastEditorDialogSession key={`${props.summary.project.id}:${props.episodeId || ""}:${props.castId}`} {...props} /> : null;
 }
 
-function CastEditorDialogSession({ summary, cast, castId, episodeId, onClose, onChanged, children, onDirtyChange }: CastEditorDialogProps) {
+function CastEditorDialogSession({ summary, cast, castId, episodeId, appearanceEpisodeId = episodeId, onClose, onChanged, children, onDirtyChange }: CastEditorDialogProps) {
     const { modal, message } = App.useApp();
     const [{ dirty, busy }, setEditorState] = useState({ dirty: false, busy: false });
     const stateChange = useRef(onDirtyChange);
@@ -94,7 +95,7 @@ function CastEditorDialogSession({ summary, cast, castId, episodeId, onClose, on
                                     onDirtyChange={(dirty, busy) => setEditorState((previous) => (previous.dirty === dirty && previous.busy === busy ? previous : { dirty, busy }))}
                                     tools={
                                         <>
-                                            <WorkflowCastAssistance summary={summary} cast={current} onChanged={onChanged} disabled={busy}>
+                                            <WorkflowCastAssistance summary={summary} cast={current} episodeId={appearanceEpisodeId} onChanged={onChanged} disabled={busy}>
                                                 {!current.parentId ? (
                                                     <Button size="small" icon={<BookUser className="size-3.5" />} disabled={busy} onClick={() => showInfo(current)}>
                                                         {current.kind === "character" ? "人物" : CAST_KIND_LABEL[current.kind]}信息与出镜
