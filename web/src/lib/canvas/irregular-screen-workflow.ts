@@ -26,15 +26,21 @@ export type ScreenRefinementRun = {
     id?: string;
     /** Existing checkpoints without a mode resume with the original request body. */
     referenceMode?: "multi";
+    /** Checkpoints with this flag use the manually approved prompt and single-image review. */
+    manual?: true;
     imageModel: string;
     textModel: string;
     base: IrregularScreenImage;
     rounds: ScreenRefinementRound[];
-    status: "running" | "complete" | "failed";
+    status: "running" | "awaiting-prompt" | "complete" | "failed";
     summary?: string;
     plan?: { summary: string; editPrompt: string };
     bestRound?: number;
 };
+
+export function screenRefinementPrompt(run: ScreenRefinementRun | undefined) {
+    return run?.rounds.at(-1)?.editPrompt ?? run?.plan?.editPrompt ?? "";
+}
 
 export function screenRefinementRoundId(baseVersionId: string, round: number, runId?: string) {
     return `${baseVersionId}:refinement:${runId ? `${runId}:` : ""}${round}`;

@@ -1,9 +1,9 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
-import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRound, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import type { ScreenRefinementRound, ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import type { AiConfig } from "@/stores/use-config-store";
-import { assessScreenRefinement, canContinueScreenRefinement, editScreenRefinement, type ScreenRefinementAssessment } from "./irregular-screen-refinement-task";
+import { assessScreenRefinement, canContinueScreenRefinement, editScreenRefinement, recoverScreenRefinementEdit, type ScreenRefinementAssessment } from "./irregular-screen-refinement-task";
 import { registerScreenRefinementCandidate, ScreenRefinementRegistrationError } from "./irregular-screen-refinement-media";
 
 export type ScreenRefinementInput = {
@@ -19,10 +19,11 @@ export type ScreenRefinementInput = {
 type ScreenRefinementDependencies = {
     assess: typeof assessScreenRefinement;
     edit: typeof editScreenRefinement;
+    recoverEdit: typeof recoverScreenRefinementEdit;
     register: typeof registerScreenRefinementCandidate;
 };
 
-const defaults = { assess: assessScreenRefinement, edit: editScreenRefinement, register: registerScreenRefinementCandidate };
+const defaults = { assess: assessScreenRefinement, edit: editScreenRefinement, recoverEdit: recoverScreenRefinementEdit, register: registerScreenRefinementCandidate };
 
 type SaveCheckpoint = (previous: ScreenRefinementRun, next: ScreenRefinementRun) => Promise<void>;
 
@@ -40,55 +41,61 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
     const digest = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(identity))));
     const operationID = (phase: "review" | "edit", round: number) => `screen-refine:${digest}:${phase}:${round}`;
     const review = (current: IrregularScreenImage, round: number, previous?: IrregularScreenImage, previousPrompt?: string) =>
-        dependencies.assess(config, run.textModel, { ...input, referenceMode: run.referenceMode, operationId: operationID("review", round), base: run.base, current, previous, previousPrompt, round }, signal);
+        dependencies.assess(config, run.textModel, { ...input, manual: run.manual, referenceMode: run.referenceMode, operationId: operationID("review", round), base: run.base, current, previous, previousPrompt, round }, signal);
     const complete = (assessment: ScreenRefinementAssessment): ScreenRefinementRun => ({ ...run, status: "complete", summary: assessment.summary, plan: undefined });
     const updateRound = (round: ScreenRefinementRound): ScreenRefinementRun => ({ ...run, rounds: [...run.rounds.slice(0, -1), round] });
 
     if (run.status !== "running") return run;
-    if (!run.plan && !run.rounds.length) {
+    let pending = run.rounds.at(-1);
+    if (run.plan && (!pending || pending.outcome)) {
+        // A plan from the automatic workflow has no submitted image task yet.
+        await checkpoint({ ...run, status: "awaiting-prompt" });
+        return run;
+    }
+    if (!pending) {
         const assessment = await review(run.base, 0);
-        await checkpoint(canContinueScreenRefinement(assessment, 0) && assessment.editPrompt ? { ...run, summary: assessment.summary, plan: { summary: assessment.summary, editPrompt: assessment.editPrompt } } : complete(assessment));
+        await checkpoint(
+            canContinueScreenRefinement(assessment, 0) && assessment.editPrompt ? { ...run, status: "awaiting-prompt", summary: assessment.summary, plan: { summary: assessment.summary, editPrompt: assessment.editPrompt } } : complete(assessment),
+        );
+        return run;
     }
+    if (pending.outcome) throw new Error("精修检查点缺少待提交的提示词");
 
-    while (run.status === "running") {
-        let pending = run.rounds.at(-1);
-        if (!pending || pending.outcome) {
-            if (!run.plan || run.rounds.length >= MAX_SCREEN_REFINEMENT_ROUNDS) throw new Error("精修检查点无效，已停止提交");
-            pending = { round: run.rounds.length + 1, editPrompt: run.plan.editPrompt };
-            await checkpoint({ ...run, plan: undefined, rounds: [...run.rounds, pending] });
-        }
-
-        const previous = run.rounds.find((round) => round.round === run.bestRound && round.outcome === "accepted")?.image || run.base;
-        let rawImage = pending.rawImage;
+    const previous = run.rounds.find((round) => round.round === run.bestRound && round.outcome === "accepted")?.image || run.base;
+    let rawImage = pending.rawImage;
+    if (!rawImage) {
+        const operationId = operationID("edit", pending.round);
+        rawImage = run.manual
+            ? await dependencies.edit(config, run.imageModel, { ...input, manual: run.manual, referenceMode: run.referenceMode, operationId, current: previous, editPrompt: pending.editPrompt }, signal)
+            : await dependencies.recoverEdit({ projectId: input.projectId, operationId }, signal);
         if (!rawImage) {
-            rawImage = await dependencies.edit(config, run.imageModel, { ...input, referenceMode: run.referenceMode, operationId: operationID("edit", pending.round), current: previous, editPrompt: pending.editPrompt }, signal);
-            pending = { ...pending, rawImage, imageModel: run.imageModel, createdAt: new Date().toISOString() };
-            await checkpoint(updateRound(pending));
+            // The automatic workflow saved a pending round before submitting the image request.
+            await checkpoint({ ...run, status: "awaiting-prompt", rounds: run.rounds.slice(0, -1), plan: { summary: run.summary ?? "", editPrompt: pending.editPrompt } });
+            return run;
         }
-        let image = pending.image;
-        if (!image) {
-            try {
-                image = await dependencies.register({ original: run.base, candidate: rawImage, uv: input.uv, mask: input.mask, frame: input.frame }, signal);
-                pending = { ...pending, image };
-            } catch (failure) {
-                if (!(failure instanceof ScreenRefinementRegistrationError)) throw failure;
-                await checkpoint({ ...updateRound({ ...pending, outcome: "rejected", summary: failure.message }), status: "failed", summary: failure.message });
-                return run;
-            }
-            await checkpoint(updateRound(pending));
-        }
-
-        const assessment = await review(image, pending.round, previous, pending.editPrompt);
-        const accepted = assessment.structure === "match" && assessment.content !== "worse";
-        const next = updateRound({ ...pending, outcome: accepted ? "accepted" : "rejected", summary: assessment.summary });
-        const plan = canContinueScreenRefinement(assessment, pending.round) && assessment.editPrompt ? { summary: assessment.summary, editPrompt: assessment.editPrompt } : undefined;
-        await checkpoint({
-            ...next,
-            bestRound: accepted ? pending.round : run.bestRound,
-            status: plan ? "running" : "complete",
-            summary: assessment.summary,
-            plan,
-        });
+        pending = { ...pending, rawImage, imageModel: run.imageModel, createdAt: new Date().toISOString() };
+        await checkpoint(updateRound(pending));
     }
+    let image = pending.image;
+    if (!image) {
+        try {
+            image = await dependencies.register({ original: run.base, candidate: rawImage, uv: input.uv, mask: input.mask, frame: input.frame }, signal);
+            pending = { ...pending, image };
+        } catch (failure) {
+            if (!(failure instanceof ScreenRefinementRegistrationError)) throw failure;
+            await checkpoint({ ...updateRound({ ...pending, outcome: "rejected", summary: failure.message }), status: "failed", summary: failure.message });
+            return run;
+        }
+        await checkpoint(updateRound(pending));
+    }
+
+    const assessment = await review(image, pending.round, previous, pending.editPrompt);
+    const accepted = assessment.structure === "match" && assessment.content !== "worse";
+    await checkpoint({
+        ...updateRound({ ...pending, outcome: accepted ? "accepted" : "rejected", summary: assessment.summary }),
+        bestRound: accepted ? pending.round : run.bestRound,
+        status: "complete",
+        summary: assessment.summary,
+    });
     return run;
 }

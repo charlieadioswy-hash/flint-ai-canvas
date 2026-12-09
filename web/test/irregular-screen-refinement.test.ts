@@ -12,53 +12,91 @@ const config = {} as AiConfig;
 const initial: ScreenRefinementRun = { imageModel: "image", textModel: "text", base, rounds: [], status: "running" };
 const signal = new AbortController().signal;
 const improve: ScreenRefinementAssessment = { structure: "match", content: "improve", summary: "需要丰富木刻", editPrompt: "Refine the carved hands in place." };
+const unexpected = async () => {
+    throw new Error("不应执行此精修操作");
+};
 
-test("精修最多三轮，并只从上一次通过审查的画面继续", async () => {
+test("先保存待编辑的提示词，用户提交后只精修一张图", async () => {
     const edits: string[] = [];
     const reviews: number[] = [];
-    const checkpoints: ScreenRefinementRun[] = [];
-    const run = await runScreenRefinement(
-        config,
-        input,
-        { ...initial, referenceMode: "multi" },
-        signal,
-        async (_previous, next) => {
-            checkpoints.push(next);
+    let saved: ScreenRefinementRun = { ...initial, manual: true, referenceMode: "multi" };
+    const dependencies: Parameters<typeof runScreenRefinement>[5] = {
+        assess: async (_config, _model, review) => {
+            reviews.push(review.round);
+            expect(review).toMatchObject({ base, uv: input.uv, referenceMode: "multi", manual: true });
+            return improve;
         },
-        {
-            assess: async (_config, _model, review) => {
-                reviews.push(review.round);
-                expect(review.base).toEqual(base);
-                expect(review.uv).toEqual(input.uv);
-                expect(review.referenceMode).toBe("multi");
-                if (review.round === 2) return { ...improve, structure: "drift", content: "ready", summary: "圆台移动" };
-                if (review.round === 3) return { ...improve, content: "worse", summary: "木偶缩小" };
-                return improve;
-            },
-            edit: async (_config, _model, edit) => {
-                expect(checkpoints.at(-1)?.rounds).toHaveLength(edits.length + 1);
-                expect(edit).toMatchObject({ referenceMode: "multi", uv: input.uv, mask: input.mask, subject: input.subject });
-                edits.push(edit.current.storageKey);
-                return asset(`edit-${edits.length}`);
-            },
-            register: async (registration) => {
-                expect(registration.original).toEqual(base);
-                return asset(`aligned-${edits.length}`);
-            },
+        edit: async (_config, _model, edit) => {
+            expect(edit).toMatchObject({ current: base, referenceMode: "multi", manual: true, uv: input.uv, mask: input.mask, subject: input.subject });
+            edits.push(edit.editPrompt);
+            return asset("raw");
         },
-    );
-    expect(reviews).toEqual([0, 1, 2, 3]);
-    expect(edits).toEqual(["resource:base", "resource:aligned-1", "resource:aligned-1"]);
+        recoverEdit: unexpected,
+        register: async (registration) => {
+            expect(registration.original).toEqual(base);
+            return asset("aligned");
+        },
+    };
+    const execute = () =>
+        runScreenRefinement(
+            config,
+            input,
+            saved,
+            signal,
+            async (previous, next) => {
+                expect(previous).toBe(saved);
+                saved = next;
+            },
+            dependencies,
+        );
+    const planned = await execute();
+    expect(planned).toMatchObject({ status: "awaiting-prompt", rounds: [], plan: { summary: improve.summary, editPrompt: improve.editPrompt } });
+    expect(await execute()).toBe(planned);
+    expect(reviews).toEqual([0]);
+    expect(edits).toEqual([]);
+
+    const editPrompt = "只提亮圆台，保留人物。";
+    saved = { ...planned, status: "running", plan: undefined, rounds: [{ round: 1, editPrompt }] };
+    const run = await execute();
+    expect(reviews).toEqual([0, 1]);
+    expect(edits).toEqual([editPrompt]);
     expect(run.bestRound).toBe(1);
     expect(run.status).toBe("complete");
     expect(run.plan).toBeUndefined();
-    expect(run.rounds.map(({ outcome }) => outcome)).toEqual(["accepted", "rejected", "rejected"]);
-    expect(run.rounds.map(({ imageModel }) => imageModel)).toEqual(["image", "image", "image"]);
-    expect(run.rounds.map(({ rawImage, image }) => [rawImage?.storageKey, image?.storageKey])).toEqual([
-        ["resource:edit-1", "resource:aligned-1"],
-        ["resource:edit-2", "resource:aligned-2"],
-        ["resource:edit-3", "resource:aligned-3"],
-    ]);
+    expect(run.rounds).toEqual([expect.objectContaining({ outcome: "accepted", editPrompt, imageModel: "image", rawImage: asset("raw"), image: asset("aligned") })]);
+});
+
+test("旧版自动精修的未提交提示词会等待手动提交", async () => {
+    const previous = { round: 1, editPrompt: "Lift shadows", image: asset("aligned"), outcome: "accepted" as const };
+    const legacy: ScreenRefinementRun = { ...initial, id: "existing", bestRound: 1, rounds: [previous], plan: { editPrompt: improve.editPrompt!, summary: improve.summary } };
+    const saved = await runScreenRefinement(config, input, legacy, signal, async () => {}, { assess: unexpected, edit: unexpected, recoverEdit: unexpected, register: unexpected });
+    expect(saved).toEqual({ ...legacy, status: "awaiting-prompt" });
+});
+
+test("旧版待生成记录查无任务时，只将本轮提示词退回人工确认", async () => {
+    const previous = { round: 1, editPrompt: "Lift shadows", image: asset("aligned"), outcome: "accepted" as const };
+    const legacy: ScreenRefinementRun = { ...initial, summary: improve.summary, bestRound: 1, rounds: [previous, { round: 2, editPrompt: improve.editPrompt! }] };
+    const checkpoint = async (before: ScreenRefinementRun, after: ScreenRefinementRun) => {
+        expect(before).toBe(legacy);
+        expect(after).toEqual({ ...legacy, status: "awaiting-prompt", rounds: [previous], plan: { summary: improve.summary, editPrompt: improve.editPrompt } });
+    };
+    const result = await runScreenRefinement(config, input, legacy, signal, checkpoint, { assess: unexpected, edit: unexpected, recoverEdit: async () => undefined, register: unexpected });
+    expect(result.status).toBe("awaiting-prompt");
+});
+
+test("旧版待生成记录无法查询时，保留检查点供重试", async () => {
+    const legacy: ScreenRefinementRun = { ...initial, rounds: [{ round: 1, editPrompt: improve.editPrompt! }] };
+    const offline = new Error("任务查询失败");
+    await expect(
+        runScreenRefinement(config, input, legacy, signal, unexpected, {
+            assess: unexpected,
+            edit: unexpected,
+            recoverEdit: async () => {
+                throw offline;
+            },
+            register: unexpected,
+        }),
+    ).rejects.toBe(offline);
 });
 
 test("底图已满足需求或无法确认原始结构时不提交精修生图", async () => {
@@ -71,6 +109,7 @@ test("底图已满足需求或无法确认原始结构时不提交精修生图",
             edit: async () => {
                 throw new Error("unexpected edit");
             },
+            recoverEdit: unexpected,
             register: async () => {
                 throw new Error("unexpected registration");
             },
@@ -81,7 +120,7 @@ test("底图已满足需求或无法确认原始结构时不提交精修生图",
 });
 
 test("刷新后沿用同一提交身份，已保存的图只继续评审", async () => {
-    let checkpoint: ScreenRefinementRun = { ...initial, id: "run-1" };
+    let checkpoint: ScreenRefinementRun = { ...initial, id: "run-1", manual: true, rounds: [{ round: 1, editPrompt: "Brighten the platform." }] };
     const editIDs: string[] = [];
     const reviewIDs: string[] = [];
     const execute = () =>
@@ -95,7 +134,7 @@ test("刷新后沿用同一提交身份，已保存的图只继续评审", async
             },
             {
                 assess: async (_config, _model, review) => {
-                    if (!review.round) return improve;
+                    expect(review.round).toBe(1);
                     reviewIDs.push(review.operationId);
                     if (reviewIDs.length === 1) throw new Error("response lost during review");
                     return { ...improve, content: "ready" };
@@ -105,6 +144,7 @@ test("刷新后沿用同一提交身份，已保存的图只继续评审", async
                     if (editIDs.length === 1) throw new Error("response lost during edit");
                     return asset("raw");
                 },
+                recoverEdit: unexpected,
                 register: async () => asset("aligned"),
             },
         );
@@ -128,28 +168,37 @@ test("同一底图的各次精修使用独立任务，旧检查点保留原任�
                 return review.round === 0 ? improve : { ...improve, content: "ready" };
             },
             edit: async (_config, _model, edit) => {
+                expect(run.manual).toBe(true);
                 ids.push(edit.operationId);
+                return asset("raw");
+            },
+            recoverEdit: async ({ projectId, operationId }) => {
+                expect(projectId).toBe(input.projectId);
+                ids.push(operationId);
                 return asset("raw");
             },
             register: async () => asset("aligned"),
         });
         return ids;
     };
-    const legacy = await operationIDs(initial);
+    const pending: ScreenRefinementRun = { ...initial, rounds: [{ round: 1, editPrompt: improve.editPrompt! }] };
+    const legacy = await operationIDs(pending);
     const legacyPrefix = "screen-refine:ad4ead020d667f191b830e4d532c8c59bbade6bc5edc5830131f031229e228cd";
-    expect(legacy).toEqual([`${legacyPrefix}:review:0`, `${legacyPrefix}:edit:1`, `${legacyPrefix}:review:1`]);
-    const first = await operationIDs({ ...initial, id: "run-1" });
-    const second = await operationIDs({ ...initial, id: "run-2" });
-    expect(new Set([...legacy, ...first, ...second]).size).toBe(9);
+    expect(await operationIDs(initial)).toEqual([`${legacyPrefix}:review:0`]);
+    expect(legacy).toEqual([`${legacyPrefix}:edit:1`, `${legacyPrefix}:review:1`]);
+    const first = await operationIDs({ ...pending, id: "run-1", manual: true });
+    const second = await operationIDs({ ...pending, id: "run-2", manual: true });
+    expect(new Set([...legacy, ...first, ...second]).size).toBe(6);
 });
 
 test("画幅不匹配时保留供应商原图，底图仍用于交付", async () => {
-    const run = await runScreenRefinement(config, input, initial, signal, async () => {}, {
-        assess: async (_config, _model, review) => {
-            expect(review.round).toBe(0);
-            return improve;
+    const pending: ScreenRefinementRun = { ...initial, manual: true, rounds: [{ round: 1, editPrompt: improve.editPrompt! }] };
+    const run = await runScreenRefinement(config, input, pending, signal, async () => {}, {
+        assess: async () => {
+            throw new Error("未能对齐的图片不能进入评估");
         },
         edit: async () => asset("raw"),
+        recoverEdit: unexpected,
         register: async () => {
             throw new ScreenRefinementRegistrationError("精修画幅不匹配");
         },

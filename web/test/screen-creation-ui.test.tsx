@@ -110,6 +110,7 @@ function refinementFixture() {
         models: [model],
         textModels: ["screen-vision-test::recommended-vision", "screen-vision-test::previous-vision"],
         onStart: noop,
+        onSubmitPrompt: noop,
         onResume: noop,
     };
 }
@@ -424,13 +425,13 @@ test("refinement shows independent model selectors, saved round decisions and a 
     const base = { id: "base", url: "blob:base", snapshot: { draft, prompt: "Original", modelLabel: "F.1", createdAt: "2026-12-01" } };
     const refinement = refinementFixture();
     const ready = render({ step: 5, results: [base], selectedResultId: base.id, refinement });
-    expect(ready).toContain("最多精修 3 轮");
+    expect(ready).toContain("每次生成一张精修图");
     expect(ready).toContain('aria-haspopup="listbox" aria-expanded="false" aria-label="精修模型"');
     expect(ready).toContain('aria-haspopup="listbox" aria-expanded="false" aria-label="评估文本模型"');
     expect(ready).toContain("推荐视觉模型");
-    expect(buttonAttributes(ready, "开始精修")).not.toContain("disabled");
+    expect(buttonAttributes(ready, "生成精修提示词")).not.toContain("disabled");
     const noVision = render({ step: 5, results: [base], selectedResultId: base.id, refinement: { ...refinement, textModels: [] } });
-    expect(buttonAttributes(noVision, "开始精修")).toContain("disabled");
+    expect(buttonAttributes(noVision, "生成精修提示词")).toContain("disabled");
     const run: ScreenRefinementRun = {
         base: image,
         textModel: refinement.textModels[1],
@@ -449,18 +450,27 @@ test("refinement shows independent model selectors, saved round decisions and a 
     expect(restored).toContain('aria-current="true"><strong>第 1 轮</strong>');
     expect(restored).toContain("推荐交付");
     expect(restored.match(/轮廓和折线通过/g)).toHaveLength(1);
-    expect(restored).toContain("已校对 1 / 3 轮");
+    expect(restored).toContain("已校对 1 轮");
     expect(restored.match(/type="checkbox"/g)).toHaveLength(3);
     expect(restored).toContain("选定此版并导出");
     expect(restored).not.toContain("基于 V01 · 精修 1 修改");
     expect(buttonAttributes(restored, "继续精修")).not.toContain("disabled");
+    const legacyWaiting = render({
+        step: 5,
+        results: [attempt, base],
+        selectedResultId: attempt.id,
+        refinement: { ...refinement, run: { ...run, status: "awaiting-prompt", plan: { summary: "历史自动建议", editPrompt: "old suggestion" } } },
+    });
+    expect(legacyWaiting).toMatch(/<textarea[^>]*>refine<\/textarea>/);
+    expect(legacyWaiting).not.toContain("历史自动建议");
     const completed = render({ step: 5, results: [attempt, base], selectedResultId: attempt.id, refinement: { ...refinement, run: { ...run, status: "complete" } } });
     expect(completed).toContain("精修已完成");
     expect(completed).not.toContain("继续精修");
     expect(completed).toContain("上次视觉模型");
     expect(completed).toContain('aria-label="评估文本模型"');
-    expect(buttonAttributes(completed, "重新发起精修")).not.toContain("disabled");
-    expect(completed).toContain("重新从原始底图开始");
+    expect(buttonAttributes(completed, "提交精修")).not.toContain("disabled");
+    expect(completed).toMatch(/<textarea[^>]*>refine<\/textarea>/);
+    expect(completed).not.toContain("生成精修提示词");
     const rejectedRun = { ...run, status: "complete" as const, bestRound: undefined, rounds: [{ ...run.rounds[0], outcome: "rejected" as const, rawImage: run.rounds[0].image, image: undefined }] };
     const rejected = render({ step: 5, results: [{ ...attempt, refinementOutcome: "rejected", refinementRawOnly: true }, base], selectedResultId: attempt.id, refinement: { ...refinement, run: rejectedRun } });
     expect(rejected).toContain("下载此轮成图");
@@ -472,7 +482,7 @@ test("refinement shows independent model selectors, saved round decisions and a 
     const archived = render({ step: 5, results: [{ ...attempt, refinementOutcome: "rejected", refinementRawOnly: true }, base], selectedResultId: attempt.id, refinement: { ...refinement, run: { ...run, id: "retry" } } });
     expect(archived).toContain('aria-label="放大V01 · 精修 1 生图原图"');
     expect(archived).not.toContain('aria-current="true"><strong>第 1 轮</strong>');
-    expect(archived).not.toContain("重新发起精修");
+    expect(archived).not.toContain("提交精修");
 });
 
 test("refinement round status distinguishes active generation and review from saved checkpoints", () => {
@@ -518,7 +528,7 @@ test("version review shows only the active base's refinement thumbnails below it
     expect(render({ step: 5, results, selectedResultId: third.id })).not.toContain('aria-label="精修版本"');
 });
 
-test("refinement resumes active runs and starts a new run after failure", () => {
+test("refinement resumes active runs and keeps the prompt editable after failure", () => {
     const draft = emptyScreenWorkflow().drafts.main;
     const image = { storageKey: "resource:base", width: 1280, height: 720 };
     const base = { id: "base", url: "blob:base", snapshot: { draft, prompt: "Original", modelLabel: "F.1", createdAt: "2026-12-01" } };
@@ -544,9 +554,19 @@ test("refinement resumes active runs and starts a new run after failure", () => 
 
     const failed = render({ ...review, refinement: { ...refinement, models: setup.models, replacement: undefined, run: { ...run, status: "failed" } } });
     expect(failed).toContain("精修已中止");
+    const failedPrompt = "保留黄铜边框，只降低反光。";
+    const failedManualRun = { ...run, status: "failed" as const, manual: true as const, rounds: [{ round: 1, editPrompt: failedPrompt }] };
+    const failedManual = render({ ...review, refinement: { ...refinement, run: failedManualRun, replacement: undefined } });
+    expect(failedManual).toMatch(new RegExp(`<textarea[^>]*>${failedPrompt}</textarea>`));
     expect(failed).not.toContain("更换模型并继续");
     expect(failed).not.toContain("继续精修");
-    expect(buttonAttributes(failed, "重新发起精修")).not.toContain("disabled");
+    expect(buttonAttributes(failed, "提交精修")).not.toContain("disabled");
+    expect(failed).not.toContain("生成精修提示词");
+
+    const failedBeforeSuggestion = render({ ...review, refinement: { ...setup, run: { ...run, status: "failed", rounds: [] } } });
+    expect(failedBeforeSuggestion).toMatch(/<textarea[^>]*><\/textarea>/);
+    expect(buttonAttributes(failedBeforeSuggestion, "提交精修")).toContain("disabled");
+    expect(failedBeforeSuggestion).not.toContain("生成精修提示词");
 });
 
 test("review distinguishes subject prompt references from legacy generation inputs", () => {

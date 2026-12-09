@@ -3,7 +3,7 @@ import { screenModelDefaults, screenReferenceSizes } from "@/lib/canvas/irregula
 import { MAX_SCREEN_REFINEMENT_ROUNDS } from "@/lib/canvas/irregular-screen-workflow";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import { defaultImageParamsForModel, modelCompatibilityError, modelGenerationParameterError } from "@/lib/model-selection";
-import { parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
+import { GenerationPromptLimitError, parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
 import { resolveAspectRatio, resolveImageRequestSize, resolveSize } from "@/services/api/image-validation";
 import { ApiError } from "@/services/api/request";
 import { resourceIdFromStorageKey } from "@/services/api/resources";
@@ -41,7 +41,8 @@ export class ScreenRefinementModelUnavailableError extends Error {
     }
 }
 
-type ScreenRefinementTaskInput = { projectId: string; operationId: string; current: IrregularScreenImage; referenceMode?: "multi" };
+type ScreenRefinementTaskIdentity = { projectId: string; operationId: string };
+type ScreenRefinementTaskInput = ScreenRefinementTaskIdentity & { current: IrregularScreenImage; referenceMode?: "multi"; manual?: true };
 type ScreenRefinementReviewInput = ScreenRefinementTaskInput & {
     base: IrregularScreenImage;
     uv: IrregularScreenImage;
@@ -115,11 +116,9 @@ function prefersWangsuGptImage(config: AiConfig, model: string) {
     return (protocol === "wangsu-images" || protocol === "wangsu-openai-images") && /^gpt-image-/i.test(modelOptionName(model));
 }
 
-export function pickScreenRefinementModels(config: AiConfig, frame: Frame, referenceCount = 1, largestReferenceBytes = 0): { textModels: string[]; imageModels: string[] } {
+export function pickScreenRefinementModels(config: AiConfig, frame: Frame, referenceCount = 1, largestReferenceBytes = 0, minimumReviewImages = Math.max(4, referenceCount + 2)): { textModels: string[]; imageModels: string[] } {
     const modelConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
-    // A review may also need the original and last accepted images alongside the edit inputs.
-    const minimumReviewImages = Math.max(4, referenceCount + 2);
-    const preferredReviewImageCounts = [...[6, 5].filter((count) => count > minimumReviewImages), minimumReviewImages];
+    const preferredReviewImageCounts = [...[6, 5, 4].filter((count) => count > minimumReviewImages), minimumReviewImages];
     const textModels = readyScreenModels(modelConfig, "text")
         .map((model) => ({
             model,
@@ -164,7 +163,7 @@ function orderedRefinementReferences(roles: RefinementReferenceRole[]) {
     return Array.from(unique.values(), ({ image, names, guidance }) => ({ names, guidance, reference: screenReference(image, names.join(" / ")) }));
 }
 
-async function recoverScreenRefinementTask({ projectId, operationId }: ScreenRefinementTaskInput, mode: RefinementMode, signal: AbortSignal) {
+async function recoverScreenRefinementTask({ projectId, operationId }: ScreenRefinementTaskIdentity, mode: RefinementMode, signal: AbortSignal) {
     const existing = await findGenerationTaskByClientOperation(projectId, operationId, signal);
     if (existing?.projectId !== projectId || existing.type !== `canvas_${mode}`) return;
     const completed = await waitForGenerationTask(existing.id, { signal, initialTask: existing });
@@ -175,7 +174,7 @@ async function resolveScreenRefinementTask(input: ScreenRefinementTaskInput, mod
     try {
         return await submit();
     } catch (error) {
-        if (!(error instanceof ScreenRefinementModelUnavailableError || error instanceof ScreenRefinementAssessmentError || (error instanceof ApiError && error.status === 409))) throw error;
+        if (!(error instanceof ScreenRefinementModelUnavailableError || error instanceof ScreenRefinementAssessmentError || error instanceof GenerationPromptLimitError || (error instanceof ApiError && error.status === 409))) throw error;
         // Recover an existing task when a config change or a saved instruction prevents replaying its request.
         const prior = await recover(input, mode, signal);
         if (!prior) throw error;
@@ -219,6 +218,7 @@ function reviewPrompt(input: ScreenRefinementReviewInput, references: ReturnType
     const referenceList = references.map(({ names }, index) => `Image ${index + 1}: ${names.join(" and ")}.`).join("\n");
     const workingFrame = { width: input.current.width, height: input.current.height };
     const multi = input.referenceMode === "multi";
+    const final = input.manual && input.round > 0;
     const geometry = multi ? { fittedUVFractions: relativeUVRect(input.uv, input.frame) } : { workingFrame, fittedUV: irregularScreenContentRect(input.uv, workingFrame) };
     return [
         "Assess one iteration of an irregular-display naked-eye 3D artwork. Compare the current candidate with the UV, original composition, previous accepted target when attached, and original brief.",
@@ -226,28 +226,31 @@ function reviewPrompt(input: ScreenRefinementReviewInput, references: ReturnType
         structureLock,
         `${multi ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner." : "Compare projected placement after fitting the original UV into the supplied working frame rectangle."} UV lines are structural guides, not artwork to draw. Inspect interior junctions, silhouettes and occlusion edges even when the outer outline agrees. Set structure to match only when the display outline, openings, folds, perspective, object layout and original foreground align. Use drift if a structural line or junction visibly shifts, bends or disappears, and uncertain if alignment cannot be established.`,
         "Assess subject identity, count, presence, legibility and contact with the scene. Assess the requested environment, material detail, lighting and foreground/midground/background depth. Check for clipping or geometry changes even when materials improve.",
+        final && "Judge the requested changes against the submitted edit in previousPrompt. Use the original brief for details the submitted edit leaves unchanged. Still require structural alignment.",
         "Set content to ready for a usable result that meets the brief. For round 0, use improve if there is a specific actionable gap. After round 0, use improve only for a usable, materially improved result with an actionable gap, and worse when the edit loses an important detail or makes no useful progress relative to the previous accepted target (or the original composition if unavailable).",
-        "Return only a JSON object with keys structure (match, drift, or uncertain), content (ready, improve, or worse), summary (one concise Simplified Chinese sentence) and optional editPrompt. When reporting a useful edit, write a short English editPrompt naming the concrete subject, material, lighting or depth gaps to edit in place. Preserve authored elements and request only the smallest useful changes. For drift, uncertainty or worse, any editPrompt will be applied to the previous accepted target and must describe a safer edit to that image. Omit editPrompt if there is no useful next edit.",
-        ...(multi
-            ? [
-                  ...(input.mask ? [displayMaskPolarity] : []),
-                  input.round >= MAX_SCREEN_REFINEMENT_ROUNDS
-                      ? "This is the final round. Omit editPrompt."
-                      : "For structure=match and content=improve, editPrompt is required when another round can follow. Describe the actual UV folds, edges or interior landmarks to preserve and how they align with the artwork. If attached, describe the editable area from the display boundary mask and the traits to preserve from the subject reference. In editPrompt, use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. The other roles are for comparison only. Refer to the artwork to edit for the scene and camera. Use the subject reference only for subject detail and leave image numbering to the edit request.",
-              ]
-            : []),
+        final
+            ? "Return only a JSON object with keys structure (match, drift, or uncertain), content (ready, improve, or worse), and summary (one concise Simplified Chinese sentence). This review concludes the edit. Omit editPrompt."
+            : "Return only a JSON object with keys structure (match, drift, or uncertain), content (ready, improve, or worse), summary (one concise Simplified Chinese sentence) and optional editPrompt. When reporting a useful edit, write a short English editPrompt naming the concrete subject, material, lighting or depth gaps to edit in place. Preserve authored elements and request only the smallest useful changes. For drift, uncertainty or worse, any editPrompt will be applied to the previous accepted target and must describe a safer edit to that image. Omit editPrompt if there is no useful next edit.",
+        multi && input.mask && displayMaskPolarity,
+        multi &&
+            !final &&
+            (input.round >= MAX_SCREEN_REFINEMENT_ROUNDS
+                ? "This is the final round. Omit editPrompt."
+                : "For structure=match and content=improve, editPrompt is required when another round can follow. Describe the actual UV folds, edges or interior landmarks to preserve and how they align with the artwork. If attached, describe the editable area from the display boundary mask and the traits to preserve from the subject reference. In editPrompt, use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. The other roles are for comparison only. Refer to the artwork to edit for the scene and camera. Use the subject reference only for subject detail and leave image numbering to the edit request."),
         `Original scene data: ${JSON.stringify({ round: input.round, ...geometry, brief: input.brief, previousPrompt: input.previousPrompt })}`,
-    ].join("\n\n");
+    ]
+        .filter(Boolean)
+        .join("\n\n");
 }
 
 function assertTransferableEditPrompt(edit: string) {
     if (/\b(?:images?|attachments?)\s*(?:#\s*|no\.?\s*)?\d+\b|\b(?:first|second|third|fourth|fifth|sixth|\d+(?:st|nd|rd|th))\s+(?:reference\s+)?(?:images?|attachments?)\b/i.test(edit)) {
-        throw new ScreenRefinementAssessmentError("精修评估模型在编辑指令中使用了图片编号，请重新发起精修");
+        throw new ScreenRefinementAssessmentError("精修评估模型在编辑指令中使用了图片编号");
     }
-    if (Object.values(reviewOnlyRoles).some((role) => edit.toLowerCase().includes(role.toLowerCase()))) throw new ScreenRefinementAssessmentError("精修评估模型在编辑指令中引用了评估对照图，请重新发起精修");
+    if (Object.values(reviewOnlyRoles).some((role) => edit.toLowerCase().includes(role.toLowerCase()))) throw new ScreenRefinementAssessmentError("精修评估模型在编辑指令中引用了评估对照图");
 }
 
-function parseAssessment(output: string, { referenceMode, round }: Pick<ScreenRefinementReviewInput, "referenceMode" | "round">): ScreenRefinementAssessment {
+function parseAssessment(output: string, { manual, referenceMode, round }: Pick<ScreenRefinementReviewInput, "manual" | "referenceMode" | "round">): ScreenRefinementAssessment {
     let value: unknown;
     try {
         value = JSON.parse(output.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1"));
@@ -259,7 +262,7 @@ function parseAssessment(output: string, { referenceMode, round }: Pick<ScreenRe
         throw new ScreenRefinementAssessmentError("精修评估模型未返回完整的结构和内容结论");
     }
     const assessment: ScreenRefinementAssessment = { structure, content, summary: summary.trim() };
-    if (referenceMode === "multi" && !canContinueScreenRefinement(assessment, round)) return assessment;
+    if ((manual && round > 0) || (referenceMode === "multi" && !canContinueScreenRefinement(assessment, round))) return assessment;
     if (editPrompt !== undefined && (typeof editPrompt !== "string" || /\p{Script=Han}/u.test(editPrompt))) throw new ScreenRefinementAssessmentError("精修评估模型未返回有效的英文编辑提示词");
     const edit = editPrompt?.trim();
     if (structure === "match" && content === "improve" && !edit) throw new ScreenRefinementAssessmentError("精修评估模型缺少针对画面缺口的编辑提示词");
@@ -313,6 +316,12 @@ async function recoverScreenRefinementMedia(error: unknown, signal: AbortSignal)
     return parseBackendGenerationResult(await waitForGenerationTask(error.task.id, { signal, initialTask }));
 }
 
+export async function recoverScreenRefinementEdit(input: ScreenRefinementTaskIdentity, signal: AbortSignal): Promise<IrregularScreenImage | undefined> {
+    signal.throwIfAborted();
+    const result = await recoverScreenRefinementTask(input, "image", signal).catch((error) => recoverScreenRefinementMedia(error, signal));
+    if (result) return readScreenRefinementImage(result, signal);
+}
+
 function relativeUVRect(uv: Frame, frame: Frame) {
     const rect = irregularScreenContentRect(uv, frame);
     return { x: rect.x / frame.width, y: rect.y / frame.height, width: rect.width / frame.width, height: rect.height / frame.height };
@@ -327,7 +336,8 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
         "image",
         signal,
         async () => {
-            if (input.referenceMode === "multi") assertTransferableEditPrompt(edit);
+            // AI suggestions use role names because review and edit attachments differ. A human may name the actual edit inputs.
+            if (input.referenceMode === "multi" && !input.manual) assertTransferableEditPrompt(edit);
             const editConfig: AiConfig = { ...config, ...defaultImageParamsForModel(config, imageModel), model: imageModel, imageModel, count: "1", transparentBackground: "false", taskWorkflowProvider: "model" };
             const uv = input.referenceMode === "multi" ? input.uv : undefined;
             if (input.referenceMode === "multi" && !uv) throw new ScreenRefinementEditError("精修缺少用于保留结构的线稿图");
@@ -358,6 +368,10 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
         },
         recover,
     ).catch((error) => recoverScreenRefinementMedia(error, signal));
+    return readScreenRefinementImage(result, signal);
+}
+
+async function readScreenRefinementImage(result: BackendGenerationResult, signal: AbortSignal): Promise<IrregularScreenImage> {
     signal.throwIfAborted();
     const image = result.images?.[0];
     const storageKey = image?.storageKey;

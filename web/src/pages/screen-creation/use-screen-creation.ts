@@ -11,6 +11,7 @@ import type { ScreenUVGeometry } from "@/lib/canvas/irregular-screen-geometry";
 import {
     applyScreenGenerationCompletion,
     screenDraftImage,
+    screenRefinementPrompt,
     screenRefinementRoundId,
     screenRefinementRuns,
     type ScreenProjectDraft,
@@ -68,6 +69,7 @@ import { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration, prep
 import { pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "@/services/irregular-screen-refinement-task";
 import { runScreenRefinement } from "@/services/irregular-screen-refinement";
 import { screenRefinementFrameMatches } from "@/services/irregular-screen-refinement-media";
+import { GenerationPromptLimitError } from "@/services/api/generation-task";
 import { isGenerationTaskTerminalError } from "@/services/api/task-center";
 import { ApiError } from "@/services/api/request";
 import { resourceIdFromStorageKey } from "@/services/api/resources";
@@ -962,30 +964,37 @@ export function useScreenCreation(): ScreenStudioProps {
     const refinementRun = refinementBase && workflow?.refinements?.[refinementBase.id];
     const showRefinement = reviewOpen || step === 5;
     const baseModel = refinementDraft?.model;
-    const legacyRefinement = refinementRun?.status === "running" && !refinementRun.referenceMode;
-    const refinementSubject = screenRefinementSubject(refinementDraft, legacyRefinement);
-    const supplementalReferences = legacyRefinement ? [] : [refinementDraft?.uv, refinementDraft?.mask, refinementSubject];
+    const runningRefinement = refinementRun?.status === "running";
+    const legacyRefinement = runningRefinement && !refinementRun.referenceMode;
+    const supplementalReferences = [refinementDraft?.uv, refinementDraft?.mask, screenRefinementSubject(refinementDraft, false)];
     const refinementReferenceCount = 1 + new Set(supplementalReferences.flatMap((image) => (image ? [image.storageKey] : []))).size;
-    const acceptedImage = refinementRun?.status === "running" ? refinementRun.rounds.find((round) => round.round === refinementRun.bestRound && round.outcome === "accepted")?.image : undefined;
-    const largestReferenceBytes = Math.max((acceptedImage || refinementBase)?.bytes || 0, ...supplementalReferences.map((image) => image?.bytes || 0));
+    const acceptedImage = runningRefinement ? refinementRun.rounds.find((round) => round.round === refinementRun.bestRound && round.outcome === "accepted")?.image : undefined;
+    const largestSupplementalBytes = Math.max(...supplementalReferences.map((image) => image?.bytes || 0));
+    const largestStartReference = Math.max(refinementBase?.bytes || 0, largestSupplementalBytes);
+    const largestActiveReference = Math.max((acceptedImage || refinementBase)?.bytes || 0, legacyRefinement ? 0 : largestSupplementalBytes);
     const refinementOptions = useMemo(() => {
         if (!showRefinement || !refinementFrame) return;
-        const options = pickScreenRefinementModels(baseConfig, refinementFrame, refinementReferenceCount, largestReferenceBytes);
-        return { ...options, imageModels: options.imageModels.filter((model) => model !== baseModel) };
-    }, [showRefinement, refinementFrame, baseConfig, baseModel, refinementReferenceCount, largestReferenceBytes]);
+        const getOptions = (referenceCount: number, largestReference: number, reviewCount?: number) => {
+            const options = pickScreenRefinementModels(baseConfig, refinementFrame, referenceCount, largestReference, reviewCount);
+            return { ...options, imageModels: options.imageModels.filter((model) => model !== baseModel) };
+        };
+        const start = getOptions(refinementReferenceCount, largestStartReference, refinementReferenceCount + 1);
+        const current = legacyRefinement || acceptedImage ? getOptions(legacyRefinement ? 1 : refinementReferenceCount, largestActiveReference) : start;
+        return { start, current };
+    }, [showRefinement, refinementFrame, baseConfig, baseModel, refinementReferenceCount, largestStartReference, largestActiveReference, legacyRefinement, acceptedImage]);
     const modelIssue = refinementModelIssue && refinementRun && refinementModelIssue.baseId === refinementBase?.id && canonicalize(refinementModelIssue.checkpoint) === canonicalize(refinementRun) ? refinementModelIssue : undefined;
     const replacementModels = !modelIssue
         ? []
         : modelIssue.capability === "image"
-          ? (refinementOptions?.imageModels || []).filter((model) => model !== modelIssue.checkpoint.imageModel)
-          : (refinementOptions?.textModels || []).filter((model) => model !== modelIssue.checkpoint.textModel);
+          ? (refinementOptions?.current.imageModels || []).filter((model) => model !== modelIssue.checkpoint.imageModel)
+          : (refinementOptions?.current.textModels || []).filter((model) => model !== modelIssue.checkpoint.textModel);
     let refinementUnavailable: string | undefined;
     if (needsRecovery) refinementUnavailable = "请先读取当前生图结果";
     else if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame) refinementUnavailable = "此版本缺少原始线稿图或坐标信息，无法精修";
     else if (refinementBase.width && refinementBase.height && !screenRefinementFrameMatches({ width: refinementBase.width, height: refinementBase.height }, refinementFrame)) {
         refinementUnavailable = "底图与原工作画幅不一致，请重新生成可对位的底图";
-    } else if (refinementRun?.status !== "running" && !refinementOptions?.textModels.length) refinementUnavailable = "当前没有可同时读取全部精修素材和对照图的评估文本模型";
-    else if (refinementRun?.status !== "running" && !refinementOptions?.imageModels.length) refinementUnavailable = `当前没有同时支持此画幅、${refinementReferenceCount} 张输入图片及其文件大小的精修模型`;
+    } else if (!runningRefinement && !refinementOptions?.start.textModels.length) refinementUnavailable = "当前没有可同时读取全部精修素材和对照图的评估文本模型";
+    else if (!runningRefinement && !refinementOptions?.start.imageModels.length) refinementUnavailable = `当前没有同时支持此画幅、${refinementReferenceCount} 张输入图片及其文件大小的精修模型`;
     const selectVersion = (id: string) => {
         if (reviewOpen) {
             const params = new URLSearchParams(searchParams);
@@ -993,17 +1002,19 @@ export function useScreenCreation(): ScreenStudioProps {
             navigate({ search: params.toString() }, { replace: true });
         } else setSelectedResultId(id);
     };
-    const refine = async (selection?: ({ action: "start" } & Parameters<ScreenCreationRefinement["onStart"]>[0]) | { action: "replace"; model: string }) => {
+    type RefinementModels = Parameters<ScreenCreationRefinement["onStart"]>[0];
+    const refine = async (selection?: ({ action: "start" } & RefinementModels) | ({ action: "submit"; prompt: string } & RefinementModels) | { action: "replace"; model: string }) => {
         const session = lifetime.current;
         if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || needsRecovery) return;
         if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame || !refinementOptions || refinementUnavailable) return;
+        if (!selection && refinementRun?.status !== "running") return;
         const baseId = refinementBase.id;
         const signal = session.signal;
         const token = Symbol("screen-refinement");
         lock.current = token;
         setBusy(true);
         setError("");
-        setStatusText("正在检查底图、线稿图与创作要求…");
+        setStatusText(selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、线稿图与创作要求…");
         let activeRun: ScreenRefinementRun | undefined;
         const saveCheckpoint = async (previous: ScreenRefinementRun | undefined, next: ScreenRefinementRun) => {
             session.assertActive();
@@ -1027,17 +1038,22 @@ export function useScreenCreation(): ScreenStudioProps {
             }
             const current = synced?.creationScene?.workflow?.refinements?.[baseId];
             if (current?.id !== refinementRun?.id || current?.status !== refinementRun?.status) throw new Error("精修进度已在其他位置更新，请重新打开项目后继续");
-            if (selection?.action === "start") {
-                if (current?.status === "running") return;
+            if (selection?.action === "start" || selection?.action === "submit") {
+                if (selection.action === "start" ? current : !current || current.status === "running") return;
                 const { imageModel, textModel } = selection;
-                if (!refinementOptions.imageModels.includes(imageModel) || !refinementOptions.textModels.includes(textModel)) throw new Error("所选精修模型或评估文本模型已不可用，请重新选择");
+                if (!refinementOptions.start.imageModels.includes(imageModel) || !refinementOptions.start.textModels.includes(textModel)) throw new Error("所选精修模型或评估文本模型已不可用，请重新选择");
+                const editPrompt = selection.action === "submit" ? selection.prompt.trim() : undefined;
+                if (editPrompt === "") throw new Error("请填写精修提示词");
+                // The save above can replace local media keys without changing what the user edited.
+                if (screenRefinementPrompt(current) !== screenRefinementPrompt(refinementRun)) throw new Error("精修提示词已在其他位置更新，请核对后重新提交");
                 await saveCheckpoint(current, {
                     id: nanoid(),
                     referenceMode: "multi",
+                    manual: true,
                     imageModel,
                     textModel,
                     base: { storageKey: savedBase.storageKey, width: savedBase.naturalWidth || refinementFrame.width, height: savedBase.naturalHeight || refinementFrame.height, bytes: savedBase.bytes, name: "生成底图" },
-                    rounds: [],
+                    rounds: editPrompt ? [{ round: 1, editPrompt }] : [],
                     status: "running",
                 });
             } else {
@@ -1075,8 +1091,12 @@ export function useScreenCreation(): ScreenStudioProps {
                 saveCheckpoint,
             );
             setRefinementModelIssue(undefined);
-            if (completed.bestRound) selectVersion(screenRefinementRoundId(baseId, completed.bestRound, completed.id));
-            setStatusText(completed.bestRound ? "已选中通过审查的精修版" : "本次精修未选出新版本");
+            if (completed.status === "awaiting-prompt" || !completed.rounds.length) {
+                setStatusText("");
+            } else {
+                if (completed.bestRound) selectVersion(screenRefinementRoundId(baseId, completed.bestRound, completed.id));
+                setStatusText(completed.bestRound ? "已选中通过审查的精修版" : "本次精修未选出新版本");
+            }
         } catch (failure) {
             if (!session.isActive()) return;
             setError(errorText(failure));
@@ -1089,6 +1109,7 @@ export function useScreenCreation(): ScreenStudioProps {
                 (isGenerationTaskTerminalError(failure) && !failure.task.canRecoverMedia) ||
                 failure instanceof ScreenRefinementAssessmentError ||
                 failure instanceof ScreenRefinementEditError ||
+                failure instanceof GenerationPromptLimitError ||
                 (failure instanceof ApiError && [400, 403, 422].includes(failure.status || 0));
             if (activeRun?.status === "running" && terminal) {
                 try {
@@ -1191,10 +1212,11 @@ export function useScreenCreation(): ScreenStudioProps {
                 ? {
                       config: baseConfig,
                       run: refinementRun,
-                      models: refinementOptions?.imageModels || [],
-                      textModels: refinementOptions?.textModels || [],
+                      models: refinementOptions?.start.imageModels || [],
+                      textModels: refinementOptions?.start.textModels || [],
                       unavailableReason: refinementUnavailable,
                       onStart: (models) => void refine({ action: "start", ...models }),
+                      onSubmitPrompt: (prompt, models) => void refine({ action: "submit", prompt, ...models }),
                       onResume: () => void refine(),
                       replacement: modelIssue ? { capability: modelIssue.capability, models: replacementModels, onReplace: (model) => void refine({ action: "replace", model }) } : undefined,
                   }

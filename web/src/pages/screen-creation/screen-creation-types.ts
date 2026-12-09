@@ -40,6 +40,7 @@ export type ScreenCreationRefinement = {
     textModels: string[];
     unavailableReason?: string;
     onStart: (selection: Pick<ScreenRefinementRun, "imageModel" | "textModel">) => void;
+    onSubmitPrompt: (prompt: string, selection: Pick<ScreenRefinementRun, "imageModel" | "textModel">) => void;
     onResume: () => void;
     replacement?: {
         capability: "image" | "text";

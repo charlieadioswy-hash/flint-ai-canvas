@@ -1,10 +1,18 @@
 import { expect, spyOn, test } from "bun:test";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
-import { runBackendGenerationTask } from "../src/services/api/generation-task";
+import { GenerationPromptLimitError, runBackendGenerationTask } from "../src/services/api/generation-task";
 import { apiClient, ApiError } from "../src/services/api/request";
 import * as taskCenter from "../src/services/api/task-center";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
-import { assessScreenRefinement, editScreenRefinement, pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "../src/services/irregular-screen-refinement-task";
+import {
+    assessScreenRefinement,
+    editScreenRefinement,
+    pickScreenRefinementModels,
+    recoverScreenRefinementEdit,
+    ScreenRefinementAssessmentError,
+    ScreenRefinementEditError,
+    ScreenRefinementModelUnavailableError,
+} from "../src/services/irregular-screen-refinement-task";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
 
 const textModels = [
@@ -308,6 +316,40 @@ test("keeps the multi-reference verdict when no further edit can use the returne
     }
 });
 
+test("a single manual edit is assessed without requesting another edit prompt", async () => {
+    const { structure, content, summary } = assessment;
+    const verdict = { structure, content, summary };
+    const { requests, run } = backendFixture({ text: JSON.stringify(verdict) });
+    const result = await assessScreenRefinement(config, six, { ...review, manual: true, referenceMode: "multi", round: 1 }, new AbortController().signal, run);
+    expect(result).toEqual(verdict);
+    expect(requests[0].prompt).toContain("Judge the requested changes against the submitted edit in previousPrompt.");
+    expect(requests[0].prompt).toContain("This review concludes the edit. Omit editPrompt.");
+    expect(requests[0].prompt).not.toContain("editPrompt is required");
+});
+
+test("offers a five-image review model for a four-reference manual edit", async () => {
+    const five = encodeChannelModel(text.id, "five-images");
+    const modelConfig = { ...config, channels: [{ ...text, models: ["five-images"] }, gptImageChannelWithReferenceLimit(4)] };
+    expect(pickScreenRefinementModels(modelConfig, frame, 4, 0).textModels).toEqual([]);
+    expect(pickScreenRefinementModels(modelConfig, frame, 4, 0, 5)).toEqual({ textModels: [five], imageModels: [gpt] });
+    const { requests, run } = backendFixture({ text: JSON.stringify(assessment) });
+    await assessScreenRefinement(modelConfig, five, { ...review, previous: review.base, manual: true, referenceMode: "multi", round: 1 }, new AbortController().signal, run);
+    expect(requests[0].input?.referenceImages).toHaveLength(5);
+});
+
+test("submits the human-edited prompt with the structural guide and one output", async () => {
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
+    const output = image("refined");
+    const { requests, run } = backendFixture({ images: [output] });
+    const editPrompt = "保留图 1 的人物，只提亮圆台。 Match the outline in Image 2.";
+    const result = await editScreenRefinement(modelConfig, gpt, { ...review, operationId: "manual-edit", manual: true, referenceMode: "multi", editPrompt }, new AbortController().signal, run);
+    expect(result).toEqual(output);
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).toMatchObject({ input: { config: { count: "1" } } });
+    expect(requests[0].prompt).toContain("Image 2: UV geometry. Use only as a structure guide");
+    expect(requests[0].prompt).toContain(editPrompt);
+});
+
 test("recovers an already submitted edit but never submits a saved instruction with numbered references", async () => {
     const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
     const signal = new AbortController().signal;
@@ -366,6 +408,42 @@ test("recovers the matching existing edit when model configuration changed befor
     }
 });
 
+test("looks up a legacy edit without submitting and restores media on its original task", async () => {
+    const input = { projectId: review.projectId, operationId: "legacy-edit" };
+    const signal = new AbortController().signal;
+    const failed = { id: "paid-task", projectId: input.projectId, clientOperationId: input.operationId, type: "canvas_image", status: "failed", canRecoverMedia: true } as GenerationTask;
+    const queued = { ...failed, status: "queued" } as GenerationTask;
+    const result = image("legacy-recovered-result");
+    const originalAdapter = apiClient.defaults.adapter;
+    let tasks: GenerationTask[] = [];
+    apiClient.defaults.adapter = async (request) => {
+        expect(request.method).toBe("get");
+        expect(request.url).toBe("/tasks");
+        expect(request.params).toEqual({ pageSize: 1, projectId: input.projectId, clientOperationId: input.operationId });
+        return { config: request, status: 200, statusText: "", headers: {}, data: { code: 0, data: tasks } };
+    };
+    const recover = spyOn(taskCenter, "recoverGenerationTaskMedia").mockResolvedValue(queued);
+    const wait = spyOn(taskCenter, "waitForGenerationTask")
+        .mockRejectedValueOnce(new taskCenter.GenerationTaskTerminalError("资源保存失败", failed))
+        .mockResolvedValueOnce({ ...queued, status: "succeeded", resultJson: JSON.stringify({ images: [result] }) });
+    try {
+        expect(await recoverScreenRefinementEdit(input, signal)).toBeUndefined();
+        expect(wait).not.toHaveBeenCalled();
+        tasks = [failed];
+        expect(await recoverScreenRefinementEdit(input, signal)).toEqual(result);
+        expect(recover).toHaveBeenCalledTimes(1);
+        expect(recover).toHaveBeenCalledWith(failed.id);
+        expect(wait.mock.calls).toEqual([
+            [failed.id, { signal, initialTask: failed }],
+            [failed.id, { signal, initialTask: queued }],
+        ]);
+    } finally {
+        apiClient.defaults.adapter = originalAdapter;
+        recover.mockRestore();
+        wait.mockRestore();
+    }
+});
+
 test("recovers a review only on operation fingerprint conflict and leaves transport errors retryable", async () => {
     const signal = new AbortController().signal;
     let recoveryCount = 0;
@@ -391,6 +469,23 @@ test("recovers a review only on operation fingerprint conflict and leaves transp
         ),
     ).rejects.toBe(failedNetwork);
     expect(recoveryCount).toBe(1);
+});
+
+test("recovers an existing manual edit whose prompt exceeds the current model limit", async () => {
+    const input = { ...review, operationId: "saved-manual-edit", editPrompt: assessment.editPrompt, manual: true as const };
+    const signal = new AbortController().signal;
+    const output = image("existing-manual-result");
+    const limitError = new GenerationPromptLimitError("提示词超过模型上限");
+    const submit = async () => {
+        throw limitError;
+    };
+    await expect(editScreenRefinement(config, gpt, input, signal, submit, async () => undefined)).rejects.toBe(limitError);
+    const result = await editScreenRefinement(config, gpt, input, signal, submit, async (request, mode) => {
+        expect(request.operationId).toBe(input.operationId);
+        expect(mode).toBe("image");
+        return { images: [{ ...output, dataUrl: "" }] };
+    });
+    expect(result).toEqual(output);
 });
 
 test("reports incompatible edit settings as a replaceable model error, while invalid prompts and output are terminal", async () => {

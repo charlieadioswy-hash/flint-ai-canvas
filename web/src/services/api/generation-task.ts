@@ -26,6 +26,10 @@ export { logicalModelIDForConfig };
 
 export type BackendGenerationMode = "text" | "image" | "video" | "audio";
 
+export class GenerationPromptLimitError extends Error {
+    override name = "GenerationPromptLimitError";
+}
+
 export type BackendGenerationResult = {
     screenGeneration?: { prompt: string; loras: { modelId: string; name: string; weight: number }[]; rawImage?: { storageKey: string } };
     projectAssetImageStatus?: "bound" | "stale";
@@ -253,7 +257,7 @@ function assertClientPromptLimit(mode: BackendGenerationMode, prompt: string, co
     if (mode !== "image" || metadata?.promptTemplateOperation || (config.taskWorkflowProvider || "model") !== "model") return;
     const requestConfig = resolveModelRequestConfig(config, config.model);
     const promptLimitError = grokImagePromptLimitError(prompt, requestConfig.interfaceType, requestConfig.model);
-    if (promptLimitError) throw new Error(promptLimitError);
+    if (promptLimitError) throw new GenerationPromptLimitError(promptLimitError);
 }
 
 async function prepareGenerationReferences({

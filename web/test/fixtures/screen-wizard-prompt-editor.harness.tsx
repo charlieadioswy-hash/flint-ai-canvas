@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import type { ComponentProps } from "react";
+import type { ScreenRefinementRun } from "../../src/lib/canvas/irregular-screen-workflow";
 
 const dom = new Window({ url: "http://localhost/screen-creation" });
 const globals = new Map<string, PropertyDescriptor | undefined>();
@@ -29,6 +30,7 @@ const { createRoot } = await import("react-dom/client");
 const { ScreenWizardPromptEditor } = await import("../../src/pages/screen-creation/screen-wizard-prompt-editor");
 const { WizardText } = await import("../../src/pages/screen-creation/screen-creation-inputs");
 const { ScreenWizard } = await import("../../src/pages/screen-creation/screen-wizard");
+const { ScreenRefinementReview } = await import("../../src/pages/screen-creation/screen-refinement-review");
 const { emptyScreenWizardFields } = await import("../../src/lib/canvas/irregular-screen-fields");
 const { screenDefaultSettings } = await import("../../src/lib/canvas/irregular-screen-model");
 const { defaultConfig } = await import("../../src/stores/use-config-store");
@@ -88,6 +90,78 @@ function findButton(label: string) {
 }
 
 test("用键盘切换到仅使用线稿图后，焦点移到蒙版上传按钮", async () => {
+test("同一底图只生成一次精修提示词，每次提交后继续编辑上次提示词", async () => {
+    const starts: { imageModel: string; textModel: string }[] = [];
+    const submissions: { prompt: string; imageModel: string; textModel: string }[] = [];
+    const run: ScreenRefinementRun = {
+        id: "plan",
+        base: { storageKey: "resource:base", width: 1280, height: 720 },
+        imageModel: "image",
+        textModel: "vision",
+        rounds: [],
+        status: "awaiting-prompt",
+        plan: { summary: "背景可加入暖光", editPrompt: "Increase warmth in the background." },
+    };
+    const renderRefinement = (checkpoint?: ScreenRefinementRun, busy = false, models = [run.imageModel]) =>
+        act(async () =>
+            root.render(
+                <ScreenRefinementReview
+                    config={defaultConfig}
+                    models={models}
+                    textModels={[run.textModel]}
+                    run={checkpoint}
+                    busy={busy}
+                    onStart={(selection) => starts.push(selection)}
+                    onResume={() => {}}
+                    onSubmitPrompt={(prompt, selection) => submissions.push({ prompt, ...selection })}
+                />,
+            ),
+        );
+    await renderRefinement();
+    await act(async () => findButton("生成精修提示词").click());
+    expect(starts).toEqual([{ imageModel: "image", textModel: "vision" }]);
+    expect(submissions).toEqual([]);
+
+    await renderRefinement(run);
+    expect(host.textContent).toContain("背景可加入暖光");
+    const editor = host.querySelector("textarea")!;
+    expect(editor.value).toBe(run.plan!.editPrompt);
+    await enterPrompt(editor, " \n ");
+    expect(findButton("提交精修").disabled).toBe(true);
+
+    const edited = "Use softer amber light on the rear wall.";
+    await enterPrompt(editor, edited);
+    await renderRefinement({ ...run }, true);
+    expect(findButton("提交精修").disabled).toBe(true);
+    expect(editor.readOnly).toBe(true);
+    await renderRefinement({ ...run }, false, []);
+    expect(findButton("提交精修").disabled).toBe(true);
+    await renderRefinement({ ...run });
+    expect(editor.value).toBe(edited);
+    expect(submissions).toEqual([]);
+    await act(async () => findButton("提交精修").click());
+    expect(submissions).toEqual([{ prompt: edited, imageModel: "image", textModel: "vision" }]);
+
+    const submitted = { ...run, plan: undefined, rounds: [{ round: 1, editPrompt: edited }] };
+    await renderRefinement({ ...submitted, status: "running" }, true);
+    expect(editor.value).toBe(edited);
+    expect(editor.readOnly).toBe(true);
+    expect(host.textContent).not.toContain("提交精修");
+
+    await renderRefinement({ ...submitted, status: "complete", rounds: [{ ...submitted.rounds[0], outcome: "accepted" }] }, false, ["replacement"]);
+    expect(editor.value).toBe(edited);
+    expect(editor.readOnly).toBe(false);
+    expect([...host.querySelectorAll("button")].some((button) => button.textContent?.includes("生成精修提示词"))).toBe(false);
+    const next = "Keep the amber light and soften the reflection on the floor.";
+    await enterPrompt(editor, next);
+    await act(async () => findButton("提交精修").click());
+    expect(submissions).toEqual([
+        { prompt: edited, imageModel: "image", textModel: "vision" },
+        { prompt: next, imageModel: "replacement", textModel: "vision" },
+    ]);
+    expect(starts).toHaveLength(1);
+});
+
     const noop = () => {};
     const lineDrawing = { url: "blob:line-drawing", name: "线稿图.png", width: 1280, height: 720 };
     function StructureStep() {

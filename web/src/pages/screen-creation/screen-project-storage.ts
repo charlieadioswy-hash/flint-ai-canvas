@@ -79,6 +79,7 @@ export function updateScreenProjectRefinement(projectId: string, baseVersionId: 
         const refinements = { ...workflow.refinements, [baseVersionId]: run };
         if (!previous || previous.id === run.id) return { ...workflow, refinements };
         if (previous.status === "running") throw new Error("已有精修待完成，请继续现有任务");
+        if ((previous.manual || previous.status === "awaiting-prompt") && !previous.rounds.length) return { ...workflow, refinements };
         return { ...workflow, refinements, refinementHistory: { ...workflow.refinementHistory, [baseVersionId]: screenRefinementRuns(workflow, baseVersionId) } };
     });
 }

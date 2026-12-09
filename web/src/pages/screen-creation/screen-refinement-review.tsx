@@ -1,7 +1,7 @@
-import { useLayoutEffect, useRef, useState } from "react";
-import { Button } from "antd";
+import { useId, useLayoutEffect, useRef, useState } from "react";
+import { Button, Input } from "antd";
 import { ModelPicker } from "@/components/model-picker";
-import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import { screenRefinementPrompt, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenCreationRefinement } from "./screen-creation-types";
 
 function RefinementRounds({ run, generationLabel, reviewLabel, selectedRound }: { run: ScreenRefinementRun; generationLabel: string; reviewLabel: string; selectedRound?: number }) {
@@ -66,27 +66,37 @@ function preferredModel(choices: string[], model: string, previousModel?: string
     return [model, previousModel].find((candidate) => candidate && choices.includes(candidate)) || choices[0] || "";
 }
 
-export function ScreenRefinementReview({ config, run, models, textModels, unavailableReason, onStart, onResume, replacement, busy, selectedRound }: ScreenCreationRefinement & { busy: boolean; selectedRound?: number }) {
+export function ScreenRefinementReview({ config, run, models, textModels, unavailableReason, onStart, onResume, onSubmitPrompt, replacement, busy, selectedRound }: ScreenCreationRefinement & { busy: boolean; selectedRound?: number }) {
     const [imageModel, setImageModel] = useState("");
     const [textModel, setTextModel] = useState("");
     const [replacementModel, setReplacementModel] = useState("");
+    const [promptDraft, setPromptDraft] = useState<{ runId?: string; round?: number; source: string; value: string }>();
+    const promptId = useId();
     const running = run?.status === "running";
+    const plan = run?.status === "awaiting-prompt" ? run.plan : undefined;
+    const lastRound = run?.rounds.at(-1);
+    const savedPrompt = screenRefinementPrompt(run);
+    const prompt = promptDraft && promptDraft.runId === run?.id && promptDraft.round === lastRound?.round && promptDraft.source === savedPrompt ? promptDraft.value : savedPrompt;
     const selectedImageModel = preferredModel(models, imageModel, run?.imageModel);
     const selectedTextModel = preferredModel(textModels, textModel, run?.textModel);
     const replacementLabel = replacement?.capability === "text" ? "评估模型" : "精修模型";
     const selectedReplacement = replacement && preferredModel(replacement.models, replacementModel);
     const reviewed = run?.rounds.filter((round) => round.outcome).length;
-    const runLabel = running ? (busy ? "精修进行中" : "精修待继续") : run?.status === "failed" ? "精修已中止" : "精修已完成";
+    const activeLabel = run?.rounds.length ? "精修进行中" : "正在生成精修提示词";
+    const runLabel = plan ? "等待确认精修提示词" : running ? (busy ? activeLabel : "精修待继续") : run?.status === "failed" ? "精修已中止" : "精修已完成";
     const generationLabel = running ? (busy ? "生成中" : "等待生成") : "未生成";
     const reviewLabel = running ? (busy ? "校对中" : "待校对") : "未校对";
-    const summary = (running ? run.plan?.summary : undefined) || run?.summary;
+    const summary = plan && lastRound ? lastRound.summary : run?.plan?.summary || run?.summary;
+    const selectedModels = { imageModel: selectedImageModel, textModel: selectedTextModel };
+    const canSubmit = !busy && !unavailableReason && selectedImageModel && selectedTextModel;
     return (
         <section className="screen-refinement-review" aria-label="AI 精修">
             <h3>AI 精修</h3>
             {run ? (
                 <>
                     <p role="status">
-                        {runLabel} · 已校对 {reviewed} / {MAX_SCREEN_REFINEMENT_ROUNDS} 轮
+                        {runLabel}
+                        {reviewed ? ` · 已校对 ${reviewed} 轮` : ""}
                     </p>
                     {summary && !run.rounds.some((round) => round.summary === summary) && <p>{summary}</p>}
                     {run.rounds.length > 0 && <RefinementRounds key={run.id || "legacy"} run={run} generationLabel={generationLabel} reviewLabel={reviewLabel} selectedRound={selectedRound} />}
@@ -100,7 +110,7 @@ export function ScreenRefinementReview({ config, run, models, textModels, unavai
                     )}
                 </>
             ) : (
-                <p>最多精修 {MAX_SCREEN_REFINEMENT_ROUNDS} 轮。每轮校对显示范围、折线与场景结构。</p>
+                <p>同一底图只生成一次 AI 提示词。修改提示词后可手动提交，每次生成一张精修图。</p>
             )}
             {running && replacement && selectedReplacement && (
                 <fieldset className="screen-review-actions" disabled={busy}>
@@ -110,14 +120,36 @@ export function ScreenRefinementReview({ config, run, models, textModels, unavai
                     </Button>
                 </fieldset>
             )}
-            {run && !running && !unavailableReason && selectedImageModel && selectedTextModel && <p>重新从原始底图开始，每次最多 {MAX_SCREEN_REFINEMENT_ROUNDS} 轮。</p>}
-            {!running && (models.length > 0 || textModels.length > 0) && (
+            {run && (!running || !!lastRound) && (
+                <div className="screen-creation-field w-full">
+                    <label htmlFor={promptId}>精修提示词</label>
+                    <Input.TextArea
+                        id={promptId}
+                        value={prompt}
+                        placeholder="填写要调整的画面细节"
+                        autoSize={{ minRows: 4, maxRows: 10 }}
+                        readOnly={running || busy}
+                        onChange={(event) => setPromptDraft({ runId: run.id, round: lastRound?.round, source: savedPrompt, value: event.target.value })}
+                    />
+                </div>
+            )}
+            {!running && (run || models.length > 0 || textModels.length > 0) && (
                 <fieldset className="screen-review-actions" disabled={busy}>
-                    <RefinementModelField config={config} capability="image" label="精修模型" choices={models} value={selectedImageModel} busy={busy} onChange={setImageModel} />
-                    <RefinementModelField config={config} capability="text" label="评估文本模型" choices={textModels} value={selectedTextModel} busy={busy} onChange={setTextModel} />
-                    <Button disabled={busy || !!unavailableReason || !selectedImageModel || !selectedTextModel} onClick={() => onStart({ imageModel: selectedImageModel, textModel: selectedTextModel })}>
-                        {run ? "重新发起精修" : "开始精修"}
-                    </Button>
+                    {(models.length > 0 || textModels.length > 0) && (
+                        <>
+                            <RefinementModelField config={config} capability="image" label="精修模型" choices={models} value={selectedImageModel} busy={busy} onChange={setImageModel} />
+                            <RefinementModelField config={config} capability="text" label="评估文本模型" choices={textModels} value={selectedTextModel} busy={busy} onChange={setTextModel} />
+                        </>
+                    )}
+                    {run ? (
+                        <Button type="primary" disabled={!canSubmit || !prompt.trim()} onClick={() => onSubmitPrompt(prompt, selectedModels)}>
+                            提交精修
+                        </Button>
+                    ) : (
+                        <Button disabled={!canSubmit} onClick={() => onStart(selectedModels)}>
+                            生成精修提示词
+                        </Button>
+                    )}
                 </fieldset>
             )}
             {unavailableReason && <p>{unavailableReason}</p>}
