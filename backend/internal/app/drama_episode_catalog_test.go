@@ -352,6 +352,33 @@ func TestDramaEpisodeCatalogDeletionDoesNotRecreateTheEpisode(t *testing.T) {
 	}
 }
 
+func TestDramaChapterOutlineRetainsSharedChapterAfterEpisodeDeletion(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	summary := createGuidedDrama(t, svc, DramaChapterInput{Text: "甲"}, DramaChapterInput{Text: "乙"})
+	projectID, first, second := summary.Project.ID, summary.Episodes[0].ID, summary.Episodes[1].ID
+	chapters := loadGuideChapters(t, svc, projectID)
+	if err := fake.db.Model(&model.DramaEpisode{}).Where("id = ?", second).UpdateColumn("chapter_ids_json", encodeStringList([]string{chapters[0].ID, chapters[1].ID})).Error; err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.DramaChapterOutline("usr-drama", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before[0].EpisodeID != first || before[0].EpisodeNumber != 1 || !reflect.DeepEqual(before[0].EpisodeIDs, []string{first, second}) || len(before[1].EpisodeIDs) != 0 {
+		t.Fatalf("expected the shared chapter owners in episode order: %+v", before)
+	}
+	if err := svc.DeleteDramaEpisode("usr-drama", projectID, first, ""); err != nil {
+		t.Fatal(err)
+	}
+	after, err := svc.DramaChapterOutline("usr-drama", projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after[0].Removed || after[0].Reserved || after[0].EpisodeID != second || after[0].EpisodeNumber != 1 || len(after[0].EpisodeIDs) != 0 {
+		t.Fatalf("expected the shared chapter to follow its surviving owner: %+v", after[0])
+	}
+}
+
 func TestDramaEpisodeDeleteRollsBackWhenVersionUpdateFails(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	before := createGuidedDrama(t, svc, DramaChapterInput{Text: "甲"}, DramaChapterInput{Text: "乙"}, DramaChapterInput{Text: "丙"})

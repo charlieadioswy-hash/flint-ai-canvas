@@ -1,5 +1,8 @@
+import { sha256 } from "@noble/hashes/sha256";
+import { bytesToHex } from "@noble/hashes/utils";
 import { modelCompatibilityError, modelPromptLengthError, type ModelRequirements } from "@/lib/model-selection";
 import { parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
+import { ApiError } from "@/services/api/request";
 import { findGenerationTaskByClientOperation, waitForGenerationTask } from "@/services/api/task-center";
 import type { ScreenImage } from "@/services/irregular-screen-media";
 import { selectableModelsByCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
@@ -7,7 +10,15 @@ import { buildScreenPromptOptimization, parseScreenPromptOptimization, type Scre
 
 export type { ScreenPromptReferenceRole } from "./screen-wizard-prompt-optimization";
 export type ScreenPromptReference = { role: ScreenPromptReferenceRole; prepare: () => Promise<ScreenImage> };
-export type ScreenPromptOptimizationTracking = { clientOperationId: string; resume?: boolean; onCompleted?: () => void };
+type OptimizedPrompts = ReturnType<typeof parseScreenPromptOptimization>;
+export type ScreenPromptOptimizationTracking = {
+    projectId?: string;
+    clientOperationId: string;
+    legacyOperationId?: string;
+    resume?: boolean;
+    retryFailed?: boolean;
+    validateOutput?: (output: OptimizedPrompts) => OptimizedPrompts;
+};
 
 const screenPromptReferenceOrder: readonly ScreenPromptReferenceRole[] = ["structure", "subject"];
 
@@ -48,23 +59,35 @@ export async function optimizeScreenWizardPrompts(
     tracking?: ScreenPromptOptimizationTracking,
 ) {
     signal.throwIfAborted();
-    let reportedCompletion = false;
-    const reportCompletion = () => {
-        if (reportedCompletion || signal.aborted) return;
-        reportedCompletion = true;
-        tracking?.onCompleted?.();
-    };
-    const finish = (readResult: () => BackendGenerationResult) => {
+    const finish = (result: BackendGenerationResult) => {
         signal.throwIfAborted();
-        reportCompletion();
-        return parseScreenPromptOptimization(readResult().text || "", input);
+        const parsed = parseScreenPromptOptimization(result.text || "", input);
+        return tracking?.validateOutput ? tracking.validateOutput(parsed) : parsed;
     };
+    const findTask = async (operationId: string, projectId?: string) => {
+        const existing = await findGenerationTaskByClientOperation(projectId ?? "", operationId, signal);
+        if (existing?.type === "canvas_text" && (existing.projectId || undefined) === projectId) return existing;
+    };
+    let clientOperationId = tracking?.clientOperationId;
     if (tracking?.resume) {
-        // 已受理的任务可直接读取，避免配置变化后按原提交标识发送不同参数。
-        const existing = await findGenerationTaskByClientOperation("", tracking.clientOperationId, signal);
-        if (existing?.type === "canvas_text") {
-            const completed = await waitForGenerationTask(existing.id, { signal, initialTask: existing });
-            return finish(() => parseBackendGenerationResult(completed));
+        // Use each already terminal attempt to derive the next ID. Tabs opening the same saved draft agree on the ID even after a failure.
+        while (clientOperationId) {
+            const scoped = await findTask(clientOperationId, tracking.projectId);
+            // Earlier tabs saved an unscoped operation ID. A surviving receipt can still retrieve its original task.
+            const legacyOperationId = tracking.clientOperationId === clientOperationId ? tracking.legacyOperationId : undefined;
+            const existing = scoped ?? (legacyOperationId ? await findTask(legacyOperationId) : undefined);
+            if (!existing) break;
+            if (!tracking.retryFailed || (existing.status !== "failed" && existing.status !== "cancelled")) {
+                const completed = await waitForGenerationTask(existing.id, { signal, initialTask: existing });
+                // Polling failures leave the original attempt intact. Only an already terminal task with an unusable result can advance on this click.
+                try {
+                    return finish(parseBackendGenerationResult(completed));
+                } catch (failure) {
+                    if (!tracking.retryFailed || existing.status !== "succeeded" || signal.aborted) throw failure;
+                }
+            }
+            if (!scoped) break;
+            clientOperationId = `screen-prompt:${bytesToHex(sha256(JSON.stringify([tracking.clientOperationId, existing.id])))}`;
         }
     }
     const orderedReferences = screenPromptReferenceOrder.flatMap((role) => {
@@ -94,9 +117,9 @@ export async function optimizeScreenWizardPrompts(
         }),
     );
     signal.throwIfAborted();
-    let receivedSubmission = false;
     const result = await run({
-        clientOperationId: tracking?.clientOperationId,
+        projectId: tracking?.projectId,
+        clientOperationId,
         mode: "text",
         prompt,
         config: {
@@ -108,15 +131,14 @@ export async function optimizeScreenWizardPrompts(
         },
         referenceImages,
         signal,
-        onTaskUpdate: tracking?.onCompleted
-            ? ({ status }) => {
-                  // The first update is the POST receipt. Reading the result can still fail after it.
-                  if (receivedSubmission && status === "succeeded") reportCompletion();
-                  receivedSubmission = true;
-              }
-            : undefined,
         streamText: false,
         metadata: { source: "irregular-screen-prompt-optimize" },
+    }).catch(async (failure) => {
+        // A concurrent tab can submit the same operation just after our lookup.
+        if (!clientOperationId || !(failure instanceof ApiError) || failure.status !== 409) throw failure;
+        const existing = await findTask(clientOperationId, tracking?.projectId);
+        if (!existing) throw failure;
+        return parseBackendGenerationResult(await waitForGenerationTask(existing.id, { signal, initialTask: existing }));
     });
-    return finish(() => result);
+    return finish(result);
 }

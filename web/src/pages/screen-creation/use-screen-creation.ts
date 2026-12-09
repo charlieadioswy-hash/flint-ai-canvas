@@ -205,6 +205,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const [storageNotice, setStorageNotice] = useState("");
     const lock = useRef<symbol | null>(null);
     const automaticOptimization = useRef<AbortController | null>(null);
+    const unsavedOptimizationScope = useRef<string>(undefined);
     const uploadEpoch = useRef(0);
     const lifetime = useRef<ScreenCreationSession | null>(null);
     const profile = model ? modelCapabilityConfigFor(baseConfig, model).image : undefined;
@@ -626,28 +627,39 @@ export function useScreenCreation(): ScreenStudioProps {
         if (image.storageKey.startsWith("image:") && stored.storageKey !== image.storageKey) window.sessionStorage.setItem(referenceAliasKey(stored.storageKey), image.storageKey);
         return stored;
     };
-    const optimizationSceneContext = workingStructure
-        ? JSON.stringify([
-              model,
-              size,
-              hasUV,
-              geometryControlled,
-              attachedOptimizationReferences.map(({ role, image }) => [role, window.sessionStorage.getItem(referenceAliasKey(image.storageKey)) || image.storageKey]),
-              workingStructure.geometry,
-              reservedPositiveCharacters,
-              triggerWords,
-              structuredPositive,
-          ])
-        : undefined;
+    const describeOptimizationScene = (referenceKeys: [ScreenPromptReferenceRole, string][]) =>
+        workingStructure ? JSON.stringify([model, size, hasUV, geometryControlled, referenceKeys, workingStructure.geometry, reservedPositiveCharacters, triggerWords, structuredPositive]) : undefined;
+    const optimizationSceneContext = describeOptimizationScene(attachedOptimizationReferences.map(({ role, image }) => [role, window.sessionStorage.getItem(referenceAliasKey(image.storageKey)) || image.storageKey]));
     const promptOptimization =
         optimizationModel && workingStructure && workingSignal && optimizationSceneContext
             ? {
                   sceneContext: optimizationSceneContext,
                   context: JSON.stringify([userId, canvasId, draftKey.current, optimizationModel.model, optimizationModel.referenceRoles, optimizationSceneContext]),
                   hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => (role === "structure" ? (hasUV ? "线稿工作图" : "显示范围蒙版") : "主体参考图")).join("、")}` : ""}优化。`,
-                  run: async (input: ScreenPrompts, requestSignal: AbortSignal, tracking?: ScreenPromptOptimizationTracking) => {
+                  run: async (input: ScreenPrompts, requestSignal: AbortSignal, automatic?: { projectId?: string }) => {
                       const signal = AbortSignal.any([requestSignal, workingSignal]);
                       signal.throwIfAborted();
+                      const originals = new Map(automatic ? await Promise.all(attachedOptimizationReferences.map(async ({ role, image }) => [role, await persistPromptReference(image, image.uploadKey || image.storageKey, signal)] as const)) : []);
+                      let tracking: ScreenPromptOptimizationTracking | undefined;
+                      if (automatic) {
+                          const sceneContext = describeOptimizationScene(Array.from(originals, ([role, image]) => [role, image.storageKey]));
+                          const scope = automatic.projectId ?? (unsavedOptimizationScope.current ??= nanoid());
+                          const context = JSON.stringify([userId, scope, draftKey.current, optimizationModel.model, protocol, sceneContext]);
+                          const legacyContext = JSON.stringify([userId, canvasId, draftKey.current, optimizationModel.model, optimizationModel.referenceRoles, optimizationSceneContext]);
+                          tracking = {
+                              projectId: automatic.projectId,
+                              clientOperationId: `screen-prompt:${screenPromptFingerprint(context, input)}`,
+                              legacyOperationId: window.sessionStorage.getItem(`screen-prompt-operation:${screenPromptFingerprint(legacyContext, input)}`) || undefined,
+                              resume: true,
+                              retryFailed: true,
+                              validateOutput: (result) => {
+                                  const output = { ...result, positive: screenGenerationText(result.positive) };
+                                  const issue = validateGenerationPrompts(output, workingStructure.geometry);
+                                  if (issue) throw new Error(issue);
+                                  return output;
+                              },
+                          };
+                      }
                       return optimizeScreenWizardPrompts(
                           baseConfig,
                           optimizationModel.model,
@@ -665,7 +677,7 @@ export function useScreenCreation(): ScreenStudioProps {
                           attachedOptimizationReferences.map(({ role, image }) => ({
                               role,
                               prepare: async () => {
-                                  const stored = await persistPromptReference(image, image.uploadKey || image.storageKey, signal);
+                                  const stored = originals.get(role) ?? (await persistPromptReference(image, image.uploadKey || image.storageKey, signal));
                                   return role === "structure" ? persistScreenWorkingControl(stored, workingStructure, signal) : stored;
                               },
                           })),
@@ -869,29 +881,12 @@ export function useScreenCreation(): ScreenStudioProps {
                 controller = new AbortController();
                 automaticOptimization.current = controller;
                 signal = AbortSignal.any([workingSignal, controller.signal]);
-                // Keep the ID in this tab so retries can reuse the text task even after an accepted image task fails.
-                const receiptKey = `screen-prompt-operation:${screenPromptFingerprint(promptOptimization.context, input)}`;
-                const priorOperationId = window.sessionStorage.getItem(receiptKey);
-                const clientOperationId = priorOperationId || nanoid();
-                if (!priorOperationId) window.sessionStorage.setItem(receiptKey, clientOperationId);
-                let completed = false;
-                setStatusText(priorOperationId ? "正在确认 AI 优化结果…" : "正在执行 AI 优化并译为英文…");
+                setStatusText("正在执行 AI 优化并译为英文…");
                 try {
-                    const result = await promptOptimization.run(input, controller.signal, {
-                        clientOperationId,
-                        resume: Boolean(priorOperationId),
-                        onCompleted: () => {
-                            completed = true;
-                        },
-                    });
-                    completed = true;
-                    input = { ...result, positive: screenGenerationText(result.positive) };
+                    input = await promptOptimization.run(input, controller.signal, { projectId: existingId });
                     signal.throwIfAborted();
-                    const issue = validateGenerationPrompts(input, workingStructure.geometry);
-                    if (issue) throw new Error(issue);
                     setOptimizedPrompt({ context: promptOptimization.context, input: editorPrompts, output: input });
                 } catch (failure) {
-                    if (isGenerationTaskTerminalError(failure) || (completed && !signal.aborted)) window.sessionStorage.removeItem(receiptKey);
                     throw new Error(signal.aborted ? "生成输入已更新，请核对后重新生成" : `提示词优化失败。${errorText(failure)}`, { cause: failure });
                 }
             }
@@ -1032,8 +1027,9 @@ export function useScreenCreation(): ScreenStudioProps {
             session.assertActive();
             const synced = useCanvasStore.getState().openProject(canvasId);
             const savedBase = synced?.nodes.find((node) => screenVersionId(node) === baseId && node.metadata?.status === "success")?.metadata;
-            const savedDraft = savedBase?.screenVersionSnapshot?.draft;
-            if (!savedBase?.storageKey || !savedDraft?.uv || !resourceIdFromStorageKey(savedBase.storageKey) || !resourceIdFromStorageKey(savedDraft.uv.storageKey)) {
+            const savedSnapshot = savedBase?.screenVersionSnapshot;
+            const savedDraft = savedSnapshot?.draft;
+            if (!savedBase?.storageKey || !savedSnapshot || !savedDraft?.uv || !resourceIdFromStorageKey(savedBase.storageKey) || !resourceIdFromStorageKey(savedDraft.uv.storageKey)) {
                 throw new Error("底图或线稿图尚未同步为可用资源，请在画布保存完成后继续精修");
             }
             const current = synced?.creationScene?.workflow?.refinements?.[baseId];
@@ -1073,8 +1069,10 @@ export function useScreenCreation(): ScreenStudioProps {
                 }
             }
             const authored = screenWizardStructuredPrompt(savedDraft.fields);
-            const edited = screenWizardPrompt(savedDraft.fields);
-            const brief = edited === authored ? authored : `${authored}\n\nFinal creative prompt:\n${edited}`;
+            // Legacy review operations can already be submitted with the authored draft in their request body.
+            const edited = activeRun!.manual ? savedSnapshot.prompt.trim() || screenWizardPrompt(savedDraft.fields) : screenWizardPrompt(savedDraft.fields);
+            const negative = activeRun!.manual ? savedSnapshot.negativePrompt?.trim() : undefined;
+            const brief = [authored, edited !== authored && `Final creative prompt:\n${edited}`, negative && `Negative prompt used for the base image:\n${negative}`].filter(Boolean).join("\n\n");
             const completed = await runScreenRefinement(
                 baseConfig,
                 {

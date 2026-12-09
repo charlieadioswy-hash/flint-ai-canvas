@@ -173,9 +173,11 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const replacementTextModel = "screen-channel::replacement-vision";
         const textModel = "screen-channel::vision";
         const emptyDraft = workflow.emptyScreenWorkflow().drafts.main;
-        const draft = { ...emptyDraft, step: 5 as const, size: "1280x720", model, uv, originalUV: uv, mask, subjectOriginal: originalSubject, subject: preparedSubject, fields: { ...emptyDraft.fields, useSubject: true } };
+        const draft = { ...emptyDraft, step: 5 as const, size: "1280x720", model, uv, originalUV: uv, mask, subjectOriginal: originalSubject, subject: preparedSubject, fields: { ...emptyDraft.fields, legacyPrompt: "八音盒", useSubject: true } };
         const id = storage.createScreenProject("再次精修", draft);
-        const expectedInputs = { projectId: id, baseVersionId, uv, mask, subject: preparedSubject, frame };
+        const optimizedPositive = "A brass music box on a dark walnut pedestal, lit from the rear.";
+        const optimizedNegative = "Mirror reflections.";
+        const expectedInputs = { projectId: id, baseVersionId, uv, mask, subject: preparedSubject, frame, brief: `八音盒\n\nFinal creative prompt:\n${optimizedPositive}\n\nNegative prompt used for the base image:\n${optimizedNegative}` };
         const project = () => useCanvasStore.getState().openProject(id)!;
         const node = createCanvasNode(
             CanvasNodeType.Image,
@@ -187,7 +189,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 storageKey: base.storageKey,
                 naturalWidth: frame.width,
                 naturalHeight: frame.height,
-                screenVersionSnapshot: { draft, prompt: "Music box", modelLabel: "Base", createdAt: "2026-12-01" },
+                screenVersionSnapshot: { draft, prompt: optimizedPositive, negativePrompt: optimizedNegative, modelLabel: "Base", createdAt: "2026-12-01" },
             },
         );
         useCanvasStore.getState().updateProject(id, { nodes: [node] });
@@ -1035,14 +1037,15 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test("重新打开后复用已受理的文本任务，图片终态失败时仍沿用优化结果", async () => {
-        const [{ createScreenProject, updateScreenProjectDraft }, { emptyScreenWorkflow }, { useCanvasStore }, sync, promptTask, { GenerationTaskTerminalError }] = await Promise.all([
+    test("重新打开项目或清空会话存储后仍能按项目恢复已受理的文本任务", async () => {
+        const [{ createScreenProject, updateScreenProjectDraft }, { emptyScreenWorkflow }, { useCanvasStore }, sync, promptTask, taskCenter, generationTasks] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),
             import("../src/lib/canvas/irregular-screen-workflow"),
             import("../src/stores/canvas/use-canvas-store"),
             import("../src/services/user-data-sync"),
             import("../src/pages/screen-creation/screen-wizard-prompt-task"),
             import("../src/services/api/task-center"),
+            import("../src/services/api/generation-task"),
         ]);
         const uv = { storageKey: "image:guest:canvas-import:optimization-recovery-uv", name: "optimization-recovery-uv", width: 1280, height: 720 };
         const draft = emptyScreenWorkflow().drafts.main;
@@ -1050,18 +1053,41 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const project = () => useCanvasStore.getState().openProject(id)!;
         const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
         const selection = spyOn(promptTask, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: ["structure"] });
-        const failed = new GenerationTaskTerminalError("文本任务失败", { id: "text-task", type: "canvas_text", status: "failed", prompt: "", attempts: 1, createdAt: "", updatedAt: "" });
-        const optimize = spyOn(promptTask, "optimizeScreenWizardPrompts")
-            .mockImplementationOnce(async (_, __, ___, references) => {
-                await references[0].prepare();
-                throw new Error("等待文本任务超时");
-            })
-            .mockRejectedValueOnce(failed)
-            .mockResolvedValue({ positive: "Wood carving by candlelight.", negative: "" });
+        const result = { text: JSON.stringify({ positive: "Wood carving by candlelight.", negative: "Avoid blur." }) };
+        const tasks = new Map<string, import("../src/services/api/task-center").GenerationTask>();
+        const lookup = spyOn(taskCenter, "findGenerationTaskByClientOperation").mockImplementation(async (projectId, operationId) => {
+            const task = tasks.get(operationId);
+            if (task?.projectId === projectId) return task;
+        });
+        const wait = spyOn(taskCenter, "waitForGenerationTask")
+            .mockRejectedValueOnce(new Error("暂时无法读取文本结果"))
+            .mockImplementation(async (taskId) => Array.from(tasks.values()).find((task) => task.id === taskId)!);
+        const runText = spyOn(generationTasks, "runBackendGenerationTask").mockImplementation(async ({ projectId, clientOperationId, mode, referenceImages }) => {
+            expect(mode).toBe("text");
+            expect(projectId).toBe(id);
+            expect(clientOperationId).toBeTruthy();
+            expect(tasks.has(clientOperationId!)).toBe(false);
+            expect(referenceImages?.[0].storageKey).toBe("resource:optimization-recovery-uv");
+            const attempts = tasks.size + 1;
+            tasks.set(clientOperationId!, {
+                id: `text-${attempts}`,
+                clientOperationId,
+                projectId,
+                type: "canvas_text",
+                status: attempts === 1 ? "running" : "succeeded",
+                prompt: "",
+                attempts: 1,
+                createdAt: "",
+                updatedAt: "",
+                resultJson: JSON.stringify(result),
+            });
+            if (attempts === 1) throw new Error("等待文本任务超时");
+            return result;
+        });
         const save = spyOn(screenGeneration, "saveScreenCanvas").mockImplementation(async () => project());
         const imageTask = { id: "image-task", type: "canvas_image", status: "queued" as const, prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
         const submit = spyOn(screenGeneration, "submitScreenGeneration").mockResolvedValue(imageTask);
-        const recover = spyOn(screenGeneration, "recoverScreenGeneration").mockRejectedValue(new GenerationTaskTerminalError("图片任务失败", { ...imageTask, status: "failed" }));
+        const recover = spyOn(screenGeneration, "recoverScreenGeneration").mockRejectedValue(new taskCenter.GenerationTaskTerminalError("图片任务失败", { ...imageTask, status: "failed" }));
         try {
             const path = "/screen-creation/" + id;
             await withScreen(path, async (screen) => {
@@ -1071,36 +1097,43 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(submit).not.toHaveBeenCalled();
             });
 
-            const originalOperation = optimize.mock.calls[0][6]?.clientOperationId;
+            const originalOperation = runText.mock.calls[0][0].clientOperationId!;
             expect(originalOperation).toBeTruthy();
             const promotedUV = { ...uv, storageKey: "resource:optimization-recovery-uv" };
             updateScreenProjectDraft(id, { ...project().creationScene!.workflow!.drafts.main, uv: promotedUV, originalUV: promotedUV });
+            window.sessionStorage.clear();
             await withScreen(path, async (screen) => {
                 await act(async () => screen().generate());
-                expect(optimize.mock.calls[1][6]).toMatchObject({ clientOperationId: originalOperation, resume: true });
-                expect(screen().error).toContain("文本任务失败");
+                expect(lookup.mock.calls.at(-1)?.slice(0, 2)).toEqual([id, originalOperation]);
+                expect(screen().error).toContain("暂时无法读取文本结果");
+                expect(runText).toHaveBeenCalledTimes(1);
                 expect(save).not.toHaveBeenCalled();
                 expect(submit).not.toHaveBeenCalled();
 
+                tasks.get(originalOperation)!.status = "failed";
                 await act(async () => screen().generate());
-                const newOperation = optimize.mock.calls[2][6]?.clientOperationId;
+                const newOperation = runText.mock.calls[1][0].clientOperationId;
                 expect(newOperation).toBeTruthy();
                 expect(newOperation).not.toBe(originalOperation);
-                expect(optimize).toHaveBeenCalledTimes(3);
+                expect(runText).toHaveBeenCalledTimes(2);
                 expect(submit).toHaveBeenCalledTimes(1);
                 expect(recover).toHaveBeenCalledTimes(1);
                 expect(screen().error).toContain("图片任务失败");
             });
 
+            window.sessionStorage.clear();
             await withScreen(path, async (screen) => {
                 await act(async () => screen().generate());
-                expect(optimize.mock.calls[3][6]).toMatchObject({ clientOperationId: optimize.mock.calls[2][6]?.clientOperationId, resume: true });
+                expect(lookup.mock.calls.at(-1)?.slice(0, 2)).toEqual([id, runText.mock.calls[1][0].clientOperationId]);
+                expect(runText).toHaveBeenCalledTimes(2);
                 expect(submit).toHaveBeenCalledTimes(2);
             });
         } finally {
             load.mockRestore();
             selection.mockRestore();
-            optimize.mockRestore();
+            lookup.mockRestore();
+            wait.mockRestore();
+            runText.mockRestore();
             save.mockRestore();
             submit.mockRestore();
             recover.mockRestore();
@@ -1340,10 +1373,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const english = "A music box.";
         const longPrompt = "a".repeat(2001);
         const optimize = spyOn(promptTask, "optimizeScreenWizardPrompts")
-            .mockImplementationOnce(async (...args) => {
-                args[6]?.onCompleted?.();
-                return { positive: longPrompt, negative: "" };
-            })
+            .mockImplementationOnce(async (...args) => args[6]!.validateOutput!({ positive: longPrompt, negative: "" }))
             .mockResolvedValue({ positive: english, negative: "" });
         const save = spyOn(service, "saveScreenCanvas").mockImplementation(async () => project());
         const submit = spyOn(service, "submitScreenGeneration").mockRejectedValue(new Error("已捕获提交"));
@@ -1363,7 +1393,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().size).toBe("1024x576");
                 await act(async () => screen().generate());
                 expect(optimize).toHaveBeenCalledTimes(2);
-                expect(optimize.mock.calls[1][6]?.clientOperationId).not.toBe(optimize.mock.calls[0][6]?.clientOperationId);
+                expect(optimize.mock.calls[1][6]?.clientOperationId).toBe(optimize.mock.calls[0][6]?.clientOperationId);
                 expect(screen().prompt).toBe(original);
                 const input = save.mock.calls[0][1];
                 expect(input).toMatchObject({ size: "1024x576", modelSize: "16:9", standardImageModel: true, controlImage: uv, outputMask: mask });

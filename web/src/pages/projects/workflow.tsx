@@ -55,6 +55,7 @@ import "./workflow.css";
 
 type SettingsDraft = { value: DramaSettings; baseline: DramaSettings; revision: number; episodeRevision?: number };
 type AutomaticGuideStep = "assets" | "story";
+type AutomaticGuideFailure = { step: AutomaticGuideStep; revision: number; message: string };
 const BIBLE_JOBS = { kinds: ["bible"] } as const;
 const PLAN_JOBS = { kinds: ["plan"] } as const;
 
@@ -74,7 +75,7 @@ function DramaWorkflowProject({ projectId, episodeScope }: { projectId: string; 
     const [deletedEpisodeIds, setDeletedEpisodeIds] = useState<string[]>([]);
     const queryClient = useQueryClient();
     const { capture, isCurrent } = useDramaOperationScope(projectId);
-    const lastAutomaticGuideRevision = useRef(-1);
+    const automaticGuideAttempt = useRef({ revision: -1, failed: false });
     const {
         mutate: confirmAutomatically,
         variables: automaticGuideVariables,
@@ -89,21 +90,26 @@ function DramaWorkflowProject({ projectId, episodeScope }: { projectId: string; 
             queryClient.setQueryData<DramaSummary>(dramaKeys.summary(ticket.projectId), (current) => (current && current.production.revision > next.production.revision ? current : next));
             void queryClient.invalidateQueries({ queryKey: ["drama", ticket.projectId] });
         },
-        onError: (error, { ticket }) => {
-            if (isCurrent(ticket) && error instanceof ApiError && (error.reason === "conflict" || error.status === 409)) {
+        onError: (error, { revision, ticket }) => {
+            if (!isCurrent(ticket)) return;
+            if (automaticGuideAttempt.current.revision === revision) automaticGuideAttempt.current.failed = true;
+            if (error instanceof ApiError && (error.reason === "conflict" || error.status === 409)) {
                 void queryClient.invalidateQueries({ queryKey: dramaKeys.summary(ticket.projectId) });
             }
         },
     });
     const advanceGuide = useCallback(
         (step: AutomaticGuideStep, revision: number, retry = false) => {
-            // 只使用当前版本尝试一次，切集与轮询都不会重复提交这一版本。
-            if (revision < lastAutomaticGuideRevision.current || (!retry && revision === lastAutomaticGuideRevision.current)) return;
-            lastAutomaticGuideRevision.current = revision;
+            const previous = automaticGuideAttempt.current;
+            // 切集和轮询不会重复推进，只有失败的版本可手动重试。
+            if (retry ? revision !== previous.revision || !previous.failed : revision <= previous.revision) return;
+            automaticGuideAttempt.current = { revision, failed: false };
             confirmAutomatically({ step, revision, ticket: capture() });
         },
         [capture, confirmAutomatically],
     );
+    const automaticGuideFailure =
+        automaticGuideError && automaticGuideVariables && isCurrent(automaticGuideVariables.ticket) ? { step: automaticGuideVariables.step, revision: automaticGuideVariables.revision, message: automaticGuideError.message } : undefined;
     return (
         <DramaWorkflowSession
             key={episodeScope}
@@ -111,7 +117,7 @@ function DramaWorkflowProject({ projectId, episodeScope }: { projectId: string; 
             deletedEpisodeIds={deletedEpisodeIds}
             onEpisodeDeleted={(id) => setDeletedEpisodeIds((previous) => [...previous, id])}
             advanceGuide={advanceGuide}
-            smartPlanStartError={automaticGuideVariables?.step === "assets" ? automaticGuideError?.message : undefined}
+            automaticGuideFailure={automaticGuideFailure}
         />
     );
 }
@@ -121,13 +127,13 @@ function DramaWorkflowSession({
     deletedEpisodeIds,
     onEpisodeDeleted,
     advanceGuide,
-    smartPlanStartError,
+    automaticGuideFailure,
 }: {
     projectId: string;
     deletedEpisodeIds: string[];
     onEpisodeDeleted: (id: string) => void;
     advanceGuide: (step: AutomaticGuideStep, revision: number, retry?: boolean) => void;
-    smartPlanStartError?: string;
+    automaticGuideFailure?: AutomaticGuideFailure;
 }) {
     const { episodeId: routeEpisodeId } = useParams();
     const userId = useUserStore((state) => state.user?.id);
@@ -199,6 +205,7 @@ function DramaWorkflowSession({
     const canStartSmartPlan = !managing && active === "assets" && summary?.guide?.step === "assets" && summary.guide.canConfirm && smartPlanPending && !extracting;
     const canFinishPreviewGuide = active === "preview" && summary?.guide?.step === "story" && summary.guide.canConfirm;
     const automaticGuideRevision = summary?.production.revision;
+    const currentGuideFailure = automaticGuideFailure?.revision === automaticGuideRevision ? automaticGuideFailure : undefined;
     useEffect(() => {
         if (automaticGuideRevision === undefined) return;
         if (canStartSmartPlan) advanceGuide("assets", automaticGuideRevision);
@@ -665,9 +672,9 @@ function DramaWorkflowSession({
                     <>
                         <div className={`drama-workflow-body app-workspace-scroll${!episodesView && (active === "story" || active === "preview") ? " is-production" : ""}`}>
                             {showSmartPlanStatus ? (
-                                canStartSmartPlan && smartPlanStartError ? (
+                                canStartSmartPlan && currentGuideFailure?.step === "assets" ? (
                                     <div className="drama-workflow-notice" role="alert">
-                                        <p>{smartPlanStartError}</p>
+                                        <p>{currentGuideFailure.message}</p>
                                         <Button onClick={() => advanceGuide("assets", revision, true)}>重试启动分集规划</Button>
                                     </div>
                                 ) : (
@@ -692,6 +699,12 @@ function DramaWorkflowSession({
                                         ) : null}
                                     </div>
                                 )
+                            ) : null}
+                            {canFinishPreviewGuide && currentGuideFailure?.step === "story" ? (
+                                <div className="drama-workflow-notice flex items-center gap-3 px-3 py-2" role="alert">
+                                    <p>制作引导未能自动完成。{currentGuideFailure.message}</p>
+                                    <Button onClick={() => advanceGuide("story", revision, true)}>重试更新制作状态</Button>
+                                </div>
                             ) : null}
                             {episodeStyleId && episodeStyleQuery.isError ? (
                                 <WorkspaceErrorState compact title="本集配置读取失败" description="请重新读取后再编辑或生成。" onRetry={() => void episodeStyleQuery.refetch()} />

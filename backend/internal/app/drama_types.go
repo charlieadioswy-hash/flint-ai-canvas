@@ -652,10 +652,11 @@ type DramaChapterRef struct {
 	Position  int    `json:"position"`
 	WordCount int    `json:"wordCount"`
 	// Reserved 表示章节尚未加入制作，Removed 表示已移出制作。EpisodeID 和 EpisodeNumber 指向使用该章的第一集。只在章节目录里给出。
-	Reserved      bool   `json:"reserved,omitempty"`
-	Removed       bool   `json:"removed,omitempty"`
-	EpisodeID     string `json:"episodeId,omitempty"`
-	EpisodeNumber int    `json:"episodeNumber,omitempty"`
+	Reserved      bool     `json:"reserved,omitempty"`
+	Removed       bool     `json:"removed,omitempty"`
+	EpisodeID     string   `json:"episodeId,omitempty"`
+	EpisodeNumber int      `json:"episodeNumber,omitempty"`
+	EpisodeIDs    []string `json:"episodeIds,omitempty"` // 共享章节的全部关联分集，按集号升序。
 }
 
 type DramaEpisodeDetail struct {
@@ -922,7 +923,8 @@ type DramaModelOption struct {
 	Label      string           `json:"label"`
 	PriceLabel string           `json:"priceLabel"`
 	// ThinkingLevels 仅文本模型：当前可选线路共同支持的思考档位，按强度从低到高排列。
-	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
+	// 省略表示未配置档位，空数组表示各线路没有共同档位。
+	ThinkingLevels []string `json:"thinkingLevels,omitzero"`
 	// MaxVideoSeconds 仅视频模型：单次最长生成秒数，0 表示未声明。
 	MaxVideoSeconds int `json:"maxVideoSeconds,omitempty"`
 	// VideoDuration 仅视频模型：生效的固定档位或范围与步长。

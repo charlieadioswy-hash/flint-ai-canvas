@@ -234,19 +234,22 @@ func (s *Service) dramaLogicalThinkingLevels(access *userGroupAccess, modelID st
 		return nil, err
 	}
 	var levels []string
+	hasConfiguredLevels := false
 	for i, route := range routes {
 		profile, registry, err := channelModelCapabilityWithReleaseRegistry(&route.ChannelModel, s.protocolRegistry())
 		if err != nil {
 			return nil, err
 		}
 		supported := dramaConfiguredThinkingLevels(profile, string(route.ChannelModel.Protocol), registry)
+		hasConfiguredLevels = hasConfiguredLevels || len(supported) > 0
 		if i == 0 {
 			levels = slices.Clone(supported)
 		} else {
 			levels = slices.DeleteFunc(levels, func(level string) bool { return !slices.Contains(supported, level) })
 		}
-		if len(levels) == 0 {
-			break
+		// 有线路配置了档位但没有交集时，返回显式空数组供前端使用线路默认值。
+		if len(levels) == 0 && hasConfiguredLevels {
+			return []string{}, nil
 		}
 	}
 	return levels, nil

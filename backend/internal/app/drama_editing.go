@@ -257,7 +257,7 @@ func (s *Service) lockDramaSchedule(projectID string) (func(), error) {
 	return release, nil
 }
 
-// DramaChapterOutline 返回原著目录：全部章节（含导入时未选中的预留章节）的标题、字数、是否已加入制作，以及使用它的第一集。
+// DramaChapterOutline 返回原著目录及章节关联的分集。共享章节列出全部关联，其余章节只返回第一集。
 func (s *Service) DramaChapterOutline(userID, projectID string) ([]DramaChapterRef, error) {
 	project, _, err := s.dramaForUser(userID, projectID)
 	if err != nil {
@@ -271,13 +271,11 @@ func (s *Service) DramaChapterOutline(userID, projectID string) ([]DramaChapterR
 	if err != nil {
 		return nil, err
 	}
-	episodeByChapter := map[string]*model.DramaEpisode{}
+	episodesByChapter := map[string][]*model.DramaEpisode{}
 	for i := range episodes {
 		episode := &episodes[i]
 		for _, id := range decodeStringList(episode.ChapterIDsJSON) {
-			if _, exists := episodeByChapter[id]; !exists {
-				episodeByChapter[id] = episode
-			}
+			episodesByChapter[id] = append(episodesByChapter[id], episode)
 		}
 	}
 	result := make([]DramaChapterRef, 0, len(units))
@@ -286,8 +284,15 @@ func (s *Service) DramaChapterOutline(userID, projectID string) ([]DramaChapterR
 			ID: unit.ID, Title: unit.Title, Position: unit.Position, WordCount: unit.WordCount,
 			Reserved: unit.Status == model.ProjectUnitStatusReserved, Removed: unit.Status == model.ProjectUnitStatusRemoved,
 		}
-		if episode := episodeByChapter[unit.ID]; episode != nil {
-			chapter.EpisodeID, chapter.EpisodeNumber = episode.ID, episode.Number
+		owners := episodesByChapter[unit.ID]
+		if len(owners) > 0 {
+			chapter.EpisodeID, chapter.EpisodeNumber = owners[0].ID, owners[0].Number
+		}
+		if len(owners) > 1 {
+			chapter.EpisodeIDs = make([]string, len(owners))
+			for i, owner := range owners {
+				chapter.EpisodeIDs[i] = owner.ID
+			}
 		}
 		result = append(result, chapter)
 	}

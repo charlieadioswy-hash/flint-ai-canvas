@@ -18,6 +18,7 @@ import {
     updateDramaChapter,
     updateDramaSettings,
     type DramaChapterInput,
+    type DramaChapterRef,
     type DramaEpisodeRow,
     type DramaSourceFormat,
     type DramaSummary,
@@ -78,6 +79,11 @@ function chapterIDsFromEpisode(value: string | undefined): string[] {
     } catch {
         return [];
     }
+}
+
+function remainingChapterEpisodeID(chapter: DramaChapterRef, deleted: ReadonlySet<string>) {
+    if (!chapter.episodeId || !deleted.has(chapter.episodeId)) return chapter.episodeId;
+    return chapter.episodeIds?.find((id) => !deleted.has(id));
 }
 
 export function WorkflowSourceReview(props: SourceProps) {
@@ -145,7 +151,13 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
         }
         return { deleted, episodeNumbers };
     }, [deletedEpisodeIds, summary.episodes]);
-    const activeChapters = chapters.data?.chapters.filter((chapter) => !chapter.removed && !deleted.has(chapter.episodeId || ""));
+    const activeChapters = chapters.data?.chapters.flatMap((chapter) => {
+        if (chapter.removed) return [];
+        const owner = remainingChapterEpisodeID(chapter, deleted);
+        if (owner === chapter.episodeId) return [chapter];
+        // 刷新目录失败时，仍可用缓存的关联分集区分移除的专属章节和保留的共享章节。
+        return owner ? [{ ...chapter, episodeId: owner, episodeNumber: episodeNumbers.get(owner) }] : [];
+    });
     const visibleChapters = episodeId ? activeChapters?.filter((chapter) => episodeChapterIDs.includes(chapter.id)) : activeChapters;
     const chapterId = visibleChapters?.some((chapter) => chapter.id === selectedId) ? selectedId : visibleChapters?.[0]?.id || "";
     const selectedChapter = visibleChapters?.find((chapter) => chapter.id === chapterId);
@@ -369,7 +381,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
         const neighbor = remaining.find((item) => item.number >= deletedNumber) ?? remaining.at(-1);
         if (!neighbor) return;
         const outline = queryClient.getQueryData<typeof chapters.data>(chaptersKey);
-        selectEditedEpisode(neighbor.id, outline?.chapters.find((chapter) => chapter.episodeId === neighbor.id)?.id || "");
+        selectEditedEpisode(neighbor.id, outline?.chapters.find((chapter) => !chapter.removed && remainingChapterEpisodeID(chapter, removed) === neighbor.id)?.id || "");
     };
 
     const openCreation = (mode: CreationDraft["mode"]) => {

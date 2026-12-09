@@ -179,30 +179,74 @@ func TestDramaTextCatalogOmitsClaudeThinkingGradesAboveOutputLimit(t *testing.T)
 func TestDramaLogicalTextCatalogUsesCommonRouteThinkingLevels(t *testing.T) {
 	svc, _, _, _ := creationTestService(t)
 	spec := CapabilitySpec{Capability: "text", Operations: []string{"text"}}
-	route := func(id string, priority int, levels ...string) cachedLogicalRoute {
+	route := func(id string, priority int, thinking *TextThinkingConfig) cachedLogicalRoute {
 		const protocol = model.ChannelInterfaceChatCompletion
 		profile := DefaultModelCapabilityConfigForModel(string(protocol), id)
-		profile.Text.Thinking = &TextThinkingConfig{
-			Mode: ThinkingModeLevels, Levels: levels,
-			Switch: ThinkingSwitchConfig{Kind: ThinkingSwitchEffortNone}, Intensity: ThinkingIntensityConfig{Kind: ThinkingIntensityEffort},
-		}
+		profile.Text.Thinking = thinking
 		return cachedLogicalRoute{
 			Route:          model.LogicalModelRoute{ID: id, Priority: priority, Weight: 1, Enabled: true},
 			CapabilitySpec: spec,
 			ChannelModel:   model.ChannelModel{ID: id, ChannelID: "channel", ModelKey: id, Capability: "text", Protocol: protocol, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, profile)},
 		}
 	}
+	levels := func(levels ...string) *TextThinkingConfig {
+		return &TextThinkingConfig{
+			Mode: ThinkingModeLevels, Levels: levels,
+			Switch: ThinkingSwitchConfig{Kind: ThinkingSwitchEffortNone}, Intensity: ThinkingIntensityConfig{Kind: ThinkingIntensityEffort},
+		}
+	}
+	always := func(level string) *TextThinkingConfig {
+		return &TextThinkingConfig{
+			Mode: ThinkingModeAlways, Levels: []string{level}, Default: level,
+			Switch: ThinkingSwitchConfig{Kind: ThinkingSwitchNone}, Intensity: ThinkingIntensityConfig{Kind: ThinkingIntensityEffort},
+		}
+	}
 	svc.routeCatalogTTL = time.Hour
-	svc.routeCatalog = &routeCatalogSnapshot{LoadedAt: time.Now(), CatalogVersion: svc.currentRouteCatalogVersion(), Models: map[string]cachedLogicalModel{
-		"logical-text": {ProductSpec: spec, Routes: []cachedLogicalRoute{
-			route("primary-with-max", 10, ThinkingLevelOff, ThinkingLevelHigh, ThinkingLevelMax),
-			route("primary-without-max", 10, ThinkingLevelOff, ThinkingLevelLow, ThinkingLevelHigh),
-			route("fallback", 1, ThinkingLevelOff, ThinkingLevelLow),
-		}},
-	}}
-	levels, issue := svc.dramaChoiceCatalogDetails(nil, DramaModelChoice{LogicalModelID: "logical-text"}, "text")
-	if issue != "" || !slices.Equal(levels, []string{ThinkingLevelOff, ThinkingLevelHigh}) {
-		t.Fatalf("logical catalog levels = %v, issue = %q", levels, issue)
+	for _, tc := range []struct {
+		name   string
+		routes []cachedLogicalRoute
+		want   string
+	}{
+		{"common at highest priority", []cachedLogicalRoute{
+			route("text-primary-max", 10, levels(ThinkingLevelOff, ThinkingLevelHigh, ThinkingLevelMax)),
+			route("text-primary-high", 10, levels(ThinkingLevelOff, ThinkingLevelLow, ThinkingLevelHigh)),
+			route("text-fallback", 1, levels(ThinkingLevelOff, ThinkingLevelLow)),
+		}, `["off","high"]`},
+		{"different required levels", []cachedLogicalRoute{
+			route("text-always-low", 10, always(ThinkingLevelLow)),
+			route("text-always-high", 10, always(ThinkingLevelHigh)),
+		}, `[]`},
+		{"only off is common", []cachedLogicalRoute{
+			route("text-optional-low", 10, levels(ThinkingLevelOff, ThinkingLevelLow)),
+			route("text-optional-high", 10, levels(ThinkingLevelOff, ThinkingLevelHigh)),
+		}, `["off"]`},
+		{"none declared", []cachedLogicalRoute{
+			route("text-plain-a", 10, nil), route("text-plain-b", 10, nil),
+		}, ``},
+		{"only one route declares levels", []cachedLogicalRoute{
+			route("text-plain", 10, nil), route("text-always", 10, always(ThinkingLevelHigh)),
+		}, `[]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			svc.routeCatalog = &routeCatalogSnapshot{LoadedAt: time.Now(), CatalogVersion: svc.currentRouteCatalogVersion(), Models: map[string]cachedLogicalModel{
+				"logical-text": {ProductSpec: spec, Routes: tc.routes},
+			}}
+			levels, issue := svc.dramaChoiceCatalogDetails(nil, DramaModelChoice{LogicalModelID: "logical-text"}, "text")
+			if issue != "" {
+				t.Fatal(issue)
+			}
+			encoded, err := json.Marshal(DramaModelOption{ThinkingLevels: levels})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(encoded, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got := string(fields["thinkingLevels"]); got != tc.want {
+				t.Fatalf("thinkingLevels = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

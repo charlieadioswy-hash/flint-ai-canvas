@@ -1,7 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
 import { runBackendGenerationTask } from "../src/services/api/generation-task";
-import { apiClient } from "../src/services/api/request";
+import { ApiError, apiClient } from "../src/services/api/request";
 import * as taskCenter from "../src/services/api/task-center";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
@@ -139,12 +139,10 @@ test("resumes the original optimizer task after a lost response without preparin
     const run = mock(async () => {
         throw new Error("response lost");
     });
-    const onCompleted = mock(() => {});
-    const tracking = { clientOperationId, onCompleted };
+    const tracking = { clientOperationId };
     await expect(optimizeScreenWizardPrompts(config, vision, input, references, signal, run, tracking)).rejects.toThrow("response lost");
     expect(prepare).toHaveBeenCalledTimes(1);
     prepare.mockRejectedValue(new Error("reference upload unavailable"));
-    expect(onCompleted).not.toHaveBeenCalled();
 
     const originalAdapter = apiClient.defaults.adapter;
     const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValue({ ...existing, status: "succeeded", resultJson: JSON.stringify({ text: JSON.stringify(response) }) });
@@ -159,12 +157,10 @@ test("resumes the original optimizer task after a lost response without preparin
         expect(prepare).toHaveBeenCalledTimes(1);
         expect(run).toHaveBeenCalledTimes(1);
         expect(wait).toHaveBeenCalledWith(existing.id, { signal, initialTask: existing });
-        expect(onCompleted).toHaveBeenCalledTimes(1);
 
         wait.mockResolvedValue({ ...existing, status: "succeeded", resultJson: "" });
         await expect(optimizeScreenWizardPrompts(config, vision, input, references, signal, run, { ...tracking, resume: true })).rejects.toThrow("后端任务没有返回结果");
         expect(prepare).toHaveBeenCalledTimes(1);
-        expect(onCompleted).toHaveBeenCalledTimes(2);
         expect(run).toHaveBeenCalledTimes(1);
     } finally {
         apiClient.defaults.adapter = originalAdapter;
@@ -213,7 +209,6 @@ test("keeps a succeeded submission receipt when fetching the result fails", asyn
     const clientOperationId = "screen-prompt-result-interrupted";
     const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };
     const receipt: GenerationTask = { id: "text-task", clientOperationId, type: "canvas_text", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
-    const onCompleted = mock(() => {});
     const signal = new AbortController().signal;
     const run: typeof runBackendGenerationTask = (options) =>
         runBackendGenerationTask(options, {
@@ -229,30 +224,70 @@ test("keeps a succeeded submission receipt when fetching the result fails", asyn
             },
         });
 
-    await expect(optimizeScreenWizardPrompts(config, plain, input, [], signal, run, { clientOperationId, onCompleted })).rejects.toThrow("result lookup interrupted");
-    expect(onCompleted).not.toHaveBeenCalled();
+    await expect(optimizeScreenWizardPrompts(config, plain, input, [], signal, run, { clientOperationId })).rejects.toThrow("result lookup interrupted");
 });
 
-test("reports completion before rejecting an unusable optimization result", async () => {
+test("a completed unusable result advances to the same retry identity for each caller", async () => {
     const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };
     const signal = new AbortController().signal;
-    const onCompleted = mock(() => {});
-    const tracking = { clientOperationId: "screen-prompt-invalid", onCompleted };
-    await expect(optimizeScreenWizardPrompts(config, plain, input, [], signal, async () => ({ text: "not JSON" }), tracking)).rejects.toThrow("文本模型返回的提示词格式无效");
-    expect(onCompleted).toHaveBeenCalledTimes(1);
+    const tracking = { projectId: "screen", clientOperationId: "screen-prompt-invalid", resume: true, retryFailed: true };
+    const completed: GenerationTask = {
+        id: "text-task",
+        projectId: tracking.projectId,
+        clientOperationId: tracking.clientOperationId,
+        type: "canvas_text",
+        status: "succeeded",
+        prompt: "",
+        attempts: 1,
+        createdAt: "",
+        updatedAt: "",
+        resultJson: JSON.stringify({ text: "not JSON" }),
+    };
+    const lookup = spyOn(taskCenter, "findGenerationTaskByClientOperation").mockImplementation(async (projectId, operationId) => {
+        if (projectId === tracking.projectId && operationId === tracking.clientOperationId) return completed;
+    });
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValue(completed);
+    const output = { positive: "A carved wooden dancer.", negative: "" };
+    const run = mock(async (_options: Parameters<typeof runBackendGenerationTask>[0]) => ({ text: JSON.stringify(output) }));
+    try {
+        for (let index = 0; index < 2; index++) expect(await optimizeScreenWizardPrompts(config, plain, input, [], signal, run, tracking)).toEqual(output);
+        expect(run.mock.calls[0][0].clientOperationId).toBeTruthy();
+        expect(run.mock.calls[0][0].clientOperationId).not.toBe(tracking.clientOperationId);
+        expect(run.mock.calls[1][0].clientOperationId).toBe(run.mock.calls[0][0].clientOperationId);
+        expect(run.mock.calls[0][0].projectId).toBe(tracking.projectId);
+    } finally {
+        lookup.mockRestore();
+        wait.mockRestore();
+    }
+});
 
-    const completed: GenerationTask = { id: "text-task", type: "canvas_text", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
-    const run: typeof runBackendGenerationTask = (options) =>
-        runBackendGenerationTask(options, {
-            createId: () => "new-id",
-            createTask: async () => ({ ...completed, status: "running" }),
-            waitTask: async (_, waitOptions) => {
-                waitOptions?.onTaskUpdate?.(completed);
-                return completed;
-            },
-        });
-    await expect(optimizeScreenWizardPrompts(config, plain, input, [], signal, run, tracking)).rejects.toThrow("后端任务没有返回结果");
-    expect(onCompleted).toHaveBeenCalledTimes(2);
+test("a submission conflict recovers only a text task with the exact operation and project", async () => {
+    const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };
+    const tracking = { projectId: "screen", clientOperationId: "screen-prompt-concurrent", resume: true, retryFailed: true };
+    const output = { positive: "A carved wooden dancer.", negative: "" };
+    const task: GenerationTask = { id: "text-task", projectId: tracking.projectId, clientOperationId: tracking.clientOperationId, type: "canvas_text", status: "running", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
+    const conflict = new ApiError("submission conflict", { status: 409 });
+    const submit = mock(async () => {
+        throw conflict;
+    });
+    const originalAdapter = apiClient.defaults.adapter;
+    const replies = [undefined, { ...task, projectId: "other-screen" }, undefined, { ...task, clientOperationId: "other-operation" }, undefined, task];
+    apiClient.defaults.adapter = async (request) => {
+        expect(request.params).toMatchObject({ projectId: tracking.projectId, clientOperationId: tracking.clientOperationId });
+        const reply = replies.shift();
+        return { config: request, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: reply ? [reply] : [] } };
+    };
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValue({ ...task, status: "succeeded", resultJson: JSON.stringify({ text: JSON.stringify(output) }) });
+    try {
+        for (let index = 0; index < 2; index++) await expect(optimizeScreenWizardPrompts(config, plain, input, [], new AbortController().signal, submit, tracking)).rejects.toBe(conflict);
+        expect(wait).not.toHaveBeenCalled();
+        expect(await optimizeScreenWizardPrompts(config, plain, input, [], new AbortController().signal, submit, tracking)).toEqual(output);
+        expect(wait).toHaveBeenCalledTimes(1);
+        expect(submit).toHaveBeenCalledTimes(3);
+    } finally {
+        apiClient.defaults.adapter = originalAdapter;
+        wait.mockRestore();
+    }
 });
 
 test("checks model limits against the complete optimizer prompt before submission", async () => {

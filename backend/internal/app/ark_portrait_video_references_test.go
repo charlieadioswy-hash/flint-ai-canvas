@@ -208,3 +208,80 @@ func TestArkPortraitVideoReferenceCopiesAndMissingAssets(t *testing.T) {
 		t.Fatalf("forged copy acquired a certified reference: %#v, %v, calls=%d", ref, err, expectCalls.Load())
 	}
 }
+
+func TestArkPortraitVideoReferenceUsesAvailableCertificationForOriginal(t *testing.T) {
+	s, db, _ := arkPortraitTestService(t)
+	for i, name := range []string{"older", "newer"} {
+		group := model.ArkPortraitGroup{ID: name, GroupID: "group-" + name, UserID: "user", Kind: arkGroupKindVirtual, Scope: arkGroupScopeUser,
+			Site: arkSiteVolcengine, Region: "cn-beijing", ProjectName: "portrait-project"}
+		addArkVideoReferenceTestRows(t, db, &group, &model.ArkPortraitAsset{
+			ID: "portrait-" + name, Name: name, GroupID: group.ID, UserID: group.UserID, ResourceID: "portrait-res",
+			ArkAssetID: "asset-" + name, Status: arkPortraitAssetActive, AssetType: "Image", UpdatedAt: time.Unix(int64(i+1), 0),
+		})
+	}
+	for _, tc := range []struct {
+		name, explicitURL, newerError, wantError string
+		olderMissing                             bool
+		olderChecks                              int32
+	}{
+		{name: "original uses remaining certification", newerError: "NotFound.Id", olderChecks: 1},
+		{name: "explicit reference keeps selected certification", explicitURL: "asset://asset-newer", newerError: "NotFound.Id", wantError: "在方舟已不存在"},
+		{name: "ambiguous failure is reported", newerError: "ResourceNotFound", wantError: "ResourceNotFound"},
+		{name: "all certifications missing", newerError: "NotFound.Id", olderMissing: true, olderChecks: 1, wantError: "在方舟已不存在"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var newerChecks, olderChecks atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				var request struct {
+					ID string `json:"Id"`
+				}
+				if err := json.NewDecoder(r.Body).Decode(&request); err != nil || r.URL.Query().Get("Action") != "GetAsset" {
+					t.Errorf("unexpected query: %s %v", r.URL, err)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				switch request.ID {
+				case "asset-newer":
+					newerChecks.Add(1)
+					w.WriteHeader(http.StatusNotFound)
+					_, _ = w.Write([]byte(`{"ResponseMetadata":{"Error":{"Code":"` + tc.newerError + `"}}}`))
+				case "asset-older":
+					olderChecks.Add(1)
+					if tc.olderMissing {
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = w.Write([]byte(`{"ResponseMetadata":{"Error":{"Code":"NotFound.Id"}}}`))
+						return
+					}
+					_, _ = w.Write([]byte(`{"Result":{"Id":"asset-older","GroupId":"group-older","Status":"Active"}}`))
+				default:
+					t.Errorf("unexpected asset %q", request.ID)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			}))
+			defer server.Close()
+			arkPrivateAssetAPIBaseURLOverride = server.URL
+			ref := providerMedia{URL: tc.explicitURL, StorageKey: "resource:portrait-res"}
+			input := canvasGenerationInput{Mode: "video", Config: providerConfig{InterfaceType: "volcengine-ark-video"},
+				Metadata: map[string]any{"source": "drama_shot_media"}, ReferenceImages: []providerMedia{ref, ref}}
+			var policy providerMediaHydrationPolicy
+			err := s.prepareArkPortraitVideoReferences(t.Context(), "user", &input, &policy)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(policy.verifiedArkPortraitImages) != 0 {
+					t.Fatalf("expected %q without verified references, got %v, %v", tc.wantError, err, policy.verifiedArkPortraitImages)
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				for i, prepared := range input.ReferenceImages {
+					if prepared.URL != "asset://asset-older" || !policy.verifiedArkPortraitImages[i] {
+						t.Fatalf("reference %d = %#v, verified = %v", i, prepared, policy.verifiedArkPortraitImages)
+					}
+				}
+			}
+			if newerChecks.Load() != 1 || olderChecks.Load() != tc.olderChecks {
+				t.Fatalf("GetAsset checks: newer=%d older=%d", newerChecks.Load(), olderChecks.Load())
+			}
+		})
+	}
+}

@@ -564,8 +564,8 @@ export type DramaJobAttempt = { taskId?: string; status: string; error?: string;
 
 export type DramaJobDetail = { job: DramaJob; target: string; attempts: DramaJobAttempt[] };
 
-/** 原著目录还会返回制作状态及使用这一章的第一集。 */
-export type DramaChapterRef = { id: string; title: string; position: number; wordCount: number; reserved?: boolean; removed?: boolean; episodeId?: string; episodeNumber?: number };
+/** 原著目录返回制作状态和首个关联分集，共享章节另返回全部关联分集。 */
+export type DramaChapterRef = { id: string; title: string; position: number; wordCount: number; reserved?: boolean; removed?: boolean; episodeId?: string; episodeNumber?: number; episodeIds?: string[] };
 
 export type DramaEpisodeDetail = {
     episode: DramaEpisode;
@@ -770,7 +770,7 @@ export type DramaModelOption = {
     capability: DramaCapability;
     label: string;
     priceLabel: string;
-    /** 仅文本模型：渠道为模型明确配置的思考档位。 */
+    /** 仅文本模型，返回各线路共同支持的思考档位。空数组表示没有共同档位，省略表示未配置档位。 */
     thinkingLevels?: ThinkingLevel[];
     maxVideoSeconds?: number;
     videoDuration?: { values?: number[]; min?: number; max?: number; step?: number };

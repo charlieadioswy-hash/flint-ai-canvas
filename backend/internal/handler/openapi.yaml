@@ -5810,7 +5810,7 @@ paths:
     get:
       tags: [dramas]
       summary: 读取作品的原著章节目录
-      description: 目录保留预留章节和已移出制作的章节，可通过 reserved 和 removed 区分。episodeId 与 episodeNumber 指向使用该章的第一集，尚未分到集时省略。
+      description: 目录保留预留章节和已移出制作的章节，可通过 reserved 和 removed 区分。episodeId 与 episodeNumber 指向使用该章的第一集，尚未分到集时省略。共享章节另以 episodeIds 按集号升序列出全部关联分集。
       responses:
         "200":
           description: 原著章节目录，不含正文
@@ -5838,6 +5838,7 @@ paths:
                                 removed: { type: boolean }
                                 episodeId: { type: string }
                                 episodeNumber: { type: integer, minimum: 1 }
+                                episodeIds: { type: array, minItems: 2, items: { type: string } }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
   /dramas/{id}/chapters/produce:

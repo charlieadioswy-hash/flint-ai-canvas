@@ -73,7 +73,7 @@ const projectTextRetries: string[] = [];
 const scopedRetries: Array<{ projectId: string; episodeId?: string }> = [];
 const addedEpisodes: Array<{ projectId: string; input: Parameters<typeof addDramaEpisode>[1] }> = [];
 const deletedEpisodes: Array<{ projectId: string; episodeId: string; confirm?: string }> = [];
-type ScriptChapter = { id: string; episodeId: string; title: string; sourceText: string };
+type ScriptChapter = { id: string; episodeIds: string[]; title: string; sourceText: string };
 const savedChapters = new Map<string, ScriptChapter[]>();
 let chapterTitles = ["第一章"];
 let chapterListError: Error | undefined;
@@ -451,7 +451,7 @@ mock.module("@/services/api/drama", () => ({
         const summary = summaries.get(projectId)!;
         const episode = { ...scriptEpisode("episode-added", summary.episodes.length + 1, input.title), sourceFormat: input.sourceFormat };
         const chapters = savedChapters.get(projectId)!;
-        const chapter = { id: "chapter-added", episodeId: episode.id, title: input.title, sourceText: input.text };
+        const chapter = { id: "chapter-added", episodeIds: [episode.id], title: input.title, sourceText: input.text };
         savedChapters.set(projectId, [...chapters, chapter]);
         summaries.set(projectId, { ...summary, production: { ...summary.production, revision: summary.production.revision + 1 }, episodes: [...summary.episodes, episode] });
         return {
@@ -501,8 +501,17 @@ mock.module("@/services/api/drama", () => ({
         return {
             chapters: chapters
                 ? chapters.map((chapter, index) => {
-                      const episode = episodes?.find((episode) => episode.id === chapter.episodeId);
-                      return { id: chapter.id, title: chapter.title, wordCount: chapter.sourceText.length, position: index + 1, episodeNumber: episode?.number, episodeId: episode?.id, removed: !episode };
+                      const owners = episodes?.filter(({ id }) => chapter.episodeIds.includes(id)) ?? [];
+                      return {
+                          id: chapter.id,
+                          title: chapter.title,
+                          wordCount: chapter.sourceText.length,
+                          position: index + 1,
+                          episodeNumber: owners[0]?.number,
+                          episodeId: owners[0]?.id,
+                          episodeIds: owners.length > 1 ? owners.map(({ id }) => id) : undefined,
+                          removed: owners.length === 0,
+                      };
                   })
                 : chapterTitles.map((title, index) => ({ id: `${projectId}-chapter${index ? `-${index + 1}` : ""}`, title, wordCount: 4, position: index + 1, reserved: false })),
         };
@@ -517,7 +526,7 @@ mock.module("@/services/api/drama", () => ({
                 id: episodeId,
                 ...(chapters ? { projectId } : {}),
                 number: savedEpisode?.number ?? 1,
-                chapterIdsJson: JSON.stringify(chapters ? chapters.filter((chapter) => chapter.episodeId === episodeId).map((chapter) => chapter.id) : [`${projectId}-chapter`]),
+                chapterIdsJson: JSON.stringify(chapters ? chapters.filter((chapter) => chapter.episodeIds.includes(episodeId)).map((chapter) => chapter.id) : [`${projectId}-chapter`]),
             },
             shots: episodeId === "episode-a" ? [{ id: "queue-shot", segmentIndex: 2 }] : [],
             segments: [],
@@ -709,15 +718,12 @@ async function mount(path = "/projects/project-a/guide?step=review", strict = fa
         },
     };
 }
-async function seedSavedScripts(view: Awaited<ReturnType<typeof mount>>, count = 3) {
+async function seedSavedScripts(view: Awaited<ReturnType<typeof mount>>, count = 3, sharedChapters: ScriptChapter[] = []) {
     const projectId = "project-a";
     const summary = makeSummary(projectId, "completed", 7);
     summary.episodes = [scriptEpisode("episode-a", 1, "开篇"), scriptEpisode("episode-b", 2, "转折"), scriptEpisode("episode-c", 3, "尾声")].slice(0, count);
     summaries.set(projectId, summary);
-    savedChapters.set(
-        projectId,
-        summary.episodes.map((episode) => ({ id: `${episode.id}-chapter`, episodeId: episode.id, title: episode.title, sourceText: `${episode.title}的剧本文字` })),
-    );
+    savedChapters.set(projectId, [...summary.episodes.map((episode) => ({ id: `${episode.id}-chapter`, episodeIds: [episode.id], title: episode.title, sourceText: `${episode.title}的剧本文字` })), ...sharedChapters]);
     await act(async () => {
         view.query.setQueryData(summaryKey(projectId), summary);
         await view.query.invalidateQueries({ queryKey: ["drama", projectId] });
@@ -1618,6 +1624,43 @@ test("后台推进引导冲突后刷新新版本并保留预览", async () => {
     }
 });
 
+test("视频预览保留自动推进错误并允许用户重试当前版本", async () => {
+    const { ApiError } = await import("@/services/api/request");
+    const mounted = await mount("/projects/project-a/guide?step=preview", false, "story");
+    try {
+        const input = { expectedStep: "story", expectedRevision: 1 };
+        expect(confirms.map((item) => item.input)).toEqual([input]);
+        await act(async () => {
+            confirms[0].pending.reject(new ApiError("服务暂时不可用", { status: 503 }));
+            await settle();
+        });
+        expect(mounted.router.state.location.search).toBe("?step=preview");
+        const failure = mounted.host.querySelector<HTMLElement>(".drama-workflow-notice[role='alert']")!;
+        expect(failure.textContent).toContain("服务暂时不可用");
+        expect(confirms).toHaveLength(1);
+        const retry = button(failure, "重试更新制作状态");
+        await act(async () => {
+            retry.click();
+            retry.click();
+            await settle();
+        });
+        expect(confirms.map((item) => item.input)).toEqual([input, input]);
+
+        const completed = makeSummary("project-a", "completed", 2);
+        completed.guide = undefined;
+        summaries.set("project-a", completed);
+        await act(async () => {
+            confirms[1].pending.resolve(completed);
+            await settle();
+        });
+        expect(mounted.query.getQueryData(summaryKey("project-a"))).toEqual(completed);
+        expect(mounted.router.state.location.search).toBe("?step=preview");
+        expect(mounted.host.querySelector(".drama-workflow-notice[role='alert']")).toBeNull();
+    } finally {
+        await mounted.close();
+    }
+});
+
 test("刷新摘要补齐全部剧集时保留当前步骤、筛选与已有分集缓存", async () => {
     const mounted = await mount("/projects/project-a/guide?step=story&status=failed&scope=all");
     try {
@@ -2178,6 +2221,53 @@ test("删除已提交但暂时读不到章节目录时，不再显示旧分集�
         expect(selectedScriptChapter(view.host)).toContain("第 2 集");
     } finally {
         await view.close();
+    }
+});
+
+test.each([
+    { entry: "剧本设定", path: "/projects/project-a/guide?manage=script" },
+    { entry: "分集剧本", path: "/projects/project-a/e/episode-a?step=review" },
+])("从 $entry 删除首个关联集后，目录读取失败仍能显示共享原文", async ({ path, entry }) => {
+    const view = await mount(path, false, "completed");
+    const originalCreate = URL.createObjectURL;
+    const originalRevoke = URL.revokeObjectURL;
+    const originalClick = browser.HTMLAnchorElement.prototype.click;
+    const downloads: Blob[] = [];
+    URL.createObjectURL = (blob) => {
+        downloads.push(blob as Blob);
+        return "blob:shared-script";
+    };
+    URL.revokeObjectURL = () => {};
+    browser.HTMLAnchorElement.prototype.click = () => {};
+    try {
+        await seedSavedScripts(view, 3, [{ id: "chapter-shared", episodeIds: ["episode-a", "episode-b"], title: "共享原文", sourceText: "两集共用的剧本文字" }]);
+        expect(selectedScriptChapter(view.host)).toContain("开篇");
+        await click(button(view.host, "删除本集"));
+        const dialog = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label="删除第 1 集？"]')!;
+        chapterListError = new Error("暂时无法读取章节目录");
+        await click(button(dialog, "删除本集"));
+        await act(settle);
+
+        expect(view.host.textContent).toContain("章节列表读取失败");
+        const list = view.host.querySelector<HTMLElement>('[aria-label="章节列表"]')!;
+        expect(list.textContent).not.toContain("开篇");
+        await click(button(list, "共享原文"));
+        expect(selectedScriptChapter(view.host)).toContain("第 1 集");
+        expect(view.host.querySelector('[aria-label="章节正文预览"]')?.textContent).toBe("两集共用的剧本文字");
+        if (entry === "分集剧本") {
+            expect(view.router.state.location.pathname).toBe("/projects/project-a/e/episode-b");
+            await click(button(view.host, "下载本集剧本"));
+            expect(downloads).toHaveLength(1);
+            const text = await downloads[0].text();
+            expect(text).toContain("两集共用的剧本文字");
+            expect(text).toContain("转折的剧本文字");
+            expect(text).not.toContain("开篇的剧本文字");
+        }
+    } finally {
+        await view.close();
+        URL.createObjectURL = originalCreate;
+        URL.revokeObjectURL = originalRevoke;
+        browser.HTMLAnchorElement.prototype.click = originalClick;
     }
 });
 

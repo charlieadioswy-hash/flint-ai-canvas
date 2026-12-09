@@ -20,13 +20,14 @@ export function dramaTextThinkingLevels(step: DramaTextStep, models: Partial<Dra
     if (!modelKey) return undefined;
     const model = catalog?.options.text?.find((option) => dramaChoiceKey(option.choice) === modelKey);
     if (!model) return undefined;
-    return THINKING_LEVELS.filter((level) => model.thinkingLevels?.includes(level));
+    const levels = model.thinkingLevels;
+    return levels ? THINKING_LEVELS.filter((level) => levels.includes(level)) : ["off"];
 }
 
 export function resolveDramaTextThinkingLevel(saved: ThinkingRequest | undefined, levels: ThinkingLevel[] | undefined): ThinkingRequest | undefined {
     if (!levels || saved === "auto" || saved === "deep" || (saved && levels.includes(saved))) return saved;
     if (saved === "off" && levels.length) return levels[0];
-    return levels.at(-1) ?? "off";
+    return levels.at(-1) ?? "auto";
 }
 
 /** 保存编辑器所显示的具体档位。 */

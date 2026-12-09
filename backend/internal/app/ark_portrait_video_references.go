@@ -80,7 +80,7 @@ func (s *Service) prepareArkPortraitVideoReferences(ctx context.Context, userID 
 		return err
 	}
 	now := time.Now()
-	verified := map[string]bool{}
+	checked := map[string]error{}
 	policy.verifiedArkPortraitImages = map[int]bool{}
 	for i := range input.ReferenceImages {
 		ref := &input.ReferenceImages[i]
@@ -95,7 +95,7 @@ func (s *Service) prepareArkPortraitVideoReferences(ctx context.Context, userID 
 				candidates = []model.ArkPortraitAsset{copiedAsset}
 			}
 		}
-		var rejected error
+		var rejected, missing error
 		for _, asset := range candidates {
 			group := groups[asset.GroupID]
 			if err := validateArkPortraitVideoAsset(userID, asset, group, setting, grants[group.ID], now); err != nil {
@@ -111,16 +111,28 @@ func (s *Service) prepareArkPortraitVideoReferences(ctx context.Context, userID 
 					break
 				}
 			}
-			if !verified[asset.ID] {
-				if err := verifyArkPortraitVideoAsset(ctx, setting, asset, group); err != nil {
-					return err
+			checkErr, ok := checked[asset.ID]
+			if !ok {
+				checkErr = verifyArkPortraitVideoAsset(ctx, setting, asset, group)
+				checked[asset.ID] = checkErr
+			}
+			if checkErr != nil {
+				// Only an automatic match by original image can switch to another certification.
+				if explicit || copy.assetID != "" || !arkDefaultGroupAssetNotFound(checkErr) {
+					return checkErr
 				}
-				verified[asset.ID] = true
+				if missing == nil {
+					missing = checkErr
+				}
+				continue
 			}
 			ref.URL, ref.DataURL = "asset://"+asset.ArkAssetID, ""
 			policy.verifiedArkPortraitImages[i] = true
-			rejected = nil
+			rejected, missing = nil, nil
 			break
+		}
+		if missing != nil {
+			return missing
 		}
 		if rejected != nil {
 			return rejected
@@ -217,7 +229,7 @@ func verifyArkPortraitVideoAsset(ctx context.Context, setting arkPrivateAssetSet
 	response, err := callArkPrivateAssetAPI(ctx, setting, "GetAsset", map[string]any{"Id": asset.ArkAssetID, "ProjectName": group.ProjectName})
 	if err != nil {
 		if arkDefaultGroupAssetNotFound(err) {
-			return BadAuthRequest(fmt.Sprintf("参考素材「%s」在方舟已不存在，请由素材组管理者移除旧条目并用原图重新提交认证", firstNonEmpty(asset.Name, asset.ArkAssetID)))
+			return WrapAppError(http.StatusBadRequest, fmt.Sprintf("参考素材「%s」在方舟已不存在，请由素材组管理者移除旧条目并用原图重新提交认证", firstNonEmpty(asset.Name, asset.ArkAssetID)), err)
 		}
 		return WrapAppError(http.StatusBadGateway, "查询方舟参考素材失败："+safeArkPortraitError(err), err)
 	}
