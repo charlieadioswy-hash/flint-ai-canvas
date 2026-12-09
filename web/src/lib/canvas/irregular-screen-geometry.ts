@@ -123,7 +123,7 @@ function measureDisplayMask(pixels: IrregularScreenPixels, allowAlpha: boolean) 
 
 export function measureScreenUVGeometry(working: IrregularScreenPixels, displayMask: IrregularScreenPixels | undefined, kind: "uv" | "mask"): ScreenUVGeometry {
     const { width, height } = working;
-    if (displayMask && (displayMask.width !== width || displayMask.height !== height)) throw new Error("UV 工作图与显示范围蒙版的几何坐标不一致");
+    if (displayMask && (displayMask.width !== width || displayMask.height !== height)) throw new Error("线稿工作图与显示范围蒙版的几何坐标不一致");
     const area = kind === "uv" ? extractScreenDisplayArea(working) : null;
     // A thin UV outline can lose edges during sampling. A remaining single row or column is not a measured boundary.
     const uv = area ? measureOutline(working, (i) => area.data[i] > 16, 2) : undefined;
@@ -142,7 +142,7 @@ async function readAnalysisPixels(blob: Blob, kind: "uv" | "mask", signal?: Abor
         canvas.width = Math.max(1, Math.round(width * scale));
         canvas.height = Math.max(1, Math.round(height * scale));
         const ctx = canvas.getContext("2d", { willReadFrequently: true });
-        if (!ctx) throw new Error("浏览器无法读取 UV 几何像素");
+        if (!ctx) throw new Error("浏览器无法读取结构分析所需的图像像素");
         // Blend thin UV lines into the samples. Keep mask sampling sharp so it adds no coverage at boundaries.
         ctx.imageSmoothingEnabled = kind === "uv";
         if (ctx.imageSmoothingEnabled) ctx.imageSmoothingQuality = "high";
@@ -156,7 +156,7 @@ async function readAnalysisPixels(blob: Blob, kind: "uv" | "mask", signal?: Abor
 export async function analyzeScreenUVGeometry(workingBlob: Blob, maskBlob?: Blob, signal?: AbortSignal, kind: "uv" | "mask" = "uv"): Promise<ScreenUVGeometry> {
     const [working, display] = await Promise.all([readAnalysisPixels(workingBlob, kind, signal), maskBlob && readAnalysisPixels(maskBlob, "mask", signal)]);
     signal?.throwIfAborted();
-    if (display && (display.width !== working.width || display.height !== working.height)) throw new Error("UV 工作图与显示范围蒙版的几何坐标不一致");
+    if (display && (display.width !== working.width || display.height !== working.height)) throw new Error("线稿工作图与显示范围蒙版的几何坐标不一致");
     const measured = measureScreenUVGeometry(working.pixels, display?.pixels, kind);
     return { ...measured, width: working.width, height: working.height };
 }
@@ -171,7 +171,7 @@ export function screenUVGeometryPrompt({ width, height, uv, mask, hasMask }: Scr
     return [
         `Working canvas ${width}×${height}.`,
         (uv || mask) && "Measured positions are (x,y) percentages from the top left.",
-        uv && describeOutline("UV silhouette", uv),
+        uv && describeOutline("Guide outline", uv),
         mask && describeOutline("Display boundary", mask),
         hasMask
             ? "Retain the display outline and any openings. Set key subjects and essential props entirely inside the visible region with clearance from its edges."

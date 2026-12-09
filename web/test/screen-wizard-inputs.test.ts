@@ -136,7 +136,7 @@ describe("screen wizard prompt and progression", () => {
     });
     test("requires only the UV at the structure step and allows subject-free projects", () => {
         const fields = emptyScreenWizardFields();
-        expect(screenWizardStepIssue(1, fields, false)).toContain("请上传屏幕 UV");
+        expect(screenWizardStepIssue(1, fields, false)).toContain("请上传屏幕线稿图");
         expect(screenWizardStepIssue(1, fields, true)).toBeUndefined();
         expect(screenWizardStepIssue(2, fields, true)).toContain("场景");
         expect(screenWizardStepIssue(3, fields, true)).toBeUndefined();

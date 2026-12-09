@@ -58,8 +58,8 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
                 {controls.fixedStructureControls && (
                     <p className="screen-creation-hint">
                         {hasDisplayMask
-                            ? `完整 UV 用于 Inpaint（强度 ${screenF1StructurePreset.inpaint.strength}）和 Canny（强度 ${screenF1StructurePreset.canny.strength}），蒙版限定显示范围。`
-                            : `完整 UV 用于 Canny（强度 ${screenF1StructurePreset.canny.strength}）引导结构，添加显示范围蒙版后会同时使用 Inpaint。`}
+                            ? `完整线稿图用于 Inpaint（强度 ${screenF1StructurePreset.inpaint.strength}）和 Canny（强度 ${screenF1StructurePreset.canny.strength}），蒙版限定显示范围。`
+                            : `完整线稿图用于 Canny（强度 ${screenF1StructurePreset.canny.strength}）引导结构，添加显示范围蒙版后会同时使用 Inpaint。`}
                     </p>
                 )}
                 {standard && <p className="screen-creation-hint">模型按提示词生成画面。{hasDisplayMask ? "生成后按显示范围蒙版遮黑屏外区域。" : "成图保留模型返回的画面。"}</p>}
@@ -127,7 +127,7 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
                     ) : (
                         <small>请先选择可用的生图模型。</small>
                     )}
-                    {needsPadding && <small>生成时等比补边，交付时按原 UV 比例裁去补边。</small>}
+                    {needsPadding && <small>生成时等比补边，交付时按原线稿图比例裁去补边。</small>}
                 </div>
             </div>
             {!standard && <ScreenCreationAdvanced {...controls} disabled={disabled} />}

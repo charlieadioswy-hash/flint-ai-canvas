@@ -121,7 +121,7 @@ export async function screenDeliveryArchive(resultKey: string, snapshot: ScreenV
     const working = draft.uv;
     const mask = draft.mask;
     const frame = parseIrregularScreenOutputSize(draft.size || "");
-    if (!working || !original || !frame) throw new Error("此版本缺少生成时的 UV 或工作尺寸");
+    if (!working || !original || !frame) throw new Error("此版本缺少生成时的线稿图或工作尺寸");
     const size = screenDeliverySize(original, draft.deliveryWidth || Math.max(frame.width, frame.height));
     const rect = irregularScreenContentRect(working, frame);
     const images: ImageBitmap[] = [];
@@ -137,7 +137,7 @@ export async function screenDeliveryArchive(resultKey: string, snapshot: ScreenV
         guide.drawImage(uv, 0, 0, size.width, size.height);
         const assets = [
             { name: "合成图.png", canvas: result },
-            { name: "UV对位图.png", canvas: guide },
+            { name: "线稿对位图.png", canvas: guide },
         ];
         if (matte) {
             const area = surface(size);

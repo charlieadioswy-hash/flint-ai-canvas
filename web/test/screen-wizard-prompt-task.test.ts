@@ -113,12 +113,13 @@ test("submits the optimizer as a backend text task with the existing screen imag
     expect(result).toEqual(response);
 });
 
-test("attaches the UV and subject with distinct roles in the text task and returns standalone scene text", async () => {
+test("attaches the line drawing and subject with distinct roles and readable fallback names", async () => {
     const references = (["subject", "structure"] as const).map((role): ScreenPromptReference => ({ role, prepare: async () => ({ storageKey: "resource:" + role, url: "", width: 1280, height: 720 }) }));
     const positive = "Two light carved wooden dancers embrace on the pedestal, cheek to cheek. The front lip overlaps the center fold.";
     const result = await optimizeScreenWizardPrompts(config, visionPair, { positive: "一对木雕舞者在圆台上", negative: "", structure: "uv", supportsNegative: false }, references, new AbortController().signal, async (options) => {
         expect(options.mode).toBe("text");
         expect(options.referenceImages?.map(({ storageKey }) => storageKey)).toEqual(["resource:structure", "resource:subject"]);
+        expect(options.referenceImages?.map(({ name }) => name)).toEqual(["屏幕线稿图", "主体参考"]);
         expect(options.prompt).toContain("Image 1 is the UV projection guide");
         expect(options.prompt).toContain("Image 2 is the subject reference for this text step only");
         expect(options.prompt).toContain("Use self-contained English prose");

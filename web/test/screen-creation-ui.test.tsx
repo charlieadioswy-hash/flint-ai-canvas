@@ -85,7 +85,7 @@ function fixture(): ScreenStudioProps {
         uploading: false,
         loading: false,
         canGenerate: false,
-        disabledReason: "请先上传屏幕 UV 结构图",
+        disabledReason: "请先上传屏幕线稿图",
         quoteLabel: "预计 1 积分",
         generate: noop,
         openCanvas: noop,
@@ -142,12 +142,12 @@ function renderedControlOptions(props: ScreenCreationWorkspaceProps) {
     return controlSelect!.props.options || [];
 }
 
-test("screen setup confirms UV and display area before continuing; generation controls live in step four", () => {
+test("screen setup confirms the line drawing and display area before continuing; generation controls live in step four", () => {
     const first = render({ step: 1 });
     expect(first).toContain('aria-label="第 1 步 屏幕结构"');
-    expect(first).toContain('aria-label="上传屏幕 UV 结构图"');
+    expect(first).toContain('aria-label="上传屏幕线稿图"');
     expect(first).not.toContain('aria-label="添加 LoRA"');
-    expect(buttonAttributes(first, "UV 原图")).toContain('aria-pressed="true"');
+    expect(buttonAttributes(first, "线稿图")).toContain('aria-pressed="true"');
     expect(buttonAttributes(first, "有效区域")).toContain("disabled");
     expect(buttonAttributes(first, "确认结构并继续")).toContain("disabled");
     const markup = render({ step: 4 });
@@ -185,16 +185,16 @@ test("surface finish help remains visible for a filled field and explains where 
     expect(hint?.textContent).toContain("地面为哑光深灰石材，墙面为细纹磨砂混凝土");
 });
 
-test("screen setup accepts color UV artwork and independent PNG masks, including restored legacy areas", () => {
+test("screen setup accepts color drawings and independent PNG masks, including restored legacy areas", () => {
     const input = { url: "blob:legacy-mask", name: "legacy.png", width: 1200, height: 600 };
     const markup = render({ step: 1, mask: input, effectiveMaskUrl: "blob:display" });
     const inputs = [...markup.matchAll(/<input\b([^>]*type="file"[^>]*)>/g)];
-    expect(inputs.find((input) => input[1].includes('aria-label="上传屏幕 UV 结构图"'))?.[1]).toContain('accept="image/png,image/jpeg"');
+    expect(inputs.find((input) => input[1].includes('aria-label="上传屏幕线稿图"'))?.[1]).toContain('accept="image/png,image/jpeg"');
     expect(inputs.find((input) => input[1].includes('aria-label="上传显示范围蒙版"'))?.[1]).toContain('accept="image/png"');
     expect(buttonAttributes(markup, "有效区域")).not.toContain("disabled");
     expect(buttonAttributes(markup, "叠加检查")).not.toContain("disabled");
     expect(buttonAttributes(markup, "确认结构并继续")).not.toContain("disabled");
-    expect(buttonAttributes(markup, "仅使用 UV")).not.toContain("disabled");
+    expect(buttonAttributes(markup, "仅使用线稿图")).not.toContain("disabled");
     expect(markup).not.toContain("蒙版识别方式");
     for (const maskMode of ["auto", "luminance", "color"] as const) {
         const legacy = render({ step: 1, mask: input, effectiveMaskUrl: "blob:legacy-derived", maskMode });
@@ -203,12 +203,15 @@ test("screen setup accepts color UV artwork and independent PNG masks, including
     }
 });
 
-test("screen setup can confirm the UV without a display mask", () => {
+test("screen setup can confirm the line drawing without a mask and still lets the user add one", () => {
     const uv = { url: "blob:uv-only", name: "screen-uv.png", width: 1200, height: 600 };
     const markup = render({ step: 1, mask: uv, originalUV: uv });
     expect(markup).toContain(`<span>显示范围蒙版</span><small>可选</small>`);
-    expect(markup).toContain("上传同画幅 PNG，支持灰度蒙版、屏外透明或黑底 UV");
-    expect(markup).toContain("当前仅使用 UV，成图保留模型返回的画面。");
+    expect(markup).toContain("上传与线稿图同画幅的 PNG，支持灰度蒙版、屏外透明或黑底彩色图");
+    expect(markup).toContain("当前仅使用线稿图，成图保留模型返回的画面。可在上方添加显示范围蒙版。");
+    const document = new Window().document;
+    document.body.innerHTML = markup;
+    expect(document.querySelector<HTMLButtonElement>('button[aria-label="上传显示范围蒙版"]')?.disabled).toBe(false);
     expect(buttonAttributes(markup, "确认结构并继续")).not.toContain("disabled");
     expect(buttonAttributes(markup, "有效区域")).toContain("disabled");
     expect(buttonAttributes(markup, "叠加检查")).toContain("disabled");
@@ -217,8 +220,8 @@ test("screen setup can confirm the UV without a display mask", () => {
     expect(buttonAttributes(generation, "生成一张")).not.toContain("disabled");
 });
 
-test("step four shows the editable picture prompt before the automatic UV instructions", () => {
-    const automaticPrompt = "Align visible frame edges with the UV guide.";
+test("step four shows the editable picture prompt before the automatic structure instructions", () => {
+    const automaticPrompt = "Align visible frame edges with the line drawing.";
     const fields = { ...emptyScreenWizardFields(), promptOverride: "A walnut music box." };
     const markup = render({ automaticPrompt, fields });
     expect(markup).toContain("画面提示词");
@@ -312,7 +315,7 @@ test("the scene step requires its own fields and the independent subject step ca
     const subject = render({ step: 3, fields, mask: { url: "blob:screen", name: "screen.png" }, subject: { url: "blob:statue", name: "双人雕像", width: 268, height: 304 } });
     expect(subject).toContain('aria-label="上传主体参考图"');
     expect(subject).toContain("供 AI 优化提示词时提取主体特征");
-    expect(subject).toContain('aria-label="放大UV 结构图"');
+    expect(subject).toContain('aria-label="放大线稿图"');
     expect(subject).toContain('aria-label="放大主体参考图"');
     expect(subject).toContain("268 × 304");
     expect(subject).toContain("主体尺度");
@@ -715,13 +718,13 @@ test("the real screen type selection initializes Inpaint weights without Canny p
 test("the F.1 preset reports active UV controls while keeping LoRA and size options", () => {
     const document = new Window().document;
     document.body.innerHTML = render({ fixedStructureControls: true, effectiveMaskUrl: "blob:display" });
-    expect(document.body.textContent).toContain("完整 UV 用于 Inpaint（强度 0.9）和 Canny（强度 0.65）");
+    expect(document.body.textContent).toContain("完整线稿图用于 Inpaint（强度 0.9）和 Canny（强度 0.65）");
     for (const label of ["添加 LoRA", "模型生成尺寸", "复现种子"]) expect(document.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
     for (const label of ["ControlNet 设置", "生成方式", "上传内容原图", "蒙版重绘", "画面变化幅度"]) expect(document.querySelector(`[aria-label="${label}"]`)).toBeNull();
     expect(document.body.textContent).toContain("交付尺寸");
 
     const uvOnly = render({ fixedStructureControls: true });
-    expect(uvOnly).toContain("完整 UV 用于 Canny（强度 0.65）");
+    expect(uvOnly).toContain("完整线稿图用于 Canny（强度 0.65）");
     expect(uvOnly).not.toContain("Inpaint（强度");
 });
 
@@ -735,6 +738,7 @@ test("generation input preview shows the UV and display mask but excludes the su
     document.body.innerHTML = markup;
     const preview = document.querySelector('section[aria-label="生成输入预览"]');
     expect([...preview!.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["blob:local-mask", "blob:derived-region"]);
+    expect(preview!.textContent).toContain("线稿图");
     expect(markup).not.toContain("图片暂时无法显示");
 });
 

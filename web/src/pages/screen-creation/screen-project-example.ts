@@ -4,7 +4,7 @@ import type { IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain"
 import { resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 
 const exampleInputs = [
-    { role: "uv", src: new URL("./screen-example/music-box-uv.png", import.meta.url).href, name: "八音盒 UV.png", width: 1280, height: 721 },
+    { role: "uv", src: new URL("./screen-example/music-box-uv.png", import.meta.url).href, name: "八音盒线稿图.png", width: 1280, height: 721 },
     { role: "mask", src: new URL("./screen-example/music-box-mask.png", import.meta.url).href, name: "八音盒显示范围.png", width: 1280, height: 721 },
     { role: "subject", src: new URL("./screen-example/music-box-subject.jpg", import.meta.url).href, name: "双人木雕.jpg", width: 268, height: 304 },
 ] as const;

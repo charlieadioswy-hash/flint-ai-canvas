@@ -41,7 +41,7 @@ export function screenWizardLiblibTriggerError(triggerWords: readonly string[]) 
 }
 
 export function screenWizardLiblibPromptLengthError(effectivePositive: string, negative: string, reservedPositiveCharacters = 0) {
-    if (Array.from(effectivePositive).length + reservedPositiveCharacters > maxLiblibPromptCharacters) return `正向提示词${reservedPositiveCharacters ? "、UV 结构要求" : ""}和 LoRA 触发词合计超过 ${maxLiblibPromptCharacters} 字符，请精简发送文本`;
+    if (Array.from(effectivePositive).length + reservedPositiveCharacters > maxLiblibPromptCharacters) return `正向提示词${reservedPositiveCharacters ? "、线稿图结构要求" : ""}和 LoRA 触发词合计超过 ${maxLiblibPromptCharacters} 字符，请精简发送文本`;
     if (Array.from(negative).length > maxLiblibPromptCharacters) return `负向提示词超过 ${maxLiblibPromptCharacters} 字符，请精简发送文本`;
     return "";
 }

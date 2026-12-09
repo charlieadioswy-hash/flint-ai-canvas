@@ -207,7 +207,7 @@ function reviewReferences(config: AiConfig, model: string, input: ScreenRefineme
             continue;
         }
         if (modelCompatibilityError(config, model, { capability: "text", input: inputSummary(references.size + 1, 1) })) {
-            if (required) throw new ScreenRefinementModelUnavailableError("text", "评估模型需要同时读取当前图、原图和 UV 图，以及有别于原图的上一张通过版");
+            if (required) throw new ScreenRefinementModelUnavailableError("text", "评估模型需要同时读取当前图、原图和线稿图，以及有别于原图的上一张通过版");
             continue;
         }
         references.set(image.storageKey, { names: [name], image });
@@ -330,7 +330,7 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
             if (input.referenceMode === "multi") assertTransferableEditPrompt(edit);
             const editConfig: AiConfig = { ...config, ...defaultImageParamsForModel(config, imageModel), model: imageModel, imageModel, count: "1", transparentBackground: "false", taskWorkflowProvider: "model" };
             const uv = input.referenceMode === "multi" ? input.uv : undefined;
-            if (input.referenceMode === "multi" && !uv) throw new ScreenRefinementEditError("精修缺少用于保留结构的 UV 图");
+            if (input.referenceMode === "multi" && !uv) throw new ScreenRefinementEditError("精修缺少用于保留结构的线稿图");
             const references = uv && orderedRefinementReferences(refinementReferenceRoles(input, false));
             const referenceImages = references ? references.map(({ reference }) => reference) : [screenReference(input.current, "Current artwork to edit in place")];
             const largestReferenceBytes = Math.max(0, ...referenceImages.map(({ bytes }) => bytes || 0));

@@ -57,15 +57,15 @@ function displayAreaPixels(pixels: ImageData, hasMask: boolean) {
         }
     }
     const area = extractScreenDisplayArea(pixels);
-    if (!area) throw new ScreenRefinementRegistrationError("无法从 UV 确定显示范围，请添加与 UV 对齐的显示范围蒙版");
+    if (!area) throw new ScreenRefinementRegistrationError("无法从线稿图确定显示范围，请添加与线稿图对齐的显示范围蒙版");
     return area.data;
 }
 
 async function readDisplayArea(uv: IrregularScreenImage, mask: IrregularScreenImage | undefined, signal: AbortSignal): Promise<IrregularScreenPixels> {
-    const bitmap = await readBitmap(mask || uv, mask ? "显示范围蒙版" : "UV 图", signal);
+    const bitmap = await readBitmap(mask || uv, mask ? "显示范围蒙版" : "线稿图", signal);
     try {
         signal.throwIfAborted();
-        if (!screenRefinementFrameMatches(bitmap, uv)) throw new ScreenRefinementRegistrationError("显示范围素材与原 UV 画幅不一致，无法对位精修");
+        if (!screenRefinementFrameMatches(bitmap, uv)) throw new ScreenRefinementRegistrationError("显示范围素材与原始线稿图的画幅不一致，无法对位精修");
         const context = imageSurface(bitmap);
         context.drawImage(bitmap, 0, 0);
         const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height);
@@ -128,7 +128,7 @@ function applyInterior(original: ImageData, candidate: ImageData, visible: Uint8
             data[p + 3] = candidate.data[p + 3];
         }
     }
-    if (!hasInterior) throw new ScreenRefinementRegistrationError("显示范围内没有可精修的区域，请检查原 UV 和显示范围蒙版");
+    if (!hasInterior) throw new ScreenRefinementRegistrationError("显示范围内没有可精修的区域，请检查原始线稿图和显示范围蒙版");
 }
 
 /** Normalize the raster and lock the display edge. Interior UV landmarks require visual review. */
@@ -150,7 +150,7 @@ export async function registerScreenRefinementCandidate({ original, candidate, u
     const edit = await readBitmap(candidate, "精修结果", active);
     try {
         active.throwIfAborted();
-        if (!screenRefinementFrameMatches(edit, frame)) throw new ScreenRefinementRegistrationError("精修结果与原生成画幅不一致，无法保持 UV 对位");
+        if (!screenRefinementFrameMatches(edit, frame)) throw new ScreenRefinementRegistrationError("精修结果与原生成画幅不一致，无法与线稿图对齐");
         context.drawImage(edit, 0, 0, pixels.width, pixels.height);
     } finally {
         edit.close();

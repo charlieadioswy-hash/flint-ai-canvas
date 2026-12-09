@@ -133,7 +133,7 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
                         <Radio value={false}>空白项目</Radio>
                         <Radio value={true}>八音盒示例</Radio>
                     </Radio.Group>
-                    <p>{example ? "载入八音盒的 UV、显示范围、双人木雕参考图和场景设定。" : "上传自己的屏幕结构图和主体参考图。"}</p>
+                    <p>{example ? "载入八音盒的线稿图、显示范围、双人木雕参考图和场景设定。" : "上传自己的屏幕线稿图和主体参考图。"}</p>
                 </fieldset>
                 {error && (
                     <p role="alert" className="screen-home-error">

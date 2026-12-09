@@ -17,7 +17,7 @@ describe("AI optimization for irregular-screen prompts", () => {
         expect(prompt).toContain("continue corresponding edges across visible folds");
         expect(prompt).toContain("Its visible geometry takes priority over conflicting scene text and other reference images.");
         expect(prompt).toContain("A silhouette alone gives no interior geometry.");
-        expect(prompt).toContain("UV silhouette bounds (12,8)–(89,92)");
+        expect(prompt).toContain("Guide outline bounds (12,8)–(89,92)");
         expect(prompt).toContain("Keep raster coordinates, boundary measurements and standalone geometry instructions out of the editable positive prompt.");
         expect(prompt).toContain("Image 1 is the UV projection guide");
         expect(prompt).toContain("which foreground part overlaps which inner edge");
@@ -40,7 +40,7 @@ describe("AI optimization for irregular-screen prompts", () => {
         const prompt = buildScreenPromptOptimization({ ...input, attachedReferenceRoles: [] });
         expect(prompt).toContain("The UV working image is the projection template");
         expect(prompt).toContain("No structure image is attached for this text step. Do not guess");
-        expect(prompt).toContain("UV silhouette bounds (12,8)–(89,92)");
+        expect(prompt).toContain("Guide outline bounds (12,8)–(89,92)");
     });
 
     test("ranks the fixed display boundary above edits that would crop or cross it", () => {
@@ -126,7 +126,7 @@ describe("AI optimization for irregular-screen prompts", () => {
         const positive = "🌕".repeat(1871);
         expect(buildScreenPromptOptimization(withUVReservation)).toContain("Aim for at most 1871 characters");
         expect(parseScreenPromptOptimization(JSON.stringify({ positive, negative: "blur" }), withUVReservation).positive).toBe(positive);
-        expect(() => parseScreenPromptOptimization(JSON.stringify({ positive: positive + "x", negative: "blur" }), withUVReservation)).toThrow("UV 结构要求");
+        expect(() => parseScreenPromptOptimization(JSON.stringify({ positive: positive + "x", negative: "blur" }), withUVReservation)).toThrow("线稿图结构要求");
     });
 
     test("counts a LoRA trigger already present in the submitted structure prompt only once", () => {

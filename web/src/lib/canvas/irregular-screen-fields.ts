@@ -60,7 +60,7 @@ const uvGeometryPrompt =
 
 export function screenWizardAutomaticPrompt({ hasUV, geometry, geometryControlled }: { hasUV: boolean; geometry?: ScreenUVGeometry; geometryControlled?: boolean }, leadingPositive = "") {
     if (geometryControlled) {
-        return ["Keep subjects and key props fully inside the visible area, clear of edges and openings.", leadingPositive, hasUV && "Keep objects continuous across visible UV folds and omit guide lines."].filter(Boolean).join("\n\n");
+        return ["Keep subjects and key props fully inside the visible area, clear of edges and openings.", leadingPositive, hasUV && "Keep objects continuous across visible folds and omit guide lines."].filter(Boolean).join("\n\n");
     }
     return [
         screenDisplayBoundaryConstraint,
@@ -98,7 +98,7 @@ export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string
 }
 
 export function screenWizardStepIssue(step: number, fields: ScreenWizardFields, hasUV: boolean): string | undefined {
-    if (step === 1 && !hasUV) return "请上传屏幕 UV 结构图或透明蒙版。";
+    if (step === 1 && !hasUV) return "请上传屏幕线稿图或透明蒙版。";
     if (fields.legacyPrompt.trim()) return;
     if (step === 2 && !fields.scene.trim()) return "请填写场景主题。";
     if (step === 2 && (!fields.frameMaterial.trim() || !fields.frameShape.trim())) return "请填写边框材质和造型。";

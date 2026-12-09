@@ -23,7 +23,7 @@ test("measures the different upper and lower contour turns in working-canvas coo
     expect(upper?.x).toBeCloseTo(38, -1);
     expect(lower?.x).toBeCloseTo(66, -1);
     const prompt = screenUVGeometryPrompt(geometry);
-    expect(prompt).toContain("UV silhouette");
+    expect(prompt).toContain("Guide outline");
     expect(prompt).toContain("contour points");
     expect(prompt).not.toContain("fold");
 });
@@ -47,7 +47,7 @@ test("describes only the boundary and openings when the working raster is a mask
     expect(alpha.uv).toBeUndefined();
     expect(alpha.mask?.bounds).toEqual({ left: 20, top: 20, right: 80, bottom: 80 });
     expect(screenUVGeometryPrompt(alpha)).toContain("outline and any openings");
-    expect(screenUVGeometryPrompt(alpha)).not.toContain("UV silhouette");
+    expect(screenUVGeometryPrompt(alpha)).not.toContain("Guide outline");
 });
 
 test("omits inferred anchors from an opaque work image without a detectable silhouette", () => {

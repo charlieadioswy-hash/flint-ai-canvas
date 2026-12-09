@@ -72,7 +72,7 @@ export async function optimizeScreenWizardPrompts(
         return match ? [match] : [];
     });
     const referenceNames: Record<ScreenPromptReferenceRole, string> = {
-        structure: input.structure === "mask" ? "屏幕蒙版" : "屏幕 UV",
+        structure: input.structure === "mask" ? "屏幕蒙版" : "屏幕线稿图",
         subject: "主体参考",
     };
     const prompt = buildScreenPromptOptimization({ ...input, attachedReferenceRoles: orderedReferences.map(({ role }) => role) });

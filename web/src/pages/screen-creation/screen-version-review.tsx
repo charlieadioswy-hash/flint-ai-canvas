@@ -13,7 +13,7 @@ import { screenDeliverySize, screenMaskDifference, screenUVOutline } from "./scr
 import { setScreenVersionReviewCheck } from "./screen-project-storage";
 import { screenVersionLabels } from "./screen-version-label";
 
-type ReviewMode = "合成图" | "结构底图" | "生图原图" | "遮挡区域" | "UV 叠加" | "显示蒙版" | "并排对比";
+type ReviewMode = "合成图" | "结构底图" | "生图原图" | "遮挡区域" | "线稿图叠加" | "显示蒙版" | "并排对比";
 type Props = {
     projectId?: string;
     results: ScreenCreationResult[];
@@ -141,7 +141,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
         ...(structureBase ? { 结构底图: true } : {}),
         生图原图: Boolean(rawKey || rawOnly),
         遮挡区域: Boolean(rawKey && item.storageKey),
-        "UV 叠加": Boolean(draft?.uv),
+        线稿图叠加: Boolean(draft?.uv),
         显示蒙版: Boolean(draft?.mask),
         并排对比: Boolean(other),
     };
@@ -157,7 +157,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                         {canReviewForDelivery ? "此版交付素材" : "此轮精修素材"} <small>{version(item)}</small>
                     </h2>
                     <p>合成 PNG{size ? " · " + size.width + " × " + size.height : ""}</p>
-                    {draft?.uv && <p>UV 对位图{draft.mask ? "、显示范围蒙版" : " · 仅使用 UV"}</p>}
+                    {draft?.uv && <p>线稿对位图{draft.mask ? "、显示范围蒙版" : " · 仅使用线稿图"}</p>}
                     {snapshot && canReviewForDelivery ? (
                         <ReviewChecks key={`checks:${item.id}`} projectId={projectId} versionId={item.id} busy={busy} usesMask={Boolean(draft?.mask)} />
                     ) : (
@@ -170,7 +170,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             </ul>
                         </>
                     )}
-                    {actualView === "UV 叠加" && (
+                    {actualView === "线稿图叠加" && (
                         <label className="screen-proof-opacity">
                             叠加强度 <input type="range" min="0" max="100" value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} /> {opacity}%
                         </label>
@@ -186,7 +186,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                                             file && (
                                                 <figure key={i}>
                                                     <ScreenCreationPreviewImage src="" storageKey={file.storageKey} alt={file.name || "输入素材"} fallback={<span>素材暂时无法读取</span>} />
-                                                    <figcaption>{["UV 结构", "显示范围", multiReferenceRefinement || draft.fields.referenceMode === "joint" ? "主体参考" : "主体参考（提示词）", "内容原图"][i]}</figcaption>
+                                                    <figcaption>{["线稿图", "显示范围", multiReferenceRefinement || draft.fields.referenceMode === "joint" ? "主体参考" : "主体参考（提示词）", "内容原图"][i]}</figcaption>
                                                 </figure>
                                             ),
                                     )}
@@ -321,7 +321,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
     const structureBase = mode === "结构底图" ? item.snapshot?.structureBase : undefined;
     const showRaw = mode === "生图原图" || mode === "遮挡区域";
     const rawKey = showRaw ? item.snapshot?.rawImage?.storageKey : undefined;
-    const uvKey = mode === "UV 叠加" ? draft?.uv?.storageKey : undefined;
+    const uvKey = mode === "线稿图叠加" ? draft?.uv?.storageKey : undefined;
     const resultKey = mode === "遮挡区域" ? item.storageKey : undefined;
     const key = uvKey || (resultKey && rawKey);
     const [overlay, setOverlay] = useState<{ key: string; resultKey?: string; url?: string; message?: string }>();
@@ -341,7 +341,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
                 }
             },
             (error) => {
-                if (!controller.signal.aborted) setOverlay({ key, resultKey, message: error instanceof Error ? error.message : resultKey ? "无法对比蒙版前后的图像" : "UV 对位线读取失败" });
+                if (!controller.signal.aborted) setOverlay({ key, resultKey, message: error instanceof Error ? error.message : resultKey ? "无法对比蒙版前后的图像" : "线稿对位线读取失败" });
             },
         );
         return () => {
@@ -352,7 +352,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
     const activeOverlay = overlay?.key === key && overlay?.resultKey === resultKey ? overlay : undefined;
     const actualSize = item.width && item.height ? { width: item.width, height: item.height } : undefined;
     const workingSize = parseIrregularScreenOutputSize(draft?.size || "");
-    const frame = structureBase || (mode === "UV 叠加" || mode === "显示蒙版" ? workingSize || actualSize : actualSize || workingSize);
+    const frame = structureBase || (mode === "线稿图叠加" || mode === "显示蒙版" ? workingSize || actualSize : actualSize || workingSize);
     const rect = frame && draft?.uv ? irregularScreenContentRect(draft.uv, frame) : undefined;
     const elementStyle: CSSProperties | undefined =
         rect && frame ? { left: (100 * rect.x) / frame.width + "%", top: (100 * rect.y) / frame.height + "%", width: (100 * rect.width) / frame.width + "%", height: (100 * rect.height) / frame.height + "%" } : undefined;
@@ -369,15 +369,15 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
             ) : (
                 <Picture item={item} label={label} />
             )}
-            {activeOverlay?.url && <img className="screen-review-layer" style={resultKey ? { inset: 0 } : { ...elementStyle, opacity: opacity / 100 }} alt={resultKey ? "套蒙版后内容变暗的区域" : "生成时的 UV 对位线"} src={activeOverlay.url} />}
+            {activeOverlay?.url && <img className="screen-review-layer" style={resultKey ? { inset: 0 } : { ...elementStyle, opacity: opacity / 100 }} alt={resultKey ? "套蒙版后内容变暗的区域" : "生成时的线稿对位线"} src={activeOverlay.url} />}
             {key && !activeOverlay?.url && (
                 <span className="screen-review-status" role="status">
-                    {activeOverlay?.message || (resultKey ? "正在对比蒙版前后的图像…" : "正在读取 UV 对位线…")}
+                    {activeOverlay?.message || (resultKey ? "正在对比蒙版前后的图像…" : "正在读取线稿对位线…")}
                 </span>
             )}
         </div>
     );
-    const title = mode === "UV 叠加" || mode === "显示蒙版" ? label + " · " + mode : label;
+    const title = mode === "线稿图叠加" || mode === "显示蒙版" ? label + " · " + mode : label;
     return (
         <>
             <div className="screen-review-stage">

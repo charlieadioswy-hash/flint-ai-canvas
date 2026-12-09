@@ -103,7 +103,7 @@ export async function checkDelivery() {
     const zip = await screenDeliveryArchive(image.storageKey, snapshot);
     const files = await readZip(zip);
     check(files.size === 3, "Expected three PNG files");
-    for (const name of ["合成图.png", "UV对位图.png", "显示范围蒙版.png"]) {
+    for (const name of ["合成图.png", "线稿对位图.png", "显示范围蒙版.png"]) {
         const file = files.get(name);
         check(file, "Missing ZIP entry " + name);
         const bytes = new Uint8Array(await file!.slice(0, 8).arrayBuffer());
@@ -119,7 +119,7 @@ export async function checkDelivery() {
                     const pixel = data.slice((y * 6 + x) * 4, (y * 6 + x + 1) * 4).join();
                     let expected: string;
                     if (name === "合成图.png") expected = x === 0 ? "0,0,0,255" : x < 3 ? "0,255,0,255" : "0,0,255,255";
-                    else if (name === "UV对位图.png") expected = x === 2 && y === 1 ? "18,52,86,255" : "0,0,0,0";
+                    else if (name === "线稿对位图.png") expected = x === 2 && y === 1 ? "18,52,86,255" : "0,0,0,0";
                     else expected = x === 0 ? "0,0,0,255" : "255,255,255,255";
                     check(pixel === expected, name + " pixel (" + x + "," + y + ") observed " + pixel + ", expected " + expected);
                 }
@@ -129,7 +129,7 @@ export async function checkDelivery() {
         }
     }
     const uvOnly = await readZip(await screenDeliveryArchive(image.storageKey, { ...snapshot, draft: { ...draft, mask: undefined } }));
-    check(uvOnly.size === 2 && uvOnly.has("合成图.png") && uvOnly.has("UV对位图.png"), "Expected only artwork and alignment guide in UV-only delivery");
+    check(uvOnly.size === 2 && uvOnly.has("合成图.png") && uvOnly.has("线稿对位图.png"), "Expected only artwork and alignment guide in line-drawing-only delivery");
     const unmasked = await createImageBitmap(uvOnly.get("合成图.png")!);
     try {
         check(unmasked.width === 6 && unmasked.height === 3, "UV-only artwork screen dimensions");

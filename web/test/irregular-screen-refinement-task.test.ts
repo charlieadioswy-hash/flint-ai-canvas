@@ -211,7 +211,7 @@ test("rejects invalid assessments and refuses to run without visual evidence cap
     const signal = new AbortController().signal;
     const noEdit = backendFixture({ text: JSON.stringify({ structure: "match", content: "improve", summary: "缺少编辑提示词" }) });
     await expect(assessScreenRefinement(config, six, review, signal, noEdit.run)).rejects.toBeInstanceOf(ScreenRefinementAssessmentError);
-    await expect(assessScreenRefinement(config, one, review, signal, noEdit.run, async () => undefined)).rejects.toEqual(new ScreenRefinementModelUnavailableError("text", "评估模型需要同时读取当前图、原图和 UV 图，以及有别于原图的上一张通过版"));
+    await expect(assessScreenRefinement(config, one, review, signal, noEdit.run, async () => undefined)).rejects.toEqual(new ScreenRefinementModelUnavailableError("text", "评估模型需要同时读取当前图、原图和线稿图，以及有别于原图的上一张通过版"));
     expect(noEdit.requests).toHaveLength(1);
 });
 

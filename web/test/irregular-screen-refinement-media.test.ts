@@ -146,7 +146,7 @@ test("rejects provider cropping and an unidentified silhouette while missing res
     const signal = new AbortController().signal;
     try {
         await expect(registerScreenRefinementCandidate({ ...request, candidate: image("square", original) }, signal)).rejects.toThrow(ScreenRefinementRegistrationError);
-        await expect(registerScreenRefinementCandidate({ ...request, candidate: image("candidate", candidate) }, signal)).rejects.toThrow("无法从 UV 确定显示范围");
+        await expect(registerScreenRefinementCandidate({ ...request, candidate: image("candidate", candidate) }, signal)).rejects.toThrow("无法从线稿图确定显示范围");
         const readError = await registerScreenRefinementCandidate({ ...request, candidate: image("missing", candidate) }, signal).catch((error: unknown) => error);
         expect(readError).toBeInstanceOf(Error);
         expect(readError).not.toBeInstanceOf(ScreenRefinementRegistrationError);

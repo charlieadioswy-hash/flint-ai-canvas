@@ -479,7 +479,7 @@ export function useScreenCreation(): ScreenStudioProps {
                 setMaskModeValue("luminance");
                 setSizeSelection((selection) => (selection?.mode === "manual" ? selection : null));
             } else if (role === "display") {
-                if (!mask) throw new Error("请先上传屏幕 UV");
+                if (!mask) throw new Error("请先上传屏幕线稿图");
                 const image = await prepareScreenDisplayMask(file, originalUV || mask, mask);
                 collect(image);
                 const saved = await store(image);
@@ -489,7 +489,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     const scene = latest?.creationScene;
                     const draft = scene?.workflow?.drafts[draftKey.current];
                     const uvKey = scene?.workflow ? draft?.uv?.storageKey : latest?.nodes.find((node) => node.id === scene?.nodeIds.controlImage)?.metadata?.storageKey;
-                    if (uvKey !== mask.storageKey || (draft?.originalUV?.storageKey || uvKey) !== (originalUV || mask).storageKey) throw new Error("屏幕 UV 已更换，请对齐当前 UV 后重新上传显示范围蒙版");
+                    if (uvKey !== mask.storageKey || (draft?.originalUV?.storageKey || uvKey) !== (originalUV || mask).storageKey) throw new Error("屏幕线稿图已更换，请对齐当前线稿图后重新上传显示范围蒙版");
                 }
                 setOutputMask(saved);
                 setMaskSource("uploaded");
@@ -520,7 +520,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const imageModelError = screenModelError(baseConfig, model, Boolean(outputMask));
     let disabledReason = imageModelError;
     if (!disabledReason && protocol === "liblib-image") disabledReason = liblibLoraConfigurationError(advanced.additionalNetwork, profile?.lora, protocol);
-    if (!disabledReason && !mask) disabledReason = "请上传屏幕 UV 结构图";
+    if (!disabledReason && !mask) disabledReason = "请上传屏幕线稿图";
     if (!disabledReason && !screenGenerationText(prompt)) disabledReason = "请输入画面描述";
     if (!disabledReason && !size) disabledReason = sizeError || "请选择有效的输出尺寸";
     if (!disabledReason && "error" in controls) disabledReason = controls.error;
@@ -595,7 +595,7 @@ export function useScreenCreation(): ScreenStudioProps {
     } else if (!optimizationModel && hasSubjectReference) {
         promptOptimizationIssue = promptTextModel ? "所选文本模型无法读取主体参考图，请选择支持图片输入的文本模型。" : "暂无可读取主体参考图的文本模型。";
     } else if (optimizationModel && !structureInput) {
-        promptOptimizationIssue = mask ? imageModelError || sizeError || "请先选择有效的输出尺寸。" : "请先上传屏幕 UV 结构图或透明蒙版。";
+        promptOptimizationIssue = mask ? imageModelError || sizeError || "请先选择有效的输出尺寸。" : "请先上传屏幕线稿图或透明蒙版。";
     }
     const attachedOptimizationReferences = optimizationReferences.filter(({ role }) => optimizationModel?.referenceRoles.includes(role));
     const submissionPrompt = (positive: string, geometry: ScreenUVGeometry | undefined = workingStructure?.geometry) => {
@@ -642,7 +642,7 @@ export function useScreenCreation(): ScreenStudioProps {
             ? {
                   sceneContext: optimizationSceneContext,
                   context: JSON.stringify([userId, canvasId, draftKey.current, optimizationModel.model, optimizationModel.referenceRoles, optimizationSceneContext]),
-                  hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => (role === "structure" ? (hasUV ? "UV 工作图" : "显示范围蒙版") : "主体参考图")).join("、")}` : ""}优化。`,
+                  hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => (role === "structure" ? (hasUV ? "线稿工作图" : "显示范围蒙版") : "主体参考图")).join("、")}` : ""}优化。`,
                   run: async (input: ScreenPrompts, requestSignal: AbortSignal, tracking?: ScreenPromptOptimizationTracking) => {
                       const signal = AbortSignal.any([requestSignal, workingSignal]);
                       signal.throwIfAborted();
@@ -981,7 +981,7 @@ export function useScreenCreation(): ScreenStudioProps {
           : (refinementOptions?.textModels || []).filter((model) => model !== modelIssue.checkpoint.textModel);
     let refinementUnavailable: string | undefined;
     if (needsRecovery) refinementUnavailable = "请先读取当前生图结果";
-    else if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame) refinementUnavailable = "此版本缺少原始 UV 或坐标信息，无法精修";
+    else if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame) refinementUnavailable = "此版本缺少原始线稿图或坐标信息，无法精修";
     else if (refinementBase.width && refinementBase.height && !screenRefinementFrameMatches({ width: refinementBase.width, height: refinementBase.height }, refinementFrame)) {
         refinementUnavailable = "底图与原工作画幅不一致，请重新生成可对位的底图";
     } else if (refinementRun?.status !== "running" && !refinementOptions?.textModels.length) refinementUnavailable = "当前没有可同时读取全部精修素材和对照图的评估文本模型";
@@ -1003,7 +1003,7 @@ export function useScreenCreation(): ScreenStudioProps {
         lock.current = token;
         setBusy(true);
         setError("");
-        setStatusText("正在检查底图、UV 与创作要求…");
+        setStatusText("正在检查底图、线稿图与创作要求…");
         let activeRun: ScreenRefinementRun | undefined;
         const saveCheckpoint = async (previous: ScreenRefinementRun | undefined, next: ScreenRefinementRun) => {
             session.assertActive();
@@ -1023,7 +1023,7 @@ export function useScreenCreation(): ScreenStudioProps {
             const savedBase = synced?.nodes.find((node) => screenVersionId(node) === baseId && node.metadata?.status === "success")?.metadata;
             const savedDraft = savedBase?.screenVersionSnapshot?.draft;
             if (!savedBase?.storageKey || !savedDraft?.uv || !resourceIdFromStorageKey(savedBase.storageKey) || !resourceIdFromStorageKey(savedDraft.uv.storageKey)) {
-                throw new Error("底图或 UV 尚未同步为可用资源，请在画布保存完成后继续精修");
+                throw new Error("底图或线稿图尚未同步为可用资源，请在画布保存完成后继续精修");
             }
             const current = synced?.creationScene?.workflow?.refinements?.[baseId];
             if (current?.id !== refinementRun?.id || current?.status !== refinementRun?.status) throw new Error("精修进度已在其他位置更新，请重新打开项目后继续");
@@ -1236,7 +1236,7 @@ export function useScreenCreation(): ScreenStudioProps {
             if (nextQuality) setQuality(nextQuality);
             if (nextResolution !== undefined) setImageResolution(nextResolution);
         },
-        mask: mask ? { ...mask, name: mask.name || "屏幕 UV 结构图" } : null,
+        mask: mask ? { ...mask, name: mask.name || "屏幕线稿图" } : null,
         clearMask: () => {
             uploadEpoch.current++;
             setMask(null);

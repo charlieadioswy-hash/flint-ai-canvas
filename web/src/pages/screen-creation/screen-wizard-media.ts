@@ -66,7 +66,7 @@ export async function prepareScreenUV(file: File) {
             maskBlob = await encodePNG(ctx.canvas);
         }
         const original = toScreenImage(blob, file.name, bitmap);
-        return { original, control: reuse ? original : toScreenImage(working, "UV 结构工作图.png", size), mask: maskBlob ? toScreenImage(maskBlob, "屏幕输出蒙版.png", size) : null, maskSource: area?.source ?? null };
+        return { original, control: reuse ? original : toScreenImage(working, "线稿工作图.png", size), mask: maskBlob ? toScreenImage(maskBlob, "屏幕输出蒙版.png", size) : null, maskSource: area?.source ?? null };
     } finally {
         bitmap.close();
     }
@@ -76,7 +76,7 @@ export async function prepareScreenDisplayMask(file: File, originalUV: Dimension
     const { bitmap } = await decode(file, true);
     try {
         if (!(bitmap.width === control.width && bitmap.height === control.height) && !screenDisplayAspectMatches(bitmap, originalUV)) {
-            throw new Error("显示范围蒙版须与 UV 使用同一画幅比例，请上传已对齐的 PNG。");
+            throw new Error("显示范围蒙版须与线稿图使用同一画幅比例，请上传已对齐的 PNG。");
         }
         const ctx = workingCanvas(bitmap, control, false);
         const pixels = ctx.getImageData(0, 0, control.width, control.height);

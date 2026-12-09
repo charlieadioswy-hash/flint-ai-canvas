@@ -214,7 +214,7 @@ export function normalizeUploadedScreenMask(pixels: IrregularScreenPixels) {
 
     if (hasColor) {
         const area = extractScreenDisplayArea(pixels);
-        if (!area) throw new Error("未能从 UV 识别屏幕外区域，请上传黑底 UV、黑白蒙版或屏外透明的 PNG。");
+        if (!area) throw new Error("未能从线稿图识别屏外区域，请上传黑底线稿图、黑白蒙版或屏外透明的 PNG。");
         return area.data;
     }
 

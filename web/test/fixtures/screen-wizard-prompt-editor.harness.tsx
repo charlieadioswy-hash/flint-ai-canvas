@@ -28,6 +28,10 @@ const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { ScreenWizardPromptEditor } = await import("../../src/pages/screen-creation/screen-wizard-prompt-editor");
 const { WizardText } = await import("../../src/pages/screen-creation/screen-creation-inputs");
+const { ScreenWizard } = await import("../../src/pages/screen-creation/screen-wizard");
+const { emptyScreenWizardFields } = await import("../../src/lib/canvas/irregular-screen-fields");
+const { screenDefaultSettings } = await import("../../src/lib/canvas/irregular-screen-model");
+const { defaultConfig } = await import("../../src/stores/use-config-store");
 
 const sourcePrompt = "圆台中央的双人木雕";
 const sourceNegative = "空圆台";
@@ -82,6 +86,59 @@ function findButton(label: string) {
     expect(button).toBeDefined();
     return button!;
 }
+
+test("用键盘切换到仅使用线稿图后，焦点移到蒙版上传按钮", async () => {
+    const noop = () => {};
+    const lineDrawing = { url: "blob:line-drawing", name: "线稿图.png", width: 1280, height: 720 };
+    function StructureStep() {
+        const [mask, setMask] = useState<string | undefined>("blob:display-mask");
+        return (
+            <ScreenWizard
+                step={1}
+                fields={emptyScreenWizardFields()}
+                onChange={noop}
+                controls={{
+                    config: defaultConfig,
+                    model: "",
+                    setModel: noop,
+                    profile: undefined,
+                    size: "",
+                    setSize: noop,
+                    mask: lineDrawing,
+                    clearMask: noop,
+                    maskMode: "alpha",
+                    prompt: "",
+                    advanced: screenDefaultSettings(defaultConfig, ""),
+                    setAdvanced: noop,
+                    effectiveMaskUrl: mask,
+                    results: [],
+                    selectedResultId: "",
+                    setSelectedResultId: noop,
+                    busy: false,
+                    uploading: false,
+                    loading: false,
+                    canGenerate: false,
+                    generate: noop,
+                    openCanvas: noop,
+                    downloadResult: noop,
+                }}
+                onUploadUV={noop}
+                onUploadDisplayMask={noop}
+                onClearDisplayMask={() => setMask(undefined)}
+                onUploadSubject={noop}
+                onClearSubject={noop}
+                onDeliveryWidthChange={noop}
+            />
+        );
+    }
+    await act(async () => root.render(<StructureStep />));
+    const clear = findButton("仅使用线稿图");
+    clear.focus();
+    expect(document.activeElement).toBe(clear);
+    await act(async () => clear.dispatchEvent(new dom.MouseEvent("click", { bubbles: true, detail: 0 })));
+    expect(clear.isConnected).toBe(false);
+    expect(document.activeElement?.getAttribute("aria-label")).toBe("上传显示范围蒙版");
+});
 
 test("问号显示说明与示例，Escape 和键盘移动焦点都能关闭弹层", async () => {
     const description = "用圆台作为主体位置的参照。";

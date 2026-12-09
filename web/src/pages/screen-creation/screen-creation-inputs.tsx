@@ -1,6 +1,6 @@
 import { Button, Input, Popover } from "antd";
 import { CircleHelp, ImagePlus, Scan, Upload, X } from "lucide-react";
-import { useId, useRef, useState, type ChangeEvent, type DragEvent } from "react";
+import { useId, useRef, useState, type ChangeEvent, type DragEvent, type Ref } from "react";
 import { cn } from "@/lib/utils";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import type { ScreenCreationImage } from "./screen-creation-types";
@@ -96,6 +96,7 @@ export function ImageUpload({
     optional = false,
     accept = "image/png,image/jpeg",
     disabled,
+    triggerRef,
     onUpload,
     onClear,
 }: {
@@ -105,6 +106,7 @@ export function ImageUpload({
     optional?: boolean;
     accept?: string;
     disabled: boolean;
+    triggerRef?: Ref<HTMLButtonElement>;
     onUpload: (file: File) => void | Promise<void>;
     onClear?: () => void;
 }) {
@@ -147,7 +149,7 @@ export function ImageUpload({
                         event.target.value = "";
                     }}
                 />
-                <button className="screen-creation-upload-trigger" type="button" disabled={disabled} onClick={() => inputRef.current?.click()} aria-label={value ? `更换${label}` : `上传${label}`}>
+                <button ref={triggerRef} className="screen-creation-upload-trigger" type="button" disabled={disabled} onClick={() => inputRef.current?.click()} aria-label={value ? `更换${label}` : `上传${label}`}>
                     {value ? (
                         <span className="screen-creation-upload-thumb">
                             <ScreenCreationPreviewImage

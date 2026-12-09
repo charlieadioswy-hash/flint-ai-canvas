@@ -124,7 +124,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
 
     function expectLiblibPrompt(actual: string, positive: string, automatic: string) {
         const boundary = "Keep subjects and key props fully inside the visible area, clear of edges and openings.";
-        const folds = "Keep objects continuous across visible UV folds and omit guide lines.";
+        const folds = "Keep objects continuous across visible folds and omit guide lines.";
         expect(automatic).toBe([boundary, folds].join("\n\n"));
         expect(actual).toBe([boundary, positive, folds].join("\n\n"));
     }
@@ -417,7 +417,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         });
     });
 
-    test("上传显示范围蒙版期间同步了同尺寸的新 UV，保留新 UV 对应的蒙版", async () => {
+    test("上传显示范围蒙版期间同步了同尺寸的新线稿图，保留新线稿图对应的蒙版", async () => {
         const [{ createScreenProject }, { useCanvasStore }, sync] = await Promise.all([import("../src/pages/screen-creation/screen-project-storage"), import("../src/stores/canvas/use-canvas-store"), import("../src/services/user-data-sync")]);
         const id = createScreenProject("上传蒙版");
         const project = () => useCanvasStore.getState().openProject(id)!;
@@ -445,7 +445,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                     preparation.resolve();
                     await upload;
                 });
-                expect(screen().error).toContain("屏幕 UV 已更换");
+                expect(screen().error).toContain("屏幕线稿图已更换");
                 expect(screen().originalUV?.storageKey).toBe("resource:uv-B");
                 expect(screen().effectiveMaskStorageKey).toBe("resource:auto-B");
                 expect(project().creationScene!.workflow!.drafts.main.mask?.storageKey).toBe("resource:auto-B");
@@ -455,7 +455,43 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test("去掉显示蒙版后重新打开草稿，使用原 UV 提交并记录无蒙版版本", async () => {
+    test("仅使用线稿图后可在重新打开的草稿中上传显示范围蒙版", async () => {
+        const [{ createScreenProject }, { useCanvasStore }, sync, { emptyScreenWorkflow }] = await Promise.all([
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+        ]);
+        const draft = emptyScreenWorkflow().drafts.main;
+        const originalUV = { storageKey: "resource:original", width: 2560, height: 1440 };
+        const uv = { storageKey: "resource:control", width: 1280, height: 720 };
+        const id = createScreenProject("重新上传蒙版", { ...draft, uv, originalUV, mask: { ...uv, storageKey: "resource:auto" }, maskSource: "alpha" });
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const path = "/screen-creation/" + id;
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        const file = new File(["mask"], "manual.png", { type: "image/png" });
+        const prepareMask = spyOn(wizardMedia, "prepareScreenDisplayMask").mockResolvedValue({ ...uv, storageKey: "", name: file.name, url: "", blob: file });
+        try {
+            await withScreen(path, async (screen) => {
+                expect(screen().effectiveMaskStorageKey).toBe("resource:auto");
+                await act(async () => screen().clearDisplayMask());
+                expect(screen().effectiveMaskStorageKey).toBeUndefined();
+            });
+            await withScreen(path, async (screen) => {
+                expect(screen().originalUV?.storageKey).toBe(originalUV.storageKey);
+                expect(screen().effectiveMaskStorageKey).toBeUndefined();
+                await act(async () => screen().uploadDisplayMask(file));
+                expect(prepareMask).toHaveBeenCalledWith(file, expect.objectContaining(originalUV), expect.objectContaining(uv));
+                expect(screen().effectiveMaskStorageKey).toBe("resource:manual.png");
+                expect(project().creationScene!.workflow!.drafts.main).toMatchObject({ uv, originalUV, mask: { storageKey: "resource:manual.png" }, maskSource: "uploaded" });
+            });
+        } finally {
+            prepareMask.mockRestore();
+            load.mockRestore();
+        }
+    });
+
+    test("去掉显示蒙版后重新打开草稿，使用原线稿图提交并记录无蒙版版本", async () => {
         const [{ createScreenProject }, { useCanvasStore }, sync, service, { emptyScreenWorkflow }] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),
             import("../src/stores/canvas/use-canvas-store"),
@@ -470,7 +506,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const catalog = spyOn(configModule, "useEffectiveConfig").mockReturnValue(testConfig);
         const uv = { storageKey: "resource:uv", width: 1280, height: 720, name: "uv" };
         const draft = emptyScreenWorkflow().drafts.main;
-        const id = createScreenProject("仅 UV", { ...draft, model, fields: { ...draft.fields, legacyPrompt: "a music box" }, uv, originalUV: uv, mask: { ...uv, storageKey: "resource:matte" }, maskSource: "alpha" });
+        const id = createScreenProject("仅使用线稿图", { ...draft, model, fields: { ...draft.fields, legacyPrompt: "a music box" }, uv, originalUV: uv, mask: { ...uv, storageKey: "resource:matte" }, maskSource: "alpha" });
         const project = () => useCanvasStore.getState().openProject(id)!;
         const path = "/screen-creation/" + id;
         spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
@@ -706,7 +742,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(optimize.mock.calls[1][2].geometry).toMatchObject({ width: 1024, height: 1024, hasMask: false });
 
                 await act(async () => screen().setAdvanced({ strength: 0 }));
-                expect(screen().automaticPrompt).toContain("UV silhouette bounds (5,8)–(92,93).");
+                expect(screen().automaticPrompt).toContain("Guide outline bounds (5,8)–(92,93).");
             });
         } finally {
             selection.mockRestore();
@@ -1221,7 +1257,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(input).not.toHaveProperty("standardSubject");
                 expect(input.prompt).toContain("Align fold lines, inner-frame edges");
                 expect(input.prompt).toContain("platform boundaries");
-                expect(input.prompt).toContain("UV silhouette bounds (5,8)–(92,93).");
+                expect(input.prompt).toContain("Guide outline bounds (5,8)–(92,93).");
                 expect(input.prompt).not.toContain("subject reference");
                 expect(input.prompt).toBe(screen().automaticPrompt + "\n\n" + english);
                 expect(submit.mock.calls[0][1].size).toBe("16:9");

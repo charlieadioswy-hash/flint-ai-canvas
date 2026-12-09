@@ -1,6 +1,6 @@
 import { Button } from "antd";
 import { Box, Expand, Frame, Layers3, ScanLine, UserRound } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 import { Checkbox } from "@/components/ui/base/checkbox";
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
@@ -29,7 +29,7 @@ export type ScreenWizardProps = {
 };
 
 const stepContent = [
-    { title: "确认屏幕结构", hint: "核对 UV 的外框和折角。需要限定显示范围时可添加蒙版。", preview: "结构预览", icon: ScanLine },
+    { title: "确认屏幕结构", hint: "核对线稿图的外框和折角。需要限定显示范围时可添加蒙版。", preview: "结构预览", icon: ScanLine },
     { title: "搭建屏内空间", hint: "描述折角两侧如何连接，再确定边框的材质与造型。", preview: "空间与边框预览", icon: Box },
     { title: "设定画面主体", hint: "可直接用文字描述主体，或上传参考图供 AI 优化提示词时提取主体特征。", preview: "结构与主体对照", icon: UserRound },
     { title: "设置光影并生成", hint: "选择本次使用的模型，核对光照、材质与生成输入。", preview: "生成输入预览", icon: Layers3 },
@@ -104,7 +104,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                 <div className="screen-wizard-tabs" role="group" aria-label="结构视图">
                     {(
                         [
-                            ["uv", "UV 原图"],
+                            ["uv", "线稿图"],
                             ["mask", "有效区域"],
                             ["overlay", "叠加检查"],
                         ] as const
@@ -123,7 +123,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                                 eager
                                 storageKey={current === "mask" ? mask?.storageKey : source.storageKey}
                                 src={current === "mask" ? mask?.url || "" : source.url}
-                                alt={current === "mask" ? "显示范围蒙版" : "屏幕 UV 结构图"}
+                                alt={current === "mask" ? "显示范围蒙版" : "屏幕线稿图"}
                                 fallback={<span>图片暂时无法显示</span>}
                             />
                             {current === "overlay" && mask && <ScreenCreationPreviewImage eager className="screen-wizard-mask-overlay" storageKey={mask.storageKey} src={mask.url} alt="显示区域叠加" fallback={null} />}
@@ -131,13 +131,13 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                     ) : (
                         <div className="screen-wizard-empty">
                             <Frame aria-hidden size={32} />
-                            <span>上传屏幕 UV 后在此核对结构</span>
+                            <span>上传屏幕线稿图后在此核对结构</span>
                         </div>
                     )}
                 </div>
             ) : (
                 <div className="screen-wizard-image-grid">
-                    <ImageFigure image={source} title="UV 结构图" />
+                    <ImageFigure image={source} title="线稿图" />
                     {step === 4 ? (
                         <ImageFigure image={mask} title="显示范围蒙版">
                             本次未使用
@@ -152,7 +152,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                     {current === "overlay"
                         ? "浅色叠加区域将在屏内显示，可对照折角、内沿与屏幕边界。"
                         : current === "mask"
-                          ? "白色为屏内，黑色为屏外。用「UV 原图」或「叠加检查」查看折角、内框等结构线。"
+                          ? "白色为屏内，黑色为屏外。用「线稿图」或「叠加检查」查看折角、内框等结构线。"
                           : source?.width && source.height
                             ? "原稿尺寸　" + source.width + " × " + source.height + " px"
                             : "支持黑底结构图和透明 PNG 蒙版。"}
@@ -188,6 +188,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
 
 export function ScreenWizard(props: ScreenWizardProps) {
     const { step, fields, controls, subject, originalUV, onChange } = props;
+    const maskUploadTrigger = useRef<HTMLButtonElement>(null);
     const disabled = controls.loading || controls.uploading || controls.busy;
     const source = originalUV || controls.mask;
     const maskReady = Boolean(controls.effectiveMaskUrl || controls.effectiveMaskStorageKey);
@@ -206,14 +207,23 @@ export function ScreenWizard(props: ScreenWizardProps) {
                 <fieldset disabled={disabled} className="screen-wizard-fields">
                     {step === 1 && (
                         <>
-                            <ImageUpload label="屏幕 UV 结构图" hint="PNG 或 JPEG，可使用黑底 UV 或透明蒙版" value={source || null} disabled={disabled} onUpload={props.onUploadUV} onClear={controls.clearMask} />
+                            <ImageUpload label="屏幕线稿图" hint="PNG 或 JPEG，支持黑底结构图或透明 PNG" value={source || null} disabled={disabled} onUpload={props.onUploadUV} onClear={controls.clearMask} />
                             <ScreenCreationMaskGuide />
                             {source && (
                                 <>
-                                    <ImageUpload label="显示范围蒙版" optional hint="上传同画幅 PNG，支持灰度蒙版、屏外透明或黑底 UV" accept="image/png" value={maskImage} disabled={disabled} onUpload={props.onUploadDisplayMask} />
+                                    <ImageUpload
+                                        label="显示范围蒙版"
+                                        optional
+                                        hint="上传与线稿图同画幅的 PNG，支持灰度蒙版、屏外透明或黑底彩色图"
+                                        accept="image/png"
+                                        value={maskImage}
+                                        disabled={disabled}
+                                        triggerRef={maskUploadTrigger}
+                                        onUpload={props.onUploadDisplayMask}
+                                    />
                                     <p className="screen-creation-hint">
                                         {!maskReady
-                                            ? "当前仅使用 UV，成图保留模型返回的画面。"
+                                            ? "当前仅使用线稿图，成图保留模型返回的画面。可在上方添加显示范围蒙版。"
                                             : props.maskSource === "black-background"
                                               ? "已从画布四周的黑色背景提取候选范围。请核对断线、镂空及屏内黑色区域。"
                                               : props.maskSource === "alpha"
@@ -222,8 +232,15 @@ export function ScreenWizard(props: ScreenWizardProps) {
                                     </p>
                                     {maskReady && (
                                         <div className="screen-wizard-choices">
-                                            <Button size="small" disabled={disabled} onClick={props.onClearDisplayMask}>
-                                                仅使用 UV
+                                            <Button
+                                                size="small"
+                                                disabled={disabled}
+                                                onClick={(event) => {
+                                                    if (event.currentTarget.ownerDocument.activeElement === event.currentTarget) maskUploadTrigger.current?.focus();
+                                                    props.onClearDisplayMask();
+                                                }}
+                                            >
+                                                仅使用线稿图
                                             </Button>
                                         </div>
                                     )}
@@ -247,7 +264,7 @@ export function ScreenWizard(props: ScreenWizardProps) {
                     )}
                     {step === 3 && (
                         <>
-                            <ImageUpload label="主体参考图" optional hint="PNG 或 JPEG，可与屏幕 UV 使用不同画幅" value={subject || null} disabled={disabled} onUpload={props.onUploadSubject} onClear={props.onClearSubject} />
+                            <ImageUpload label="主体参考图" optional hint="PNG 或 JPEG，可与线稿图使用不同画幅" value={subject || null} disabled={disabled} onUpload={props.onUploadSubject} onClear={props.onClearSubject} />
                             {subject && (
                                 <div className="screen-creation-field">
                                     <span>希望参考哪些特征</span>
