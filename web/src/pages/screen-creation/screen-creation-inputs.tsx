@@ -5,16 +5,26 @@ import { cn } from "@/lib/utils";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import type { ScreenCreationImage } from "./screen-creation-types";
 
-export function WizardText({ label, value, setValue, placeholder, multi = false, required = false }: { label: string; value: string; setValue: (s: string) => void; placeholder?: string; multi?: boolean; required?: boolean }) {
+export function WizardText({ label, value, setValue, placeholder, hint, multi = false, required = false }: { label: string; value: string; setValue: (s: string) => void; placeholder?: string; hint?: string; multi?: boolean; required?: boolean }) {
     const id = useId();
-    const props = { id, value, placeholder, onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setValue(e.target.value), "aria-required": required };
+    const hintId = hint ? `${id}-hint` : undefined;
+    const props = { id, value, placeholder, onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setValue(e.target.value), "aria-required": required, "aria-describedby": hintId };
     return (
         <div className="screen-creation-field">
             <label htmlFor={id}>
                 {label}
-                {required && <small className="screen-wizard-required">必填</small>}
+                {required && (
+                    <small className="screen-wizard-required" aria-hidden="true">
+                        必填
+                    </small>
+                )}
             </label>
             {multi ? <Input.TextArea {...props} autoSize={{ minRows: 2, maxRows: 7 }} /> : <Input {...props} />}
+            {hint && (
+                <p id={hintId} className="text-muted-foreground leading-relaxed">
+                    {hint}
+                </p>
+            )}
         </div>
     );
 }

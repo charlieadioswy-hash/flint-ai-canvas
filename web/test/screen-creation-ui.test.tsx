@@ -171,6 +171,20 @@ test("screen setup confirms UV and display area before continuing; generation co
     expect(markup).not.toContain('aria-label="生成方式"');
 });
 
+test("surface finish help remains visible for a filled field and explains where frame details belong", () => {
+    const document = new Window().document;
+    document.body.innerHTML = render({ fields: { ...emptyScreenWizardFields(), finish: "纹理清晰，细节丰富" } });
+    const label = Array.from(document.querySelectorAll("label")).find((element) => element.textContent === "表面材质必填");
+    expect(label?.querySelector("small")?.getAttribute("aria-hidden")).toBe("true");
+    const field = document.getElementById(label!.htmlFor);
+    expect(field?.getAttribute("value")).toBe("纹理清晰，细节丰富");
+    expect(field?.getAttribute("aria-required")).toBe("true");
+    const hint = document.getElementById(field!.getAttribute("aria-describedby")!);
+    expect(hint?.textContent).toContain("屏内画面中墙面、地面或主体的材质");
+    expect(hint?.textContent).toContain("边框材质与造型在第 2 步填写");
+    expect(hint?.textContent).toContain("地面为哑光深灰石材，墙面为细纹磨砂混凝土");
+});
+
 test("screen setup accepts color UV artwork and independent PNG masks, including restored legacy areas", () => {
     const input = { url: "blob:legacy-mask", name: "legacy.png", width: 1200, height: 600 };
     const markup = render({ step: 1, mask: input, effectiveMaskUrl: "blob:display" });

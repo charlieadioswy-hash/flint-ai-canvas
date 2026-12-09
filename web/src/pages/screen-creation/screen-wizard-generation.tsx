@@ -79,7 +79,13 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
                 </div>
             </div>
             <WizardText label="光照方向与氛围" required value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="选择预设或自行填写" />
-            <WizardText label="表面材质" required value={fields.finish} setValue={(finish) => onChange({ finish })} placeholder="例如，木纹清晰，金属装饰保留柔和反射" />
+            <WizardText
+                label="表面材质"
+                required
+                value={fields.finish}
+                setValue={(finish) => onChange({ finish })}
+                hint="写明屏内画面中墙面、地面或主体的材质，可补充纹理和反光效果。边框材质与造型在第 2 步填写。例如，地面为哑光深灰石材，墙面为细纹磨砂混凝土。"
+            />
             <div className="screen-wizard-duo">
                 <label className="screen-creation-field">
                     <span>交付尺寸</span>
