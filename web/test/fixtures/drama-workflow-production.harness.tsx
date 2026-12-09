@@ -38,6 +38,7 @@ const calls = {
     renders: [] as Array<[string, number]>,
     storyboards: [] as string[],
     ensured: [] as Array<[string, string]>,
+    ensurePreservePause: [] as Array<boolean | undefined>,
     allowedMediaNavigation: [] as Array<{ pathname: string; search: string }>,
     warnings: [] as string[],
 };
@@ -111,6 +112,7 @@ beforeEach(() => {
     calls.renders = [];
     calls.storyboards = [];
     calls.ensured = [];
+    calls.ensurePreservePause = [];
     calls.allowedMediaNavigation = [];
     calls.warnings = [];
     casts = [subject];
@@ -163,8 +165,9 @@ mock.module("@/services/api/drama", () => ({
         return { jobs: 1 };
     },
     getDramaWorkflowReadiness: async () => (readinessOverride ? readinessOverride() : workflowReadiness()),
-    ensureDramaEpisodeStoryboard: async (projectId: string, episodeId: string) => {
+    ensureDramaEpisodeStoryboard: async (projectId: string, episodeId: string, options?: { preservePause: true }) => {
         calls.ensured.push([projectId, episodeId]);
+        calls.ensurePreservePause.push(options?.preservePause);
         if (ensureOverride) return ensureOverride(episodeId);
         const current = details.get(episodeId)!;
         const next = { ...current, episode: { ...current.episode, stage: "script" as const }, jobs: [{ id: `script-${episodeId}`, status: "queued" }] as DramaEpisodeDetail["jobs"] };
@@ -422,7 +425,7 @@ function workflowReadiness(readyIds: string[] = []): DramaWorkflowReadiness {
     };
 }
 
-function summary(step: DramaSummary["production"]["guideStep"], episodes: DramaEpisodeRow[]): DramaSummary {
+function summary(step: DramaSummary["production"]["guideStep"], episodes: DramaEpisodeRow[], status: DramaSummary["production"]["status"] = "paused"): DramaSummary {
     return {
         project: {
             id: "project",
@@ -441,7 +444,7 @@ function summary(step: DramaSummary["production"]["guideStep"], episodes: DramaE
         production: {
             revision: 4,
             guideStep: step,
-            status: "paused",
+            status,
             stage: "produce",
             pauseReason: "",
             settings: {
@@ -485,7 +488,7 @@ function LocationProbe() {
     return createElement("output", { "data-location": `${location.pathname}${location.search}` });
 }
 
-async function renderProduction(step: "story" | "preview", data: DramaSummary, path = "/projects/project/guide", waitForQueries = true, options: { busy?: boolean; headerActions?: ReactNode; onConfirmPreview?: (episodeId: string) => void } = {}) {
+async function renderProduction(step: "story" | "preview", data: DramaSummary, path = "/projects/project/guide", waitForQueries = true, options: { busy?: boolean; headerActions?: ReactNode } = {}) {
     const host = document.createElement("div");
     document.body.append(host);
     const root: Root = createRoot(host);
@@ -655,22 +658,18 @@ test("分镜默认选中首集并保留真实分集选项，状态筛选不隐�
     const data = summary("story", [failed, ready]);
     data.production.chapterCount = 2;
     data.production.reservedChapterCount = 7;
-    const confirmed: string[] = [];
     const view = await renderProduction("story", data, "/projects/project/guide?step=story&status=ready", true, {
-        headerActions: <span role="status">确认后完成本次分镜编排</span>,
-        onConfirmPreview: (episodeId) => confirmed.push(episodeId),
+        headerActions: <span role="status">本集生成配置已保存</span>,
     });
     try {
         expect(view.host.textContent).not.toContain("继续选章");
         const guidance = view.host.querySelectorAll('[aria-label="制作流程引导"]');
         expect(guidance).toHaveLength(1);
         expect(guidance[0].closest(".drama-workflow-production-toolbar")).not.toBeNull();
-        expect(guidance[0].textContent).toContain("确认后完成本次分镜编排");
+        expect(guidance[0].textContent).toContain("本集生成配置已保存");
         const toolbar = guidance[0].closest(".drama-workflow-production-toolbar")!;
         expect(view.host.querySelector(".drama-workflow-production-episode > header")).toBeNull();
         expect([...view.host.querySelectorAll("button")].filter((item) => item.textContent === "视频预览")).toEqual([actionButton(toolbar, "视频预览")]);
-        await click(toolbar, "视频预览");
-        expect(confirmed).toEqual([ready.id]);
         const queue = view.host.querySelector('[aria-label="定位队列任务"]');
         expect(queue?.parentElement?.classList.contains("drama-workflow-production")).toBe(true);
         expect(queue?.closest(".drama-workflow-production-scroll")).toBeNull();
@@ -678,6 +677,8 @@ test("分镜默认选中首集并保留真实分集选项，状态筛选不隐�
         expect(options).toEqual([failed.id, ready.id]);
         expect(view.host.querySelector<HTMLSelectElement>('[aria-label="选择集数"]')?.value).toBe(ready.id);
         expect(view.host.querySelector('[aria-label="第 2 集"]')).toBeNull();
+        await click(toolbar, "视频预览");
+        expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain(`/e/${ready.id}?step=preview`);
         expect(calls.actions).toHaveLength(0);
         expect(calls.retried).toHaveLength(0);
     } finally {
@@ -685,19 +686,20 @@ test("分镜默认选中首集并保留真实分集选项，状态筛选不隐�
     }
 });
 
-test("继承选中的待制作集，载入详情后自动确保本集分镜且不调用重新生成", async () => {
-    const draft = draftEpisode("ep-draft", 9);
+test("资产阶段继承选中的待制作集，载入详情后自动启动首稿", async () => {
+    const draft = { ...draftEpisode("ep-draft", 9), assetsReady: true };
     details.set(draft.id, detail(draft, []));
-    const view = await renderProduction("story", summary("story", [ready, draft]), "/projects/project/guide?step=story&episode=ep-draft");
+    const view = await renderProduction("story", summary("assets", [ready, draft], "running"), "/projects/project/guide?step=story&episode=ep-draft");
     try {
         await waitFor(() => calls.ensured.length === 1);
         expect([...new Set(calls.episodes)]).toEqual([draft.id]);
         expect(calls.ensured).toEqual([["project", draft.id]]);
+        expect(calls.ensurePreservePause).toEqual([true]);
         expect(calls.storyboards).toEqual([]);
         expect(calls.changed).toBe(1);
         expect(calls.retried).toHaveLength(0);
         expect(calls.actions).toHaveLength(0);
-        expect(view.host.textContent).toContain("正在准备本集剧本与分镜");
+        await waitFor(() => view.host.textContent?.includes("正在准备本集剧本与分镜") === true);
         expect(view.host.querySelector<HTMLSelectElement>('[aria-label="选择集数"]')?.value).toBe(draft.id);
         await settle();
         expect(calls.ensured).toHaveLength(1);
@@ -715,7 +717,7 @@ test("已完成集实际没有镜头或段时自动确保分镜，旧镜头计�
         expect(calls.ensured).toEqual([["project", emptyDone.id]]);
         expect(calls.storyboards).toEqual([]);
         expect(calls.retried).toEqual([]);
-        expect(view.host.textContent).toContain("正在准备本集剧本与分镜");
+        await waitFor(() => view.host.textContent?.includes("正在准备本集剧本与分镜") === true);
         await settle();
         expect(calls.ensured).toHaveLength(1);
     } finally {
@@ -788,6 +790,34 @@ test("分镜等待详情读取后才启动，迟到详情不启动旧集且切�
     } finally {
         pending.resolve(firstDetail);
         await view.dispose();
+    }
+});
+
+test("直接打开暂停项目的空集保留暂停，显式生成才启动分镜", async () => {
+    const expected: Array<[string, string]> = [];
+    for (const stage of ["draft", "queued", "script"] as const) {
+        const legacy = { ...draftEpisode(`ep-legacy-${stage}`, 4), stage, revision: 2 };
+        const current = detail(legacy, []);
+        details.set(legacy.id, current);
+        ensureOverride = async () => {
+            const next = { ...current, episode: { ...current.episode, stage: "script" as const, revision: 3 } };
+            details.set(legacy.id, next);
+            return next;
+        };
+        const view = await renderProduction("story", summary("assets", [legacy]), `/projects/project/e/${legacy.id}?step=story`);
+        try {
+            expect(calls.ensured).toEqual(expected);
+            expect(view.host.textContent).toContain("本集分镜尚未开始");
+            await click(view.host, "生成分镜");
+            expected.push(["project", legacy.id]);
+            await waitFor(() => calls.ensured.length === expected.length);
+            await settle();
+            expect(calls.ensured).toEqual(expected);
+            expect(calls.ensurePreservePause).toEqual(expected.map(() => undefined));
+            expect(actionButton(view.host, "生成分镜")).toBeUndefined();
+        } finally {
+            await view.dispose();
+        }
     }
 });
 
@@ -923,30 +953,31 @@ test("分镜逐集打开主体使用镜头所属集，切集或切账号后关�
     }
 });
 
-test("文字尚未确认时分镜视频与编辑器生成均不绕过后台", async () => {
+test("已有镜头可生成，漏台词提醒与未完成的段提示词不阻塞出片", async () => {
+    const current = details.get(ready.id)!;
+    details.set(ready.id, { ...current, dialogueCheck: { sourceLines: 2, missingCount: 1, missing: ["去问问她吧。"] } });
     const view = await renderProduction("story", summary("story", [ready]), firstSegmentEditorPath);
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
-        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "blocked");
-        expect(view.host.textContent).toContain("本集文字与提示词尚未就绪");
+        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
+        expect(view.host.textContent).not.toContain("等待本集文字就绪");
+        expect(view.host.querySelector("details.drama-workflow-production-notice")?.textContent).toContain("去问问她吧。");
         await click(view.host, "编辑器生成");
-        expect(calls.videos).toEqual([]);
+        expect(calls.videos).toEqual([[ready.id, "segment-editor", "video-a"]]);
     } finally {
         await view.dispose();
     }
 });
 
-test("story 中就绪集可解锁逐镜视频与批量提示词/资产，不提供段视频批量项也不等待另一失败集", async () => {
-    readinessOverride = async () => workflowReadiness([ready.id]);
+test("逐镜视频与批量提示词和资产可以使用，保留有实际依赖的批量提示", async () => {
     const view = await renderProduction("story", summary("story", [ready, failed]), firstSegmentEditorPath);
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
         await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
-        const notice = view.host.querySelector(".drama-workflow-production-episode-notice");
-        expect(notice?.textContent).toBe("本集文字已就绪，可独立生成视频；其他集可继续处理。");
-        expect(notice?.parentElement?.previousElementSibling?.textContent).toBe("下载全部素材");
         await act(async () => view.host.querySelector<HTMLInputElement>('input[aria-label="选择第 1 集第 1 段"]')!.click());
-        expect([...notice!.parentElement!.querySelectorAll('[role="status"]')].map((item) => item.textContent)).toEqual(["本集文字已就绪，可独立生成视频；其他集可继续处理。", "等待上一段视频生成（需要它的最后一帧）"]);
+        const notice = view.host.querySelector('.drama-workflow-production-batch-notices [role="status"]');
+        expect(notice?.textContent).toBe("等待上一段视频生成（需要它的最后一帧）");
+        expect(notice?.closest(".drama-workflow-production-episode-notices")?.previousElementSibling?.textContent).toBe("下载全部素材");
         expect(view.host.textContent).not.toContain("分镜模型超时");
         expect(calls.episodes).toEqual([ready.id]);
         const batchActions = view.host.querySelector("[data-batch-actions]")?.getAttribute("data-batch-actions") || "";
@@ -963,40 +994,19 @@ test("story 中就绪集可解锁逐镜视频与批量提示词/资产，不提�
     }
 });
 
-test("本集 readiness 读取失败或 production/episode 版本过期均不放行视频", async () => {
-    for (const invalid of ["failed", "production-version", "episode-version"]) {
-        readinessOverride = async () => {
-            if (invalid === "failed") throw new Error("readiness unavailable");
-            const result = workflowReadiness([ready.id]);
-            if (invalid === "production-version") result.revision--;
-            else result.episodes.find((row) => row.episodeId === ready.id)!.revision--;
-            return result;
-        };
-        const view = await renderProduction("story", summary("story", [ready]), firstSegmentEditorPath);
-        try {
-            await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "blocked");
-            await click(view.host, "编辑器生成");
-            expect(calls.videos).toEqual([]);
-            expect(view.host.querySelector("[data-editor]")).not.toBeNull();
-        } finally {
-            await view.dispose();
-        }
-    }
-});
-
-test("readiness 加载时保持禁用，返回当前本集版本后才启用", async () => {
-    const pending = deferred<DramaWorkflowReadiness>();
-    readinessOverride = () => pending.promise;
-    const view = await renderProduction("story", summary("story", [ready]), undefined, false);
+test("分镜页生成不等待整集制作状态接口", async () => {
+    let checks = 0;
+    readinessOverride = async () => {
+        checks++;
+        throw new Error("readiness unavailable");
+    };
+    const view = await renderProduction("story", summary("story", [ready]), firstSegmentEditorPath);
     try {
-        await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "blocked");
-        await act(async () => {
-            pending.resolve(workflowReadiness([ready.id]));
-            await new Promise((resolve) => setTimeout(resolve, 10));
-        });
         await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
+        await click(view.host, "编辑器生成");
+        expect(calls.videos).toEqual([[ready.id, "segment-editor", "video-a"]]);
+        expect(checks).toBe(0);
     } finally {
-        pending.resolve(workflowReadiness([ready.id]));
         await view.dispose();
     }
 });
@@ -1474,7 +1484,7 @@ test("媒体条按真实segmentIndex隔离同场景异段镜头，切镜和返�
     }
 });
 
-test("完成引导后的逐镜制作不展示段提示词失败和重试", async () => {
+test("完成引导后的分镜仍可重试失败的段提示词", async () => {
     const segments = [segment("prompt-failed", 4, { promptStatus: "failed", videoStatus: "failed", videoReprocessable: true }), segment("failed-video", 9, { videoStatus: "failed" })];
     for (const row of [ready, { ...ready, stage: "prompts" as const, finalResourceId: "existing-final", finalStale: true }]) {
         details.set(row.id, detail(row, segments));
@@ -1482,8 +1492,7 @@ test("完成引导后的逐镜制作不展示段提示词失败和重试", async
         try {
             expect(actionButton(view.host, "重试本段后处理")).toBeUndefined();
             expect(actionButton(view.host, "重试本段视频")).toBeUndefined();
-            expect(actionButton(view.host, "重试本段提示词")).toBeUndefined();
-            expect(view.host.textContent).not.toContain("提示词撰写失败");
+            expect(Boolean(actionButton(view.host, "重试本段提示词"))).toBe(true);
             expect(calls.actions).toHaveLength(0);
             expect(calls.videos).toHaveLength(0);
             expect(calls.retried).toHaveLength(0);

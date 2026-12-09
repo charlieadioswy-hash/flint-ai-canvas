@@ -38,6 +38,9 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 	if kind == "video" {
 		metadata["dramaShotPromptHash"] = dramaShotMediaDigest(stringValue(plan.request.Input["prompt"]))
 		metadata["dramaShotCameraPromptVersion"] = dramaShotCameraPromptVersion
+		if key := plan.view.Config.unwrittenSegmentKey; key != "" {
+			metadata["dramaShotUnwrittenSegmentKey"] = key
+		}
 	}
 	prepare := &creationTaskPreparation{}
 	plan.request.creationPrepare = prepare

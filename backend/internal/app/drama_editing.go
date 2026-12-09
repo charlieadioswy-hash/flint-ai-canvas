@@ -494,9 +494,6 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 	if err != nil {
 		return model.DramaShot{}, err
 	}
-	if err := requireDramaGuideComplete(productionRow); err != nil {
-		return model.DramaShot{}, err
-	}
 	if req.Position != "after" && req.Position != "before" {
 		return model.DramaShot{}, BadAuthRequest("请选择插入到镜头之前还是之后")
 	}
@@ -504,9 +501,6 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 	if err := s.repo.Transaction(func(tx *repository.Repository) error {
 		currentProduction, err := tx.DramaProductionForUpdate(project.ID)
 		if err != nil {
-			return err
-		}
-		if err := requireDramaGuideComplete(currentProduction); err != nil {
 			return err
 		}
 		anchor, err := tx.DramaShot(project.ID, shotID)
@@ -536,7 +530,10 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 			Scene: anchor.Scene, SceneCastID: anchor.SceneCastID, CastIDsJSON: firstNonEmpty(anchor.CastIDsJSON, "[]"), PropIDsJSON: "[]",
 			ShotSize: anchor.ShotSize, Camera: "固定", Transition: production.TransitionCut, DurationMs: settings.Storyboard.ShotMs(0, ""), CreatedAt: now, UpdatedAt: now,
 		}
-		return tx.InsertDramaShot(shot)
+		if err := tx.InsertDramaShot(shot); err != nil {
+			return err
+		}
+		return tx.AdvanceDramaGuideRevision(project.ID)
 	}); err != nil {
 		return model.DramaShot{}, err
 	}
@@ -547,9 +544,6 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 func (s *Service) DeleteDramaShot(userID, projectID, shotID string) error {
 	project, productionRow, err := s.dramaForUser(userID, projectID)
 	if err != nil {
-		return err
-	}
-	if err := requireDramaGuideComplete(productionRow); err != nil {
 		return err
 	}
 	if err := s.repo.Transaction(func(tx *repository.Repository) error {
@@ -576,7 +570,10 @@ func (s *Service) DeleteDramaShot(userID, projectID, shotID string) error {
 		if err := checkDramaStoryEdit(shots, shot.StoryIndex, -shot.DurationMs); err != nil {
 			return err
 		}
-		return tx.DeleteDramaShot(*shot)
+		if err := tx.DeleteDramaShot(*shot); err != nil {
+			return err
+		}
+		return tx.AdvanceDramaGuideRevision(project.ID)
 	}); err != nil {
 		return err
 	}

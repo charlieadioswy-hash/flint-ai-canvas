@@ -227,23 +227,27 @@ func TestDramaEnsureEpisodeStoryboardDoesNotStartLegacyQueuedEpisodes(t *testing
 }
 
 func TestDramaRescriptEpisodeResumesPausedActiveGuide(t *testing.T) {
-	fixture := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
-	svc := fixture.svc
-	projectID, episodeID := fixture.summary.Project.ID, fixture.shot.EpisodeID
-	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusPaused, "stage": model.DramaStageProduce}); err != nil {
-		t.Fatal(err)
-	}
-	before, err := svc.repo.DramaProduction(projectID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	detail, err := svc.RescriptDramaEpisode("usr-drama", projectID, episodeID)
-	if err != nil {
-		t.Fatalf("paused guided rescript must resume without conflicting with its own revision update: %v", err)
-	}
-	after, err := svc.repo.DramaProduction(projectID)
-	if err != nil || after.Status != model.DramaStatusRunning || after.GuideStep != model.DramaGuideStory || after.Revision != before.Revision+1 || detail.Episode.Stage != model.DramaEpisodeScript || len(detail.Shots) != 0 || len(detail.Segments) != 0 {
-		t.Fatalf("resume and reset must commit once together: before=%+v after=%+v detail=%+v err=%v", before, after, detail, err)
+	for _, step := range []string{model.DramaGuideAssets, model.DramaGuideStory} {
+		t.Run(step, func(t *testing.T) {
+			fixture := newDramaGuideRevisionFixture(t, step)
+			svc := fixture.svc
+			projectID, episodeID := fixture.summary.Project.ID, fixture.shot.EpisodeID
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusPaused, "stage": model.DramaStageProduce}); err != nil {
+				t.Fatal(err)
+			}
+			before, err := svc.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			detail, err := svc.RescriptDramaEpisode("usr-drama", projectID, episodeID)
+			if err != nil {
+				t.Fatalf("paused guided rescript must resume without conflicting with its own revision update: %v", err)
+			}
+			after, err := svc.repo.DramaProduction(projectID)
+			if err != nil || after.Status != model.DramaStatusRunning || after.GuideStep != model.DramaGuideStory || after.Revision != before.Revision+1 || detail.Episode.Stage != model.DramaEpisodeScript || len(detail.Shots) != 0 || len(detail.Segments) != 0 {
+				t.Fatalf("resume and reset must commit once together: before=%+v after=%+v detail=%+v err=%v", before, after, detail, err)
+			}
+		})
 	}
 }
 

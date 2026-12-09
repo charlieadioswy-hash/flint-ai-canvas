@@ -689,6 +689,9 @@ func TestComposeDramaEpisodeWhilePausedDoesNotRegenerateOrCompleteEpisode(t *tes
 	if _, err := svc.repo.UpdateDramaSegmentRevision(segments[0].ID, segments[0].Revision, map[string]any{"video_status": model.DramaMediaQueued, "video_resource_id": ""}); err != nil {
 		t.Fatal(err)
 	}
+	if err := svc.repo.CreateDramaJobs([]model.DramaJob{{ID: newID(), ProjectID: project, EpisodeID: episode.ID, ShotID: segments[0].ID, Kind: model.DramaJobSegmentPrompt, Status: model.DramaJobQueued}}); err != nil {
+		t.Fatal(err)
+	}
 	before := len(fake.requests)
 	queued, err := svc.ComposeDramaEpisode("usr-drama", project, episode.ID)
 	if err != nil || queued.ComposeJob == nil || queued.ComposeJob.Status != model.DramaJobQueued || queued.Episode.FinalResourceID != episode.FinalResourceID {

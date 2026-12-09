@@ -294,3 +294,41 @@ func TestDramaGuideRevisionKeepsWorkbenchTextRegeneration(t *testing.T) {
 		})
 	}
 }
+
+func TestDramaSavedShotsCanBeInsertedAndDeletedBeforeTextApproval(t *testing.T) {
+	fixture := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	svc := fixture.svc
+	projectID := fixture.summary.Project.ID
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"stage": model.DramaStageProduce}); err != nil {
+		t.Fatal(err)
+	}
+	before, err := svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteDramaShot("usr-drama", projectID, fixture.shot.ID); !isAppErrorStatus(err, 400) || err.Error() != "这是当前剧情段唯一的镜头，可以修改镜头，或重新编排本集" {
+		t.Fatalf("the final shot in the segment must stay: %v", err)
+	}
+	added, err := svc.InsertDramaShot("usr-drama", projectID, fixture.shot.ID, InsertDramaShotRequest{Position: "after"})
+	if err != nil || added.Position != fixture.shot.Position+1 || added.SegmentIndex != fixture.shot.SegmentIndex {
+		t.Fatalf("inserting into the saved segment: %+v %v", added, err)
+	}
+	if err := svc.DeleteDramaShot("usr-drama", projectID, added.ID); err != nil {
+		t.Fatal(err)
+	}
+	shots, err := svc.repo.DramaShots(fixture.shot.EpisodeID)
+	if err != nil || len(shots) != 1 || shots[0].ID != fixture.shot.ID {
+		t.Fatalf("original shot should remain: %+v %v", shots, err)
+	}
+	segment, err := svc.repo.DramaSegment(projectID, fixture.segment.ID)
+	if err != nil || segment.PromptStatus != model.DramaPromptConflict || segment.VideoPromptOverride != fixture.segment.VideoPromptOverride {
+		t.Fatalf("only the saved prompt status should be invalidated: %+v %v", segment, err)
+	}
+	p, err := svc.repo.DramaProduction(projectID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.GuideStep != model.DramaGuideStory || p.Revision != before.Revision+2 {
+		t.Fatalf("accepted edits should advance the existing snapshot: step=%s revision=%d, before=%d", p.GuideStep, p.Revision, before.Revision)
+	}
+}

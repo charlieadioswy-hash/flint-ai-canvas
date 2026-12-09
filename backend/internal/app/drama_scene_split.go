@@ -162,8 +162,8 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 		return plan, BadAuthRequest("原段缺失，请先修复本集分镜")
 	}
 	blocked := func(reason string) (dramaSceneSplitPlan, error) { plan.view.Reason = reason; return plan, nil }
-	if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-		return blocked("请先完成资产确认与分镜文字制作")
+	if dramaStoryboardConfigurationPending(p) {
+		return blocked("请先完成作品配置与初次资产提取")
 	}
 	active, err := repo.DramaSceneSplitActive(projectID, episodeID)
 	if err != nil {

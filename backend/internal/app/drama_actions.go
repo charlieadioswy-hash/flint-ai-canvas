@@ -374,8 +374,8 @@ func (s *Service) rescriptDramaEpisode(userID, projectID, episodeID string, prev
 	if err != nil {
 		return DramaEpisodeDetail{}, err
 	}
-	if dramaGuideActive(productionRow) && productionRow.GuideStep != model.DramaGuideStory {
-		return DramaEpisodeDetail{}, BadAuthRequest("请先确认资产文字设定，再改编剧本")
+	if dramaStoryboardConfigurationPending(productionRow) {
+		return DramaEpisodeDetail{}, BadAuthRequest("制作配置或本集初次资产提取尚未完成")
 	}
 	episode, err := s.repo.DramaEpisode(project.ID, episodeID)
 	if err != nil {
@@ -392,7 +392,7 @@ func (s *Service) rescriptDramaEpisode(userID, projectID, episodeID string, prev
 	if dramaGuideActive(productionRow) {
 		expected = &productionRow.Revision
 	}
-	if err := s.withDramaGuideEdit(projectID, expected, false, func(tx *repository.Repository) error {
+	if err := s.withDramaStoryboardEdit(projectID, expected, false, func(tx *repository.Repository) error {
 		currentProduction, err := tx.DramaProductionForUpdate(projectID)
 		if err != nil {
 			return err
@@ -449,16 +449,25 @@ type dramaComposePayload struct {
 	Source   string        `json:"source,omitempty"`
 }
 
-func checkDramaCompositionGuide(repo *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode) error {
-	if !dramaGuideActive(p) {
+func checkDramaCompositionTextJobs(repo *repository.Repository, p *model.DramaProduction, episodeID string, jobs []model.DramaJob) error {
+	if !dramaCompositionWaitsForText(p) {
 		return nil
 	}
-	readiness, err := dramaWorkflowEpisodeReadiness(repo, p, episode)
-	if err != nil {
-		return err
+	if jobs == nil {
+		var err error
+		jobs, err = repo.DramaJobsByStatus(p.ProjectID, model.DramaJobQueued, model.DramaJobRunning)
+		if err != nil {
+			return err
+		}
 	}
-	if !readiness.TextReady {
-		return BadAuthRequest(readiness.BlockingReason)
+	for _, job := range jobs {
+		changing, err := dramaEpisodeHasChangingText(job, episodeID)
+		if err != nil {
+			return err
+		}
+		if changing {
+			return dramaGuideConflict("本集相关文字任务正在进行，请完成后再合成")
+		}
 	}
 	return nil
 }
@@ -482,7 +491,7 @@ func (s *Service) ComposeDramaEpisode(userID, projectID, episodeID string) (Dram
 		if err != nil {
 			return dramaLookupError(err)
 		}
-		if err := checkDramaCompositionGuide(tx, productionRow, episode); err != nil {
+		if err := checkDramaCompositionTextJobs(tx, productionRow, episodeID, nil); err != nil {
 			return err
 		}
 		aspect := dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode).AspectRatio
@@ -1249,13 +1258,15 @@ func (s *Service) RetryFailedDramaEpisode(userID, projectID, episodeID string) (
 		if dramaGuideActive(productionRow) && !dramaGuideActive(current) {
 			return repository.ErrDramaGuideChanged
 		}
-		count, err = tx.RetryDramaEpisodeText(projectID, episodeID, keepFailedDramaStoryboardDraft(tx, current))
+		recoverableDrafts := 0
+		count, err = tx.RetryDramaEpisodeText(projectID, episodeID, keepFailedDramaStoryboardDraft(tx, current, &recoverableDrafts))
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return NewAppError(http.StatusNotFound, "剧集不存在或不属于当前短剧")
 		}
 		if err != nil {
 			return err
 		}
+		count += recoverableDrafts
 		if count > 0 && dramaGuideActive(current) {
 			return tx.UpdateDramaGuideIf(projectID, current.Revision, current.GuideStep, map[string]any{})
 		}

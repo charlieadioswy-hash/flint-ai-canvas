@@ -26,7 +26,9 @@ func (s *Service) RetryDramaProjectText(userID, projectID string) (map[string]an
 		if p.GuideStep == model.DramaGuideConfiguring {
 			return BadAuthRequest("请先确认制作方案，再重试文字任务")
 		}
-		count, err = tx.RetryDramaProjectText(p, keepFailedDramaStoryboardDraft(tx, p))
+		recoverableDrafts := 0
+		count, err = tx.RetryDramaProjectText(p, keepFailedDramaStoryboardDraft(tx, p, &recoverableDrafts))
+		count += recoverableDrafts
 		if err != nil || count == 0 {
 			return err
 		}

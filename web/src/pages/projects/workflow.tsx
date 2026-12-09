@@ -14,14 +14,15 @@ import { DRAMA_STYLE_PROMPT_MAX_LENGTH } from "@/lib/drama/style-limits";
 import { ApiError } from "@/services/api/request";
 import {
     confirmDramaGuide,
+    ensureDramaEpisodeStoryboard,
     getDramaEpisodeStyle,
     listDramaJobs,
     rescriptDramaEpisode,
     retryDramaProjectText,
+    startDrama,
     updateDramaEpisodeStyle,
     updateDramaSettings,
     updateDramaWorkflowStyle,
-    type DramaGuideStep,
     type DramaSettings,
     type DramaSummary,
 } from "@/services/api/drama";
@@ -46,13 +47,15 @@ import { WorkflowImpact } from "./workflow-impact";
 import { WorkflowSourceReview } from "./workflow-source";
 import { WorkflowModeDialog } from "./workflow-mode-dialog";
 import { WorkflowEpisodes } from "./workflow-episodes";
-import { episodeAssetsPending, episodeWorkflowEntryStep, EPISODE_WORKFLOW_STEPS, isWorkflowStepAllowed, resolveWorkflowStep, WORKFLOW_STEPS, type WorkflowStep } from "./workflow-state";
+import { episodeAssetsPending, episodeWorkflowEntryStep, EPISODE_WORKFLOW_STEPS, isWorkflowStepAllowed, resolveWorkflowStep, smartDramaDirectoryPending, WORKFLOW_STEPS, type WorkflowStep } from "./workflow-state";
 import "./drama.css";
 import "./guide.css";
 import "./workflow.css";
 
 type SettingsDraft = { value: DramaSettings; baseline: DramaSettings; revision: number; episodeRevision?: number };
+type AutomaticGuideStep = "assets" | "story";
 const BIBLE_JOBS = { kinds: ["bible"] } as const;
+const PLAN_JOBS = { kinds: ["plan"] } as const;
 
 function sameSettings(left: DramaSettings, right: DramaSettings) {
     return JSON.stringify(left) === JSON.stringify(right);
@@ -68,10 +71,63 @@ export default function DramaWorkflowPage() {
 
 function DramaWorkflowProject({ projectId, episodeScope }: { projectId: string; episodeScope: string }) {
     const [deletedEpisodeIds, setDeletedEpisodeIds] = useState<string[]>([]);
-    return <DramaWorkflowSession key={episodeScope} projectId={projectId} deletedEpisodeIds={deletedEpisodeIds} onEpisodeDeleted={(id) => setDeletedEpisodeIds((previous) => [...previous, id])} />;
+    const queryClient = useQueryClient();
+    const { capture, isCurrent } = useDramaOperationScope(projectId);
+    const lastAutomaticGuideRevision = useRef(-1);
+    const {
+        mutate: confirmAutomatically,
+        variables: automaticGuideVariables,
+        error: automaticGuideError,
+    } = useMutation({
+        mutationFn: ({ step, revision, ticket }: { step: AutomaticGuideStep; revision: number; ticket: ReturnType<typeof capture> }) => {
+            if (!isCurrent(ticket)) throw new Error("作品或登录状态已变化");
+            return confirmDramaGuide(ticket.projectId, { expectedStep: step, expectedRevision: revision, ...(step === "assets" ? { planOnly: true } : {}) });
+        },
+        onSuccess: (next, { ticket }) => {
+            if (!isCurrent(ticket)) return;
+            queryClient.setQueryData<DramaSummary>(dramaKeys.summary(ticket.projectId), (current) => (current && current.production.revision > next.production.revision ? current : next));
+            void queryClient.invalidateQueries({ queryKey: ["drama", ticket.projectId] });
+        },
+        onError: (error, { ticket }) => {
+            if (isCurrent(ticket) && error instanceof ApiError && (error.reason === "conflict" || error.status === 409)) {
+                void queryClient.invalidateQueries({ queryKey: dramaKeys.summary(ticket.projectId) });
+            }
+        },
+    });
+    const advanceGuide = useCallback(
+        (step: AutomaticGuideStep, revision: number, retry = false) => {
+            // 只使用当前版本尝试一次，切集与轮询都不会重复提交这一版本。
+            if (revision < lastAutomaticGuideRevision.current || (!retry && revision === lastAutomaticGuideRevision.current)) return;
+            lastAutomaticGuideRevision.current = revision;
+            confirmAutomatically({ step, revision, ticket: capture() });
+        },
+        [capture, confirmAutomatically],
+    );
+    return (
+        <DramaWorkflowSession
+            key={episodeScope}
+            projectId={projectId}
+            deletedEpisodeIds={deletedEpisodeIds}
+            onEpisodeDeleted={(id) => setDeletedEpisodeIds((previous) => [...previous, id])}
+            advanceGuide={advanceGuide}
+            smartPlanStartError={automaticGuideVariables?.step === "assets" ? automaticGuideError?.message : undefined}
+        />
+    );
 }
 
-function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }: { projectId: string; deletedEpisodeIds: string[]; onEpisodeDeleted: (id: string) => void }) {
+function DramaWorkflowSession({
+    projectId,
+    deletedEpisodeIds,
+    onEpisodeDeleted,
+    advanceGuide,
+    smartPlanStartError,
+}: {
+    projectId: string;
+    deletedEpisodeIds: string[];
+    onEpisodeDeleted: (id: string) => void;
+    advanceGuide: (step: AutomaticGuideStep, revision: number, retry?: boolean) => void;
+    smartPlanStartError?: string;
+}) {
     const { episodeId: routeEpisodeId } = useParams();
     const userId = useUserStore((state) => state.user?.id);
     const navigate = useNavigate();
@@ -112,19 +168,20 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
     });
 
     const stage = summary?.guide?.step || summary?.production.guideStep || "";
-    const extractionJobs = useQuery({
-        queryKey: dramaKeys.jobList(projectId, BIBLE_JOBS),
-        queryFn: ({ signal }) => listDramaJobs(projectId, 120, signal, BIBLE_JOBS),
-        enabled: Boolean(summary && stage === "assets" && summary.production.stage === "bible"),
+    const smartPlanPending = Boolean(summary && smartDramaDirectoryPending(summary));
+    const planning = stage === "story" && summary?.production.settings.episodeMode === "auto" && !summary.production.planDone;
+    const extracting = stage === "assets" && summary?.production.stage === "bible";
+    const initialTextJobFilter = planning ? PLAN_JOBS : BIBLE_JOBS;
+    const initialTextJobs = useQuery({
+        queryKey: [...dramaKeys.jobList(projectId, initialTextJobFilter), summary?.jobCounts.failed || 0],
+        queryFn: ({ signal }) => listDramaJobs(projectId, 120, signal, initialTextJobFilter),
+        enabled: planning || extracting,
         refetchInterval: jobsActive ? 2_500 : false,
     });
-    const latestExtraction = extractionJobs.data?.jobs.filter((job) => job.kind === "bible").sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
-    const textFailed = Boolean(
-        summary &&
-        (summary.inbox?.some((item) => item.kind === "segment_failed" && item.media === "prompt") ||
-            summary.episodes.some((episode) => episode.stage === "script" && episode.error) ||
-            (stage === "assets" && summary.production.stage === "bible" && latestExtraction?.status === "failed")),
-    );
+    const latestInitialTextJob = initialTextJobs.data?.jobs.filter((job) => job.kind === initialTextJobFilter.kinds[0]).sort((left, right) => right.createdAt.localeCompare(left.createdAt))[0];
+    const initialTextFailed = (extracting || planning) && latestInitialTextJob?.status === "failed";
+    const smartPlanPaused = (smartPlanPending || planning) && summary?.production.status === "paused";
+    const textFailed = Boolean(summary && (summary.inbox?.some((item) => item.kind === "segment_failed" && item.media === "prompt") || summary.episodes.some((episode) => episode.stage === "script" && episode.error) || initialTextFailed));
     const requested = searchParams.get("step");
     const management = searchParams.get("manage");
     const managing = management !== null || Boolean(summary && summary.episodes.length > 0 && stage !== "configuring" && !summary.production.hasDraftForm && !routeEpisodeId && !searchParams.has("step") && !searchParams.has("episode"));
@@ -136,7 +193,16 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
     const assetsPending = Boolean(summary && episodeAssetsPending(summary, selectedEpisodeId));
     const resolvedStep = summary && allEpisodesPreview && isWorkflowStepAllowed(summary, "preview", { manualPreview: true }) ? "preview" : summary ? resolveWorkflowStep(summary, requested, selectedEpisodeId) : "review";
     const active = managing ? (managementTab === "script" ? "review" : managementTab === "style" ? "style" : managementTab === "assets" ? "assets" : "story") : routeEpisodeId && resolvedStep === "source" ? "review" : resolvedStep;
+    const showSmartPlanStatus = (active === "assets" && !managing && smartPlanPending && (stage === "assets" || planning)) || (planning && (active === "assets" || episodesView) && (smartPlanPaused || initialTextFailed));
     const steps = routeEpisodeId ? EPISODE_WORKFLOW_STEPS : WORKFLOW_STEPS;
+    const canStartSmartPlan = !managing && active === "assets" && summary?.guide?.step === "assets" && summary.guide.canConfirm && smartPlanPending && !extracting;
+    const canFinishPreviewGuide = active === "preview" && summary?.guide?.step === "story" && summary.guide.canConfirm;
+    const automaticGuideRevision = summary?.production.revision;
+    useEffect(() => {
+        if (automaticGuideRevision === undefined) return;
+        if (canStartSmartPlan) advanceGuide("assets", automaticGuideRevision);
+        else if (canFinishPreviewGuide) advanceGuide("story", automaticGuideRevision);
+    }, [automaticGuideRevision, canStartSmartPlan, canFinishPreviewGuide, advanceGuide]);
     useEffect(() => {
         if (!summary || managing) return;
         const explicitEpisodeId = routeEpisodeId || queryEpisodeId;
@@ -249,39 +315,29 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
     };
 
     const confirm = useMutation({
-        mutationFn: async ({ expectedStep, ticket, modeSettings, episodeId }: { expectedStep: DramaGuideStep; ticket: ReturnType<typeof operation.capture>; modeSettings?: DramaSettings; episodeId?: string; episodeNumber?: number }) => {
+        mutationFn: async ({ ticket, episodeId }: { ticket: ReturnType<typeof operation.capture>; episodeId?: string; episodeNumber?: number }) => {
             if (!operation.isCurrent(ticket)) throw new Error("作品或登录状态已变化，请重新操作");
             if (!summary || !settings) throw new Error("作品还没加载完成");
             if (sourceState.dirty || sourceState.busy) throw new Error("请先保存或放弃当前修改");
-            if (settingsDirty && expectedStep !== "configuring") throw new Error("请先保存或放弃风格调整");
             if (settingsDraft && settingsDraft.revision !== summary.production.revision) throw new Error("配置已有更新，请重新载入后再确认");
             return confirmDramaGuide(projectId, {
-                expectedStep,
+                expectedStep: "configuring",
                 expectedRevision: summary.production.revision,
-                ...((expectedStep === "configuring" || expectedStep === "assets") && episodeId ? { episodeId } : {}),
-                ...(expectedStep === "configuring" ? { settings } : modeSettings ? { settings: modeSettings } : {}),
+                ...(episodeId ? { episodeId } : {}),
+                settings,
             });
         },
-        onSuccess: async (next, { ticket, expectedStep, episodeId, episodeNumber }) => {
+        onSuccess: async (next, { ticket, episodeNumber }) => {
             if (!operation.isCurrent(ticket)) return;
             setSettingsDraft(null);
             setModeTarget(undefined);
             queryClient.setQueryData(dramaKeys.summary(projectId), next);
             const params = new URLSearchParams(searchParams);
             params.delete("manage");
-            let confirmedEpisodeId = episodeId;
-            if (expectedStep === "configuring") {
-                confirmedEpisodeId = (episodeNumber === undefined ? next.episodes.slice().sort((left, right) => left.number - right.number)[0] : next.episodes.find((episode) => episode.number === episodeNumber))?.id;
-            }
-            if (expectedStep === "configuring" || expectedStep === "assets") {
-                for (const key of ["scope", "segment", "shot", "editor", "media", "status"]) params.delete(key);
-                if (!routeEpisodeId && confirmedEpisodeId) params.set("episode", confirmedEpisodeId);
-            }
-            if (expectedStep === "story") {
-                for (const key of ["scope", "segment", "shot", "editor", "media", "status"]) params.delete(key);
-                if (!routeEpisodeId && confirmedEpisodeId) params.set("episode", confirmedEpisodeId);
-            }
-            params.set("step", expectedStep === "story" ? "preview" : resolveWorkflowStep(next, undefined, confirmedEpisodeId));
+            const confirmedEpisodeId = (episodeNumber === undefined ? next.episodes.slice().sort((left, right) => left.number - right.number)[0] : next.episodes.find((episode) => episode.number === episodeNumber))?.id;
+            for (const key of ["scope", "segment", "shot", "editor", "media", "status"]) params.delete(key);
+            if (!routeEpisodeId && confirmedEpisodeId) params.set("episode", confirmedEpisodeId);
+            params.set("step", resolveWorkflowStep(next, undefined, confirmedEpisodeId));
             // 只放行服务端确认成功后的这一次内部推进，编辑/确认期间的离开保护继续生效。
             if (routeEpisodeId && confirmedEpisodeId && routeEpisodeId !== confirmedEpisodeId) {
                 const pathname = `/projects/${encodeURIComponent(projectId)}/e/${encodeURIComponent(confirmedEpisodeId)}`;
@@ -398,7 +454,9 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
     const rescript = useMutation({
         mutationFn: ({ episodeId, ticket }: { episodeId: string; ticket: ReturnType<typeof operation.capture> }) => {
             if (!operation.isCurrent(ticket)) throw new Error("作品或登录状态已变化，请重新操作");
-            if (stage === "assets" || !summary?.episodes.some((episode) => episode.id === episodeId && episode.assetsReady !== false)) throw new Error("本集状态已更新，请刷新后再编排剧本");
+            const episode = summary?.episodes.find((item) => item.id === episodeId);
+            if (stage === "configuring" || !episode || episode.assetsReady === false) throw new Error("本集状态已更新，请刷新后再编排剧本");
+            if (stage === "assets" && !episode.shotCount && !episode.stats?.segments) return ensureDramaEpisodeStoryboard(ticket.projectId, episodeId);
             return rescriptDramaEpisode(ticket.projectId, episodeId);
         },
         onSuccess: (detail, { episodeId, ticket }) => {
@@ -413,7 +471,7 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
             setSearchParams(params, { replace: true });
             void queryClient.invalidateQueries({ queryKey: ["drama", ticket.projectId] });
             void queryClient.invalidateQueries({ queryKey: ["drama-episode-style", userId, ticket.projectId, episodeId] });
-            message.success("已开始重新编排本集剧本");
+            message.success("已提交本集分镜编排");
         },
         onError: (error, { ticket }) => {
             if (!operation.isCurrent(ticket)) return;
@@ -436,6 +494,23 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
         },
         onError: (error, ticket) => {
             if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "重试失败");
+        },
+    });
+
+    const resumeSmartPlan = useMutation({
+        mutationFn: (ticket: ReturnType<typeof operation.capture>) => {
+            if (!operation.isCurrent(ticket)) throw new Error("作品或登录状态已变化，请重新操作");
+            return startDrama(ticket.projectId);
+        },
+        onSuccess: (next, ticket) => {
+            if (!operation.isCurrent(ticket)) return;
+            queryClient.setQueryData<DramaSummary>(dramaKeys.summary(ticket.projectId), (current) => (current && current.production.revision > next.production.revision ? current : next));
+            void queryClient.invalidateQueries({ queryKey: ["drama", ticket.projectId] });
+        },
+        onError: (error, ticket) => {
+            if (!operation.isCurrent(ticket)) return;
+            message.error(error instanceof Error ? error.message : "继续制作失败");
+            refresh();
         },
     });
 
@@ -462,19 +537,16 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
     }, [generationKey, generationDirty, settingsDraft, settingsStale, episodeConfigurationBusy, workflowBusy, configIssue, blocker.state, otherSettingsDirty, configurationSyncError]);
     const canConfirm = Boolean(summary?.guide?.canConfirm) && !episodeConfigurationBusy && !settingsStale && !generationDirty && !workflowBusy && !sourceState.dirty && !sourceState.busy && !(settingsDirty && !initialConfiguration);
     const canArrange =
+        Boolean(selectedEpisodeId && summary?.episodes.some((episode) => episode.id === selectedEpisodeId)) &&
         !assetsPending &&
-        (stage === "assets"
-            ? canConfirm
-            : Boolean(selectedEpisodeId && summary?.episodes.some((episode) => episode.id === selectedEpisodeId)) &&
-              !workflowBusy &&
-              !episodeConfigurationBusy &&
-              !settingsStale &&
-              !settingsDirty &&
-              !sourceState.dirty &&
-              !sourceState.busy &&
-              !media.state.submitting &&
-              !retryText.isPending);
-    const blocking = (stage === "assets" && active === "assets") || (stage === "story" && active === "story") ? summary?.guide?.blockingReason : undefined;
+        !workflowBusy &&
+        !episodeConfigurationBusy &&
+        !settingsStale &&
+        !settingsDirty &&
+        !sourceState.dirty &&
+        !sourceState.busy &&
+        !media.state.submitting &&
+        !retryText.isPending;
     const footerStatus = configurationSyncError ? (
         <span role="alert">
             {configurationSyncError}
@@ -502,8 +574,6 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
         <span role="status">正在同步生成配置…</span>
     ) : settingsDirty ? (
         <span>{initialConfiguration ? "配置调整会随确认一起提交。" : "风格调整尚未保存，保存只应用于后续制作。"}</span>
-    ) : blocking && active !== "assets" ? (
-        <span role="status">{blocking}</span>
     ) : sourceState.dirty ? (
         <span>当前内容尚未保存</span>
     ) : null;
@@ -587,6 +657,35 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
                 {summary && settings ? (
                     <>
                         <div className={`drama-workflow-body app-workspace-scroll${!episodesView && (active === "story" || active === "preview") ? " is-production" : ""}`}>
+                            {showSmartPlanStatus ? (
+                                canStartSmartPlan && smartPlanStartError ? (
+                                    <div className="drama-workflow-notice" role="alert">
+                                        <p>{smartPlanStartError}</p>
+                                        <Button onClick={() => advanceGuide("assets", revision, true)}>重试启动分集规划</Button>
+                                    </div>
+                                ) : (
+                                    <div className="drama-workflow-notice">
+                                        <p role={initialTextFailed ? "alert" : "status"}>
+                                            {initialTextFailed
+                                                ? latestInitialTextJob?.error || (planning ? "分集规划失败" : "主体资产提取失败")
+                                                : smartPlanPaused
+                                                  ? summary.production.pauseReason || (extracting ? "主体资产提取已暂停" : "分集规划已暂停")
+                                                  : extracting
+                                                    ? "主体资产提取完成后将自动规划分集"
+                                                    : "正在规划分集"}
+                                        </p>
+                                        {initialTextFailed ? (
+                                            <Button loading={retryText.isPending} onClick={() => retryText.mutate(operation.capture())}>
+                                                重试失败的文字任务
+                                            </Button>
+                                        ) : smartPlanPaused && (extracting || planning) ? (
+                                            <Button loading={resumeSmartPlan.isPending} onClick={() => resumeSmartPlan.mutate(operation.capture())}>
+                                                {extracting ? "继续资产提取" : "继续分集规划"}
+                                            </Button>
+                                        ) : null}
+                                    </div>
+                                )
+                            ) : null}
                             {episodeStyleId && episodeStyleQuery.isError ? (
                                 <WorkspaceErrorState compact title="本集配置读取失败" description="请重新读取后再编辑或生成。" onRetry={() => void episodeStyleQuery.refetch()} />
                             ) : episodeConfigurationBusy ? (
@@ -694,12 +793,12 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
                             ) : null}
                             {active === "assets" ? (
                                 <div className="drama-workflow-assets">
-                                    {!managing && (blocking || assetsPending) ? (
+                                    {!managing && assetsPending ? (
                                         <p className="drama-workflow-notice" role="status">
-                                            {blocking || "本集角色、场景和道具尚未提取完毕"}
+                                            本集角色、场景和道具尚未提取完毕
                                         </p>
                                     ) : null}
-                                    {textFailed ? (
+                                    {textFailed && !(showSmartPlanStatus && initialTextFailed) ? (
                                         <Button loading={retryText.isPending} onClick={() => retryText.mutate(operation.capture())}>
                                             重试失败的文字任务
                                         </Button>
@@ -726,7 +825,7 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
                                         }}
                                         onDirtyChange={sourceChanged}
                                         onContinue={
-                                            !managing
+                                            !managing && !smartPlanPending
                                                 ? () => {
                                                       if (canArrange) setModeTarget({ episodeId: selectedEpisodeId, initial: stage === "assets" });
                                                   }
@@ -742,8 +841,6 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
                                     summary={episodeSummary!}
                                     step={active}
                                     headerActions={storyHeaderActions}
-                                    onConfirmPreview={stage === "story" && canConfirm ? (episodeId) => confirm.mutate({ expectedStep: "story", episodeId, ticket: operation.capture() }) : undefined}
-                                    previewPending={confirm.isPending}
                                     onChanged={refresh}
                                     busy={confirm.isPending || saveStyle.isPending || episodeConfigurationBusy}
                                     onDirtyChange={sourceChanged}
@@ -799,7 +896,7 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
                                         type="primary"
                                         disabled={!canConfirm || Boolean(configIssue)}
                                         loading={confirm.isPending}
-                                        onClick={() => confirm.mutate({ expectedStep: "configuring", ticket: operation.capture(), episodeId: selectedEpisodeId, episodeNumber: summary.episodes.find((episode) => episode.id === selectedEpisodeId)?.number })}
+                                        onClick={() => confirm.mutate({ ticket: operation.capture(), episodeId: selectedEpisodeId, episodeNumber: summary.episodes.find((episode) => episode.id === selectedEpisodeId)?.number })}
                                     >
                                         下一步：角色场景
                                     </Button>
@@ -823,14 +920,11 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
                         open={modeOpen}
                         summary={summary}
                         episodeStyle={episodeStyle}
-                        saveStoryboardOnConfirm={!modeTarget.initial}
                         onCancel={() => setModeTarget(undefined)}
-                        onConfirm={(modeSettings) => {
+                        onConfirm={() => {
                             if (!modeOpen || confirm.isPending || rescript.isPending) throw new Error("当前操作已变化，请关闭后重新打开设置");
-                            const ticket = operation.capture();
-                            if (modeTarget.initial) return confirm.mutateAsync({ expectedStep: "assets", ticket, modeSettings, episodeId: modeTarget.episodeId });
                             if (!modeTarget.episodeId || episodeStyle?.episodeId !== modeTarget.episodeId) throw new Error("本集配置尚未读取，请重新打开设置");
-                            return rescript.mutateAsync({ episodeId: modeTarget.episodeId, ticket });
+                            return rescript.mutateAsync({ episodeId: modeTarget.episodeId, ticket: operation.capture() });
                         }}
                         onGenerationStateChange={modeGenerationChanged}
                         registerGenerationFlush={registerModeGenerationFlush}

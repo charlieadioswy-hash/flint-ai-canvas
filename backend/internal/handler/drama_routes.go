@@ -339,6 +339,13 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 		return svc.ApplyDramaStoryboardDraft(userID, c.Param("id"), c.Param("episodeId"), req)
 	}))
 	r.POST("/dramas/:id/episodes/:episodeId/storyboard/ensure", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
+		preservePause, err := parseOptionalBool(c.Query("preservePause"))
+		if err != nil {
+			return nil, service.BadAuthRequest("暂停保留参数无效")
+		}
+		if preservePause {
+			return svc.EnsureDramaEpisodeStoryboardPreservingPause(userID, c.Param("id"), c.Param("episodeId"))
+		}
 		return svc.EnsureDramaEpisodeStoryboard(userID, c.Param("id"), c.Param("episodeId"))
 	}))
 	r.POST("/dramas/:id/episodes/:episodeId/render", dramaRoute(svc, 4<<10, func(c *gin.Context, userID string) (any, error) {

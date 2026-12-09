@@ -119,9 +119,8 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 			v.Reason = reason
 		}
 	}
-	storyMedia := p.GuideStep == model.DramaGuideStory && (req.Action == "segment_assets" || req.Action == "segment_reprocess")
-	if dramaGuideActive(p) && req.Action != "segment_prompt" && !storyMedia && !(req.Action == "cast_image" && (p.GuideStep == model.DramaGuideAssets || p.GuideStep == model.DramaGuideStory)) {
-		blocked("请先确认剧本与分镜文字")
+	if (req.Action == "cast_image" || req.Action == "segment_assets") && p.GuideStep == model.DramaGuideConfiguring {
+		blocked("请先保存制作配置")
 	}
 	if req.Action == "segment_assets" {
 		return s.prepareDramaStudioSegmentAssets(repo, userID, req, plan, settings, snapshot)
@@ -239,16 +238,6 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 		settings := dramaEpisodeSettings(settings, *episode)
 		snapshot = append(snapshot, episode.SettingsJSON)
 		plan.segment, v.EpisodeID, v.TargetRevision = segment, segment.EpisodeID, segment.Revision
-		if storyMedia {
-			readiness, err := dramaWorkflowEpisodeReadiness(repo, p, episode)
-			if err != nil {
-				return plan, err
-			}
-			snapshot = append(snapshot, readiness)
-			if !readiness.TextReady {
-				blocked(readiness.BlockingReason)
-			}
-		}
 		plan.invalidateLater = !settings.parallelVideo() && segment.VideoResourceID != "" && req.Action != "segment_reprocess"
 		if plan.invalidateLater {
 			v.Warnings = append(v.Warnings, "本段采用尾帧续接；后续段的旧视频将标记待更新，保留原视频，不自动重新生成")
@@ -261,8 +250,8 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 					continue
 				}
 				snapshot = append(snapshot, later)
-				if mediaBusyStatus(later.VideoStatus) || mediaBusyStatus(later.PromptStatus) {
-					blocked("后续段任务正在进行，请完成后再调整当前段，避免覆盖尾帧续接中的任务")
+				if mediaBusyStatus(later.VideoStatus) {
+					blocked("后续段视频正在生成，请完成后再调整当前段，避免覆盖尾帧续接中的任务")
 				}
 			}
 		}
@@ -290,10 +279,11 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 			}
 		case "segment_prompt":
 			v.Message += "的视频提示词，保留已有手动改写"
-			if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-				blocked("请先确认资产文字设定")
+			if dramaStoryboardConfigurationPending(p) {
+				blocked("制作配置或本集初次资产提取尚未完成")
 			}
-			if mediaBusyStatus(segment.PromptStatus) || segment.PromptStatus == "" && !options.allowPendingPrompt {
+			plan.allowPendingPrompt = options.allowPendingPrompt || p.GuideStep == model.DramaGuideAssets
+			if mediaBusyStatus(segment.PromptStatus) || segment.PromptStatus == "" && !plan.allowPendingPrompt {
 				blocked("本段提示词正在撰写或等待撰写")
 			}
 			if mediaBusyStatus(segment.VideoStatus) {
@@ -375,7 +365,13 @@ func (s *Service) ExecuteDramaStudioAction(userID, projectID string, req DramaSt
 			return err
 		}
 		plan.production.MediaRequestsOnly = true
-		return applyDramaStudioAction(tx, req.Action, plan)
+		if err := applyDramaStudioAction(tx, req.Action, plan); err != nil {
+			return err
+		}
+		if req.Action == "segment_prompt" {
+			return enterDramaStoryForPrompt(tx, plan.production)
+		}
+		return nil
 	})
 	if err != nil {
 		return nil, dramaGuideError(err)

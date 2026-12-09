@@ -5,8 +5,9 @@ import { allowedWorkflowSteps, defaultWorkflowStep, episodeWorkflowEntryStep, EP
 
 function summary(guideStep: DramaGuideStep | "", chapterCount = 1): DramaSummary {
     return {
-        production: { guideStep, chapterCount },
+        production: { guideStep, chapterCount, settings: {}, planDone: true },
         guide: guideStep ? { step: guideStep, canConfirm: false } : undefined,
+        episodes: [],
     } as DramaSummary;
 }
 
@@ -35,12 +36,22 @@ describe("短剧简易工作台步骤", () => {
         expect(resolveWorkflowStep(current, "preview")).toBe("assets");
     });
 
-    test("资产阶段已有分镜的当前集可直接查看，不能借用其他集解锁", () => {
+    test("智能分集还没有目录时保留资产页的规划状态", () => {
+        const current = summary("story");
+        current.production.planDone = false;
+        current.production.settings.episodeMode = "auto";
+        expect(defaultWorkflowStep(current)).toBe("assets");
+        expect(resolveWorkflowStep(current, "story")).toBe("assets");
+        expect(resolveWorkflowStep(current, "preview")).toBe("assets");
+    });
+
+    test("资产阶段可直接浏览已有分镜和预览，提取完成的空集可开始编排", () => {
         const current = summary("assets");
         current.episodes = [
             { id: "empty", number: 1, shotCount: 0, stats: { segments: 0 } },
             { id: "shots", number: 2, shotCount: 3, stats: { segments: 0 } },
             { id: "segments", number: 3, shotCount: 0, stats: { segments: 1 } },
+            { id: "extracted", number: 4, assetsReady: true, storyboardReady: false, shotCount: 0, stats: { segments: 0 } },
         ] as DramaSummary["episodes"];
         expect(resolveWorkflowStep(current, "story")).toBe("assets");
         expect(resolveWorkflowStep(current, "story", "empty")).toBe("assets");
@@ -48,8 +59,10 @@ describe("短剧简易工作台步骤", () => {
         for (const episodeId of ["shots", "segments"]) {
             expect(isWorkflowStepAllowed(current, "story", { episodeId })).toBe(true);
             expect(resolveWorkflowStep(current, "story", episodeId)).toBe("story");
-            expect(resolveWorkflowStep(current, "preview", episodeId)).toBe("assets");
+            expect(resolveWorkflowStep(current, "preview", episodeId)).toBe("preview");
         }
+        expect(resolveWorkflowStep(current, "story", "extracted")).toBe("story");
+        expect(resolveWorkflowStep(current, "preview", "extracted")).toBe("assets");
     });
 
     test("分镜阶段可回看，也能恢复用户已选择的预览页", () => {

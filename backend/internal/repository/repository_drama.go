@@ -1405,7 +1405,7 @@ func (r *Repository) RequestDramaSegmentPrompts(projectID, episodeID string, ind
 	return r.requestDramaSegmentPrompts(projectID, episodeID, indexes, false)
 }
 
-// RequestDramaGuideSegmentPrompts 只重排所选文字段；引导阶段尚无视频，不使其他段提示词作废。
+// RequestDramaGuideSegmentPrompts 只重排所选文字段及其视频依赖。
 func (r *Repository) RequestDramaGuideSegmentPrompts(projectID, episodeID string, indexes []int) (int, error) {
 	return r.requestDramaSegmentPrompts(projectID, episodeID, indexes, true)
 }
@@ -1422,13 +1422,10 @@ func (r *Repository) requestDramaSegmentPrompts(projectID, episodeID string, ind
 				continue
 			}
 			if guided {
-				if err := tx.Model(&model.DramaSegment{}).Where("id = ?", segment.ID).Updates(map[string]any{"prompt_status": "", "prompt_error": "", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()}).Error; err != nil {
-					return err
+				if segment.VideoStatus == model.DramaMediaQueued || segment.VideoStatus == model.DramaMediaRunning {
+					continue
 				}
-				if err := tx.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(map[string]any{"stage": model.DramaEpisodePrompts, "approved": false, "error": "", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()}).Error; err != nil {
-					return err
-				}
-				if err := tx.Model(&model.DramaJob{}).Where("episode_id = ? AND shot_id = ? AND kind = ? AND status = ?", episodeID, segment.ID, model.DramaJobSegmentPrompt, model.DramaJobQueued).Updates(map[string]any{"status": model.DramaJobCanceled, "updated_at": time.Now()}).Error; err != nil {
+				if err := requestDramaSegmentPrompt(tx, segment, segment.VideoResourceID != "", false); err != nil {
 					return err
 				}
 			} else {
@@ -1746,20 +1743,24 @@ func dramaSegmentVideoCascades(tx *gorm.DB, episodeID string) (bool, error) {
 
 // markLaterSegmentsStale returns whether later segments depend on the edited
 // segment. Independent videos keep their revisions and in-flight result slots.
-func markLaterSegmentsStale(tx *gorm.DB, episodeID string, index int) (bool, error) {
+func markLaterSegmentsStale(tx *gorm.DB, episodeID string, index int, invalidatePrompts bool) (bool, error) {
 	cascade, err := dramaSegmentVideoCascades(tx, episodeID)
 	if err != nil || !cascade {
 		return cascade, err
 	}
-	// Queued descendants remain requested, but receive a new revision and wait for the new tail.
-	// The new revision also voids running prompt jobs, so those segments go back to pending instead of staying "running".
-	return true, tx.Model(&model.DramaSegment{}).Where("episode_id = ? AND segment_index > ?", episodeID, index).
-		Updates(map[string]any{
-			"video_status":  gorm.Expr("CASE WHEN video_status IN ? THEN ? ELSE video_status END", []string{"ready", "running"}, "stale"),
-			"prompt_status": gorm.Expr("CASE WHEN prompt_status = ? THEN '' ELSE prompt_status END", model.DramaMediaRunning),
-			"revision":      gorm.Expr("revision + 1"),
-			"updated_at":    time.Now(),
-		}).Error
+	// Queued video jobs remain requested and wait for the new tail.
+	fields := map[string]any{
+		"video_status": gorm.Expr("CASE WHEN video_status IN ? THEN ? ELSE video_status END", []string{model.DramaMediaReady, model.DramaMediaRunning}, model.DramaMediaStale),
+		"updated_at":   time.Now(),
+	}
+	if invalidatePrompts {
+		// A new content revision voids running prompt jobs, so return them to pending.
+		fields["prompt_status"] = gorm.Expr("CASE WHEN prompt_status = ? THEN '' ELSE prompt_status END", model.DramaMediaRunning)
+		fields["revision"] = gorm.Expr("revision + 1")
+	} else {
+		fields["video_revision"] = gorm.Expr("video_revision + 1")
+	}
+	return true, tx.Model(&model.DramaSegment{}).Where("episode_id = ? AND segment_index > ?", episodeID, index).Updates(fields).Error
 }
 
 // invalidateDramaSegment makes user edits and downstream invalidation one transaction.
@@ -1774,7 +1775,7 @@ func invalidateDramaSegment(tx *gorm.DB, segment model.DramaSegment, fields map[
 	if err := tx.Model(&model.DramaSegment{}).Where("id = ?", segment.ID).Updates(fields).Error; err != nil {
 		return err
 	}
-	cascade, err := markLaterSegmentsStale(tx, segment.EpisodeID, segment.SegmentIndex)
+	cascade, err := markLaterSegmentsStale(tx, segment.EpisodeID, segment.SegmentIndex, true)
 	if err != nil {
 		return err
 	}
@@ -1857,7 +1858,7 @@ func (r *Repository) RequestDramaSegmentVideoExact(projectID, segmentID string, 
 		if modelJSON != nil {
 			fields["video_model_json"] = *modelJSON
 		}
-		return requestDramaSegmentExact(tx, segment, fields, false, invalidateLater)
+		return requestDramaSegmentExact(tx, segment, fields, map[string]any{"stage": model.DramaEpisodeVideo, "video_requests_only": true}, invalidateLater)
 	})
 }
 
@@ -1879,16 +1880,30 @@ func (r *Repository) RequestDramaSegmentPromptExact(projectID, segmentID string,
 				return ErrDramaGuideChanged
 			}
 		}
-		fields := map[string]any{"prompt_status": "", "prompt_error": ""}
-		if segment.VideoStatus != "" {
-			fields["video_status"] = model.DramaMediaStale
-		}
-		return requestDramaSegmentExact(tx, segment, fields, true, invalidateLater)
+		return requestDramaSegmentPrompt(tx, segment, invalidateLater, true)
 	})
 }
 
+func requestDramaSegmentPrompt(tx *gorm.DB, segment model.DramaSegment, invalidateLater, requestsOnly bool) error {
+	fields := map[string]any{"prompt_status": "", "prompt_error": ""}
+	if segment.VideoStatus != "" {
+		fields["video_status"] = model.DramaMediaStale
+	}
+	episodeFields := map[string]any{"stage": model.DramaEpisodePrompts}
+	if requestsOnly {
+		episodeFields["video_requests_only"] = true
+	}
+	if invalidateLater {
+		// A prose rewrite changes the video tail but leaves the next writer's source shots intact.
+		if _, err := markLaterSegmentsStale(tx, segment.EpisodeID, segment.SegmentIndex, false); err != nil {
+			return err
+		}
+	}
+	return requestDramaSegmentExact(tx, segment, fields, episodeFields, false)
+}
+
 // Exact requests retain independent queued jobs and successful media; continuity invalidation never enqueues descendants.
-func requestDramaSegmentExact(tx *gorm.DB, segment model.DramaSegment, fields map[string]any, prompt, invalidateLater bool) error {
+func requestDramaSegmentExact(tx *gorm.DB, segment model.DramaSegment, fields, episodeFields map[string]any, invalidateLater bool) error {
 	fields["revision"], fields["updated_at"] = gorm.Expr("revision + 1"), time.Now()
 	changed := tx.Model(&model.DramaSegment{}).Where("id = ? AND revision = ?", segment.ID, segment.Revision).Updates(fields)
 	if changed.Error != nil {
@@ -1898,15 +1913,13 @@ func requestDramaSegmentExact(tx *gorm.DB, segment model.DramaSegment, fields ma
 		return ErrDramaGuideChanged
 	}
 	if invalidateLater {
-		if _, err := markLaterSegmentsStale(tx, segment.EpisodeID, segment.SegmentIndex); err != nil {
+		if _, err := markLaterSegmentsStale(tx, segment.EpisodeID, segment.SegmentIndex, true); err != nil {
 			return err
 		}
 	}
-	stage := model.DramaEpisodeVideo
-	if prompt {
-		stage = model.DramaEpisodePrompts
-	}
-	if err := tx.Model(&model.DramaEpisode{}).Where("id = ?", segment.EpisodeID).Updates(map[string]any{"stage": stage, "video_requests_only": true, "approved": false, "final_stale": true, "error": "", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()}).Error; err != nil {
+	episodeFields["approved"], episodeFields["final_stale"], episodeFields["error"] = false, true, ""
+	episodeFields["revision"], episodeFields["updated_at"] = gorm.Expr("revision + 1"), time.Now()
+	if err := tx.Model(&model.DramaEpisode{}).Where("id = ?", segment.EpisodeID).Updates(episodeFields).Error; err != nil {
 		return err
 	}
 	return tx.Model(&model.DramaJob{}).Where("episode_id = ? AND status = ? AND (shot_id = ? OR kind = ?)", segment.EpisodeID, model.DramaJobQueued, segment.ID, model.DramaJobRender).Updates(map[string]any{"status": model.DramaJobCanceled, "updated_at": time.Now()}).Error

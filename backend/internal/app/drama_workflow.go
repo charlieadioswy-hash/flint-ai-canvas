@@ -89,17 +89,20 @@ func dramaWorkflowEpisodeReadiness(repo *repository.Repository, p *model.DramaPr
 			view.ReadyVideos++
 		}
 	}
-	view.BlockingReason = dramaWorkflowTextReason(p, episode, segments, shots)
+	view.BlockingReason = dramaWorkflowTextReason(episode, segments, shots)
 	jobs, err := repo.DramaJobsByStatus(p.ProjectID, model.DramaJobQueued, model.DramaJobRunning)
 	if err != nil {
 		return view, err
 	}
-	mediaActive := false
+	textActive, mediaActive := false, false
 	for _, job := range jobs {
-		if job.Kind == model.DramaJobBible || job.Kind == model.DramaJobPlan || job.EpisodeID == episode.ID && (job.Kind == model.DramaJobScript || job.Kind == model.DramaJobSegmentPrompt) {
-			view.BlockingReason = "本集相关文字任务正在进行，请完成后再确认生成"
+		if !textActive {
+			textActive, err = dramaEpisodeHasChangingText(job, episode.ID)
+			if err != nil {
+				return view, err
+			}
 		}
-		if job.EpisodeID == episode.ID && (job.Kind == model.DramaJobSegmentVideo || job.Kind == model.DramaJobRender) {
+		if job.EpisodeID == episode.ID && (job.Kind == model.DramaJobSegmentVideo || job.Kind == model.DramaJobRender || job.Kind == model.DramaJobCompose) {
 			mediaActive = true
 		}
 	}
@@ -110,22 +113,55 @@ func dramaWorkflowEpisodeReadiness(repo *repository.Repository, p *model.DramaPr
 	if current.Revision != episode.Revision {
 		return view, repository.ErrDramaGuideChanged
 	}
+	if textActive {
+		view.BlockingReason = "本集相关文字任务正在进行"
+	}
 	view.TextReady = view.BlockingReason == ""
-	view.CanGenerateVideo = view.TextReady
+	view.CanGenerateVideo = len(shots) > 0
 	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
 	videos, videoErr := dramaEpisodeVideoTimeline(repo, p.UserID, p.ProjectID, episode.ID, settings.AspectRatio, false)
 	view.RenderSource, view.RenderVideoCount, view.RenderReadyVideos = videos.Source, videos.Total, videos.Ready
 	if videoErr != nil {
 		view.RenderBlockingReason = videoErr.Error()
+	} else if textActive && dramaCompositionWaitsForText(p) {
+		view.RenderBlockingReason = "本集相关文字任务正在进行，请完成后再合成"
 	}
-	view.CanRender = view.TextReady && videos.Total > 0 && videoErr == nil && !mediaActive
+	view.CanRender = view.RenderBlockingReason == "" && videos.Total > 0 && !mediaActive
 	return view, nil
 }
 
-func dramaWorkflowTextReason(p *model.DramaProduction, episode *model.DramaEpisode, segments []model.DramaSegment, shots []model.DramaShot) string {
-	if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-		return "请先确认资产文字设定，再推进分集制作"
+func dramaCompositionWaitsForText(p *model.DramaProduction) bool {
+	return dramaGuideActive(p) && p.Status == model.DramaStatusRunning
+}
+
+func dramaEpisodeHasChangingText(job model.DramaJob, episodeID string) (bool, error) {
+	switch job.Kind {
+	case model.DramaJobBible:
+		// 增量提取只补资产目录，不改写已选视频或镜头。
+		extraction, err := dramaAssetExtraction(&job)
+		return extraction == nil, err
+	case model.DramaJobPlan:
+		return true, nil
+	case model.DramaJobScript:
+		if job.EpisodeID != episodeID {
+			return false, nil
+		}
+		var payload dramaRevisionPayload
+		if job.PayloadJSON != "" {
+			if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+				return false, err
+			}
+		}
+		// A preview only saves a draft. The selected storyboard changes when the draft is applied.
+		return !payload.Preview, nil
+	case model.DramaJobSegmentPrompt:
+		return job.EpisodeID == episodeID, nil
+	default:
+		return false, nil
 	}
+}
+
+func dramaWorkflowTextReason(episode *model.DramaEpisode, segments []model.DramaSegment, shots []model.DramaShot) string {
 	if episode.Stage == model.DramaEpisodeDraft || episode.Stage == model.DramaEpisodeQueued || episode.Stage == model.DramaEpisodeScript || len(shots) == 0 || episode.ShotCount != len(shots) {
 		return "本集剧本与分镜尚未就绪"
 	}
@@ -157,7 +193,7 @@ func dramaWorkflowTextReason(p *model.DramaProduction, episode *model.DramaEpiso
 	return ""
 }
 
-// Only explicit media requests may cross the story-stage barrier, after this episode's text is ready.
+// While the guide is open, render only an explicitly requested, complete video timeline.
 func dramaGuideAllowsScopedJob(repo *repository.Repository, p *model.DramaProduction, job model.DramaJob) (bool, error) {
 	if job.EpisodeID != "" && (job.Kind == model.DramaJobScript || job.Kind == model.DramaJobSegmentPrompt || job.Kind == model.DramaJobSegmentVideo || job.Kind == model.DramaJobRender) {
 		episode, err := repo.DramaEpisode(p.ProjectID, job.EpisodeID)
@@ -182,7 +218,7 @@ func dramaGuideAllowsScopedJob(repo *repository.Repository, p *model.DramaProduc
 	if dramaGuideAllowsJob(p, job.Kind) {
 		return true, nil
 	}
-	if p.GuideStep != model.DramaGuideStory || !p.MediaRequestsOnly || job.Kind != model.DramaJobRender {
+	if !p.MediaRequestsOnly || job.Kind != model.DramaJobRender {
 		return false, nil
 	}
 	episode, err := repo.DramaEpisode(p.ProjectID, job.EpisodeID)
@@ -193,7 +229,7 @@ func dramaGuideAllowsScopedJob(repo *repository.Repository, p *model.DramaProduc
 		return false, err
 	}
 	view, err := dramaWorkflowEpisodeReadiness(repo, p, episode)
-	if err != nil || !view.TextReady {
+	if err != nil {
 		return false, err
 	}
 	// The queued render itself makes CanRender false; validate its selected video source independently.

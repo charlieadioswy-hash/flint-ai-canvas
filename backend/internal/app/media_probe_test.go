@@ -228,6 +228,27 @@ func TestDramaCanvasAssetsLinksProjectAndRepairsLegacyAssets(t *testing.T) {
 	}
 }
 
+func TestDramaCanvasAssetsRegistersOwnedMediaBeforeTextApproval(t *testing.T) {
+	fixture := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	svc, fake, projectID := fixture.svc, fixture.fake, fixture.summary.Project.ID
+	owned := fake.resourceSized("usr-drama", "image", "image/png", 1080, 1920)
+	foreign := fake.resourceSized("other-user", "image", "image/png", 1080, 1920)
+	if err := svc.repo.UpdateDramaCastFields(fixture.cast.ID, map[string]any{"image_resource_id": owned, "image_status": model.DramaMediaReady}); err != nil {
+		t.Fatal(err)
+	}
+	result, err := svc.DramaCanvasAssets("usr-drama", projectID, DramaCanvasAssetsRequest{Resources: []DramaCanvasAssetInput{{ResourceID: owned}, {ResourceID: foreign}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items := result["assets"].([]map[string]string); len(items) != 1 || items[0]["resourceId"] != owned {
+		t.Fatalf("only the owner's ready media should be registered: %+v", items)
+	}
+	linked, err := svc.repo.ProjectAssetLinked(projectID, dramaCanvasAssetID(owned))
+	if err != nil || !linked {
+		t.Fatalf("media should be linked to the project: %v %v", linked, err)
+	}
+}
+
 func TestDramaCanvasAssetsProbesUnknownVideoDimensions(t *testing.T) {
 	requireFFmpegTools(t)
 	svc, _ := newDramaTestService(t)

@@ -153,15 +153,17 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 			VideoSeconds string `json:"videoSeconds"`
 		} `json:"config"`
 		ReferenceImages []providerMedia `json:"referenceImages"`
+		ReferenceAudios []providerMedia `json:"referenceAudios"`
 		Metadata        struct {
-			Source          string `json:"source"`
-			MediaID         string `json:"dramaShotMediaId"`
-			MediaRevision   int64  `json:"dramaShotMediaRevision"`
-			ScriptHash      string `json:"dramaShotScriptHash"`
-			HashSource      string `json:"dramaShotHashSource"`
-			PromptHash      string `json:"dramaShotPromptHash"`
-			CameraVersion   int    `json:"dramaShotCameraPromptVersion"`
-			VisualDirection bool   `json:"dramaShotVisualDirection"`
+			Source              string `json:"source"`
+			MediaID             string `json:"dramaShotMediaId"`
+			MediaRevision       int64  `json:"dramaShotMediaRevision"`
+			ScriptHash          string `json:"dramaShotScriptHash"`
+			HashSource          string `json:"dramaShotHashSource"`
+			PromptHash          string `json:"dramaShotPromptHash"`
+			CameraVersion       int    `json:"dramaShotCameraPromptVersion"`
+			VisualDirection     bool   `json:"dramaShotVisualDirection"`
+			UnwrittenSegmentKey string `json:"dramaShotUnwrittenSegmentKey"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal([]byte(task.InputJSON), &input); err != nil || input.Metadata.Source != "drama_shot_media" {
@@ -220,9 +222,13 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 					return err
 				}
 				// 回写时用提交任务的秒数核对提示词，模型档位变更不影响已生成结果。
-				if seconds, err := strconv.Atoi(input.Config.VideoSeconds); err == nil && seconds > 0 && config.Seconds != seconds {
+				seconds, _ := strconv.Atoi(input.Config.VideoSeconds)
+				durationChanged := seconds > 0 && config.Seconds != seconds
+				if durationChanged {
 					config.Seconds = seconds
-					config, err = scoped.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config)
+				}
+				if durationChanged || input.Metadata.UnwrittenSegmentKey != "" {
+					config, err = scoped.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config, input.Metadata.UnwrittenSegmentKey)
 					if err != nil {
 						return err
 					}
@@ -242,11 +248,14 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 				}
 				activate = dramaShotMediaDigest(stringValue(currentInput["prompt"])) == input.Metadata.PromptHash
 				if activate && config.Operation == "reference_to_video" {
-					currentReferences := currentInput["referenceImages"].([]any)
-					activate = slices.EqualFunc(input.ReferenceImages, currentReferences, func(submitted providerMedia, current any) bool {
-						image := current.(map[string]any)
-						return submitted.StorageKey == stringValue(image["storageKey"]) && submitted.Role == stringValue(image["role"])
-					})
+					sameReference := func(submitted providerMedia, current any) bool {
+						attachment := current.(map[string]any)
+						return submitted.StorageKey == stringValue(attachment["storageKey"]) && submitted.Role == stringValue(attachment["role"])
+					}
+					currentImages := currentInput["referenceImages"].([]any)
+					currentAudios, _ := currentInput["referenceAudios"].([]any)
+					activate = slices.EqualFunc(input.ReferenceImages, currentImages, sameReference) &&
+						slices.EqualFunc(input.ReferenceAudios, currentAudios, sameReference)
 				}
 			default:
 				activate = false

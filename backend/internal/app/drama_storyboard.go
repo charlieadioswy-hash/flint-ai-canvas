@@ -325,9 +325,6 @@ func (s *Service) prepareDramaStoryboardBoard(repo *repository.Repository, userI
 	if board.TaskID != "" {
 		return blocked("该故事板已经提交过，请新建一次生成以保留历史")
 	}
-	if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-		return blocked("请先完成资产与分镜文字确认")
-	}
 	if _, hash, err := dramaStoryboardShotSnapshot(repo, projectID, ids); err != nil || hash != board.ScriptHash {
 		return blocked("镜头原稿已变化，请创建新的故事板")
 	}

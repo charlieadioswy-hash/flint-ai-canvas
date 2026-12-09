@@ -1272,8 +1272,8 @@ func (s *Service) RequestDramaSegmentPrompts(userID string, projectID string, ep
 	if err != nil {
 		return nil, err
 	}
-	if dramaGuideActive(productionRow) && productionRow.GuideStep != model.DramaGuideStory {
-		return nil, BadAuthRequest("请先确认资产文字设定，再撰写剧情段提示词")
+	if dramaStoryboardConfigurationPending(productionRow) {
+		return nil, BadAuthRequest("制作配置或本集初次资产提取尚未完成")
 	}
 	if len(req.Segments) == 0 || len(req.Segments) > 200 {
 		return nil, BadAuthRequest("请选择要撰写的剧情段")
@@ -1291,7 +1291,7 @@ func (s *Service) RequestDramaSegmentPrompts(userID string, projectID string, ep
 		}
 		guided := dramaGuideActive(current)
 		if guided {
-			if current.GuideStep != model.DramaGuideStory {
+			if dramaStoryboardConfigurationPending(current) {
 				return repository.ErrDramaGuideChanged
 			}
 			changing, err := tx.DramaPromptInputsChanging(projectID)
@@ -1325,6 +1325,10 @@ func (s *Service) RequestDramaSegmentPrompts(userID string, projectID string, ep
 		if err != nil {
 			return err
 		}
+		productionRow = current
+		if current.GuideStep == model.DramaGuideAssets {
+			return enterDramaStoryForPrompt(tx, current)
+		}
 		if guided && queued > 0 {
 			return tx.UpdateDramaGuideIf(projectID, current.Revision, current.GuideStep, map[string]any{})
 		}
@@ -1334,6 +1338,23 @@ func (s *Service) RequestDramaSegmentPrompts(userID string, projectID string, ep
 		return nil, err
 	}
 	return map[string]any{"queued": queued}, s.requestDramaWork(productionRow)
+}
+
+// Explicit prompt requests also resume older projects stopped after initial asset extraction.
+func enterDramaStoryForPrompt(tx *repository.Repository, p *model.DramaProduction) error {
+	if p.GuideStep != model.DramaGuideAssets {
+		return nil
+	}
+	// The requested segments already exist. Unopened catalog episodes remain dormant.
+	if err := deferUnstartedDramaStoryboards(tx, p, ""); err != nil {
+		return err
+	}
+	if err := tx.UpdateDramaGuideIf(p.ProjectID, p.Revision, p.GuideStep, map[string]any{"guide_step": model.DramaGuideStory}); err != nil {
+		return err
+	}
+	p.GuideStep = model.DramaGuideStory
+	p.Revision++
+	return nil
 }
 
 // UpdateDramaSegment 保存或清除一个剧情段的整段视频提示词改写。

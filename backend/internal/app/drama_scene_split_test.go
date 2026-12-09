@@ -118,6 +118,32 @@ func TestDramaSceneSplitPromptUsesOnlySelectedShotDialogue(t *testing.T) {
 	}
 }
 
+func TestDramaSceneSplitCanStartBeforeAssetApproval(t *testing.T) {
+	s, db, req := sceneSplitFixture(t)
+	if err := db.Model(&model.DramaProduction{}).Where("project_id = ?", "scene-project").Updates(map[string]any{
+		"guide_step": model.DramaGuideAssets, "stage": model.DramaStageBible,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	preflight, err := s.PreflightDramaSceneSplit("user", "scene-project", "scene-episode", req)
+	if err != nil || preflight.Ready || !strings.Contains(preflight.Reason, "初次资产提取") {
+		t.Fatalf("initial asset extraction should block the split: %+v %v", preflight, err)
+	}
+	if err := db.Model(&model.DramaProduction{}).Where("project_id = ?", "scene-project").Update("stage", model.DramaStageProduce).Error; err != nil {
+		t.Fatal(err)
+	}
+	result := sceneSplitComplete(t, s, db, req, sceneSplitShots(req.TargetShotCount))
+	if _, err := s.AdoptDramaSceneSplit("user", "scene-project", "scene-episode", DramaSceneSplitAdoptRequest{
+		ExpectedRevision: req.ExpectedRevision, EpisodeRevision: req.EpisodeRevision, TakeID: result.TakeID,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.repo.DramaProduction("scene-project")
+	if err != nil || p.GuideStep != model.DramaGuideStory || p.Revision != *req.ExpectedRevision+1 {
+		t.Fatalf("adoption should advance the guide without invalidating its result: %+v %v", p, err)
+	}
+}
+
 func TestDramaSceneSplitTargetMustFitSpeakerChanges(t *testing.T) {
 	s, db, req := sceneSplitFixture(t)
 	req.TargetShotCount = 1

@@ -427,6 +427,7 @@ export type DramaEpisodeRow = {
     awaitingMedia: boolean;
     finalResourceId?: string;
     finalStale: boolean;
+    revision?: number;
     updatedAt?: string;
     stats: DramaEpisodeStats;
 };
@@ -909,7 +910,7 @@ export function getDramaSourceExport(projectId: string) {
     return http.get<{ revision: number; sourceFormat: DramaSourceFormat; referenceText: string; chapters: Array<DramaChapterInput & { id: string; removed?: boolean }> }>(`${base(projectId)}/source-export`);
 }
 
-export function confirmDramaGuide(projectId: string, input: { expectedStep: DramaGuideStep; expectedRevision: number; settings?: DramaSettings; episodeId?: string }) {
+export function confirmDramaGuide(projectId: string, input: { expectedStep: DramaGuideStep; expectedRevision: number; settings?: DramaSettings; episodeId?: string; planOnly?: boolean }) {
     return http.post<DramaSummary>(`${base(projectId)}/guide/confirm`, input);
 }
 
@@ -1021,11 +1022,10 @@ export function rescriptDramaEpisode(projectId: string, episodeId: string) {
     return http.post<DramaEpisodeDetail>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/rescript?preview=true`);
 }
 
-export function applyDramaStoryboardDraft(projectId: string, episodeId: string, id: string, groups?: DramaStoryGroup[], options?: { allowMissingDialogue?: boolean }) {
+export function applyDramaStoryboardDraft(projectId: string, episodeId: string, id: string, groups?: DramaStoryGroup[]) {
     return http.post<DramaEpisodeDetail>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard/apply`, {
         id,
         ...(groups ? { groups } : {}),
-        ...(options?.allowMissingDialogue ? { allowMissingDialogue: true } : {}),
     });
 }
 
@@ -1034,8 +1034,8 @@ export function composeDramaEpisode(projectId: string, episodeId: string) {
     return http.post<DramaEpisodeDetail>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/compose`);
 }
 
-export function ensureDramaEpisodeStoryboard(projectId: string, episodeId: string) {
-    return http.post<DramaEpisodeDetail>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard/ensure`);
+export function ensureDramaEpisodeStoryboard(projectId: string, episodeId: string, options?: { preservePause: true }) {
+    return http.post<DramaEpisodeDetail>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/storyboard/ensure`, undefined, { params: options });
 }
 
 export type DramaShotPatch = Partial<Pick<DramaShot, "name" | "speaker" | "dialogue" | "action" | "shotSize" | "camera" | "imagePrompt" | "videoPrompt">> & { transition?: DramaTransition; durationSeconds?: number; expectedRevision?: number };

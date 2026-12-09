@@ -170,7 +170,7 @@ const inserted: Array<{ projectId: string; shotId: string; position: "before" | 
 const deleted: Array<{ projectId: string; shotId: string }> = [];
 let insertResponse: Promise<void> | undefined;
 let deleteResponseError: Error | undefined;
-const draftApplies: Array<{ id: string; groups?: Array<{ firstShot: number; lastShot: number; title: string }>; allowMissingDialogue?: boolean }> = [];
+const draftApplies: Array<{ id: string; groups?: Array<{ firstShot: number; lastShot: number; title: string }> }> = [];
 const draftRescripts: string[] = [];
 const shotWrites: Array<{ projectId: string; shotId: string; patch: { name?: string; expectedRevision?: number } }> = [];
 const generationWrites: Array<{ expectedRevision?: number; generation?: DramaGenerationConfigurationPatch }> = [];
@@ -195,8 +195,8 @@ mock.module("@/services/api/drama", () => ({
         draftRescripts.push(episodeId);
         return detail;
     },
-    applyDramaStoryboardDraft: async (_projectId: string, _episodeId: string, id: string, groups?: Array<{ firstShot: number; lastShot: number; title: string }>, options?: { allowMissingDialogue?: boolean }) => {
-        draftApplies.push({ id, groups: groups ? structuredClone(groups) : undefined, ...(options?.allowMissingDialogue ? { allowMissingDialogue: true } : {}) });
+    applyDramaStoryboardDraft: async (_projectId: string, _episodeId: string, id: string, groups?: Array<{ firstShot: number; lastShot: number; title: string }>) => {
+        draftApplies.push({ id, groups: groups ? structuredClone(groups) : undefined });
         return detail;
     },
     updateDramaShot: async (projectId: string, shotId: string, patch: { name?: string; expectedRevision?: number }) => {
@@ -277,7 +277,7 @@ test("同一剧情段直接展示全部镜头和保留的段工具", async () =>
         segments: [{ ...detail.segments[0], durationMs: 15000, shotIds: ["s1", "s2", "s3"], request: { ...detail.segments[0].request, seconds: 15 } }],
     };
     const view = await mount(
-        <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={episode} castById={new Map()} status="all" videoAllowed onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />,
+        <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={episode} castById={new Map()} status="all" onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />,
     );
     try {
         expect(view.host.querySelector("nav")?.textContent).toContain("共 1 段");
@@ -298,7 +298,7 @@ test("旧稿 storyIndex=0 正常展示，多段按真实段号切换", async () 
         shots: shots.map((shot) => ({ ...shot, storyIndex: 0, storyTitle: "" })),
     };
     const legacyView = await mount(
-        <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={legacy} castById={new Map()} status="all" videoAllowed onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />,
+        <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={legacy} castById={new Map()} status="all" onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />,
     );
     try {
         expect(legacyView.host.querySelector("nav")?.textContent).toContain("共 2 段");
@@ -309,7 +309,7 @@ test("旧稿 storyIndex=0 正常展示，多段按真实段号切换", async () 
     }
 });
 
-test("分镜新稿遗漏原文台词时预览展示具体句子，需勾选确认后才允许应用", async () => {
+test("分镜新稿预览列出遗漏原文台词并可直接应用", async () => {
     const missingDraft: DramaEpisodeDetail = {
         ...detail,
         storyboardDraft: {
@@ -322,7 +322,6 @@ test("分镜新稿遗漏原文台词时预览展示具体句子，需勾选确�
             ],
             durations: [5000, 5000],
             dialogueCheck: { sourceLines: 1, missingCount: 1, missing: ["请把最后一封信交给我。"] },
-            error: "新稿遗漏 1 句原文台词（如「请把最后一封信交给我。」），请重新生成新稿，或在核对后确认应用",
         },
     };
     const view = await mount(<WorkflowStoryboardDraft projectId="p" detail={missingDraft} onChanged={() => undefined} />);
@@ -331,16 +330,10 @@ test("分镜新稿遗漏原文台词时预览展示具体句子，需勾选确�
         await click(view.host, "预览新稿");
         expect(view.host.textContent).toContain("请把最后一封信交给我。");
         const applyBtn = () => Array.from(view.host.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent?.trim() === "应用新稿");
-        expect(applyBtn()?.disabled).toBe(true);
-        const checkbox = view.host.querySelector<HTMLInputElement>('input[type="checkbox"]');
-        expect(checkbox).not.toBeNull();
-        await act(async () => {
-            checkbox?.click();
-            await settle();
-        });
+        expect(view.host.querySelector('input[type="checkbox"]')).toBeNull();
         expect(applyBtn()?.disabled).toBe(false);
         await click(view.host, "应用新稿");
-        expect(draftApplies).toEqual([{ id: "draft-missing", groups: missingDraft.storyboardDraft!.groups, allowMissingDialogue: true }]);
+        expect(draftApplies).toEqual([{ id: "draft-missing", groups: missingDraft.storyboardDraft!.groups }]);
     } finally {
         draftApplies.length = 0;
         await view.close();
@@ -498,7 +491,6 @@ test("按真实段导航，段内跨场景仍显示完整镜头", async () => {
             detail={detail}
             castById={new Map()}
             status="all"
-            videoAllowed
             onChanged={() => undefined}
             onOpenShot={(shot, kind) => opened.push([shot.id, kind])}
             onEditShot={() => undefined}
@@ -546,7 +538,6 @@ test("卡片加号在当前镜头后插入并保留当前段", async () => {
             detail={secondSegmentDetail}
             castById={new Map()}
             status="all"
-            videoAllowed
             onChanged={() => {
                 changed += 1;
             }}
@@ -585,7 +576,6 @@ test("卡片减号在确认后只删除当前镜头并保留当前段", async ()
             detail={episode}
             castById={new Map()}
             status="all"
-            videoAllowed
             selectedSegmentIds={selectedSegmentIds}
             onSelectSegments={(ids) => selectionChanges.push(ids)}
             onChanged={() => {
@@ -657,7 +647,6 @@ test("删除响应丢失时刷新实际结果，刷新前锁住镜头增删", as
                 detail={episode}
                 castById={new Map()}
                 status="all"
-                videoAllowed
                 onChanged={async () => {
                     refreshed += 1;
                     await refresh.promise;
@@ -727,7 +716,6 @@ test("新增期间从重拆窗口打开段编辑时，回执只刷新分镜", as
             detail={secondSegmentDetail}
             castById={new Map()}
             status="all"
-            videoAllowed
             onChanged={() => {
                 refreshed += 1;
                 return refresh.promise;
@@ -784,7 +772,6 @@ test("卡片改名只保存目标分镜名称，取消时不修改分镜", async
                 detail={data}
                 castById={new Map()}
                 status="all"
-                videoAllowed
                 onChanged={() => {
                     changed += 1;
                 }}
@@ -834,7 +821,7 @@ test("卡片改名只保存目标分镜名称，取消时不修改分镜", async
 
 test("改名期间收到新版本时保留草稿，并阻止覆盖新名称", async () => {
     const page = (value: DramaSummary, episode: DramaEpisodeDetail) => (
-        <WorkflowStoryboardPage {...segmentActions} summary={value} detail={episode} castById={new Map()} status="all" videoAllowed onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />
+        <WorkflowStoryboardPage {...segmentActions} summary={value} detail={episode} castById={new Map()} status="all" onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />
     );
     const view = await mount(page(summary, detail));
     const writeCount = shotWrites.length;
@@ -864,18 +851,7 @@ test("已有单镜视频可直接预览，缺图时无需打开视频生成编�
     const opened: string[] = [];
     mediaStates.set("s1:video", { status: "stale", resourceId: "existing-shot-video" });
     const view = await mount(
-        <WorkflowStoryboardPage
-            {...segmentActions}
-            summary={summary}
-            detail={detail}
-            castById={new Map()}
-            status="all"
-            videoAllowed={false}
-            onChanged={() => undefined}
-            onOpenShot={(shot) => opened.push(shot.id)}
-            onEditShot={() => undefined}
-            onOpenCast={() => undefined}
-        />,
+        <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={detail} castById={new Map()} status="all" onChanged={() => undefined} onOpenShot={(shot) => opened.push(shot.id)} onEditShot={() => undefined} onOpenCast={() => undefined} />,
     );
     try {
         await click(view.host, "预览分镜视频：分镜 1");
@@ -901,7 +877,6 @@ test("宫格与故事板保留独立模式入口，只使用当前段的完整�
                 detail={detail}
                 castById={new Map()}
                 status="all"
-                videoAllowed
                 onChanged={() => undefined}
                 onOpenShot={(_shot, kind) => opened.push(kind || "")}
                 onEditShot={() => undefined}
@@ -919,32 +894,19 @@ test("宫格与故事板保留独立模式入口，只使用当前段的完整�
     }
 });
 
-function videoFilterPage(status: string, videoAllowed = true, data = detail) {
-    return (
-        <WorkflowStoryboardPage
-            {...segmentActions}
-            summary={summary}
-            detail={data}
-            castById={new Map()}
-            status={status}
-            videoAllowed={videoAllowed}
-            onChanged={() => undefined}
-            onOpenShot={() => undefined}
-            onEditShot={() => undefined}
-            onOpenCast={() => undefined}
-        />
-    );
+function videoFilterPage(status: string, data = detail) {
+    return <WorkflowStoryboardPage {...segmentActions} summary={summary} detail={data} castById={new Map()} status={status} onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />;
 }
 
-async function mountVideoFilter(status: string, videoAllowed = true, data = detail) {
-    return mount(videoFilterPage(status, videoAllowed, data));
+async function mountVideoFilter(status: string, data = detail) {
+    return mount(videoFilterPage(status, data));
 }
 
 test("就绪筛选只显示已有单镜视频的镜头，图片和旧段视频状态不参与筛选", async () => {
     for (const imageStatus of ["failed", "queued", "stale"]) {
         mediaStates.set("s1:image", { status: imageStatus, resourceId: "image-1" });
         mediaStates.set("s1:video", { status: "ready", resourceId: "video-1" });
-        const view = await mountVideoFilter("ready", true, { ...detail, segments: [{ ...detail.segments[0], videoStatus: "ready", videoResourceId: "segment-video" }, detail.segments[1]] });
+        const view = await mountVideoFilter("ready", { ...detail, segments: [{ ...detail.segments[0], videoStatus: "ready", videoResourceId: "segment-video" }, detail.segments[1]] });
         try {
             await act(settle);
             const cards = view.host.querySelectorAll(".drama-storyboard-shot");
@@ -962,18 +924,18 @@ test("就绪筛选只显示已有单镜视频的镜头，图片和旧段视频�
 });
 
 test("筛选依据镜头视频状态，段稿待核对时仍可继续处理镜头", async () => {
-    for (const [promptStatus, shotStatus, tone, videoAllowed] of [
-        ["failed", "failed", "failed", true],
-        ["queued", "queued", "busy", true],
-        ["running", "running", "busy", true],
-        ["stale", "stale", "stale", true],
-        ["none", "idle", "idle", true],
-        ["ready", "idle", "blocked", false],
+    for (const [promptStatus, shotStatus, tone] of [
+        ["failed", "failed", "failed"],
+        ["queued", "queued", "busy"],
+        ["running", "running", "busy"],
+        ["stale", "stale", "stale"],
+        ["none", "idle", "idle"],
+        ["ready", "idle", "idle"],
     ] as const) {
         mediaStates.set("s1:image", { status: "ready", resourceId: "image-1" });
         mediaStates.set("s1:video", { status: shotStatus });
         mediaStates.set("s2:video", { status: "ready", resourceId: "video-2" });
-        const view = await mountVideoFilter(tone, videoAllowed, {
+        const view = await mountVideoFilter(tone, {
             ...detail,
             segments: [
                 { ...detail.segments[0], promptStatus, request: { ...detail.segments[0].request, firstFramePending: false } },
@@ -1054,7 +1016,7 @@ test("预览保留打开时的视频，即使镜头换版或被筛选隐藏", as
         await view.render(videoFilterPage("busy"));
         expect(view.host.querySelectorAll(".drama-storyboard-shot")).toHaveLength(0);
         expect(player() === opened).toBe(true);
-        await view.render(videoFilterPage("ready", true, { ...detail, episode: { ...detail.episode, id: "different-episode" } }));
+        await view.render(videoFilterPage("ready", { ...detail, episode: { ...detail.episode, id: "different-episode" } }));
         expect(Boolean(player())).toBe(false);
     } finally {
         await view.close();
@@ -1098,7 +1060,7 @@ test("空镜头显示待完善，保存单镜提示词后可筛选为待生成�
         ["本镜手动撰写的提示词", "", "idle", "待生成"],
     ]) {
         mediaStates.set("s1:video", { status: "idle", config: { prompt, promptSourceHash } });
-        const view = await mountVideoFilter(tone, true, data);
+        const view = await mountVideoFilter(tone, data);
         try {
             expect(view.host.querySelector(".drama-storyboard-shot-state")?.textContent).toBe(label);
             expect(view.host.textContent).not.toContain("提示词待核对");
@@ -1124,7 +1086,6 @@ test("提示词重试与旧版段视频预览只操作定位的真实段，勾�
             detail={data}
             castById={new Map()}
             status="all"
-            videoAllowed
             segmentIndex={1}
             onChanged={() => undefined}
             onOpenShot={() => undefined}
@@ -1170,7 +1131,7 @@ test("没有真实段或筛选无匹配时不退回场景分组，也不显示�
         [{ ...detail, segments: [] }, "all", "本集暂无剧情段"],
         [detail, "failed", "本段没有符合筛选条件的镜头"],
     ] as const) {
-        const view = await mountVideoFilter(status, true, data as DramaEpisodeDetail);
+        const view = await mountVideoFilter(status, data as DramaEpisodeDetail);
         try {
             expect(view.host.textContent).toContain(text);
             expect(view.host.querySelectorAll(".drama-storyboard-shot")).toHaveLength(0);
@@ -1186,7 +1147,7 @@ test("段提示词状态变化时保持分组定位和已打开的宫格镜头�
     const value = { ...summary, production: { ...summary.production, settings: { ...settings, storyboard: { ...settings.storyboard, generationMode: "grid_image" as const } } } };
     const data = { ...detail, segments: detail.segments.map((segment) => ({ ...segment, promptStatus: "running" })) } as DramaEpisodeDetail;
     const page = (current: DramaEpisodeDetail) => (
-        <WorkflowStoryboardPage {...segmentActions} summary={value} detail={current} castById={new Map()} status="busy" videoAllowed onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />
+        <WorkflowStoryboardPage {...segmentActions} summary={value} detail={current} castById={new Map()} status="busy" onChanged={() => undefined} onOpenShot={() => undefined} onEditShot={() => undefined} onOpenCast={() => undefined} />
     );
     const view = await mount(page(data));
     try {

@@ -15,6 +15,15 @@ import (
 
 // EnsureDramaEpisodeStoryboard only starts missing work; revisiting an episode never replaces its results.
 func (s *Service) EnsureDramaEpisodeStoryboard(userID, projectID, episodeID string) (DramaEpisodeDetail, error) {
+	return s.ensureDramaStoryboard(userID, projectID, episodeID, false)
+}
+
+// EnsureDramaEpisodeStoryboardPreservingPause is used for automatic starts from the asset guide.
+func (s *Service) EnsureDramaEpisodeStoryboardPreservingPause(userID, projectID, episodeID string) (DramaEpisodeDetail, error) {
+	return s.ensureDramaStoryboard(userID, projectID, episodeID, true)
+}
+
+func (s *Service) ensureDramaStoryboard(userID, projectID, episodeID string, preservePause bool) (DramaEpisodeDetail, error) {
 	_, _, err := s.dramaForUser(userID, projectID)
 	if err != nil {
 		return DramaEpisodeDetail{}, err
@@ -30,7 +39,7 @@ func (s *Service) EnsureDramaEpisodeStoryboard(userID, projectID, episodeID stri
 	}
 	var resumeFields map[string]any
 	var resumeErr error
-	if snapshot.Status == model.DramaStatusPaused || snapshot.Status == model.DramaStatusCompleted {
+	if (snapshot.Status == model.DramaStatusPaused && !preservePause) || snapshot.Status == model.DramaStatusCompleted {
 		settings := parseDramaSettings(snapshot.SettingsJSON)
 		models, modelErr := s.resolveDramaModels(snapshot.UserID, settings)
 		resumeErr = modelErr
@@ -57,8 +66,11 @@ func (s *Service) EnsureDramaEpisodeStoryboard(userID, projectID, episodeID stri
 		if err != nil {
 			return err
 		}
-		if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-			return BadAuthRequest("请先确认资产文字设定，再生成本集分镜")
+		if dramaStoryboardConfigurationPending(p) {
+			return BadAuthRequest("制作配置或本集初次资产提取尚未完成")
+		}
+		if preservePause && p.Status == model.DramaStatusPaused {
+			return dramaGuideConflict("作品已暂停，可点击生成分镜继续制作")
 		}
 		started, err = s.ensureDramaEpisodeStoryboard(tx, p, episodeID)
 		if err != nil || !started {
@@ -76,6 +88,9 @@ func (s *Service) EnsureDramaEpisodeStoryboard(userID, projectID, episodeID stri
 		}
 		if resumeFields == nil {
 			resumeFields = map[string]any{}
+		}
+		if p.GuideStep == model.DramaGuideAssets {
+			resumeFields["guide_step"] = model.DramaGuideStory
 		}
 		return tx.UpdateDramaGuideIf(projectID, p.Revision, p.GuideStep, resumeFields)
 	})
@@ -130,10 +145,13 @@ func (s *Service) ensureDramaEpisodeStoryboard(tx *repository.Repository, p *mod
 			return false, dramaGuideConflict("本集分镜生成失败，请点击重试本集文字")
 		}
 	}
-	if episode.Stage == model.DramaEpisodeQueued || episode.Stage == model.DramaEpisodeScript {
+	pending := episode.Stage == model.DramaEpisodeQueued || episode.Stage == model.DramaEpisodeScript
+	// Older guided catalogs queued episodes before work could dispatch from the asset step.
+	// Selecting one there starts its missing storyboard; elsewhere the work is already scheduled.
+	if pending && p.GuideStep != model.DramaGuideAssets {
 		return false, nil
 	}
-	if episode.Stage != model.DramaEpisodeDraft && episode.Stage != model.DramaEpisodeDone {
+	if !pending && episode.Stage != model.DramaEpisodeDraft && episode.Stage != model.DramaEpisodeDone {
 		return false, dramaGuideConflict("本集制作状态已变化，请刷新后重试")
 	}
 	if _, err := validateDramaEpisodeStoryboardSource(tx, p.ProjectID, episode); err != nil {

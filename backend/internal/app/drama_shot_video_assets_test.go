@@ -151,3 +151,61 @@ func TestDramaShotVideoLatestVoiceMatchesActualAudioAttachments(t *testing.T) {
 		})
 	}
 }
+
+func TestDramaShotVideoLateVoiceSampleReplacementKeepsVideoInHistory(t *testing.T) {
+	s, db, saved := shotPromptFixture(t)
+	const user, project, shot, cast = "user", "drama-project", "real-shot", "prompt-hero"
+	capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+	capability.Video.GenerateAudio.Supported = true
+	capability.Video.References.MaxAudios = 1
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", mustEncodeModelCapabilityConfig(t, capability)).Error; err != nil {
+		t.Fatal(err)
+	}
+	const oldVoice, newVoice = "old-voice-sample", "new-voice-sample"
+	for _, id := range []string{oldVoice, newVoice} {
+		if err := db.Create(&model.Resource{ID: id, UserID: user, Kind: "audio", MimeType: "audio/wav", Status: model.ResourceStatusReady, DurationMs: 3000}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := s.SetDramaCastVoice(user, project, cast, SetDramaCastVoiceRequest{SampleResourceID: oldVoice}, false); err != nil {
+		t.Fatal(err)
+	}
+	config := saved.Config
+	config.Operation, config.FirstFrameResourceID, config.LastFrameResourceID = "reference_to_video", "", ""
+	config.ReferenceResourceIDs, config.GenerateAudio = []string{"ref-one"}, true
+	if _, err := s.SaveDramaShotMedia(user, project, shot, "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: config}); err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.ExecuteDramaShotMedia(user, project, shot, "video", shotMediaConfirmed(t, s, "old-voice-video"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored, err := s.repo.Task(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var submitted canvasGenerationInput
+	if err := json.Unmarshal([]byte(stored.InputJSON), &submitted); err != nil || len(submitted.ReferenceAudios) != 1 || submitted.ReferenceAudios[0].StorageKey != "resource:"+oldVoice {
+		t.Fatalf("task did not use the original voice sample: %+v %v", submitted.ReferenceAudios, err)
+	}
+	if _, err := s.SetDramaCastVoice(user, project, cast, SetDramaCastVoiceRequest{SampleResourceID: newVoice}, false); err != nil {
+		t.Fatal(err)
+	}
+	const video = "old-voice-video"
+	completeShotMedia(t, s, db, task.ID, video)
+	got := mustShotMedia(t, s)
+	if got.Status != model.DramaMediaStale || got.ResourceID != "" || len(got.Takes) != 1 || got.Takes[0].ResourceID != video {
+		t.Fatalf("late video with replaced voice must stay in history: status=%s resource=%q takes=%+v", got.Status, got.ResourceID, got.Takes)
+	}
+
+	replacement, err := s.ExecuteDramaShotMedia(user, project, shot, "video", shotMediaConfirmed(t, s, "replacement-voice-video"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const replacementVideo = "replacement-voice-video"
+	completeShotMedia(t, s, db, replacement.ID, replacementVideo)
+	got = mustShotMedia(t, s)
+	if got.Status != model.DramaMediaReady || got.ResourceID != replacementVideo || len(got.Takes) != 2 {
+		t.Fatalf("video with the current voice must be adopted: status=%s resource=%q takes=%+v", got.Status, got.ResourceID, got.Takes)
+	}
+}

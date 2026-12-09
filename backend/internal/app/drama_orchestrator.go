@@ -845,7 +845,13 @@ func (r *dramaRun) advanceEpisode(e *model.DramaEpisode, loadedStage string) err
 	}
 	switch e.Stage {
 	case model.DramaEpisodeScript:
-		if e.Error != "" || r.active[dramaJobKey(model.DramaJobScript, e.ID, "", "")] {
+		if r.active[dramaJobKey(model.DramaJobScript, e.ID, "", "")] {
+			break
+		}
+		if e.Error != "" {
+			if strings.HasPrefix(e.Error, dramaLegacyMissingDialoguePrefix) {
+				return r.applyLegacyMissingDialogueDraft(e)
+			}
 			break
 		}
 		handled, err := r.applyDirectStoryboard(e)
@@ -1601,23 +1607,14 @@ func (r *dramaRun) applyScript(job *model.DramaJob, task *model.Task) error {
 		}
 	}
 	if retryPrompt != "" {
-		issue, err := dramaDraftDialogueIssue(r.s.repo, episode, scripted)
-		if err != nil {
+		if err := r.retryScriptShots(job, task.ID, payload, settings, retryPrompt); err != nil {
 			return err
-		}
-		// Splitting a shot preserves its dialogue, so it cannot recover a missing source line.
-		if issue == "" {
-			if err := r.retryScriptShots(job, task.ID, payload, settings, retryPrompt); err != nil {
-				return err
-			}
-		} else if !payload.Preview {
-			applyErr = &dramaResultIssue{message: issue}
 		}
 	}
 	if applyErr == nil && payload.Preview {
 		applyErr = r.saveStoryboardDraft(episode, draft)
 	} else if applyErr == nil {
-		applyErr = r.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, imported, draft.Groups, nil, false)
+		applyErr = r.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, imported, draft.Groups, nil)
 	}
 	var issue *dramaResultIssue
 	if errors.As(applyErr, &issue) {
@@ -1692,10 +1689,10 @@ func (r *dramaRun) applyScriptShots(episode *model.DramaEpisode, scripted []prod
 			return &dramaResultIssue{message: err.Error()}
 		}
 	}
-	return r.applyScriptShotsWithDraft(episode, scripted, hints, info, imported, groups, nil, false)
+	return r.applyScriptShotsWithDraft(episode, scripted, hints, info, imported, groups, nil)
 }
 
-func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, scripted []production.ScriptShot, hints []production.ScriptCast, info production.ScriptEpisode, imported bool, groups []production.StorySegment, applyDraft *dramaStoryboardDraft, allowMissingDialogue bool) error {
+func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, scripted []production.ScriptShot, hints []production.ScriptCast, info production.ScriptEpisode, imported bool, groups []production.StorySegment, applyDraft *dramaStoryboardDraft) error {
 	settings := dramaEpisodeSettings(r.settings, *episode)
 	shotMs := settings.Storyboard.ShotMs
 	sourceStoryboard := imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
@@ -1854,10 +1851,12 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 		if err != nil {
 			return err
 		}
-		latest := episode
 		if applyDraft != nil {
+			if dramaStoryboardConfigurationPending(current) {
+				return dramaGuideConflict("制作配置或本集初次资产提取尚未完成")
+			}
 			var stored dramaStoryboardDraft
-			latest, err = tx.DramaEpisode(r.project.ID, episode.ID)
+			latest, err := tx.DramaEpisode(r.project.ID, episode.ID)
 			if err != nil {
 				return err
 			}
@@ -1876,14 +1875,15 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 				return err
 			}
 		}
-		if !allowMissingDialogue && (!imported || applyDraft != nil) {
-			issue, err := dramaDraftDialogueIssue(tx, latest, scripted)
-			if err != nil {
+		enterStory := applyDraft != nil && current.GuideStep == model.DramaGuideAssets
+		if enterStory {
+			if err := deferUnstartedDramaStoryboards(tx, current, episode.ID); err != nil {
 				return err
 			}
-			if issue != "" {
-				return &dramaResultIssue{message: issue}
+			if err := tx.UpdateDramaGuideIf(r.project.ID, current.Revision, current.GuideStep, map[string]any{"guide_step": model.DramaGuideStory}); err != nil {
+				return err
 			}
+			current.GuideStep = model.DramaGuideStory
 		}
 		revision := episode.Revision
 		applied, err := tx.ApplyDramaScript(episode.ID, &revision, fields, shots)
@@ -1904,6 +1904,9 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 				return err
 			}
 			queued = true
+		}
+		if enterStory {
+			return nil
 		}
 		return tx.AdvanceDramaGuideRevision(r.project.ID)
 	})
@@ -2673,9 +2676,6 @@ func (r *dramaRun) submitScript(job *model.DramaJob) (*model.Task, bool, error) 
 		}
 		dialogue = r.chapterOwners.sourceDialogue(episode, chapters)
 	}
-	if err := dialogue.ValidateSpeakerTurns(settings.Storyboard); err != nil {
-		return nil, false, err
-	}
 	prompt := production.ScriptPrompt(production.ScriptContext{
 		Segment: settings.Storyboard.SegmentLimits(videoDurations),
 		Title:   r.project.Name, Settings: dramaPromptSettings(settings), VisualRules: meta.VisualRules,
@@ -2683,7 +2683,12 @@ func (r *dramaRun) submitScript(job *model.DramaJob) (*model.Task, bool, error) 
 		CastSummary: r.castSummary("character", 30), PropSummary: r.castSummary("prop", 20), SceneSummary: r.castSummary("scene", 20), SourceChapters: chapters,
 		SourceFormat: episode.SourceFormat, SourceDialogue: dialogue, Skill: skill,
 	})
-	task, err := r.createTaskWith(job, settings.Models.textFor(DramaStepScript), "text", "text", prompt, r.textInputWithSettings(job, production.ScriptSystemPrompt(), DramaStepScript, settings))
+	systemPrompt := production.ScriptSystemPrompt()
+	if dialogue.ValidateSpeakerTurns(settings.Storyboard) != nil {
+		// More speaker changes than there are available shots cannot be transcribed verbatim.
+		systemPrompt += "如果原文的发言轮次数超过可用镜头数，仍按要求完成镜头和剧情分段。优先保留推动剧情的完整原句和原有发言顺序；放不下的台词由用户在镜头编辑中补充。"
+	}
+	task, err := r.createTaskWith(job, settings.Models.textFor(DramaStepScript), "text", "text", prompt, r.textInputWithSettings(job, systemPrompt, DramaStepScript, settings))
 	return task, false, err
 }
 
@@ -2859,7 +2864,7 @@ func (r *dramaRun) submitRender(job *model.DramaJob) (*model.Task, bool, error) 
 		if episode.Revision != payload.Revision || !r.dramaCompositionAspectMatches(*episode, payload.Timeline) {
 			return nil, true, nil
 		}
-		if err := checkDramaCompositionGuide(r.s.repo, r.production, episode); err != nil {
+		if err := checkDramaCompositionTextJobs(r.s.repo, r.production, episode.ID, nil); err != nil {
 			return nil, false, err
 		}
 		return r.s.createDramaRenderTask(r.project, payload.Timeline, job)

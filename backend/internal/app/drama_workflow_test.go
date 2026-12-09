@@ -29,8 +29,11 @@ func dramaWorkflowStoryFixture(t *testing.T) (*Service, *fakeDramaBackend, strin
 
 func TestDramaWorkflowReadyEpisodeContinuesWithoutFailedEpisode(t *testing.T) {
 	svc, fake, projectID, detail, other := dramaWorkflowStoryFixture(t)
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideAssets}); err != nil {
+		t.Fatal(err)
+	}
 	view, err := svc.DramaWorkflowReadiness("usr-drama", projectID)
-	if err != nil || view.GuideStep != model.DramaGuideStory || len(view.Episodes) != 2 || !view.Episodes[0].TextReady || view.Episodes[1].TextReady {
+	if err != nil || view.GuideStep != model.DramaGuideAssets || len(view.Episodes) != 2 || !view.Episodes[0].TextReady || view.Episodes[1].TextReady {
 		t.Fatalf("readiness must be per episode: %+v %v", view, err)
 	}
 	if _, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_video", TargetID: detail.Segments[0].ID}); !isAppErrorStatus(err, 400) {
@@ -47,39 +50,39 @@ func TestDramaWorkflowReadyEpisodeContinuesWithoutFailedEpisode(t *testing.T) {
 	p, _ := svc.repo.DramaProduction(projectID)
 	rendered, _ := svc.repo.DramaEpisode(projectID, detail.Episode.ID)
 	failed, _ := svc.repo.DramaEpisode(projectID, other.ID)
-	if rendered.Stage != model.DramaEpisodeDone || rendered.FinalResourceID == "" || failed.Error == "" || p.GuideStep != model.DramaGuideStory || fake.byKind["video"] != 0 || fake.byKind["render"] != 1 {
+	if rendered.Stage != model.DramaEpisodeDone || rendered.FinalResourceID == "" || failed.Error == "" || p.GuideStep != model.DramaGuideAssets || fake.byKind["video"] != 0 || fake.byKind["render"] != 1 {
 		t.Fatalf("only ready episode should render via shot videos: rendered=%+v failed=%+v production=%+v kinds=%v", rendered, failed, p, fake.byKind)
 	}
 }
 
-func TestDramaWorkflowEarlierPhasesCannotUseEpisodeMedia(t *testing.T) {
-	for _, step := range []string{model.DramaGuideConfiguring, model.DramaGuideAssets} {
-		t.Run(step, func(t *testing.T) {
+func TestDramaWorkflowSegmentPromptUsesActualPreparationState(t *testing.T) {
+	for _, tt := range []struct {
+		name, step, stage string
+		ready             bool
+	}{
+		{"unsaved settings", model.DramaGuideConfiguring, model.DramaStageProduce, false},
+		{"extracting assets", model.DramaGuideAssets, model.DramaStageBible, false},
+		{"saved assets", model.DramaGuideAssets, model.DramaStageProduce, true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			svc, _, projectID, detail, _ := dramaWorkflowStoryFixture(t)
-			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": step, "media_requests_only": true}); err != nil {
-				t.Fatal(err)
-			}
-			if err := svc.repo.UpdateDramaEpisodeUser(detail.Episode.ID, map[string]any{"video_requests_only": true}); err != nil {
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": tt.step, "stage": tt.stage, "media_requests_only": true}); err != nil {
 				t.Fatal(err)
 			}
 			view, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_prompt", TargetID: detail.Segments[0].ID})
-			if err != nil || view.Ready {
-				t.Fatalf("earlier phase segment action must stay blocked: %+v %v", view, err)
+			if err != nil || view.Ready != tt.ready {
+				t.Fatalf("segment prompt readiness: %+v %v", view, err)
 			}
 			episode, _ := svc.repo.DramaEpisode(projectID, detail.Episode.ID)
 			if _, err := svc.RenderDramaEpisode("usr-drama", projectID, episode.ID, RenderDramaEpisodeRequest{ExpectedRevision: &episode.Revision}); err == nil {
-				t.Fatal("earlier phase allowed assembly")
+				t.Fatal("incomplete media must block assembly")
 			}
 		})
 	}
 }
 
 func TestDramaWorkflowReadinessRequiresValidSegmentShotCoverage(t *testing.T) {
-	svc, _, projectID, detail, _ := dramaWorkflowStoryFixture(t)
-	p, err := svc.repo.DramaProduction(projectID)
-	if err != nil {
-		t.Fatal(err)
-	}
+	svc, _, _, detail, _ := dramaWorkflowStoryFixture(t)
 	shots, err := svc.repo.DramaShots(detail.Episode.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -107,8 +110,8 @@ func TestDramaWorkflowReadinessRequiresValidSegmentShotCoverage(t *testing.T) {
 			case "shot-without-segment":
 				currentShots[0].SegmentIndex = 999
 			}
-			if reason := dramaWorkflowTextReason(p, &detail.Episode, segments, currentShots); reason == "" {
-				t.Fatal("invalid segment and shot coverage must not authorize media")
+			if reason := dramaWorkflowTextReason(&detail.Episode, segments, currentShots); reason == "" {
+				t.Fatal("invalid segment and shot coverage must be reflected in text status")
 			}
 		})
 	}
@@ -166,12 +169,29 @@ func TestDramaWorkflowReadinessRechecksWholeEpisodeAndActiveText(t *testing.T) {
 					ready = item
 				}
 			}
-			if blocker == "active-other-text" {
+			if !ready.CanGenerateVideo {
+				t.Fatalf("saved shots must remain generatable: %+v", ready)
+			}
+			switch blocker {
+			case "active-other-text":
 				if !ready.TextReady || !ready.CanRender {
 					t.Fatalf("unrelated episode text must not block: %+v", ready)
 				}
-			} else if ready.TextReady || ready.CanRender {
-				t.Fatalf("blocker %s must block readiness: %+v", blocker, ready)
+			case "missing-prompt":
+				if ready.TextReady || !ready.CanRender {
+					t.Fatalf("a missing segment prompt must not block a complete video timeline: %+v", ready)
+				}
+				episode, err := svc.repo.DramaEpisode(projectID, detail.Episode.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result, err := svc.RenderDramaEpisode("usr-drama", projectID, episode.ID, RenderDramaEpisodeRequest{ExpectedRevision: &episode.Revision}); err != nil || result["jobs"] != 1 {
+					t.Fatalf("complete video timeline must render despite missing text: %+v %v", result, err)
+				}
+			default:
+				if ready.TextReady || ready.CanRender {
+					t.Fatalf("active task %s must block assembly: %+v", blocker, ready)
+				}
 			}
 		})
 	}
@@ -201,7 +221,7 @@ func TestDramaWorkflowWorkerGateRetainsOnlyExplicitReadyRender(t *testing.T) {
 	if err != nil || len(allowed) != 1 || allowed[0].ID != jobs[0].ID {
 		t.Fatalf("queue cleanup must preserve only authorized render and discard retired segment_video: %+v %v", allowed, err)
 	}
-	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideAssets}); err != nil {
+	if err := svc.repo.UpdateDramaEpisodeUser(detail.Episode.ID, map[string]any{"stage": model.DramaEpisodeReview}); err != nil {
 		t.Fatal(err)
 	}
 	_, err = svc.persistDramaTask(&jobs[0], &model.Task{ID: "workflow-must-not-persist", UserID: "usr-drama", Type: "render", Status: "queued"}, nil)

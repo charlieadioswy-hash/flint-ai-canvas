@@ -1,7 +1,6 @@
 package app
 
 import (
-	"strings"
 	"testing"
 
 	"yingce/backend/internal/model"
@@ -28,9 +27,9 @@ func TestDramaGlobalRetrySkipsRetiredSegmentVideosAndRetriesFailedPrompts(t *tes
 	}
 }
 
-func TestDramaGlobalRetryClearsFailedFirstStoryboardDraft(t *testing.T) {
+func TestDramaGlobalRetryReusesFirstStoryboardPreviouslyBlockedByMissingDialogue(t *testing.T) {
 	const userID = "usr-drama"
-	f, failed := compileFirstDramaStoryboard(t, "她说：「请把最后一封信交给我。」")
+	f, failed := seedLegacyDramaStoryboardDraft(t, "她说：「请把最后一封信交给我。」", "新稿遗漏 1 句原文台词")
 	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
 	if failed.Episode.Error == "" || failed.StoryboardDraft == nil {
 		t.Fatalf("expected failed first compilation with a reviewable draft: %+v", failed)
@@ -38,26 +37,12 @@ func TestDramaGlobalRetryClearsFailedFirstStoryboardDraft(t *testing.T) {
 	if _, err := f.svc.RetryFailedDrama(userID, projectID); err != nil {
 		t.Fatal(err)
 	}
-	retried, err := f.svc.DramaEpisodeDetail(userID, projectID, episodeID)
-	if err != nil || retried.Episode.Error != "" || retried.Episode.Revision != failed.Episode.Revision || retried.StoryboardDraft != nil {
-		t.Fatalf("global retry must clear the rejected draft without advancing the revision: %+v %v", retried, err)
-	}
-
-	// The next script result includes the previously omitted line.
-	submit := f.svc.dramaTaskHook
-	f.svc.dramaTaskHook = func(userID string, request CreateTaskRequest, timeline *renderProject) (*model.Task, error) {
-		beforeScripts := f.fake.byKind["script"]
-		task, err := submit(userID, request, timeline)
-		if err != nil || f.fake.byKind["script"] == beforeScripts {
-			return task, err
-		}
-		task.ResultJSON = strings.Replace(task.ResultJSON, "我今日来，是要退婚。", "请把最后一封信交给我。", 1)
-		return task, f.fake.db.Model(task).Update("result_json", task.ResultJSON).Error
-	}
 	runDramaTicks(t, f.svc, projectID, 8)
 	compiled, err := f.svc.DramaEpisodeDetail(userID, projectID, episodeID)
-	if err != nil || len(compiled.Shots) != 2 || len(compiled.Segments) == 0 || compiled.Episode.Error != "" || compiled.StoryboardDraft != nil {
-		t.Fatalf("retried first compilation must save the corrected storyboard: %+v %v", compiled, err)
+	if err != nil || len(compiled.Shots) != 2 || compiled.Shots[0].Action != "抬头" || len(compiled.Segments) == 0 ||
+		compiled.Episode.Error != "" || compiled.StoryboardDraft != nil || compiled.DialogueCheck == nil ||
+		compiled.DialogueCheck.MissingCount != 1 || f.fake.byKind["script"] != 0 {
+		t.Fatalf("the existing first compilation should be published without another model call: %+v %v", compiled, err)
 	}
 }
 

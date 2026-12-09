@@ -47,6 +47,49 @@ func requireGuideConflict(t *testing.T, err error) {
 	}
 }
 
+func TestDramaGuideAutomaticSmartPlanPreservesPause(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	draft, err := svc.CreateDrama("usr-drama", CreateDramaRequest{
+		Name: "暂停智能分集", Guided: true, Settings: DramaSettings{EpisodeMode: DramaEpisodeModeAuto, Models: fakeDramaModels},
+		Chapters: []DramaChapterInput{{Title: "一", Text: "甲走进大厅。"}, {Title: "二", Text: "乙走上后山。"}, {Title: "三", Text: "丙站在门口。"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectID := draft.Project.ID
+	confirmGuide(t, svc, draft)
+	runDramaTicks(t, svc, projectID, 6)
+	assets := guideSummary(t, svc, projectID)
+	if !assets.Guide.CanConfirm || len(assets.Episodes) != 0 {
+		t.Fatalf("expected extracted assets and an empty catalog: %+v", assets.Guide)
+	}
+	paused, err := svc.SetDramaRunning("usr-drama", projectID, false)
+	if err != nil || paused.Production.Status != model.DramaStatusPaused {
+		t.Fatalf("expected a paused project: %+v %v", paused.Production, err)
+	}
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"pause_reason": "暂停后等待用户继续"}); err != nil {
+		t.Fatal(err)
+	}
+	paused = guideSummary(t, svc, projectID)
+	next, err := svc.ConfirmDramaGuide("usr-drama", projectID, ConfirmDramaGuideRequest{
+		ExpectedStep: model.DramaGuideAssets, ExpectedRevision: paused.Production.Revision, PlanOnly: true,
+	})
+	if err != nil || next.Production.GuideStep != model.DramaGuideStory || next.Production.Status != model.DramaStatusPaused || next.Production.PauseReason != "暂停后等待用户继续" {
+		t.Fatalf("automatic planning must preserve the pause: %+v %v", next.Production, err)
+	}
+	runDramaTicks(t, svc, projectID, 6)
+	if fake.byKind["plan"] != 0 {
+		t.Fatalf("planning dispatched while paused: %v", fake.byKind)
+	}
+	if _, err := svc.SetDramaRunning("usr-drama", projectID, true); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, svc, projectID, 20)
+	if planned := guideSummary(t, svc, projectID); len(planned.Episodes) == 0 || fake.byKind["plan"] != 1 || fake.byKind["script"] != 0 {
+		t.Fatalf("resume must only populate the catalog: episodes=%+v jobs=%v", planned.Episodes, fake.byKind)
+	}
+}
+
 func TestDramaGuideBriefToWorkbenchWithoutMedia(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	draft := createGuidedDrama(t, svc)

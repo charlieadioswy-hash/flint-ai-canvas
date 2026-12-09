@@ -11,16 +11,16 @@ import (
 	"yingce/backend/internal/production"
 )
 
-func TestDramaStoryboardChecksSpeakerTurnsBeforeSubmitting(t *testing.T) {
+func TestDramaStoryboardSubmitsWhenSpeakerTurnsExceedShotBudget(t *testing.T) {
 	for _, tc := range []struct {
-		name, source string
-		fixed        int
-		wantError    string
+		name, source  string
+		fixed         int
+		needsFallback bool
 	}{
-		{"over 240 alternating turns", strings.Repeat("甲：走吧。\n乙：别走。\n", 120) + "甲：走吧。", 0, "至少需要 241 镜"},
-		{"fixed below speaker turns", "甲：走吧。\n乙：别走。\n甲：走吧。", 2, "至少需要 3 镜"},
-		{"same speaker can continue", "甲：慢慢走。\n甲：我等你。", 1, ""},
-		{"unattributed quotation", "甲：慢慢走。\n门外传来声音，“我等你。”", 1, ""},
+		{"over 240 alternating turns", strings.Repeat("甲：走吧。\n乙：别走。\n", 120) + "甲：走吧。", 0, true},
+		{"fixed below speaker turns", "甲：走吧。\n乙：别走。\n甲：走吧。", 2, true},
+		{"same speaker can continue", "甲：慢慢走。\n甲：我等你。", 1, false},
+		{"unattributed quotation", "甲：慢慢走。\n门外传来声音，“我等你。”", 1, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
@@ -45,12 +45,12 @@ func TestDramaStoryboardChecksSpeakerTurnsBeforeSubmitting(t *testing.T) {
 			}
 			run := &dramaRun{s: f.svc, project: project, production: p, settings: settings}
 			_, _, err = run.submitScript(&model.DramaJob{ID: newID(), EpisodeID: episodeID, Kind: model.DramaJobScript})
-			if tc.wantError == "" {
-				if err != nil || f.fake.byKind["script"] != 1 {
-					t.Fatalf("feasible source must be submitted: tasks=%v err=%v", f.fake.byKind, err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || len(f.fake.requests) != 0 {
-				t.Fatalf("an impossible speaker count must be rejected before creating a task: tasks=%v err=%v", f.fake.byKind, err)
+			if err != nil || f.fake.byKind["script"] != 1 {
+				t.Fatalf("the source must be submitted: tasks=%v err=%v", f.fake.byKind, err)
+			}
+			system := f.fake.requests[0].Input["config"].(map[string]any)["systemPrompt"].(string)
+			if strings.Contains(system, "放不下的台词由用户在镜头编辑中补充") != tc.needsFallback {
+				t.Fatalf("unexpected dialogue fallback in system prompt: %s", system)
 			}
 		})
 	}

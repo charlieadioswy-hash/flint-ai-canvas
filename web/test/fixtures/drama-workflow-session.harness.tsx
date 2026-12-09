@@ -4,6 +4,7 @@ import { createElement, StrictMode, useEffect, useState, type ReactNode } from "
 import { create } from "zustand";
 import type {
     addDramaEpisode,
+    confirmDramaGuide,
     DramaDrawingConfiguration,
     DramaEpisodeDetail,
     DramaEpisodeRow,
@@ -56,7 +57,9 @@ function deferred<T>(): Deferred<T> {
 }
 const summaries = new Map<string, DramaSummary>();
 const notices: Array<{ kind: string; text: string }> = [];
-const confirms: Array<{ projectId: string; input: { expectedStep: DramaGuideStep; expectedRevision: number; episodeId?: string; settings?: DramaSettings }; pending: Deferred<DramaSummary> }> = [];
+const confirms: Array<{ projectId: string; input: Parameters<typeof confirmDramaGuide>[1]; pending: Deferred<DramaSummary> }> = [];
+const smartPlanResumes: Array<{ projectId: string; pending: Deferred<DramaSummary> }> = [];
+const ensuredStoryboards: Array<{ projectId: string; episodeId: string }> = [];
 const rescripts: Array<{ projectId: string; episodeId: string; pending: Deferred<DramaEpisodeDetail> }> = [];
 const sourceSaves: Array<{ projectId: string; chapterId: string; pending: Deferred<{ chapter: { id: string; title: string; sourceText: string } }> }> = [];
 const styleSaves: Array<{ projectId: string; input: { expectedRevision: number; styleName: string; stylePrompt: string; drawing?: DramaDrawingConfiguration }; pending: Deferred<DramaSummary> }> = [];
@@ -231,18 +234,18 @@ mock.module("@/pages/projects/workflow-assets", () => ({
 mock.module("@/pages/projects/workflow-production", () => ({
     WorkflowProduction: ({
         summary,
+        step,
         busy,
         onDirtyChange,
         onAllowMediaNavigation,
         headerActions,
-        onConfirmPreview,
     }: {
         summary: DramaSummary;
+        step: "story" | "preview";
         busy?: boolean;
         onDirtyChange?: (dirty: boolean, busy?: boolean, automatic?: boolean) => void;
         onAllowMediaNavigation?: (next: { pathname: string; search: string }) => void;
         headerActions?: ReactNode;
-        onConfirmPreview?: (episodeId: string) => void;
     }) => {
         const [dirty, setDirty] = useState(false);
         const [automatic, setAutomatic] = useState(false);
@@ -259,11 +262,11 @@ mock.module("@/pages/projects/workflow-production", () => ({
             <div>
                 <header className="drama-workflow-production-toolbar">
                     <h2>分镜管理</h2>
-                    {headerActions || (onConfirmPreview && previewEpisodeId) ? (
+                    {headerActions || (step === "story" && previewEpisodeId) ? (
                         <div className="drama-workflow-production-guidance" aria-label="制作流程引导">
                             {headerActions}
-                            {onConfirmPreview && previewEpisodeId ? (
-                                <button disabled={busy} onClick={() => onConfirmPreview(previewEpisodeId)}>
+                            {step === "story" && previewEpisodeId ? (
+                                <button disabled={busy} onClick={() => navigate(`?step=preview&episode=${previewEpisodeId}`)}>
                                     视频预览
                                 </button>
                             ) : null}
@@ -378,7 +381,7 @@ mock.module("@/pages/projects/workflow-mode-dialog", () => ({
                     onClick={() => {
                         setSubmitting(true);
                         setError("");
-                        void onConfirm(settings)
+                        void Promise.resolve(onConfirm(settings))
                             .catch((reason) => setError(String(reason instanceof Error ? reason.message : reason)))
                             .finally(() => setSubmitting(false));
                     }}
@@ -463,10 +466,26 @@ mock.module("@/services/api/drama", () => ({
         summaries.set(projectId, { ...summary, production: { ...summary.production, revision: summary.production.revision + 1 }, episodes });
         return { deleted: true };
     },
-    confirmDramaGuide: (projectId: string, input: { expectedStep: DramaGuideStep; expectedRevision: number; episodeId?: string; settings?: DramaSettings }) => {
+    confirmDramaGuide: (projectId: string, input: Parameters<typeof confirmDramaGuide>[1]) => {
         const pending = deferred<DramaSummary>();
         confirms.push({ projectId, input: structuredClone(input), pending });
         return pending.promise;
+    },
+    startDrama: (projectId: string) => {
+        const pending = deferred<DramaSummary>();
+        smartPlanResumes.push({ projectId, pending });
+        return pending.promise;
+    },
+    ensureDramaEpisodeStoryboard: async (projectId: string, episodeId: string): Promise<DramaEpisodeDetail> => {
+        ensuredStoryboards.push({ projectId, episodeId });
+        const episode = summaries.get(projectId)!.episodes.find((item) => item.id === episodeId)!;
+        return {
+            episode: { ...episode, projectId, stage: "script", chapterIdsJson: "[]", hook: "", cliffhanger: "", subtitleSrt: "", revision: (episode.revision ?? 0) + 1 },
+            shots: [],
+            segments: [],
+            chapters: [],
+            jobs: [],
+        };
     },
     rescriptDramaEpisode: (projectId: string, episodeId: string) => {
         const pending = deferred<DramaEpisodeDetail>();
@@ -615,6 +634,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 async function mount(path = "/projects/project-a/guide?step=review", strict = false, stage: DramaGuideStep = "configuring") {
     notices.length = 0;
     confirms.length = 0;
+    smartPlanResumes.length = 0;
+    ensuredStoryboards.length = 0;
     rescripts.length = 0;
     sourceSaves.length = 0;
     styleSaves.length = 0;
@@ -981,10 +1002,12 @@ test("首次配置通过单集路径选择第二集，重建目录后更换路�
     }
 });
 
-test("资产确认时子组件回报父层忙状态，不应拦截确认成功后进入分镜", async () => {
+test("完成主体提取后可进入分镜，无需确认资产文字", async () => {
     const mounted = await mount("/projects/project-a/guide?step=assets");
     try {
         const assets = makeSummary("project-a", "assets", 2);
+        assets.guide = { step: "assets", canConfirm: false };
+        assets.episodes = [{ ...scriptEpisode("episode-a", 1, "第一集"), stage: "queued", assetsReady: true }];
         summaries.set("project-a", assets);
         await act(async () => {
             mounted.query.setQueryData(summaryKey("project-a"), assets);
@@ -993,13 +1016,9 @@ test("资产确认时子组件回报父层忙状态，不应拦截确认成功�
         await click(button(mounted.host, "编排剧本"));
         expect(confirms).toHaveLength(0);
         await click(button(mounted.host, "确认分镜模式"));
-        expect(confirms[0]).toMatchObject({ input: { expectedStep: "assets", expectedRevision: 2 } });
-        const next = makeSummary("project-a", "story", 3);
-        summaries.set("project-a", next);
-        await act(async () => {
-            confirms[0].pending.resolve(next);
-            await settle();
-        });
+        expect(confirms).toHaveLength(0);
+        expect(rescripts).toHaveLength(0);
+        expect(ensuredStoryboards).toEqual([{ projectId: "project-a", episodeId: "episode-a" }]);
         expect(new URLSearchParams(mounted.router.state.location.search).get("step")).toBe("story");
         expect(mounted.host.querySelector('[role="dialog"]')).toBeNull();
     } finally {
@@ -1039,13 +1058,13 @@ test("角色场景未显式选集时使用首集主体与本集配置", async ()
     }
 });
 
-test("第二集角色场景确认携带当前集，进入分镜时保持选集并清除全剧范围", async () => {
+test("第二集从角色场景进入分镜时保持选集并清除全剧范围", async () => {
     const mounted = await mount("/projects/project-a/guide?step=assets&episode=episode-b&scope=all");
     try {
         const assets = makeSummary("project-a", "assets", 2);
         assets.episodes = [
             { id: "episode-a", number: 1, title: "第一集" },
-            { id: "episode-b", number: 2, title: "第二集" },
+            { id: "episode-b", number: 2, title: "第二集", assetsReady: true },
         ] as DramaSummary["episodes"];
         summaries.set("project-a", assets);
         const selected = makeEpisodeStyle("project-a", "episode-b");
@@ -1062,15 +1081,9 @@ test("第二集角色场景确认携带当前集，进入分镜时保持选集�
         expect(mounted.host.querySelector('[aria-label="分镜模式设置范围"]')?.textContent).toBe("episode-b");
         expect(mounted.host.querySelector('[aria-label="分镜模式当前画幅"]')?.textContent).toBe("16:9");
         await click(button(mounted.host, "确认分镜模式"));
-        expect(confirms).toHaveLength(1);
-        expect(confirms[0]).toMatchObject({ projectId: "project-a", input: { expectedStep: "assets", expectedRevision: 2, episodeId: "episode-b", settings: { aspectRatio: "16:9", storyboard: { targetShotCount: 17 } } } });
+        expect(confirms).toHaveLength(0);
+        expect(ensuredStoryboards).toEqual([{ projectId: "project-a", episodeId: "episode-b" }]);
         expect(episodeStyleSaves).toHaveLength(0);
-        const next = { ...assets, guide: { step: "story" as const, canConfirm: true }, production: { ...assets.production, guideStep: "story" as const, revision: 3 } };
-        summaries.set("project-a", next);
-        await act(async () => {
-            confirms[0].pending.resolve(next);
-            await settle();
-        });
         const search = new URLSearchParams(mounted.router.state.location.search);
         expect(mounted.router.state.location.pathname).toBe("/projects/project-a/guide");
         expect(search.get("step")).toBe("story");
@@ -1084,7 +1097,7 @@ test("第二集角色场景确认携带当前集，进入分镜时保持选集�
 });
 
 test("每次编排先打开设置窗口并带入当前集配置，确认后才编排当前集", async () => {
-    for (const stage of ["story", "completed"] as const) {
+    for (const stage of ["assets", "story", "completed"] as const) {
         const mounted = await mount("/projects/project-a/e/episode-b?step=assets&scope=all", false, stage);
         try {
             const current = makeSummary("project-a", stage, 2);
@@ -1122,6 +1135,7 @@ test("每次编排先打开设置窗口并带入当前集配置，确认后才�
             await click(button(mounted.host, "确认分镜模式"));
             expect(rescripts).toHaveLength(1);
             expect(rescripts[0]).toMatchObject({ projectId: "project-a", episodeId: "episode-b" });
+            expect(ensuredStoryboards).toHaveLength(0);
             expect(confirms).toHaveLength(0);
             const styleKey = ["drama-episode-style", "user-a", "project-a", "episode-b", 2];
             expect(mounted.query.getQueryData<DramaEpisodeStyle>(styleKey)?.episodeRevision).toBe(3);
@@ -1315,6 +1329,7 @@ test("资产方案的未保存状态接入主壳，阻止确认和离开直到�
     const mounted = await mount("/projects/project-a/guide?step=assets");
     try {
         const assets = makeSummary("project-a", "assets", 2);
+        assets.episodes = [{ ...scriptEpisode("episode-a", 1, "第一集"), assetsReady: true }];
         summaries.set("project-a", assets);
         await act(async () => {
             mounted.query.setQueryData(summaryKey("project-a"), assets);
@@ -1410,7 +1425,121 @@ test("完整目录中的待制作集直接进入主流程，不要求选章或�
     }
 });
 
-test("引导可完成时，分镜工具栏的预览先确认再打开当前集", async () => {
+test("智能分集在首轮资产提取后自动开始，空目录下也可恢复失败的提交", async () => {
+    const mounted = await mount("/projects/project-a", false, "assets");
+    try {
+        const pending = makeSummary("project-a", "assets", 2);
+        pending.production.stage = "bible";
+        pending.production.settings.episodeMode = "auto";
+        pending.production.planDone = false;
+        pending.guide!.canConfirm = false;
+        const updateSummary = async (summary: DramaSummary) => {
+            summaries.set("project-a", summary);
+            await act(async () => {
+                mounted.query.setQueryData(summaryKey("project-a"), summary);
+                await settle();
+            });
+        };
+        await updateSummary(pending);
+        expect(mounted.host.textContent).toContain("主体资产提取完成后将自动规划分集");
+        expect(confirms).toHaveLength(0);
+
+        const ready = { ...pending, production: { ...pending.production, stage: "produce" as const, revision: 3 }, guide: { ...pending.guide!, canConfirm: true } };
+        await mounted.go("/projects/project-a?manage=assets");
+        await updateSummary(ready);
+        expect(confirms).toHaveLength(0);
+        await mounted.go("/projects/project-a");
+        expect(confirms.map(({ input }) => input)).toEqual([{ expectedStep: "assets", expectedRevision: 3, planOnly: true }]);
+        expect(mounted.host.textContent).toContain("正在规划分集");
+        expect(mounted.host.textContent).not.toContain("编排剧本");
+        await act(async () => {
+            confirms[0].pending.reject(new Error("分集规划未能提交"));
+            await settle();
+        });
+        expect(mounted.host.textContent).toContain("分集规划未能提交");
+        await click(button(mounted.host, "重试启动分集规划"));
+        expect(confirms[1].input).toEqual(confirms[0].input);
+
+        const planning = { ...ready, production: { ...ready.production, guideStep: "story" as const, revision: 4 }, guide: { ...ready.guide, step: "story" as const, canConfirm: false } };
+        summaries.set("project-a", planning);
+        await act(async () => {
+            confirms[1].pending.resolve(planning);
+            await settle();
+        });
+        expect(mounted.host.textContent).toContain("正在规划分集");
+        expect(mounted.router.state.location.search).toBe("");
+        queueJobs = [{ id: "plan-failed", kind: "plan", status: "failed", createdAt: "2026-01-01" }];
+        await updateSummary({ ...planning, production: { ...planning.production, status: "paused" }, jobCounts: { failed: 1 } });
+        await act(settle);
+        expect(mounted.host.textContent).toContain("分集规划失败");
+        await click(button(mounted.host, "重试失败的文字任务"));
+        expect(projectTextRetries).toEqual(["project-a"]);
+        await updateSummary({ ...planning, production: { ...planning.production, planDone: true, revision: 5 }, episodes: [{ ...scriptEpisode("episode-1", 1, "第一集"), assetsReady: true }] });
+        await mounted.go("/projects/project-a/guide?step=assets");
+        await act(settle);
+        expect(mounted.host.textContent).not.toContain("正在规划分集");
+        expect(button(mounted.host, "编排剧本").disabled).toBe(false);
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("智能分集可在资产页继续暂停任务，也可在分集管理重试未完成的批次", async () => {
+    const mounted = await mount("/projects/project-a?step=assets", false, "assets");
+    try {
+        const paused = makeSummary("project-a", "assets", 2);
+        paused.production = { ...paused.production, stage: "produce", status: "paused", planDone: false, settings: { ...paused.production.settings, episodeMode: "auto" } };
+        summaries.set("project-a", paused);
+        await act(async () => {
+            mounted.query.setQueryData(summaryKey("project-a"), paused);
+            await settle();
+        });
+        expect(confirms.map(({ input }) => input)).toEqual([{ expectedStep: "assets", expectedRevision: 2, planOnly: true }]);
+        expect(smartPlanResumes).toHaveLength(0);
+
+        const planning: DramaSummary = { ...paused, production: { ...paused.production, guideStep: "story", revision: 3 }, guide: { step: "story", canConfirm: false } };
+        summaries.set("project-a", planning);
+        await act(async () => {
+            confirms[0].pending.resolve(planning);
+            await settle();
+        });
+        expect(mounted.host.textContent).toContain("分集规划已暂停");
+        expect(smartPlanResumes).toHaveLength(0);
+        await click(button(mounted.host, "继续分集规划"));
+        expect(smartPlanResumes.map(({ projectId }) => projectId)).toEqual(["project-a"]);
+
+        const running: DramaSummary = { ...planning, production: { ...planning.production, status: "running" } };
+        summaries.set("project-a", running);
+        await act(async () => {
+            smartPlanResumes[0].pending.resolve(running);
+            await settle();
+        });
+        expect(mounted.host.textContent).toContain("正在规划分集");
+        expect(mounted.host.textContent).not.toContain("继续分集规划");
+
+        const partial: DramaSummary = {
+            ...running,
+            production: { ...running.production, status: "paused", revision: 4 },
+            episodes: [{ ...scriptEpisode("episode-1", 1, "已规划的第一集"), assetsReady: true }],
+            jobCounts: { failed: 1 },
+        };
+        queueJobs = [{ id: "next-plan-failed", kind: "plan", status: "failed", createdAt: "2026-01-01" }];
+        summaries.set("project-a", partial);
+        await act(async () => {
+            mounted.query.setQueryData(summaryKey("project-a"), partial);
+            await settle();
+        });
+        await mounted.go("/projects/project-a?manage=episodes");
+        expect(mounted.host.textContent).toContain("分集规划失败");
+        await click(button(mounted.host, "重试失败的文字任务"));
+        expect(projectTextRetries).toEqual(["project-a"]);
+        expect(confirms).toHaveLength(1);
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("分镜工具栏直接打开当前集预览，后台完成引导时切集不重复提交", async () => {
     const mounted = await mount("/projects/project-a/guide?step=story&episode=episode-2&scope=all", false, "story");
     try {
         const current = makeSummary("project-a", "story", 2);
@@ -1426,19 +1555,43 @@ test("引导可完成时，分镜工具栏的预览先确认再打开当前集",
         await act(settle);
         const toolbar = mounted.host.querySelector<HTMLElement>(".drama-workflow-production-toolbar")!;
         await click(button(toolbar, "视频预览"));
+        const preview = new URLSearchParams(mounted.router.state.location.search);
+        expect(preview.get("step")).toBe("preview");
+        expect(preview.get("episode")).toBe("episode-2");
+        expect(preview.has("scope")).toBe(false);
+        expect(confirms.map(({ input }) => input)).toEqual([{ expectedStep: "story", expectedRevision: 2 }]);
+
+        await mounted.go("/projects/project-a/guide?step=preview&episode=episode-1");
         expect(confirms).toHaveLength(1);
-        expect(confirms[0].input).toEqual({ expectedStep: "story", expectedRevision: 2 });
-        expect(new URLSearchParams(mounted.router.state.location.search).get("step")).toBe("story");
-        const completed = { ...makeSummary("project-a", "completed", 3), episodes: current.episodes };
+        const completed = { ...current, guide: undefined, production: { ...current.production, guideStep: "completed" as const, revision: 3 } };
         summaries.set("project-a", completed);
         await act(async () => {
             confirms[0].pending.resolve(completed);
             await settle();
         });
-        const preview = new URLSearchParams(mounted.router.state.location.search);
-        expect(preview.get("step")).toBe("preview");
-        expect(preview.get("episode")).toBe("episode-2");
-        expect(preview.has("scope")).toBe(false);
+        expect(mounted.query.getQueryData(summaryKey("project-a"))).toEqual(completed);
+        expect(mounted.router.state.location.search).toBe("?step=preview&episode=episode-1");
+    } finally {
+        await mounted.close();
+    }
+});
+
+test("后台推进引导冲突后刷新新版本并保留预览", async () => {
+    const { ApiError } = await import("@/services/api/request");
+    const mounted = await mount("/projects/project-a/guide?step=preview", false, "story");
+    try {
+        expect(confirms.map(({ input }) => input)).toEqual([{ expectedStep: "story", expectedRevision: 1 }]);
+        const updated = makeSummary("project-a", "story", 2);
+        updated.guide!.canConfirm = false;
+        summaries.set("project-a", updated);
+        await act(async () => {
+            confirms[0].pending.reject(new ApiError("内容已更新", { status: 409 }));
+            await settle();
+        });
+        expect(mounted.query.getQueryData(summaryKey("project-a"))).toEqual(updated);
+        expect(mounted.router.state.location.search).toBe("?step=preview");
+        expect(confirms).toHaveLength(1);
+        expect(notices.filter((notice) => notice.kind === "error")).toEqual([]);
     } finally {
         await mounted.close();
     }
@@ -2626,13 +2779,13 @@ test("主体和分镜页使用本集配置展示，重新读取期间保留内�
     }
 });
 
-test("本集预览风格与剧本页不显示其他集的全剧阻断，阶段确认页保留阻断和门禁", async () => {
-    for (const [step, stage, blocked] of [
-        ["preview", "story", false],
-        ["style", "story", false],
-        ["review", "story", false],
-        ["assets", "assets", true],
-        ["story", "story", true],
+test("单集工作台各页无需等待其他集文字就绪", async () => {
+    for (const [step, stage] of [
+        ["preview", "story"],
+        ["style", "story"],
+        ["review", "story"],
+        ["assets", "assets"],
+        ["story", "story"],
     ] as const) {
         const mounted = await mount(`/projects/project-a/e/episode-8?step=${step}`);
         try {
@@ -2649,14 +2802,13 @@ test("本集预览风格与剧本页不显示其他集的全剧阻断，阶段�
             const footer = mounted.host.querySelector(".drama-workflow-footer");
             if (step === "preview" || step === "assets" || step === "story") expect(footer).toBeNull();
             else expect(footer).not.toBeNull();
-            expect(mounted.host.textContent?.includes("第 7 集剧本与分镜尚未就绪")).toBe(blocked);
-            if (step === "assets") expect(button(mounted.host, "编排剧本").disabled).toBe(true);
+            expect(mounted.host.textContent).not.toContain("第 7 集剧本与分镜尚未就绪");
+            if (step === "assets") expect(button(mounted.host, "编排剧本").disabled).toBe(false);
             if (step === "story") {
                 const guidance = mounted.host.querySelectorAll('[aria-label="制作流程引导"]');
                 expect(guidance).toHaveLength(1);
                 expect(guidance[0].closest(".drama-workflow-production-toolbar")).not.toBeNull();
-                expect(guidance[0].textContent).toContain("第 7 集剧本与分镜尚未就绪");
-                expect(guidance[0].querySelector("button")).toBeNull();
+                expect(button(guidance[0] as HTMLElement, "视频预览").disabled).toBe(false);
             }
             expect(confirms).toHaveLength(0);
         } finally {
@@ -2669,6 +2821,7 @@ test("资产页不留已保存状态底栏，未保存保护和编排入口继�
     const mounted = await mount("/projects/project-a/e/episode-a?step=assets");
     try {
         const current = makeSummary("project-a", "assets", 7);
+        current.episodes = [{ ...scriptEpisode("episode-a", 1, "第一集"), assetsReady: true }];
         summaries.set("project-a", current);
         await act(async () => {
             mounted.query.setQueryData(summaryKey("project-a"), current);
@@ -2760,6 +2913,7 @@ test("模式窗口媒体修改后离开会等待同步，不弹保存确认或�
     const mounted = await mount("/projects/project-a/guide?step=assets");
     try {
         const assets = makeSummary("project-a", "assets", 2);
+        assets.episodes = [{ ...scriptEpisode("episode-a", 1, "第一集"), assetsReady: true }];
         summaries.set("project-a", assets);
         await act(async () => {
             mounted.query.setQueryData(summaryKey("project-a"), assets);
@@ -2786,6 +2940,7 @@ test("模式窗口媒体同步失败时留在当前页和窗口，再次离开�
     const mounted = await mount("/projects/project-a/guide?step=assets");
     try {
         const assets = makeSummary("project-a", "assets", 2);
+        assets.episodes = [{ ...scriptEpisode("episode-a", 1, "第一集"), assetsReady: true }];
         summaries.set("project-a", assets);
         await act(async () => {
             mounted.query.setQueryData(summaryKey("project-a"), assets);

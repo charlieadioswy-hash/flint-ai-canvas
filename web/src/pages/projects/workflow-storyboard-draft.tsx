@@ -66,7 +66,7 @@ export function WorkflowStoryboardDraft(props: Props) {
     }
     if (!draft) return null;
     const missingDialogue = draft.dialogueCheck?.missingCount || 0;
-    const hasIssue = Boolean(draft.error || draft.stale || draft.blocked || missingDialogue > 0);
+    const hasIssue = Boolean(draft.error || draft.stale || draft.blocked);
     return (
         <div className={`drama-storyboard-draft-banner${hasIssue ? " is-error" : ""}`} role={hasIssue ? "alert" : "status"}>
             <div>
@@ -108,7 +108,6 @@ function DraftDialog({
 }) {
     const operation = useDramaOperationScope(projectId);
     const isStory = draft.story !== false;
-    const [allowMissing, setAllowMissing] = useState(false);
     const [groups, setGroups] = useState<DramaStoryGroup[]>(() => {
         if (!isStory || !draft.shots.length) return [];
         const ordered = draft.groups.every((group, index) => group.firstShot === (draft.groups[index - 1]?.lastShot ?? 0) + 1 && group.lastShot >= group.firstShot);
@@ -119,7 +118,7 @@ function DraftDialog({
         mutationFn: ({ episodeId, ticket }: { episodeId: string; ticket: ReturnType<typeof operation.capture> }) => {
             if (!operation.isCurrent(ticket)) throw new Error("作品或账号已切换，请重新操作");
             onApplyingChange(true);
-            return applyDramaStoryboardDraft(ticket.projectId, episodeId, draft.id, isStory ? groups : undefined, allowMissing ? { allowMissingDialogue: true } : undefined);
+            return applyDramaStoryboardDraft(ticket.projectId, episodeId, draft.id, isStory ? groups : undefined);
         },
         onSuccess: (_, { ticket }) => {
             if (!operation.isCurrent(ticket)) return;
@@ -140,8 +139,7 @@ function DraftDialog({
     const blocked = Boolean(draft.blocked || draft.stale);
     const missingLines = draft.dialogueCheck?.missing || [];
     const missingCount = draft.dialogueCheck?.missingCount || 0;
-    const missingBlocked = missingCount > 0 && !allowMissing;
-    const valid = !blocked && !missingBlocked && draft.shots.length > 0 && groupsValid;
+    const valid = !blocked && draft.shots.length > 0 && groupsValid;
     const adoptedVideos = detail.shotComposition ? detail.shotComposition.ready : detail.segments.filter((item) => item.videoResourceId).length;
     const totalMs = draft.durations.reduce((total, value) => total + value, 0);
     return (
@@ -167,10 +165,10 @@ function DraftDialog({
                     当前 {detail.shots.length} 镜，{adoptedVideos} 个已采用视频。应用后可在历史中查看旧视频。
                 </p>
             ) : null}
-            {draft.error && (blocked || (!groupsValid && missingCount === 0)) ? <p role={blocked ? "alert" : "status"}>{draft.error}</p> : null}
+            {draft.error && (blocked || !groupsValid) ? <p role={blocked ? "alert" : "status"}>{draft.error}</p> : null}
             {missingCount > 0 && !blocked ? (
-                <div className="drama-storyboard-draft-missing" role="alert">
-                    <strong>新稿遗漏 {missingCount} 句原文台词，应用前请核对</strong>
+                <div className="drama-storyboard-draft-missing" role="status">
+                    <strong>新稿遗漏 {missingCount} 句原文台词，可在镜头编辑器中补录</strong>
                     {missingLines.length ? (
                         <ul>
                             {missingLines.map((line, index) => (
@@ -178,10 +176,6 @@ function DraftDialog({
                             ))}
                         </ul>
                     ) : null}
-                    <label className="drama-storyboard-draft-confirm">
-                        <input type="checkbox" checked={allowMissing} disabled={apply.isPending || regenerating} onChange={(event) => setAllowMissing(event.target.checked)} />
-                        <span>我已核对缺失台词，仍要应用新稿</span>
-                    </label>
                 </div>
             ) : null}
             {blocked || missingCount > 0 ? (

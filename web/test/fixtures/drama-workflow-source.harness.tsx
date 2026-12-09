@@ -313,7 +313,7 @@ mock.module("@/services/api/drama", () => ({
     getDramaEpisode: async (projectId: string, episodeId: string) => ({
         episode: { id: episodeId, number: 2, title: "第二集", stage: draftEpisodes.has(episodeId) ? "draft" : "script", chapterIdsJson: JSON.stringify(episodeChapterIDs.get(`${projectId}:${episodeId}`) || []) },
     }),
-    rescriptDramaEpisode: async (projectId: string, episodeId: string) => {
+    ensureDramaEpisodeStoryboard: async (projectId: string, episodeId: string) => {
         storyboardStarts.push(episodeId);
         draftEpisodes.delete(episodeId);
         return { episode: { id: episodeId, stage: "script", chapterIdsJson: JSON.stringify(episodeChapterIDs.get(`${projectId}:${episodeId}`) || []) } };

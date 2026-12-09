@@ -11,7 +11,8 @@ import (
 
 // A missing marker identifies legacy defaults. An explicit empty marker keeps
 // manual drafts (including deliberately cleared text) out of automatic rebuilds.
-func (s *Service) enrichDramaShotMediaPrompt(repo *repository.Repository, shot model.DramaShot, p model.DramaProduction, kind string, config DramaShotMediaConfig) (DramaShotMediaConfig, error) {
+func (s *Service) enrichDramaShotMediaPrompt(repo *repository.Repository, shot model.DramaShot, p model.DramaProduction, kind string, config DramaShotMediaConfig, submittedUnwrittenSegmentKey string) (DramaShotMediaConfig, error) {
+	config.unwrittenSegmentKey = ""
 	if kind != "video" && kind != "image" {
 		return config, nil
 	}
@@ -126,10 +127,23 @@ func (s *Service) enrichDramaShotMediaPrompt(repo *repository.Repository, shot m
 			draft.input.AspectRatio = firstNonEmpty(config.AspectRatio, settings.AspectRatio)
 			written := ""
 			for _, row := range rows {
-				if row.SegmentIndex == shot.SegmentIndex && dramaPromptReady(row) {
-					written = resolveDramaSegmentPromptForReferences(row, draft.view.Request.References, dramaShotWrittenPromptReferences(row, actual, castByID))
-					break
+				if row.SegmentIndex != shot.SegmentIndex {
+					continue
 				}
+				if strings.TrimSpace(row.VideoPromptOverride) == "" {
+					key := dramaShotMediaDigest([]any{row.ID, row.Revision})
+					if strings.TrimSpace(row.VideoPrompt) == "" {
+						config.unwrittenSegmentKey = key
+					}
+					// 首次自动写稿沿用段版本。提前提交的镜头用当时的结构化提示词核对结果。
+					if key == submittedUnwrittenSegmentKey {
+						break
+					}
+				}
+				if dramaPromptReady(row) {
+					written = resolveDramaSegmentPromptForReferences(row, draft.view.Request.References, dramaShotWrittenPromptReferences(row, actual, castByID))
+				}
+				break
 			}
 			config.Prompt = production.ShotVideoPrompt(production.ShotVideoPromptInput{Segment: draft.input, ShotIndex: shotIndex, ShotNumber: shot.Position + 1, Seconds: config.Seconds, CameraIntent: config.CameraIntent, WrittenPrompt: written, WrittenPromptUsesShotReferences: true, SourceReferences: sourceReferences})
 			if config.FirstFrameResourceID != "" {

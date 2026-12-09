@@ -120,6 +120,97 @@ func TestDramaGuidePromptRetryPreservesOtherQueuedSegments(t *testing.T) {
 	}
 }
 
+func TestDramaAssetsPromptRetryMarksOldVideoStale(t *testing.T) {
+	svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+	if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideAssets, "status": model.DramaStatusRunning, "stage": model.DramaStageProduce}); err != nil {
+		t.Fatal(err)
+	}
+	finalID := fake.resource("usr-drama", "video", "video/mp4")
+	if err := fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episode.ID).
+		Updates(map[string]any{"final_resource_id": finalID, "final_stale": false, "video_requests_only": false}).Error; err != nil {
+		t.Fatal(err)
+	}
+	segments, err := svc.repo.DramaSegments(episode.ID)
+	if err != nil || len(segments) == 0 {
+		t.Fatalf("expected adopted segment videos: %+v, %v", segments, err)
+	}
+	original := segments[0]
+	result, err := svc.RequestDramaSegmentPrompts("usr-drama", projectID, episode.ID, GenerateDramaSegmentsRequest{Segments: []int{original.SegmentIndex}})
+	if err != nil || result["queued"] != 1 {
+		t.Fatalf("prompt retry must queue: %+v, %v", result, err)
+	}
+	segment, err := svc.repo.DramaSegment(projectID, original.ID)
+	if err != nil || segment.VideoStatus != model.DramaMediaStale || segment.VideoResourceID != original.VideoResourceID || segment.PromptStatus != "" {
+		t.Fatalf("prompt retry must invalidate the old video without removing it: %+v, %v", segment, err)
+	}
+	current, err := svc.repo.DramaEpisode(projectID, episode.ID)
+	if err != nil || !current.FinalStale || current.FinalResourceID != finalID {
+		t.Fatalf("prompt retry must invalidate the final without removing it: %+v, %v", current, err)
+	}
+	if current.VideoRequestsOnly {
+		t.Fatal("guided batch prompt retry changed the episode's media scheduling mode")
+	}
+}
+
+func TestDramaGuidedPromptRetryKeepsWritingLaterSegmentWithOldVideo(t *testing.T) {
+	for _, entry := range []string{"editor", "studio"} {
+		t.Run(entry, func(t *testing.T) {
+			const userID = "usr-drama"
+			svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+			p, err := svc.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), episode)
+			settings.VideoContinuity = DramaContinuityTailFrame
+			if err := svc.repo.UpdateDramaEpisodeUser(episode.ID, map[string]any{"settings_json": encodeDramaSettings(settings)}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideStory, "status": model.DramaStatusRunning}); err != nil {
+				t.Fatal(err)
+			}
+			segments, err := svc.repo.DramaSegments(episode.ID)
+			if err != nil || len(segments) != 2 {
+				t.Fatalf("expected two segments with adopted videos: %+v, %v", segments, err)
+			}
+			if err := svc.repo.UpdateDramaSegmentFields(segments[1].ID, map[string]any{"prompt_status": ""}); err != nil {
+				t.Fatal(err)
+			}
+			beforeCalls := fake.byKind[model.DramaJobSegmentPrompt]
+			runDramaTicks(t, svc, projectID, 1)
+			later, err := svc.repo.DramaSegment(projectID, segments[1].ID)
+			if err != nil || later.PromptStatus != model.DramaMediaRunning || later.VideoStatus != model.DramaMediaReady {
+				t.Fatalf("later segment should be writing while its old video is adopted: %+v, %v", later, err)
+			}
+			var result map[string]any
+			if entry == "editor" {
+				result, err = svc.RequestDramaSegmentPrompts(userID, projectID, episode.ID, GenerateDramaSegmentsRequest{Segments: []int{segments[0].SegmentIndex}})
+			} else {
+				view, preflightErr := svc.PreflightDramaStudioAction(userID, projectID, DramaStudioActionRequest{Action: "segment_prompt", TargetID: segments[0].ID})
+				if preflightErr != nil || !view.Ready {
+					t.Fatalf("independent downstream writing must not block preflight: %+v, %v", view, preflightErr)
+				}
+				result, err = svc.ExecuteDramaStudioAction(userID, projectID, confirmedDramaStudioRequest(view))
+			}
+			if err != nil || result["queued"] != 1 {
+				t.Fatalf("earlier prompt retry must queue: %+v, %v", result, err)
+			}
+			current, err := svc.repo.DramaSegment(projectID, later.ID)
+			if err != nil || current.Revision != later.Revision || current.VideoRevision != later.VideoRevision+1 || current.PromptStatus != model.DramaMediaRunning || current.VideoStatus != model.DramaMediaStale || current.VideoResourceID != later.VideoResourceID {
+				t.Fatalf("only the dependent video must become stale: %+v, %v", current, err)
+			}
+			if applied, err := svc.repo.UpdateDramaSegmentVideoRevision(later.ID, later.Revision, later.VideoRevision, map[string]any{"video_status": model.DramaMediaReady}); err != nil || applied {
+				t.Fatalf("a result submitted with the old video revision must stay stale: applied=%v, %v", applied, err)
+			}
+			runDramaTicks(t, svc, projectID, 5)
+			current, err = svc.repo.DramaSegment(projectID, later.ID)
+			if err != nil || current.PromptStatus != model.DramaMediaReady || fake.byKind[model.DramaJobSegmentPrompt] != beforeCalls+2 {
+				t.Fatalf("both prompts must finish once: %+v, %v, calls=%v", current, err, fake.byKind)
+			}
+		})
+	}
+}
+
 func TestDramaGuidePromptRetryNoopAndStructuralGuards(t *testing.T) {
 	for _, status := range []string{"", model.DramaMediaQueued, model.DramaMediaRunning} {
 		t.Run("already-"+status, func(t *testing.T) {
@@ -154,5 +245,76 @@ func TestDramaGuidePromptRetryNoopAndStructuralGuards(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestDramaPromptRequestsResumeAfterInitialAssets(t *testing.T) {
+	for _, entry := range []string{"editor", "single", "batch"} {
+		t.Run(entry, func(t *testing.T) {
+			svc, fake, projectID, detail := dramaStudioFixture(t)
+			legacy := model.DramaEpisode{ID: newID(), ProjectID: projectID, Number: 3, Stage: model.DramaEpisodeQueued}
+			if err := fake.db.Create(&legacy).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{
+				"guide_step": model.DramaGuideAssets, "stage": model.DramaStageProduce, "status": model.DramaStatusPaused,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			segment := detail.Segments[0]
+			status := ""
+			if entry == "editor" {
+				status = model.DramaMediaFailed
+			}
+			if err := fake.db.Model(&model.DramaSegment{}).Where("id = ?", segment.ID).Update("prompt_status", status).Error; err != nil {
+				t.Fatal(err)
+			}
+			beforeCalls := fake.byKind[model.DramaJobSegmentPrompt]
+			before, err := svc.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch entry {
+			case "editor":
+				receipt, err := svc.RequestDramaSegmentPrompts("usr-drama", projectID, detail.Episode.ID, GenerateDramaSegmentsRequest{Segments: []int{segment.Index}})
+				if err != nil || receipt["queued"] != 1 {
+					t.Fatalf("editor prompt request: %+v %v", receipt, err)
+				}
+			case "single":
+				view, err := svc.PreflightDramaStudioAction("usr-drama", projectID, DramaStudioActionRequest{Action: "segment_prompt", TargetID: segment.ID})
+				if err != nil || !view.Ready {
+					t.Fatalf("single prompt preflight: %+v %v", view, err)
+				}
+				receipt, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(view))
+				if err != nil || receipt["queued"] != 1 || receipt["dispatchPending"] != false {
+					t.Fatalf("single prompt request: %+v %v", receipt, err)
+				}
+			case "batch":
+				view, err := svc.PreflightDramaStudioBatch("usr-drama", projectID, DramaStudioBatchRequest{Action: "segment_prompt", TargetIDs: []string{segment.ID}})
+				if err != nil || !view.Ready {
+					t.Fatalf("batch prompt preflight: %+v %v", view, err)
+				}
+				receipt, err := svc.ExecuteDramaStudioBatch("usr-drama", projectID, confirmedDramaStudioBatch(view))
+				if err != nil || receipt.Counts["queued"] != 1 || receipt.DispatchPending {
+					t.Fatalf("batch prompt request: %+v %v", receipt, err)
+				}
+			}
+			p, err := svc.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if p.GuideStep != model.DramaGuideStory || p.Revision != before.Revision+2 || p.Status != model.DramaStatusRunning {
+				t.Fatalf("guide transition and resume should each advance once: step=%s status=%s revision=%d, before=%d", p.GuideStep, p.Status, p.Revision, before.Revision)
+			}
+			runDramaTicks(t, svc, projectID, 8)
+			stored, err := svc.repo.DramaSegment(projectID, segment.ID)
+			if err != nil || !dramaPromptReady(*stored) || fake.byKind[model.DramaJobSegmentPrompt] != beforeCalls+1 {
+				t.Fatalf("requested prompt should finish once: %+v %v calls=%+v", stored, err, fake.byKind)
+			}
+			unused, err := svc.repo.DramaEpisode(projectID, legacy.ID)
+			if err != nil || unused.Stage != model.DramaEpisodeDraft || unused.ShotCount != 0 {
+				t.Fatalf("unrequested episode should remain unopened: %+v %v", unused, err)
+			}
+		})
 	}
 }

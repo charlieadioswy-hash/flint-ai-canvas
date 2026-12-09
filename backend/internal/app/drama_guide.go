@@ -33,10 +33,15 @@ type ConfirmDramaGuideRequest struct {
 	ExpectedRevision int64          `json:"expectedRevision"`
 	Settings         *DramaSettings `json:"settings,omitempty"`
 	EpisodeID        string         `json:"episodeId,omitempty"`
+	PlanOnly         bool           `json:"planOnly,omitempty"`
 }
 
 func dramaGuideActive(p *model.DramaProduction) bool {
 	return p.GuideStep != "" && p.GuideStep != model.DramaGuideCompleted
+}
+
+func dramaStoryboardConfigurationPending(p *model.DramaProduction) bool {
+	return p.GuideStep == model.DramaGuideConfiguring || p.GuideStep == model.DramaGuideAssets && p.Stage == model.DramaStageBible
 }
 
 func dramaGuideAllowsJob(p *model.DramaProduction, kind string) bool {
@@ -84,13 +89,19 @@ func (s *Service) withDramaTextEdit(projectID string, expected *int64, rewindAss
 	return s.withDramaRevisionEdit(projectID, expected, rewindAssets, true, edit)
 }
 
+func (s *Service) withDramaStoryboardEdit(projectID string, expected *int64, productionEdit bool, edit func(*repository.Repository) error) error {
+	return s.withDramaRevisionEditDecision(projectID, expected, productionEdit, true, func(tx *repository.Repository) (bool, error) {
+		return false, edit(tx)
+	})
+}
+
 func (s *Service) withDramaRevisionEdit(projectID string, expected *int64, rewindAssets, productionEdit bool, edit func(*repository.Repository) error) error {
-	return s.withDramaRevisionEditDecision(projectID, expected, productionEdit, func(tx *repository.Repository) (bool, error) {
+	return s.withDramaRevisionEditDecision(projectID, expected, productionEdit, false, func(tx *repository.Repository) (bool, error) {
 		return rewindAssets, edit(tx)
 	})
 }
 
-func (s *Service) withDramaRevisionEditDecision(projectID string, expected *int64, productionEdit bool, edit func(*repository.Repository) (bool, error)) error {
+func (s *Service) withDramaRevisionEditDecision(projectID string, expected *int64, productionEdit, enterStory bool, edit func(*repository.Repository) (bool, error)) error {
 	return dramaGuideError(s.repo.Transaction(func(tx *repository.Repository) error {
 		p, err := tx.DramaProductionForUpdate(projectID)
 		if err != nil {
@@ -111,6 +122,9 @@ func (s *Service) withDramaRevisionEditDecision(projectID string, expected *int6
 		if expected == nil || *expected != p.Revision {
 			return repository.ErrDramaGuideChanged
 		}
+		if enterStory && dramaStoryboardConfigurationPending(p) {
+			return BadAuthRequest("制作配置或本集初次资产提取尚未完成")
+		}
 		active, err := tx.DramaTextJobsActive(projectID)
 		if err != nil {
 			return err
@@ -125,6 +139,8 @@ func (s *Service) withDramaRevisionEditDecision(projectID string, expected *int6
 		fields := map[string]any{}
 		if rewindAssets && p.GuideStep == model.DramaGuideStory {
 			fields["guide_step"] = model.DramaGuideAssets
+		} else if enterStory && p.GuideStep == model.DramaGuideAssets {
+			fields["guide_step"] = model.DramaGuideStory
 		}
 		return tx.UpdateDramaGuideIf(projectID, p.Revision, p.GuideStep, fields)
 	}))
@@ -257,6 +273,9 @@ func (s *Service) ConfirmDramaGuide(userID, projectID string, req ConfirmDramaGu
 	}
 	settings := parseDramaSettings(p.SettingsJSON)
 	selectedEpisodeID := strings.TrimSpace(req.EpisodeID)
+	if req.PlanOnly && (req.ExpectedStep != model.DramaGuideAssets || selectedEpisodeID != "" || req.Settings != nil) {
+		return DramaSummary{}, BadAuthRequest("自动分集只接受资产阶段与当前制作版本")
+	}
 	if req.Settings != nil {
 		switch req.ExpectedStep {
 		case model.DramaGuideConfiguring:
@@ -340,6 +359,21 @@ func (s *Service) ConfirmDramaGuide(userID, projectID string, req ConfirmDramaGu
 			fields["initial_settings_json"] = encodeDramaSettings(settings)
 			fields["guide_step"] = model.DramaGuideAssets
 		case model.DramaGuideAssets:
+			if req.PlanOnly {
+				if parseDramaSettings(current.SettingsJSON).EpisodeMode != DramaEpisodeModeAuto || current.PlanDone {
+					return dramaGuideConflict("当前作品已不需要智能分集")
+				}
+				episodes, err := tx.DramaEpisodes(projectID)
+				if err != nil {
+					return err
+				}
+				if len(episodes) != 0 {
+					return dramaGuideConflict("剧集目录已更新，请打开对应集继续制作")
+				}
+				// Opening the asset page may advance the guide while the production is paused.
+				fields["guide_step"] = model.DramaGuideStory
+				break
+			}
 			if req.Settings != nil && selectedEpisodeID != "" {
 				episode, err := tx.DramaEpisode(projectID, selectedEpisodeID)
 				if err != nil {

@@ -39,6 +39,7 @@ type DramaShotMediaConfig struct {
 	AudioVoice               string                   `json:"audioVoice,omitempty"`
 	AudioInstructions        string                   `json:"audioInstructions,omitempty"`
 	visualDirection          string
+	unwrittenSegmentKey      string
 }
 
 type DramaShotMediaSaveRequest struct {
@@ -299,7 +300,7 @@ func (s *Service) readDramaShotMediaConfig(repo *repository.Repository, shot mod
 			config.ReferenceSlots = resolved.ReferenceSlots
 		}
 	}
-	return s.enrichDramaShotMediaPrompt(repo, shot, p, kind, config)
+	return s.enrichDramaShotMediaPrompt(repo, shot, p, kind, config, "")
 }
 
 func missingDramaShotAspectRatio(ratio string) bool {
@@ -530,7 +531,7 @@ func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req
 				return BadAuthRequest("参考图或首尾帧已变化，请重新选择")
 			}
 		}
-		config, err = scoped.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config)
+		config, err = scoped.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config, "")
 		if err != nil {
 			return err
 		}
@@ -812,9 +813,6 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	if row.ID == "" && draft == nil {
 		return blocked("请先保存本镜头的生成配置")
 	}
-	if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-		return blocked("请先完成资产与分镜文字确认")
-	}
 	slotHashKnown := row.Status == model.DramaMediaReady || row.Status == model.DramaMediaStale
 	if row.TaskID != "" {
 		task, err := repo.TaskForUser(userID, row.TaskID)
@@ -856,7 +854,7 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	if kind == "video" && config.Operation != "text_to_video" && len(config.ReferenceResourceIDs) == 0 && config.FirstFrameResourceID == "" && config.LastFrameResourceID == "" {
 		return blocked("所选视频模式需要参考图片或首尾帧")
 	}
-	config, err = s.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config)
+	config, err = s.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config, "")
 	plan.view.Config = config
 	if err != nil {
 		return plan, err
@@ -867,15 +865,6 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	if kind == "video" {
 		if err := s.validateDramaShotVideoScreen(repo, config); err != nil {
 			return blocked(err.Error())
-		}
-		if shot.DurationMs > production.GeneratedShotTargetMs && config.Seconds > 0 && int64(config.Seconds)*1000 < shot.DurationMs {
-			episode, err := repo.DramaEpisode(projectID, shot.EpisodeID)
-			if err != nil {
-				return plan, err
-			}
-			if production.NormalizeSourceFormat(episode.SourceFormat) != production.SourceStoryboard {
-				return blocked(fmt.Sprintf("本镜头需 %g 秒，当前视频为 %d 秒。请选择能覆盖镜头时长的档位或更换模型。", float64(shot.DurationMs)/1000, config.Seconds))
-			}
 		}
 	}
 	input, err := s.dramaShotMediaInput(repo, userID, *shot, kind, config)

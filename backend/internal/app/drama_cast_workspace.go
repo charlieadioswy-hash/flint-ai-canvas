@@ -157,7 +157,7 @@ func (s *Service) saveDramaCastWorkspace(userID, projectID, castID string, req U
 		}
 		return nil
 	}
-	err := s.withDramaRevisionEditDecision(projectID, req.ExpectedRevision, true, func(tx *repository.Repository) (bool, error) {
+	err := s.withDramaRevisionEditDecision(projectID, req.ExpectedRevision, true, false, func(tx *repository.Repository) (bool, error) {
 		err := edit(tx)
 		return rewindAssets, err
 	})

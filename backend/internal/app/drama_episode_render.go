@@ -50,11 +50,11 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 		if episode.Revision != *req.ExpectedRevision {
 			return dramaGuideConflict("本集内容已改变，请刷新后重新合成")
 		}
-		if err := checkDramaCompositionGuide(tx, p, episode); err != nil {
-			return err
-		}
 		active, err := tx.DramaJobsByStatus(projectID, model.DramaJobQueued, model.DramaJobRunning)
 		if err != nil {
+			return err
+		}
+		if err := checkDramaCompositionTextJobs(tx, p, episodeID, active); err != nil {
 			return err
 		}
 		var queuedRender *model.DramaJob
@@ -90,8 +90,8 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 				queuedRender = &job
 				continue
 			}
-			if job.Kind == model.DramaJobScript || job.Kind == model.DramaJobSegmentPrompt || job.Kind == model.DramaJobSegmentVideo {
-				return dramaGuideConflict("本集还有文字或段视频任务进行中，请完成后再合成")
+			if job.Kind == model.DramaJobSegmentVideo {
+				return dramaGuideConflict("本集还有段视频任务进行中，请完成后再合成")
 			}
 		}
 		settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)

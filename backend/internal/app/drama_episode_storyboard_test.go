@@ -8,6 +8,107 @@ import (
 	"yingce/backend/internal/model"
 )
 
+func TestEnsureDramaEpisodeStoryboardStartsAfterAssetsWithoutConfirmation(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	draft := createGuidedDrama(t, svc, DramaChapterInput{Title: "第一集", Text: "甲走进大厅。"}, DramaChapterInput{Title: "第二集", Text: "乙走上后山。"})
+	projectID := draft.Project.ID
+	confirmGuide(t, svc, draft)
+	before := guideSummary(t, svc, projectID)
+	if _, err := svc.EnsureDramaEpisodeStoryboard("usr-drama", projectID, before.Episodes[1].ID); !isAppErrorStatus(err, 400) {
+		t.Fatalf("initial asset extraction must finish before the first storyboard: %v", err)
+	}
+	runDramaTicks(t, svc, projectID, 6)
+	assets := guideSummary(t, svc, projectID)
+	if assets.Guide.Step != model.DramaGuideAssets {
+		t.Fatalf("the asset screen remains available: %+v", assets.Guide)
+	}
+	episodeID := assets.Episodes[1].ID
+	if _, err := svc.EnsureDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, svc, projectID, 20)
+	ready := guideSummary(t, svc, projectID)
+	if ready.Guide.Step != model.DramaGuideStory || ready.Episodes[0].Stage != model.DramaEpisodeDraft ||
+		ready.Episodes[1].ShotCount == 0 || fake.byKind["script"] != 1 || fake.byKind["video"] != 0 {
+		t.Fatalf("only the opened episode should start without asset confirmation: episodes=%+v guide=%+v calls=%v", ready.Episodes, ready.Guide, fake.byKind)
+	}
+}
+
+func TestEnsureDramaEpisodeStoryboardAutomaticStartPreservesPause(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	draft := createGuidedDrama(t, svc, DramaChapterInput{Title: "第一集", Text: "甲走进大厅。"})
+	projectID := draft.Project.ID
+	confirmGuide(t, svc, draft)
+	runDramaTicks(t, svc, projectID, 6)
+	ready := guideSummary(t, svc, projectID)
+	episode := ready.Episodes[0]
+	// Another session pauses after this page saw the asset guide ready to start.
+	paused, err := svc.SetDramaRunning("usr-drama", projectID, false)
+	if err != nil || paused.Production.Status != model.DramaStatusPaused {
+		t.Fatalf("could not pause production: status=%s err=%v", paused.Production.Status, err)
+	}
+	if _, err := svc.EnsureDramaEpisodeStoryboardPreservingPause("usr-drama", projectID, episode.ID); !isAppErrorStatus(err, 409) {
+		t.Fatalf("automatic starts should reject concurrent pause: %v", err)
+	}
+	runDramaTicks(t, svc, projectID, 4)
+	current := guideSummary(t, svc, projectID)
+	if current.Production.Status != model.DramaStatusPaused || current.Guide.Step != model.DramaGuideAssets || current.Production.Revision != paused.Production.Revision ||
+		current.Episodes[0].Stage != episode.Stage || current.Episodes[0].Revision != episode.Revision || fake.byKind["script"] != 0 {
+		t.Fatalf("automatic navigation changed paused production: status=%s stage=%s calls=%v", current.Production.Status, current.Episodes[0].Stage, fake.byKind)
+	}
+	if _, err := svc.EnsureDramaEpisodeStoryboard("usr-drama", projectID, episode.ID); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, svc, projectID, 10)
+	if fake.byKind["script"] != 1 {
+		t.Fatalf("explicit generation should resume and start this storyboard: %v", fake.byKind)
+	}
+}
+
+func TestDramaEnsureEpisodeStoryboardStartsOldAssetQueue(t *testing.T) {
+	for _, stage := range []string{model.DramaEpisodeQueued, model.DramaEpisodeScript} {
+		for _, status := range []string{model.DramaStatusRunning, model.DramaStatusPaused} {
+			t.Run(stage+"/"+status, func(t *testing.T) {
+				svc, fake := newDramaTestService(t)
+				draft := createGuidedDrama(t, svc, DramaChapterInput{Title: "一", Text: "甲走进大厅。"}, DramaChapterInput{Title: "二", Text: "乙走上后山。"})
+				projectID := draft.Project.ID
+				confirmGuide(t, svc, draft)
+				runDramaTicks(t, svc, projectID, 6)
+				assets := guideSummary(t, svc, projectID)
+				selected, sibling := assets.Episodes[1], assets.Episodes[0]
+				if err := svc.repo.UpdateDramaEpisodeUser(selected.ID, map[string]any{"stage": stage}); err != nil {
+					t.Fatal(err)
+				}
+				if err := svc.repo.UpdateDramaEpisodeUser(sibling.ID, map[string]any{"stage": model.DramaEpisodeQueued}); err != nil {
+					t.Fatal(err)
+				}
+				if status == model.DramaStatusPaused {
+					if _, err := svc.SetDramaRunning("usr-drama", projectID, false); err != nil {
+						t.Fatal(err)
+					}
+				}
+				before, err := svc.repo.DramaEpisode(projectID, selected.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				detail, err := svc.EnsureDramaEpisodeStoryboard("usr-drama", projectID, selected.ID)
+				if err != nil || detail.Episode.Stage != model.DramaEpisodeScript || detail.Episode.Revision != before.Revision+1 {
+					t.Fatalf("old unstarted episode must advance when explicitly selected: stage=%s revision=%d err=%v", detail.Episode.Stage, detail.Episode.Revision, err)
+				}
+				current := guideSummary(t, svc, projectID)
+				if current.Production.Status != model.DramaStatusRunning || current.Production.GuideStep != model.DramaGuideStory || current.Episodes[0].Stage != model.DramaEpisodeDraft {
+					t.Fatalf("only the selected episode should start: %+v %+v", current.Production, current.Episodes)
+				}
+				runDramaTicks(t, svc, projectID, 20)
+				ready := guideSummary(t, svc, projectID)
+				if ready.Episodes[1].ShotCount == 0 || fake.byKind["script"] != 1 {
+					t.Fatalf("only one script should generate: %+v %v", ready.Episodes, fake.byKind)
+				}
+			})
+		}
+	}
+}
+
 func TestDramaGuideStoryboardStartsOnlySelectedEpisode(t *testing.T) {
 	for _, test := range []struct {
 		name     string

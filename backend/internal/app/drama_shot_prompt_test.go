@@ -265,6 +265,84 @@ func TestDramaShotPromptChangedContextKeepsLateResultInHistory(t *testing.T) {
 	}
 }
 
+func TestDramaShotPromptFirstBackgroundWritingKeepsPendingVideo(t *testing.T) {
+	for _, tt := range []struct {
+		name, previous, override string
+		newRevision, changeCast  bool
+		wantStatus               string
+	}{
+		{name: "同一段版本首次写稿", wantStatus: model.DramaMediaReady},
+		{name: "新版本写稿", newRevision: true, wantStatus: model.DramaMediaStale},
+		{name: "手写提示词", override: strings.ReplaceAll(shotPromptWritten, "窗侧冷光", "夕阳暖光"), wantStatus: model.DramaMediaStale},
+		{name: "已有文稿重新生成", previous: shotPromptWritten, wantStatus: model.DramaMediaStale},
+		{name: "同时编辑角色外观", changeCast: true, wantStatus: model.DramaMediaStale},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, db, _ := shotPromptFixture(t)
+			const user, projectID, shotID, segmentID = "user", "drama-project", "real-shot", "prompt-segment"
+			if err := s.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideStory, "stage": model.DramaStageProduce}); err != nil {
+				t.Fatal(err)
+			}
+			segment := db.Model(&model.DramaSegment{}).Where("id = ?", segmentID)
+			if err := segment.Updates(map[string]any{"prompt_status": model.DramaMediaRunning, "video_prompt": tt.previous}).Error; err != nil {
+				t.Fatal(err)
+			}
+			task, err := s.ExecuteDramaShotMedia(user, projectID, shotID, "video", shotMediaConfirmed(t, s, "early-shot"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(task.Prompt, "秦子武缓缓侧身指向窗外") || strings.Contains(task.Prompt, "衣袖随动作轻摆") {
+				t.Fatalf("待写稿时没有使用结构化镜头内容：%s", task.Prompt)
+			}
+			if tt.newRevision {
+				if err := segment.Update("revision", gorm.Expr("revision + 1")).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.override != "" {
+				if err := segment.Update("video_prompt_override", tt.override).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tt.changeCast {
+				if err := db.Model(&model.DramaCast{}).Where("id = ?", "prompt-hero").Update("appearance", "藏青色长风衣").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			currentSegment, err := s.repo.DramaSegment(projectID, segmentID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p, err := s.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := dramaRun{s: s, project: &model.Project{ID: projectID}, production: p}
+			promptResult, err := json.Marshal(map[string]string{"text": shotPromptWritten})
+			if err != nil {
+				t.Fatal(err)
+			}
+			job := &model.DramaJob{ShotID: segmentID, PayloadJSON: encodeDramaRevision(currentSegment.Revision)}
+			if err := r.applySegmentPrompt(job, &model.Task{ResultJSON: string(promptResult)}); err != nil {
+				t.Fatal(err)
+			}
+			if got := mustShotMedia(t, s); !strings.Contains(got.Config.Prompt, "衣袖随动作轻摆") {
+				t.Fatalf("新生成请求没有使用已完成的文稿：%s", got.Config.Prompt)
+			}
+			const resourceID = "early-shot-video"
+			completeShotMedia(t, s, db, task.ID, resourceID)
+			got := mustShotMedia(t, s)
+			wantResource := ""
+			if tt.wantStatus == model.DramaMediaReady {
+				wantResource = resourceID
+			}
+			if got.Status != tt.wantStatus || got.ResourceID != wantResource || len(got.Takes) != 1 || got.Takes[0].ResourceID != resourceID {
+				t.Fatalf("镜头视频回写状态：状态=%s 当前资源=%q 历史=%+v", got.Status, got.ResourceID, got.Takes)
+			}
+		})
+	}
+}
+
 func TestDramaShotPromptBlockedQuotePreservesClearedDraft(t *testing.T) {
 	s, _, saved := shotPromptFixture(t)
 	draft := saved.Config

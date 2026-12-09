@@ -86,21 +86,21 @@ func TestDramaStorySegmentsApplyReopensCompletedProductionAndChecksGuide(t *test
 	if err != nil || detail.StoryboardDraft == nil {
 		t.Fatalf("expected pending draft: %+v %v", detail, err)
 	}
-	if err := f.fake.db.Model(&model.DramaProduction{}).Where("project_id = ?", projectID).Update("guide_step", model.DramaGuideAssets).Error; err != nil {
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideAssets, "stage": model.DramaStageBible}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID, Groups: detail.StoryboardDraft.Groups}); err == nil {
-		t.Fatal("applying draft should fail while guide is in assets step")
+		t.Fatal("applying draft should fail while initial asset extraction is pending")
 	}
-	if err := f.fake.db.Model(&model.DramaProduction{}).Where("project_id = ?", projectID).Update("guide_step", model.DramaGuideCompleted).Error; err != nil {
+	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"stage": model.DramaStageDone}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID, Groups: detail.StoryboardDraft.Groups}); err != nil {
 		t.Fatal(err)
 	}
 	prod, err = f.svc.repo.DramaProduction(projectID)
-	if err != nil || prod.Status != model.DramaStatusRunning || prod.Stage != model.DramaStageProduce {
-		t.Fatalf("applying draft must reopen a completed production: %+v %v", prod, err)
+	if err != nil || prod.Status != model.DramaStatusRunning || prod.Stage != model.DramaStageProduce || prod.GuideStep != model.DramaGuideStory {
+		t.Fatalf("applying draft must reopen a completed production without requiring asset approval: %+v %v", prod, err)
 	}
 }
 
@@ -340,7 +340,7 @@ func TestDramaStorySegmentsChapterSourceEditInvalidatesPendingDraft(t *testing.T
 	}
 }
 
-func compileFirstDramaStoryboard(t *testing.T, source string) (dramaGuideRevisionFixture, DramaEpisodeDetail) {
+func prepareFirstDramaStoryboard(t *testing.T, source string) dramaGuideRevisionFixture {
 	t.Helper()
 	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
 	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
@@ -366,6 +366,13 @@ func compileFirstDramaStoryboard(t *testing.T, source string) (dramaGuideRevisio
 	if _, err := f.svc.UpdateDramaChapter("usr-drama", projectID, chapters[0].ID, UpdateDramaChapterRequest{Text: &source, ExpectedRevision: &p.Revision}); err != nil {
 		t.Fatal(err)
 	}
+	return f
+}
+
+func compileFirstDramaStoryboard(t *testing.T, source string) (dramaGuideRevisionFixture, DramaEpisodeDetail) {
+	t.Helper()
+	f := prepareFirstDramaStoryboard(t, source)
+	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
 	if _, err := f.svc.EnsureDramaEpisodeStoryboard("usr-drama", projectID, episodeID); err != nil {
 		t.Fatal(err)
 	}
@@ -375,6 +382,78 @@ func compileFirstDramaStoryboard(t *testing.T, source string) (dramaGuideRevisio
 		t.Fatal(err)
 	}
 	return f, detail
+}
+
+func seedLegacyDramaStoryboardDraft(t *testing.T, source, failure string) (dramaGuideRevisionFixture, DramaEpisodeDetail) {
+	t.Helper()
+	f := prepareFirstDramaStoryboard(t, source)
+	shots := []production.ScriptShot{{Scene: "大厅", Action: "抬头", DurationSeconds: 5}, {Scene: "大厅", Action: "转身", DurationSeconds: 5}}
+	groups := []production.StorySegment{{FirstShot: 1, LastShot: 2, Title: "屋内对话"}}
+	text, err := json.Marshal(map[string]any{"shots": shots, "storySegments": groups})
+	if err != nil {
+		t.Fatal(err)
+	}
+	episode, task, job := seedDramaScriptRetry(t, f, string(text), failure)
+	payload := dramaRevisionPayload{Revision: episode.Revision, Story: true}
+	encodedPayload, _ := json.Marshal(payload)
+	job.PayloadJSON = string(encodedPayload)
+	if err := job.MarkResultUnusable(task.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.repo.SaveDramaJob(&job); err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := dramaStoryboardSnapshot(f.svc.repo, &episode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := dramaStoryboardDraft{ID: job.ID, Shots: shots, Groups: groups, Story: true, OriginalShotCount: len(shots), Revision: episode.Revision, Snapshot: snapshot}
+	run := &dramaRun{s: f.svc}
+	if err := run.saveStoryboardDraft(&episode, draft); err != nil {
+		t.Fatal(err)
+	}
+	detail, err := f.svc.DramaEpisodeDetail(task.UserID, episode.ProjectID, episode.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f, detail
+}
+
+func TestDramaTextRetryResumesPausedLegacyMissingDialogueDraft(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		retry func(*Service, string, string, string) (map[string]any, error)
+	}{
+		{"episode", (*Service).RetryFailedDramaEpisode},
+		{"project", func(s *Service, userID, projectID, _ string) (map[string]any, error) {
+			return s.RetryDramaProjectText(userID, projectID)
+		}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			const userID = "usr-drama"
+			f, failed := seedLegacyDramaStoryboardDraft(t, "她说：「请把最后一封信交给我。」", "新稿遗漏 1 句原文台词")
+			projectID, episodeID := failed.Episode.ProjectID, failed.Episode.ID
+			if _, err := f.svc.SetDramaRunning(userID, projectID, false); err != nil {
+				t.Fatal(err)
+			}
+			if production, err := f.svc.repo.DramaProduction(projectID); err != nil || production.Status != model.DramaStatusPaused {
+				t.Fatalf("expected a paused production: %+v %v", production, err)
+			}
+			if result, err := test.retry(f.svc, userID, projectID, episodeID); err != nil || result["jobs"] != 1 {
+				t.Fatalf("the existing draft should count as a recovery: %+v %v", result, err)
+			}
+			runDramaTicks(t, f.svc, projectID, 8)
+			compiled, err := f.svc.DramaEpisodeDetail(userID, projectID, episodeID)
+			if err != nil || len(compiled.Shots) != 2 || compiled.Shots[0].Action != "抬头" || len(compiled.Segments) != 1 ||
+				compiled.Segments[0].PromptStatus != model.DramaMediaReady || compiled.Episode.Error != "" || compiled.StoryboardDraft != nil ||
+				compiled.DialogueCheck == nil || compiled.DialogueCheck.MissingCount != 1 || f.fake.byKind["script"] != 0 {
+				t.Fatalf("retry should publish the draft and continue prompts without regenerating the script: %+v %v", compiled, err)
+			}
+			if result, err := test.retry(f.svc, userID, projectID, episodeID); err != nil || result["jobs"] != 0 {
+				t.Fatalf("recovered draft should no longer be pending: %+v %v", result, err)
+			}
+		})
+	}
 }
 
 func TestDramaStorySegmentsFirstCompilationIgnoresSignText(t *testing.T) {
@@ -524,18 +603,6 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 				}
 				return
 			}
-			if name == "omitted dialogue" {
-				if calls != 0 {
-					t.Fatalf("an incomplete draft started %d paid continuations", calls)
-				}
-				detail, err := f.svc.DramaEpisodeDetail(firstTask.UserID, episode.ProjectID, episode.ID)
-				if err != nil || detail.StoryboardDraft == nil || detail.StoryboardDraft.ID != job.ID ||
-					detail.StoryboardDraft.DialogueCheck == nil || detail.StoryboardDraft.DialogueCheck.MissingCount != 1 ||
-					!strings.Contains(detail.StoryboardDraft.Error, omittedLine) {
-					t.Fatalf("expected the draft with the missing line to be kept: %+v, %v", detail.StoryboardDraft, err)
-				}
-				return
-			}
 			if name != "submission rejected" {
 				if err := f.fake.db.First(&job, "id = ?", job.ID).Error; err != nil {
 					t.Fatal(err)
@@ -551,7 +618,7 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 			if err != nil || job.Status != model.DramaJobSucceeded || calls != 1 {
 				t.Fatalf("the storyboard must complete after one retry: %+v, %d submissions, %v", job, calls, err)
 			}
-			if name == "valid retry" {
+			if name == "valid retry" || name == "omitted dialogue" {
 				if len(shots) != 5 {
 					t.Fatalf("expected four dialogue shots and one action shot: %+v", shots)
 				}
@@ -565,6 +632,13 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 				if dialogue.String() != line {
 					t.Fatal("replacement lost original dialogue")
 				}
+				if name == "omitted dialogue" {
+					detail, err := f.svc.DramaEpisodeDetail(firstTask.UserID, episode.ProjectID, episode.ID)
+					if err != nil || detail.DialogueCheck == nil || detail.DialogueCheck.MissingCount != 1 ||
+						detail.DialogueCheck.Missing[0] != omittedLine || detail.StoryboardDraft != nil || detail.Episode.Error != "" {
+						t.Fatalf("omission must remain visible after compiling: %+v, %v", detail, err)
+					}
+				}
 			} else if len(shots) != 2 || shots[0].Dialogue != line || shots[0].DurationMs != wantFallbackDuration {
 				t.Fatalf("failed retry must preserve original shot and spoken duration: %+v", shots)
 			}
@@ -576,7 +650,8 @@ func TestDramaStorySegmentsRetriesLongDialogueOnce(t *testing.T) {
 }
 
 func TestDramaStorySegmentsCompletesTailOfStoredDraft(t *testing.T) {
-	f, detail := compileFirstDramaStoryboard(t, "她说：「请把最后一封信交给我。」")
+	const tailError = "第 3 镜起的分镜尚未划入剧情段"
+	f, detail := seedLegacyDramaStoryboardDraft(t, "她说：「请把最后一封信交给我。」", tailError)
 	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
 	if detail.StoryboardDraft == nil {
 		t.Fatal("expected a stored draft")
@@ -595,7 +670,6 @@ func TestDramaStorySegmentsCompletesTailOfStoredDraft(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const tailError = "第 3 镜起的分镜尚未划入剧情段"
 	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(map[string]any{
 		"storyboard_draft_json": string(encoded),
 		"error":                 tailError,
@@ -622,7 +696,7 @@ func TestDramaStorySegmentsCompletesTailOfStoredDraft(t *testing.T) {
 	if err != nil || afterRetry.StoryboardDraftJSON != string(encoded) {
 		t.Fatalf("ordinary retries must retain the original paid draft: %+v, %v", afterRetry, err)
 	}
-	request := DramaStoryboardDraftRequest{ID: stored.ID, AllowMissingDialogue: true, Groups: stored.Groups}
+	request := DramaStoryboardDraftRequest{ID: stored.ID, Groups: stored.Groups}
 	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, request); !isAppErrorStatus(err, 400) {
 		t.Fatalf("an explicit grouping with an uncovered tail must still be rejected: %v", err)
 	}
@@ -633,27 +707,18 @@ func TestDramaStorySegmentsCompletesTailOfStoredDraft(t *testing.T) {
 	}
 }
 
-func TestDramaStorySegmentsFirstCompilationKeepsOmittedDialogueAsDraft(t *testing.T) {
+func TestDramaStorySegmentsFirstCompilationDoesNotWaitForOmittedDialogue(t *testing.T) {
 	f, detail := compileFirstDramaStoryboard(t, "她说：「请把最后一封信交给我。」")
-	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
-	if len(detail.Shots) != 0 || len(detail.Segments) != 0 || detail.StoryboardDraft == nil ||
-		detail.StoryboardDraft.DialogueCheck == nil || detail.StoryboardDraft.DialogueCheck.MissingCount != 1 {
-		t.Fatalf("first compilation must keep the incomplete result as a draft: %+v", detail)
-	}
-	req := DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID}
-	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req); !isAppErrorStatus(err, 400) {
-		t.Fatalf("missing dialogue requires explicit confirmation: %v", err)
-	}
-	req.AllowMissingDialogue = true
-	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req)
-	if err != nil || len(applied.Shots) != 2 || applied.StoryboardDraft != nil || applied.Episode.Error != "" {
-		t.Fatalf("cannot apply the reviewed first compilation: %+v %v", applied, err)
+	if len(detail.Shots) != 2 || len(detail.Segments) != 1 || detail.Segments[0].PromptStatus != model.DramaMediaReady ||
+		detail.StoryboardDraft != nil || detail.Episode.Error != "" ||
+		detail.DialogueCheck == nil || detail.DialogueCheck.MissingCount != 1 || f.fake.byKind["script"] != 1 {
+		t.Fatalf("first compilation should publish shots, segments and an omission notice: %+v", detail)
 	}
 }
 
 func TestDramaStorySegmentsRecoveredDraftUsesFiveToTenSecondShots(t *testing.T) {
 	line := strings.Repeat("话", 26)
-	f, detail := compileFirstDramaStoryboard(t, "她说：「"+line+"」")
+	f, detail := seedLegacyDramaStoryboardDraft(t, "她说：「"+line+"」", "旧版台词时长错误")
 	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
 	episode, err := f.svc.repo.DramaEpisode(projectID, episodeID)
 	if err != nil {
@@ -694,7 +759,8 @@ func TestDramaStorySegmentsRecoveredDraftUsesFiveToTenSecondShots(t *testing.T) 
 	setDialogue(strings.Repeat("另", 26), legacyError)
 	missingLine, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
 	if err != nil || missingLine.StoryboardDraft == nil || !missingLine.StoryboardDraft.Recovered ||
-		missingLine.StoryboardDraft.Blocked || !strings.Contains(missingLine.StoryboardDraft.Error, "新稿遗漏") {
+		missingLine.StoryboardDraft.Blocked || missingLine.StoryboardDraft.Error != "" ||
+		missingLine.StoryboardDraft.DialogueCheck == nil || missingLine.StoryboardDraft.DialogueCheck.MissingCount != 1 {
 		t.Fatalf("recovered draft must report the missing dialogue: %+v %v", missingLine.StoryboardDraft, err)
 	}
 	setDialogue(line, legacyError)
@@ -733,7 +799,7 @@ func TestDramaStorySegmentsRecoveredDraftUsesFiveToTenSecondShots(t *testing.T) 
 	}
 }
 
-func TestDramaStorySegmentsDraftChecksMissingDialogueBeforeApply(t *testing.T) {
+func TestDramaStorySegmentsDraftReportsMissingDialogueWithoutBlockingApply(t *testing.T) {
 	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
 	projectID, episodeID := f.summary.Project.ID, f.shot.EpisodeID
 	if err := f.svc.repo.UpdateDramaProduction(projectID, map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce, "plan_done": true}); err != nil {
@@ -768,12 +834,8 @@ func TestDramaStorySegmentsDraftChecksMissingDialogueBeforeApply(t *testing.T) {
 		t.Fatalf("missing line mismatch: %+v", detail.StoryboardDraft.DialogueCheck.Missing)
 	}
 	req := DramaStoryboardDraftRequest{ID: detail.StoryboardDraft.ID, Groups: detail.StoryboardDraft.Groups}
-	if _, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req); !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), "遗漏") {
-		t.Fatalf("apply without allowMissingDialogue must reject with 400, got %v", err)
-	}
-	stillOld, err := f.svc.DramaEpisodeDetail("usr-drama", projectID, episodeID)
-	if err != nil || len(stillOld.Shots) != 1 || stillOld.Shots[0].ID != f.shot.ID {
-		t.Fatalf("rejected apply must preserve current shots: %+v %v", stillOld.Shots, err)
+	if detail.StoryboardDraft.Error != "" || len(detail.Shots) != 1 || detail.Shots[0].ID != f.shot.ID {
+		t.Fatalf("preview must keep the previous shots visible until applied: %+v", detail)
 	}
 	// Split long sentence across consecutive shots passes dialogue check with zero missing lines.
 	var stored dramaStoryboardDraft
@@ -791,17 +853,16 @@ func TestDramaStorySegmentsDraftChecksMissingDialogueBeforeApply(t *testing.T) {
 	if err != nil || splitDetail.StoryboardDraft == nil || splitDetail.StoryboardDraft.DialogueCheck == nil || splitDetail.StoryboardDraft.DialogueCheck.MissingCount != 0 {
 		t.Fatalf("split dialogue across consecutive shots should pass: %+v %v", splitDetail.StoryboardDraft, err)
 	}
-	// Restore missing line draft and verify explicit AllowMissingDialogue override succeeds.
+	// Restore the omission and apply without an additional confirmation.
 	stored.Shots[0].Dialogue = ""
 	stored.Shots[1].Dialogue = ""
 	encodedMissing, _ := json.Marshal(stored)
 	if err := f.fake.db.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Update("storyboard_draft_json", string(encodedMissing)).Error; err != nil {
 		t.Fatal(err)
 	}
-	req.AllowMissingDialogue = true
 	applied, err := f.svc.ApplyDramaStoryboardDraft("usr-drama", projectID, episodeID, req)
-	if err != nil || len(applied.Shots) != 2 {
-		t.Fatalf("apply with AllowMissingDialogue=true should succeed: %+v %v", applied.Shots, err)
+	if err != nil || len(applied.Shots) != 2 || applied.DialogueCheck == nil || applied.DialogueCheck.MissingCount != 1 || applied.Episode.Error != "" {
+		t.Fatalf("an omitted line should stay editable after apply: %+v %v", applied, err)
 	}
 }
 

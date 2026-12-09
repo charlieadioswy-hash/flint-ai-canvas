@@ -23,8 +23,16 @@ export function episodeAssetsPending(summary: DramaSummary, episodeId?: string) 
     return Boolean(episodeId && summary.episodes?.some((episode) => episode.id === episodeId && episode.assetsReady === false));
 }
 
-export function episodeCanPreview(episode: Pick<DramaEpisodeRow, "assetsReady" | "storyboardReady">) {
-    return episode.assetsReady !== false && episode.storyboardReady !== false;
+export function smartDramaDirectoryPending(summary: DramaSummary) {
+    return summary.production.settings.episodeMode === "auto" && !summary.production.planDone && summary.episodes.length === 0;
+}
+
+function episodeHasStoryboard(episode: Pick<DramaEpisodeRow, "storyboardReady" | "shotCount" | "stats">) {
+    return episode.storyboardReady === true || episode.shotCount > 0 || episode.stats?.segments > 0;
+}
+
+export function episodeCanPreview(episode: Pick<DramaEpisodeRow, "assetsReady" | "storyboardReady" | "shotCount" | "stats">) {
+    return episodeHasStoryboard(episode) || (episode.storyboardReady === undefined && episode.assetsReady !== false);
 }
 
 const STEP_INDEX = new Map(WORKFLOW_STEPS.map((step, index) => [step.key, index]));
@@ -44,19 +52,19 @@ export function isLegacyDramaWorkflow(summary: DramaSummary) {
 }
 
 /**
- * 当前阶段允许浏览的步骤。configuring 只到风格配置；资产阶段允许回看当前集已有的分镜。
- * 本集主体就绪后可编排分镜，分镜就绪后可手动进入视频预览。
+ * 初次配置只到风格设置。本集主体提取完成即可开始编排，有分镜后即可查看视频预览。
  */
 export function allowedWorkflowSteps(summary: DramaSummary, options: WorkflowStepOptions = {}): WorkflowStep[] {
     const stage = guideStep(summary);
+    if ((stage === "assets" || stage === "story") && smartDramaDirectoryPending(summary)) return ["source", "review", "style", "assets"];
     const episode = options.episodeId ? summary.episodes?.find((item) => item.id === options.episodeId) : summary.episodes?.slice().sort((left, right) => left.number - right.number)[0];
     const canPreview = options.episodeId ? (episode ? episodeCanPreview(episode) : false) : !summary.episodes?.length || summary.episodes.some(episodeCanPreview);
     const preview = options.manualPreview && canPreview ? (["preview"] as const) : [];
-    if (stage !== "configuring" && episodeAssetsPending(summary, options.episodeId)) return ["source", "review", "style", "assets"];
+    const existingStoryboard = Boolean(episode && episodeHasStoryboard(episode));
+    if (stage !== "configuring" && !existingStoryboard && episodeAssetsPending(summary, options.episodeId)) return ["source", "review", "style", "assets"];
     if (!stage || stage === "completed" || stage === "story") return ["source", "review", "style", "assets", "story", ...preview];
     if (stage === "assets") {
-        const existingStoryboard = Boolean(episode && (episode.shotCount > 0 || episode.stats?.segments > 0));
-        return ["source", "review", "style", "assets", ...(existingStoryboard ? (["story"] as const) : [])];
+        return ["source", "review", "style", "assets", ...(existingStoryboard || episode?.assetsReady === true ? (["story"] as const) : []), ...(existingStoryboard ? preview : [])];
     }
     return ["source", "review", "style"];
 }
@@ -68,7 +76,7 @@ export function isWorkflowStepAllowed(summary: DramaSummary, step: WorkflowStep,
 /** 打开项目时的默认步骤。summary 未加载时调用方不得据此重定向。 */
 export function defaultWorkflowStep(summary: DramaSummary, episodeId?: string): WorkflowStep {
     const stage = guideStep(summary);
-    if (stage === "assets" || (stage !== "configuring" && episodeAssetsPending(summary, episodeId))) return "assets";
+    if (stage === "assets" || (stage === "story" && smartDramaDirectoryPending(summary)) || (stage !== "configuring" && episodeAssetsPending(summary, episodeId))) return "assets";
     if (stage === "story" || stage === "completed" || !stage) return "story";
     return summary.production.chapterCount > 0 ? "review" : "source";
 }

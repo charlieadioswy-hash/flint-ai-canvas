@@ -86,7 +86,7 @@ func TestRenderDramaEpisodeOnlyAssemblesAdoptedVideos(t *testing.T) {
 }
 
 func TestRenderDramaEpisodeRejectsIncompleteStaleAndForeignVideos(t *testing.T) {
-	for _, issue := range []string{"missing", "stale", "running", "resource", "foreign-resource", "duration", "missing-segment", "revision", "guide", "foreign-user", "foreign-episode", "missing-revision"} {
+	for _, issue := range []string{"missing", "stale", "running", "resource", "foreign-resource", "duration", "missing-segment", "revision", "foreign-user", "foreign-episode", "missing-revision"} {
 		t.Run(issue, func(t *testing.T) {
 			svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
 			segments, _ := svc.repo.DramaSegments(episode.ID)
@@ -113,10 +113,6 @@ func TestRenderDramaEpisodeRejectsIncompleteStaleAndForeignVideos(t *testing.T) 
 			case "revision":
 				old := episode.Revision - 1
 				req.ExpectedRevision = &old
-			case "guide":
-				if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{"guide_step": model.DramaGuideAssets}); err != nil {
-					t.Fatal(err)
-				}
 			case "foreign-user":
 				userID = "someone"
 			case "foreign-episode":

@@ -197,7 +197,6 @@ async function mountBoard() {
                         detail: value,
                         castById: new Map(),
                         status: "busy",
-                        videoAllowed: true,
                         selectedSegmentIds: new Set<string>(),
                         onSelectSegments: () => {},
                         onChanged: () => {},

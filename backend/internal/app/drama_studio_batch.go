@@ -154,8 +154,8 @@ func (s *Service) prepareDramaStudioBatch(repo *repository.Repository, userID, p
 				continue
 			}
 			snapshots = append(snapshots, source.view)
-			if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-				plan.view.Items = append(plan.view.Items, DramaStudioBatchItem{TargetID: id, TargetKind: "segment", EpisodeID: source.view.EpisodeID, TargetRevision: source.view.TargetRevision, SegmentIndex: source.view.SegmentIndex, Status: "blocked", Reason: "请先确认剧本与分镜文字"})
+			if p.GuideStep == model.DramaGuideConfiguring {
+				plan.view.Items = append(plan.view.Items, DramaStudioBatchItem{TargetID: id, TargetKind: "segment", EpisodeID: source.view.EpisodeID, TargetRevision: source.view.TargetRevision, SegmentIndex: source.view.SegmentIndex, Status: "blocked", Reason: source.view.Reason})
 				continue
 			}
 			if len(source.sourceCasts) == 0 {
@@ -457,6 +457,9 @@ func (s *Service) ExecuteDramaStudioBatch(userID, projectID string, req DramaStu
 				}
 			}
 			item.Status, item.Reason = "queued", "已加入生成队列"
+		}
+		if req.Action == "segment_prompt" {
+			return enterDramaStoryForPrompt(tx, plan.production)
 		}
 		return nil
 	})

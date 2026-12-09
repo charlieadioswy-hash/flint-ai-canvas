@@ -2,11 +2,96 @@ package app
 
 import (
 	"errors"
+	"slices"
 	"testing"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
 )
+
+func TestDramaWorkflowCompositionAllowsOtherEpisodeAssetExtraction(t *testing.T) {
+	for _, method := range []string{"render", "compose"} {
+		t.Run(method, func(t *testing.T) {
+			svc, _, projectID, episode := readyDramaEpisodeForRender(t)
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{
+				"guide_step": model.DramaGuideStory, "status": model.DramaStatusRunning,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			p, err := svc.repo.DramaProduction(projectID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			episodes, err := svc.repo.DramaEpisodes(projectID)
+			if err != nil || len(episodes) != 2 || episodes[1].ID == episode.ID {
+				t.Fatalf("expected a second episode with source text: %+v, %v", episodes, err)
+			}
+			extraction, err := svc.ExtractDramaAssets("usr-drama", projectID, ExtractDramaAssetsRequest{
+				ExpectedRevision: p.Revision, Kind: "prop", EpisodeIDs: []string{episodes[1].ID},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			ready, err := dramaWorkflowEpisodeReadiness(svc.repo, p, &episode)
+			if err != nil || !ready.CanRender {
+				t.Fatalf("other episode's asset extraction must permit rendering: %+v, %v", ready, err)
+			}
+			if method == "render" {
+				svc.dramaTaskHook = nil
+				result, err := svc.RenderDramaEpisode("usr-drama", projectID, episode.ID, RenderDramaEpisodeRequest{ExpectedRevision: &episode.Revision})
+				if err != nil || result["jobs"] != 1 {
+					t.Fatalf("render must be admitted: %+v, %v", result, err)
+				}
+			} else {
+				result, err := svc.ComposeDramaEpisode("usr-drama", projectID, episode.ID)
+				if err != nil || result.ComposeJob == nil {
+					t.Fatalf("composition must be queued: %+v, %v", result.ComposeJob, err)
+				}
+			}
+			active, err := svc.repo.DramaJobsByStatus(projectID, model.DramaJobQueued, model.DramaJobRunning)
+			if err != nil || !slices.ContainsFunc(active, func(job model.DramaJob) bool { return job.ID == extraction.Job.ID }) {
+				t.Fatalf("composition must keep the asset extraction active: %+v, %v", active, err)
+			}
+		})
+	}
+}
+
+func TestDramaWorkflowCompositionKeepsCurrentVideosDuringStoryboardPreview(t *testing.T) {
+	for _, method := range []string{"render", "compose"} {
+		t.Run(method, func(t *testing.T) {
+			svc, fake, projectID, episode := readyDramaEpisodeForRender(t)
+			if err := svc.repo.UpdateDramaProduction(projectID, map[string]any{
+				"guide_step": model.DramaGuideAssets, "status": model.DramaStatusRunning, "stage": model.DramaStageProduce,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			detail, err := svc.PreviewDramaEpisodeStoryboard("usr-drama", projectID, episode.ID)
+			if err != nil || detail.StoryboardPreview == nil || detail.Episode.Revision != episode.Revision {
+				t.Fatalf("a preview must leave the selected episode unchanged: %v, %v", detail.StoryboardPreview, err)
+			}
+			readiness, err := svc.DramaWorkflowReadiness("usr-drama", projectID)
+			if err != nil || len(readiness.Episodes) == 0 || !readiness.Episodes[0].CanRender {
+				t.Fatalf("preview must leave the current timeline renderable: %+v, %v", readiness.Episodes, err)
+			}
+			if method == "render" {
+				svc.dramaTaskHook = nil
+				result, err := svc.RenderDramaEpisode("usr-drama", projectID, episode.ID, RenderDramaEpisodeRequest{ExpectedRevision: &episode.Revision})
+				if err != nil || result["jobs"] != 1 {
+					t.Fatalf("current timeline must pass render admission and binding: %+v, %v", result, err)
+				}
+			} else {
+				result, err := svc.ComposeDramaEpisode("usr-drama", projectID, episode.ID)
+				if err != nil || result.ComposeJob == nil {
+					t.Fatalf("current timeline must pass compose admission: %+v, %v", result.ComposeJob, err)
+				}
+				runDramaTicks(t, svc, projectID, 1)
+				if fake.byKind["render"] != 1 {
+					t.Fatalf("current timeline must pass compose dispatch: %v", fake.byKind)
+				}
+			}
+		})
+	}
+}
 
 func TestDramaWorkflowRenderPersistsSelectedVideoSource(t *testing.T) {
 	for _, source := range []string{"shots", "segments"} {

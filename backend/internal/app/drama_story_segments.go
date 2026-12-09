@@ -29,9 +29,8 @@ type dramaStoryboardDraft struct {
 }
 
 type DramaStoryboardDraftRequest struct {
-	ID                   string                    `json:"id"`
-	Groups               []production.StorySegment `json:"groups"`
-	AllowMissingDialogue bool                      `json:"allowMissingDialogue,omitempty"`
+	ID     string                    `json:"id"`
+	Groups []production.StorySegment `json:"groups"`
 }
 
 type DramaStoryboardDraftView struct {
@@ -50,16 +49,7 @@ type DramaStoryboardDraftView struct {
 }
 
 const dramaStoryboardStaleMessage = "当前原文、分镜或视频已更新，请重新编排以预览最新影响"
-
-func dramaMissingDialogueError(check *DramaDialogueCheck) string {
-	if check == nil || check.MissingCount <= 0 {
-		return ""
-	}
-	if len(check.Missing) > 0 {
-		return fmt.Sprintf("新稿遗漏 %d 句原文台词（如「%s」），请重新生成新稿，或在核对后确认应用", check.MissingCount, truncateRunes(check.Missing[0], 40))
-	}
-	return fmt.Sprintf("新稿遗漏 %d 句原文台词，请重新生成新稿，或在核对后确认应用", check.MissingCount)
-}
+const dramaLegacyMissingDialoguePrefix = "新稿遗漏 "
 
 func dramaDraftDialogues(shots []production.ScriptShot) []string {
 	dialogues := make([]string, 0, len(shots))
@@ -67,15 +57,6 @@ func dramaDraftDialogues(shots []production.ScriptShot) []string {
 		dialogues = append(dialogues, shot.Dialogue)
 	}
 	return dialogues
-}
-
-func dramaDraftDialogueIssue(repo *repository.Repository, episode *model.DramaEpisode, shots []production.ScriptShot) (string, error) {
-	chapters, err := repo.DramaChaptersByIDs(episode.ProjectID, decodeStringList(episode.ChapterIDsJSON))
-	if err != nil {
-		return "", err
-	}
-	check, err := dramaDialogueCheckWithRepo(repo, episode.ProjectID, episode, chapters, dramaDraftDialogues(shots))
-	return dramaMissingDialogueError(check), err
 }
 
 func readDramaStoryboardSource(episode *model.DramaEpisode, chapters []production.Chapter) ([]production.ScriptShot, error) {
@@ -161,18 +142,45 @@ func failedFirstDramaStoryboardDraft(tx *repository.Repository, episode *model.D
 	return &draft, nil
 }
 
-func keepFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction) repository.KeepDramaScriptDraft {
+// Reuse a paid first compilation that was rejected solely for incomplete dialogue.
+// Explicit previews and drafts based on older source text still follow the normal apply flow.
+func (r *dramaRun) applyLegacyMissingDialogueDraft(episode *model.DramaEpisode) error {
+	draft, err := failedFirstDramaStoryboardDraft(r.s.repo, episode, nil)
+	if err != nil || draft == nil {
+		return err
+	}
+	usable, err := usableFailedDramaStoryboardDraft(r.s.repo, r.production, episode, draft)
+	if err != nil || !usable {
+		return err
+	}
+	rules := dramaEpisodeSettings(r.settings, *episode).Storyboard
+	imported := draft.Imported || production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard
+	var groups []production.StorySegment
+	if draft.Story {
+		durations := dramaStoryboardDurations(rules, draft.Shots, imported)
+		groups = production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
+	}
+	return r.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, draft)
+}
+
+func keepFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, recoverableDrafts *int) repository.KeepDramaScriptDraft {
 	return func(episode *model.DramaEpisode, job *model.DramaJob) (bool, error) {
 		draft, err := failedFirstDramaStoryboardDraft(tx, episode, job)
 		if err != nil || draft == nil {
 			return false, err
 		}
-		return usableFailedDramaStoryboardDraft(tx, p, episode, draft)
+		keep, err := usableFailedDramaStoryboardDraft(tx, p, episode, draft)
+		if keep && strings.HasPrefix(episode.Error, dramaLegacyMissingDialoguePrefix) {
+			// The scheduler can apply these paid drafts when a paused production resumes.
+			(*recoverableDrafts)++
+		}
+		return keep, err
 	}
 }
 
 func usableFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, episode *model.DramaEpisode, draft *dramaStoryboardDraft) (bool, error) {
-	if !draft.Story || draft.Revision != episode.Revision || draft.Snapshot == "" {
+	missingDialogue := strings.HasPrefix(episode.Error, dramaLegacyMissingDialoguePrefix)
+	if (!draft.Story && !missingDialogue) || draft.Revision != episode.Revision || draft.Snapshot == "" {
 		return false, nil
 	}
 	rules := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode).Storyboard
@@ -181,16 +189,18 @@ func usableFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaP
 		return false, nil
 	}
 	durations := dramaStoryboardDurations(rules, draft.Shots, imported)
-	if groupingErr := production.ValidateStorySegments(draft.Groups, durations); groupingErr != nil {
-		if episode.Error != groupingErr.Error() && (imported || !matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots)) {
+	if draft.Story {
+		if groupingErr := production.ValidateStorySegments(draft.Groups, durations); groupingErr != nil {
+			if !missingDialogue && episode.Error != groupingErr.Error() && (imported || !matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots)) {
+				return false, nil
+			}
+			groups := production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
+			if production.ValidateStorySegments(groups, durations) != nil {
+				return false, nil
+			}
+		} else if !missingDialogue && (imported || !matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots)) {
 			return false, nil
 		}
-		groups := production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
-		if production.ValidateStorySegments(groups, durations) != nil {
-			return false, nil
-		}
-	} else if imported || !matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots) {
-		return false, nil
 	}
 	snapshot, err := dramaStoryboardSnapshot(tx, episode)
 	return err == nil && draft.Snapshot == snapshot, err
@@ -366,7 +376,7 @@ func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *mo
 				limit := profile.maxSeconds()
 				for i, duration := range view.Durations {
 					if duration > max(production.GeneratedShotTargetMs, int64(limit)*1000) {
-						view.VideoDurationWarning = fmt.Sprintf("第 %d 镜需 %g 秒，当前视频模型单次最长 %d 秒。应用新稿后，请为超时镜头选用支持所需时长的模型。", i+1, float64(duration)/1000, limit)
+						view.VideoDurationWarning = fmt.Sprintf("第 %d 镜保留原镜时长 %g 秒。生成视频时使用所选模型支持的时长，当前视频模型单次最长 %d 秒。", i+1, float64(duration)/1000, limit)
 						break
 					}
 				}
@@ -387,9 +397,6 @@ func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *mo
 	if view.Error == "" && episode.Error != "" && (view.TailCompleted || (!imported && matchesLegacyDramaDurationError(episode.Error, rules, draft.Shots))) {
 		view.Recovered = true
 	}
-	if view.Error == "" && view.DialogueCheck != nil && view.DialogueCheck.MissingCount > 0 {
-		view.Error = dramaMissingDialogueError(view.DialogueCheck)
-	}
 	return view
 }
 
@@ -407,8 +414,8 @@ func (s *Service) ApplyDramaStoryboardDraft(userID, projectID, episodeID string,
 	if err != nil {
 		return DramaEpisodeDetail{}, err
 	}
-	if dramaGuideActive(p) && p.GuideStep != model.DramaGuideStory {
-		return DramaEpisodeDetail{}, BadAuthRequest("请先确认资产文字设定，再应用分镜新稿")
+	if dramaStoryboardConfigurationPending(p) {
+		return DramaEpisodeDetail{}, BadAuthRequest("请先完成作品配置与初次资产提取，再应用分镜新稿")
 	}
 	episode, err := s.repo.DramaEpisode(projectID, episodeID)
 	if err != nil {
@@ -439,7 +446,7 @@ func (s *Service) ApplyDramaStoryboardDraft(userID, projectID, episodeID string,
 		}
 	}
 	run := &dramaRun{s: s, project: project, production: p, settings: settings}
-	if err := run.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, &draft, request.AllowMissingDialogue); err != nil {
+	if err := run.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, &draft); err != nil {
 		if issue, ok := err.(*dramaResultIssue); ok {
 			return DramaEpisodeDetail{}, BadAuthRequest(issue.Error())
 		}

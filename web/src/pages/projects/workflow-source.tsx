@@ -9,11 +9,11 @@ import { analyzeNovel, DRAMA_REFERENCE_SOURCE_CHARS, EPISODE_SOURCE_CHARS, MAX_C
 import { formatDramaSourceMarkdown } from "@/lib/drama/source-reference-markdown";
 import { ApiError } from "@/services/api/request";
 import {
+    ensureDramaEpisodeStoryboard,
     getDramaChapter,
     getDramaEpisode,
     getDramaSourceExport,
     listDramaChapters,
-    rescriptDramaEpisode,
     saveDramaGuideSource,
     updateDramaChapter,
     updateDramaSettings,
@@ -320,7 +320,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
         mutationFn: async () => {
             if (!current() || !episodeId || episode.data?.episode.stage !== "draft") throw new Error("本集状态已更新，请刷新后再操作");
             if (!canStartStoryboard || chapterDraftDirty || dirty || busy) throw new Error("请先完成当前操作再生成分镜");
-            return rescriptDramaEpisode(projectId, episodeId);
+            return ensureDramaEpisodeStoryboard(projectId, episodeId);
         },
         onSuccess: (detail) => {
             if (!current()) return;
@@ -337,7 +337,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
     });
     const guideStep = summary.guide?.step || summary.production.guideStep;
     const assetsPending = episodeAssetsPending(summary, episodeId);
-    const canStartStoryboard = (!guideStep || guideStep === "story" || guideStep === "completed") && !assetsPending;
+    const canStartStoryboard = guideStep !== "configuring" && !assetsPending;
     const working = busy || reading || reloading || downloading || save.isPending || replace.isPending || saveMetadata.isPending || createEpisodes.isPending || storyboard.isPending || episodeDraft.busy || deletingBusy;
     const totalChapters = activeChapters?.length || 0;
     const chapterScopeSummary = `原文共 ${totalChapters} 章 · 共 ${episodeNumbers.size} 集`;
@@ -524,7 +524,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                                 type="primary"
                                 loading={storyboard.isPending}
                                 disabled={working || dirty || !canStartStoryboard}
-                                title={assetsPending ? "本集主体提取尚未完成" : !canStartStoryboard ? "请先完成首次配置并确认主体资产" : undefined}
+                                title={assetsPending ? "本集主体提取尚未完成" : !canStartStoryboard ? "请先完成首次配置" : undefined}
                                 onClick={() => storyboard.mutate()}
                             >
                                 {storyboard.isPending ? "正在生成分镜…" : "生成分镜"}

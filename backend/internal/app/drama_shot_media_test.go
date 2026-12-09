@@ -49,6 +49,38 @@ func shotMediaConfirmed(t *testing.T, s *Service, op string) DramaShotMediaActio
 	return DramaShotMediaActionRequest{ExpectedRevision: &preflight.Revision, BaseRevision: &preflight.BaseRevision, ConfirmationToken: preflight.ConfirmationToken, ClientOperationID: op}
 }
 
+func TestDramaShotMediaGeneratesOverlongShotBeforeGuideConfirmation(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	if err := s.repo.UpdateDramaProduction("drama-project", map[string]any{"guide_step": model.DramaGuideAssets, "stage": model.DramaStageProduce}); err != nil {
+		t.Fatal(err)
+	}
+	const durationMs = 21000
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", "real-shot").Update("duration_ms", durationMs).Error; err != nil {
+		t.Fatal(err)
+	}
+	quote, err := s.QuoteDramaShotMedia("user", "drama-project", "real-shot", "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: saved.Config})
+	if err != nil || !quote.Ready || !quote.Priced || quote.Config.Seconds != saved.Config.Seconds {
+		t.Fatalf("overlong shot quote = %+v, %v", quote, err)
+	}
+	req := shotMediaConfirmed(t, s, "overlong-shot")
+	task, err := s.ExecuteDramaShotMedia("user", "drama-project", "real-shot", "video", req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task, err = s.repo.Task(task.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var input canvasGenerationInput
+	if err := json.Unmarshal([]byte(task.InputJSON), &input); err != nil || input.Config.VideoSeconds != "5" {
+		t.Fatalf("upstream video duration = %q, %v", input.Config.VideoSeconds, err)
+	}
+	shot, err := s.repo.DramaShot("drama-project", "real-shot")
+	if err != nil || shot.DurationMs != durationMs {
+		t.Fatalf("stored shot duration must remain intact: %+v, %v", shot, err)
+	}
+}
+
 func completeShotMedia(t *testing.T, s *Service, db *gorm.DB, taskID, resourceID string) {
 	t.Helper()
 	if err := db.Create(&model.Resource{ID: resourceID, UserID: "user", Kind: "video", Status: model.ResourceStatusReady, MimeType: "video/mp4", DurationMs: 5000}).Error; err != nil {
@@ -172,7 +204,7 @@ func TestDramaShotMediaNormalizesSelectedModelDuration(t *testing.T) {
 	}
 }
 
-func TestDramaShotMediaPreflightRequiresTimeForExtendedShot(t *testing.T) {
+func TestDramaShotMediaPreflightUsesAvailableDurationsForExtendedShot(t *testing.T) {
 	s, db, saved := shotMediaFixture(t)
 	if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("duration_ms", 6077).Error; err != nil {
 		t.Fatal(err)
@@ -196,8 +228,8 @@ func TestDramaShotMediaPreflightRequiresTimeForExtendedShot(t *testing.T) {
 	}
 	setDurations([]int{5})
 	view, err := s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{})
-	if err != nil || view.Ready || view.Priced || !strings.Contains(view.Reason, "本镜头需 6.077 秒，当前视频为 5 秒") {
-		t.Fatalf("preflight should stop before pricing a too-short request: %+v, %v", view, err)
+	if err != nil || !view.Ready || !view.Priced || view.Config.Seconds != 5 {
+		t.Fatalf("preflight should price the available duration for an extended shot: %+v, %v", view, err)
 	}
 	setDurations([]int{5, 7})
 	draft := saved.Config
@@ -211,8 +243,8 @@ func TestDramaShotMediaPreflightRequiresTimeForExtendedShot(t *testing.T) {
 	}
 	setDurations([]int{10})
 	view, err = s.PreflightDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaActionRequest{})
-	if err != nil || view.Ready || view.Priced || !strings.Contains(view.Reason, "本镜头需 20.522 秒，当前视频为 10 秒") {
-		t.Fatalf("preflight should reject a too-short video for a retained long shot: %+v, %v", view, err)
+	if err != nil || !view.Ready || !view.Priced || view.Config.Seconds != 10 {
+		t.Fatalf("preflight should price the available duration for a retained long shot: %+v, %v", view, err)
 	}
 	setDurations([]int{10, 21})
 	draft.Seconds = 21

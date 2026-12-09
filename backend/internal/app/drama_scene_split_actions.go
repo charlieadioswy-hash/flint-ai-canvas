@@ -338,7 +338,7 @@ func (s *Service) AdoptDramaSceneSplit(userID, projectID, episodeID string, req 
 			release()
 		}
 	}()
-	err = s.withDramaTextEdit(projectID, req.ExpectedRevision, false, func(repo *repository.Repository) error {
+	err = s.withDramaStoryboardEdit(projectID, req.ExpectedRevision, true, func(repo *repository.Repository) error {
 		p, err := repo.DramaProduction(projectID)
 		if err != nil {
 			return err
@@ -430,6 +430,11 @@ func (s *Service) AdoptDramaSceneSplit(userID, projectID, episodeID string, req 
 		after, affected, err := s.buildDramaSceneReplacement(settings, all, before, scripted, cast, segments)
 		if err != nil {
 			return err
+		}
+		if p.GuideStep == model.DramaGuideAssets {
+			if err := deferUnstartedDramaStoryboards(repo, p, episode.ID); err != nil {
+				return err
+			}
 		}
 		return repo.ReplaceDramaScene(*episode, before, after, affected, model.DramaSceneRevision{ID: newID(), ProjectID: projectID, EpisodeID: episodeID, TaskID: task.ID, TakeID: selected.ID, CreatedAt: time.Now()})
 	})

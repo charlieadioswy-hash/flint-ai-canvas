@@ -21,7 +21,6 @@ type Props = {
     detail: DramaEpisodeDetail;
     castById: Map<string, DramaCast>;
     status: string;
-    videoAllowed: boolean;
     segmentIndex?: number;
     onSegmentChange?: (index: number) => void;
     onOpenSegment: (index: number) => void;
@@ -41,7 +40,6 @@ export function WorkflowStoryboardPage({
     detail,
     castById,
     status,
-    videoAllowed,
     segmentIndex,
     onSegmentChange,
     onOpenSegment,
@@ -96,7 +94,7 @@ export function WorkflowStoryboardPage({
     const visibleShots = expandedShots
         .map((shot, index) => {
             const video = videos[index];
-            return { shot, video: video.data, state: shotVideoState(shot, videoAllowed, video.data, video.isPending, video.isError) };
+            return { shot, video: video.data, state: shotVideoState(shot, video.data, video.isPending, video.isError) };
         })
         .filter(({ state }) => status === "all" || (state.tone !== "error" && state.tone === status));
     const failedVideos = videos.filter((video) => video.isError);
@@ -433,7 +431,7 @@ function castIds(shot: DramaShot) {
     return [...new Set(ids)];
 }
 
-function shotVideoState(shot: DramaShot, allowed: boolean, video: DramaShotMedia | undefined, loading: boolean, failedToLoad: boolean) {
+function shotVideoState(shot: DramaShot, video: DramaShotMedia | undefined, loading: boolean, failedToLoad: boolean) {
     if (failedToLoad) return { tone: "error", label: "状态读取失败" };
     if (loading) return { tone: "loading", label: "读取中" };
     if (video?.status === "failed") return { tone: "failed", label: "生成失败" };
@@ -442,7 +440,6 @@ function shotVideoState(shot: DramaShot, allowed: boolean, video: DramaShotMedia
     if (video?.status === "stale") return { tone: "stale", label: "核对视频版本" };
     if (video?.status === "cancelled") return { tone: "cancelled", label: "已取消" };
     if (video?.resourceId) return { tone: "ready", label: "视频已就绪" };
-    if (!allowed) return { tone: "blocked", label: "等待本集文字就绪" };
     const hasShotContent = [shot.action, shot.imagePrompt, shot.videoPrompt, shot.dialogue].some((value) => value?.trim());
     const manualPrompt = video?.config?.promptSourceHash === "" ? (video.config.prompt?.trim() ?? "") : undefined;
     if (!(manualPrompt ?? hasShotContent)) return { tone: "draft", label: "待完善" };

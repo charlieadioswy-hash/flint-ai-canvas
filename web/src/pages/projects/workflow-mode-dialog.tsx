@@ -20,7 +20,6 @@ type Props = {
     open: boolean;
     summary: DramaSummary;
     episodeStyle?: DramaEpisodeStyle;
-    saveStoryboardOnConfirm?: boolean;
     onCancel: () => void;
     onConfirm: (settings: DramaSettings) => void | Promise<unknown>;
     onGenerationStateChange?: (pending: boolean) => void;
@@ -52,7 +51,7 @@ function storyboardConfiguration(settings: DramaSettings) {
     return { generationMode, directorTemplate, shotCountMode, targetShotCount };
 }
 
-function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = true, onCancel, onConfirm, onGenerationStateChange, registerGenerationFlush }: Props) {
+function WorkflowModeSession({ summary, episodeStyle, onCancel, onConfirm, onGenerationStateChange, registerGenerationFlush }: Props) {
     const queryClient = useQueryClient();
     const operation = useDramaOperationScope(summary.project.id);
     const userId = useUserStore((state) => state.user?.id);
@@ -225,7 +224,7 @@ function WorkflowModeSession({ summary, episodeStyle, saveStoryboardOnConfirm = 
                 storyboard: { ...draft.storyboard, generationMode: mode, directorTemplate: mode === "smart_director" ? "smart_drama" : mode === "storyboard" ? "storyboard_detail" : "" },
             };
             const storyboardChanged = JSON.stringify(storyboardConfiguration(next)) !== JSON.stringify(storyboardConfiguration(baseline.current));
-            if (saveStoryboardOnConfirm && episodeStyle && (fallbackResolution || storyboardChanged)) {
+            if (episodeStyle && (fallbackResolution || storyboardChanged)) {
                 const saved = await persistEpisode(next, ticket);
                 if (!saved || !operation.isCurrent(ticket)) return;
                 latestDraft.current = saved;
