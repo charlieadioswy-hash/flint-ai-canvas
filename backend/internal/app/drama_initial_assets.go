@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -50,28 +51,27 @@ func dramaInitialAssets(job *model.DramaJob) (*dramaInitialAssetsPayload, error)
 	return &payload, nil
 }
 
-func enqueueDramaInitialAssets(tx *repository.Repository, projectID string, chapters []model.ProjectUnit, episodes []model.DramaEpisode, selectedNumber int) error {
+func enqueueDramaInitialAssets(tx *repository.Repository, projectID string, chapters []model.ProjectUnit, episodes []model.DramaEpisode, previousSelection *model.DramaEpisode) error {
 	payload := dramaInitialAssetsPayload{InitialAssets: true}
 	label := "首次资产提取：当前原文"
 	if len(episodes) > 0 {
-		selected := episodes[0]
-		if selectedNumber > 0 {
-			found := false
-			for _, episode := range episodes {
-				if episode.Number == selectedNumber {
-					selected, found = episode, true
-					break
-				}
-			}
-			if !found {
+		index := 0
+		if previousSelection != nil {
+			originalIDs := decodeStringList(previousSelection.ChapterIDsJSON)
+			// 重分组会改集号。原集拆开时，首次提取跟随含原集首章的新集。
+			index = slices.IndexFunc(episodes, func(episode model.DramaEpisode) bool {
+				return episode.ID == previousSelection.ID || len(originalIDs) > 0 && slices.Contains(decodeStringList(episode.ChapterIDsJSON), originalIDs[0])
+			})
+			if index == -1 {
 				return BadAuthRequest("所选集已不在当前分集方案中，请重新选择剧集")
 			}
 		}
+		selected := episodes[index]
 		payload.SourceChapterIDs = decodeStringList(selected.ChapterIDsJSON)
 		payload.SourceEpisodeIDs = []string{selected.ID}
 		label = fmt.Sprintf("首次资产提取：第 %d 集", selected.Number)
 	} else {
-		if selectedNumber > 0 {
+		if previousSelection != nil {
 			return BadAuthRequest("当前分集方案尚无所选剧集，请重新选择制作范围")
 		}
 		if len(chapters) == 0 {

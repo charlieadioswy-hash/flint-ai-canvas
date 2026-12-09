@@ -335,28 +335,34 @@ func groupDramaChapterEpisodesForStage(projectID string, startNumber int, chapte
 		for end < len(chapters) && end-start < perEpisode && chapters[end].Position == chapters[end-1].Position+1 {
 			end++
 		}
-		group := chapters[start:end]
+		episode, err := newDramaChapterGroupEpisode(projectID, startNumber+len(episodes), chapters[start:end], format, now, stage)
+		if err != nil {
+			return nil, err
+		}
+		episodes = append(episodes, episode)
 		start = end
-		if len(group) == 1 {
-			episode := newDramaChapterEpisode(projectID, startNumber+len(episodes), group[0], format, now)
-			episode.Stage = stage
-			episodes = append(episodes, episode)
-			continue
-		}
-		ids, runes := make([]string, 0, len(group)), 0
-		for _, chapter := range group {
-			ids = append(ids, chapter.ID)
-			runes += chapter.WordCount
-		}
-		first, last := group[0].Position+1, group[len(group)-1].Position+1
-		// 历史正文可以先补为未开工目录，长度准入留给显式生成操作。
-		if stage != model.DramaEpisodeDraft && runes > dramaEpisodeSourceRunes {
-			return nil, BadAuthRequest(fmt.Sprintf("第 %d–%d 章合计 %d 字，每集原文不超过 %d 字，请减少每集章数", first, last, runes, dramaEpisodeSourceRunes))
-		}
-		title := truncateRunes(group[0].Title, 40) + fmt.Sprintf(" 等 %d 章", len(group))
-		episodes = append(episodes, model.DramaEpisode{ID: newID(), ProjectID: projectID, Number: startNumber + len(episodes), Title: truncateRunes(title, 60), ChapterIDsJSON: encodeStringList(ids), SourceFormat: format, Stage: stage, Revision: 1, CreatedAt: now, UpdatedAt: now})
 	}
 	return episodes, nil
+}
+
+func newDramaChapterGroupEpisode(projectID string, number int, chapters []model.ProjectUnit, format string, now time.Time, stage string) (model.DramaEpisode, error) {
+	if len(chapters) == 1 {
+		episode := newDramaChapterEpisode(projectID, number, chapters[0], format, now)
+		episode.Stage = stage
+		return episode, nil
+	}
+	ids, runes := make([]string, 0, len(chapters)), 0
+	for _, chapter := range chapters {
+		ids = append(ids, chapter.ID)
+		runes += chapter.WordCount
+	}
+	// 历史正文可以先补为未开工目录，长度准入留给显式生成操作。
+	if stage != model.DramaEpisodeDraft && runes > dramaEpisodeSourceRunes {
+		first, last := chapters[0].Position+1, chapters[len(chapters)-1].Position+1
+		return model.DramaEpisode{}, BadAuthRequest(fmt.Sprintf("第 %d–%d 章合计 %d 字，每集原文不超过 %d 字，请减少每集章数", first, last, runes, dramaEpisodeSourceRunes))
+	}
+	title := truncateRunes(chapters[0].Title, 40) + fmt.Sprintf(" 等 %d 章", len(chapters))
+	return model.DramaEpisode{ID: newID(), ProjectID: projectID, Number: number, Title: truncateRunes(title, 60), ChapterIDsJSON: encodeStringList(ids), SourceFormat: format, Stage: stage, Revision: 1, CreatedAt: now, UpdatedAt: now}, nil
 }
 
 func itoa(value int) string {

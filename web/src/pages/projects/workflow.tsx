@@ -63,10 +63,15 @@ export default function DramaWorkflowPage() {
     const [searchParams] = useSearchParams();
     const userId = useUserStore((state) => state.user?.id);
     const episodeScope = episodeId || (!searchParams.has("manage") && searchParams.get("episode")) || "project";
-    return <DramaWorkflowSession key={`${userId}:${projectId}:${episodeScope}`} projectId={projectId} />;
+    return <DramaWorkflowProject key={`${userId}:${projectId}`} projectId={projectId} episodeScope={episodeScope} />;
 }
 
-function DramaWorkflowSession({ projectId }: { projectId: string }) {
+function DramaWorkflowProject({ projectId, episodeScope }: { projectId: string; episodeScope: string }) {
+    const [deletedEpisodeIds, setDeletedEpisodeIds] = useState<string[]>([]);
+    return <DramaWorkflowSession key={episodeScope} projectId={projectId} deletedEpisodeIds={deletedEpisodeIds} onEpisodeDeleted={(id) => setDeletedEpisodeIds((previous) => [...previous, id])} />;
+}
+
+function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }: { projectId: string; deletedEpisodeIds: string[]; onEpisodeDeleted: (id: string) => void }) {
     const { episodeId: routeEpisodeId } = useParams();
     const userId = useUserStore((state) => state.user?.id);
     const navigate = useNavigate();
@@ -606,9 +611,26 @@ function DramaWorkflowSession({ projectId }: { projectId: string }) {
                                 <WorkflowSourceReview
                                     summary={summary}
                                     step={active}
-                                    episodeId={episodeStyleId}
+                                    episodeId={managing ? undefined : routeEpisodeId || queryEpisodeId || undefined}
                                     busy={confirm.isPending}
                                     onChanged={refresh}
+                                    deletedEpisodeIds={deletedEpisodeIds}
+                                    onEpisodeDeleted={onEpisodeDeleted}
+                                    onEpisodeChange={(episodeId) => {
+                                        const params = new URLSearchParams(searchParams);
+                                        for (const key of ["scope", "segment", "shot", "editor", "media", "status", "cast"]) params.delete(key);
+                                        params.set("step", "review");
+                                        if (routeEpisodeId) {
+                                            const pathname = `/projects/${encodeURIComponent(projectId)}/e/${encodeURIComponent(episodeId)}`;
+                                            params.delete("episode");
+                                            confirmedPathNavigation.current = { pathname, search: `?${params}` };
+                                            navigate(`${pathname}?${params}`, { replace: true });
+                                        } else {
+                                            params.set("episode", episodeId);
+                                            confirmedNavigation.current = `?${params}`;
+                                            setSearchParams(params, { replace: true });
+                                        }
+                                    }}
                                     onStoryboardStarted={() => {
                                         const params = new URLSearchParams(searchParams);
                                         params.delete("manage");

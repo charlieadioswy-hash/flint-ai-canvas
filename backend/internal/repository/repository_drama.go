@@ -217,106 +217,121 @@ var (
 )
 
 // DeleteDramaEpisode 删除一集及其镜头、剧情段、段视频与成片的版本记录和调度作业，后续集号前移一位。
-// releaseChapterIDs 是只被这一集使用的章节，退回预留状态（原文保留，可在原著章节里重新加入制作），规划游标随之重算。
+// releaseChapterIDs 是只被这一集使用的章节。保留原文、调整状态，并重算规划游标及递增作品版本。
 // 这一集生成过视频且 confirmed=false 时返回 ErrDramaEpisodeConfirmRequired，不做任何修改。
-func (r *Repository) DeleteDramaEpisode(projectID, episodeID string, releaseChapterIDs []string, confirmed bool) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		production, err := New(tx).DramaProductionForUpdate(projectID)
+// 调用方在当前事务内持有作品行锁。
+func (r *Repository) DeleteDramaEpisode(production *model.DramaProduction, episode *model.DramaEpisode, releaseChapterIDs []string, confirmed bool) error {
+	tx := r.db
+	projectID := production.ProjectID
+	if !production.PlanDone {
+		return ErrDramaPlanPending
+	}
+	var total int64
+	if err := tx.Model(&model.DramaEpisode{}).Where("project_id = ?", projectID).Count(&total).Error; err != nil {
+		return err
+	}
+	if total <= 1 {
+		return ErrDramaLastEpisode
+	}
+	// 已提交的任务已经计费，结果要回写到本集的剧情段；等它们结束再删，避免付费结果无处落地。
+	var running int64
+	if err := tx.Model(&model.DramaJob{}).Where("project_id = ? AND episode_id = ? AND status = ?", projectID, episode.ID, model.DramaJobRunning).Count(&running).Error; err != nil {
+		return err
+	}
+	if running > 0 {
+		return ErrDramaEpisodeBusy
+	}
+	var pendingImages int64
+	if err := tx.Model(&model.DramaCast{}).Where("project_id = ? AND image_episode_id = ? AND image_status IN ?", projectID, episode.ID, []string{model.DramaMediaQueued, model.DramaMediaRunning}).Count(&pendingImages).Error; err != nil {
+		return err
+	}
+	if pendingImages > 0 {
+		return ErrDramaEpisodeBusy
+	}
+	// 采用历史版本会清空槽位的 task_id，已提交的任务仍绑定在自己的版本记录上。
+	activeTaskStatuses := []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning}
+	var activeShotTasks int64
+	if err := tx.Table("drama_shot_media AS media").
+		Joins("JOIN drama_takes AS take ON take.project_id = media.project_id AND take.owner_id = media.shot_id AND take.kind = ('shot_' || media.kind)").
+		Joins("JOIN tasks ON tasks.id = take.task_id AND tasks.project_id = media.project_id").
+		Where("media.project_id = ? AND media.episode_id = ? AND tasks.status IN ?", projectID, episode.ID, activeTaskStatuses).
+		Count(&activeShotTasks).Error; err != nil {
+		return err
+	}
+	if activeShotTasks > 0 {
+		return ErrDramaEpisodeBusy
+	}
+	episodeRows := tx.Where("project_id = ? AND episode_id = ?", projectID, episode.ID).Session(&gorm.Session{})
+	activeTasks := tx.Model(&model.Task{}).Select("id").Where("project_id = ? AND status IN ?", projectID, activeTaskStatuses)
+	var activeStoryboards int64
+	if err := episodeRows.Model(&model.DramaStoryboardBoard{}).Where("task_id IN (?)", activeTasks).Count(&activeStoryboards).Error; err != nil {
+		return err
+	}
+	if activeStoryboards > 0 {
+		return ErrDramaEpisodeBusy
+	}
+	if !confirmed {
+		generated, err := dramaEpisodeHasVideo(tx, projectID, *episode)
 		if err != nil {
 			return err
 		}
-		if !production.PlanDone {
-			return ErrDramaPlanPending
+		if generated {
+			return ErrDramaEpisodeConfirmRequired
 		}
-		var episode model.DramaEpisode
-		if err := tx.Select("id", "number", "final_resource_id").First(&episode, "id = ? AND project_id = ?", episodeID, projectID).Error; err != nil {
+	}
+	segments := episodeRows.Model(&model.DramaSegment{}).Select("id")
+	// 段视频作业在 shot_id 保存段 ID，重新改编删除旧段后仍可据此确认版本的归属。
+	segmentJobs := episodeRows.Model(&model.DramaJob{}).Select("shot_id").Where("kind = ? AND shot_id <> ''", model.DramaJobSegmentVideo)
+	if err := tx.Where("project_id = ? AND ((kind = ? AND (owner_id IN (?) OR owner_id IN (?))) OR (kind = ? AND owner_id = ?))",
+		projectID, "video", segments, segmentJobs, "final", episode.ID).Delete(&model.DramaTake{}).Error; err != nil {
+		return err
+	}
+	// 重新改编后的旧镜头只剩逐镜媒体槽，两个来源都要纳入版本清理。
+	shots := episodeRows.Model(&model.DramaShot{}).Select("id")
+	mediaShots := episodeRows.Model(&model.DramaShotMedia{}).Select("shot_id")
+	if err := tx.Where("project_id = ? AND kind IN ? AND (owner_id IN (?) OR owner_id IN (?))",
+		projectID, []string{"shot_image", "shot_video", "shot_audio"}, shots, mediaShots).Delete(&model.DramaTake{}).Error; err != nil {
+		return err
+	}
+	boards := episodeRows.Model(&model.DramaStoryboardBoard{}).Select("id")
+	if err := tx.Where("project_id = ? AND board_id IN (?)", projectID, boards).Delete(&model.DramaStoryboardCell{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Model(&model.DramaCast{}).Where("project_id = ? AND image_episode_id = ?", projectID, episode.ID).UpdateColumn("image_episode_id", "").Error; err != nil {
+		return err
+	}
+	for _, entity := range []any{&model.DramaJob{}, &model.DramaSegment{}, &model.DramaShot{}, &model.DramaSceneRevision{}, &model.DramaShotMedia{}, &model.DramaStoryboardBoard{}} {
+		if err := episodeRows.Delete(entity).Error; err != nil {
 			return err
 		}
-		var total int64
-		if err := tx.Model(&model.DramaEpisode{}).Where("project_id = ?", projectID).Count(&total).Error; err != nil {
+	}
+	if err := tx.Where("id = ? AND project_id = ?", episode.ID, projectID).Delete(&model.DramaEpisode{}).Error; err != nil {
+		return err
+	}
+	if err := shiftDramaEpisodeNumbers(tx, projectID, episode.Number+1, -1); err != nil {
+		return err
+	}
+	now := time.Now()
+	if len(releaseChapterIDs) > 0 {
+		status := model.ProjectUnitStatusReserved
+		var settings struct {
+			EpisodeMode string `json:"episodeMode"`
+		}
+		_ = json.Unmarshal([]byte(production.SettingsJSON), &settings)
+		if production.GuideStep != "" || settings.EpisodeMode == "chapter" {
+			status = model.ProjectUnitStatusRemoved
+		}
+		if err := tx.Model(&model.ProjectUnit{}).Where("project_id = ? AND kind = ? AND id IN ?", projectID, model.ProjectUnitKindChapter, releaseChapterIDs).
+			Updates(map[string]any{"status": status, "updated_at": now}).Error; err != nil {
 			return err
 		}
-		if total <= 1 {
-			return ErrDramaLastEpisode
-		}
-		// 已提交的任务已经计费，结果要回写到本集的剧情段；等它们结束再删，避免付费结果无处落地。
-		var running int64
-		if err := tx.Model(&model.DramaJob{}).Where("project_id = ? AND episode_id = ? AND status = ?", projectID, episode.ID, model.DramaJobRunning).Count(&running).Error; err != nil {
-			return err
-		}
-		if running > 0 {
-			return ErrDramaEpisodeBusy
-		}
-		var pendingImages int64
-		if err := tx.Model(&model.DramaCast{}).Where("project_id = ? AND image_episode_id = ? AND image_status IN ?", projectID, episode.ID, []string{model.DramaMediaQueued, model.DramaMediaRunning}).Count(&pendingImages).Error; err != nil {
-			return err
-		}
-		if pendingImages > 0 {
-			return ErrDramaEpisodeBusy
-		}
-		// 采用历史版本会清空槽位的 task_id，已提交的任务仍绑定在自己的版本记录上。
-		var activeShotTasks int64
-		if err := tx.Table("drama_shot_media AS media").
-			Joins("JOIN drama_takes AS take ON take.project_id = media.project_id AND take.owner_id = media.shot_id AND take.kind = ('shot_' || media.kind)").
-			Joins("JOIN tasks ON tasks.id = take.task_id AND tasks.project_id = media.project_id").
-			Where("media.project_id = ? AND media.episode_id = ? AND tasks.status IN ?", projectID, episode.ID, []model.TaskStatus{model.TaskStatusQueued, model.TaskStatusRunning}).
-			Count(&activeShotTasks).Error; err != nil {
-			return err
-		}
-		if activeShotTasks > 0 {
-			return ErrDramaEpisodeBusy
-		}
-		if !confirmed {
-			generated, err := dramaEpisodeHasVideo(tx, projectID, episode)
-			if err != nil {
-				return err
-			}
-			if generated {
-				return ErrDramaEpisodeConfirmRequired
-			}
-		}
-		segments := tx.Model(&model.DramaSegment{}).Select("id").Where("episode_id = ?", episode.ID)
-		if err := tx.Where("project_id = ? AND ((kind = ? AND owner_id IN (?)) OR (kind = ? AND owner_id = ?))", projectID, "video", segments, "final", episode.ID).Delete(&model.DramaTake{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("project_id = ? AND episode_id = ?", projectID, episode.ID).Delete(&model.DramaJob{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&model.DramaCast{}).Where("project_id = ? AND image_episode_id = ?", projectID, episode.ID).UpdateColumn("image_episode_id", "").Error; err != nil {
-			return err
-		}
-		for _, entity := range []any{&model.DramaSegment{}, &model.DramaShot{}, &model.DramaSceneRevision{}} {
-			if err := tx.Where("project_id = ? AND episode_id = ?", projectID, episode.ID).Delete(entity).Error; err != nil {
-				return err
-			}
-		}
-		if err := tx.Where("id = ? AND project_id = ?", episode.ID, projectID).Delete(&model.DramaEpisode{}).Error; err != nil {
-			return err
-		}
-		if err := shiftDramaEpisodeNumbers(tx, projectID, episode.Number+1, -1); err != nil {
-			return err
-		}
-		now := time.Now()
-		if len(releaseChapterIDs) > 0 {
-			status := model.ProjectUnitStatusReserved
-			var settings struct {
-				EpisodeMode string `json:"episodeMode"`
-			}
-			_ = json.Unmarshal([]byte(production.SettingsJSON), &settings)
-			if production.GuideStep != "" || settings.EpisodeMode == "chapter" {
-				status = model.ProjectUnitStatusRemoved
-			}
-			if err := tx.Model(&model.ProjectUnit{}).Where("project_id = ? AND kind = ? AND id IN ?", projectID, model.ProjectUnitKindChapter, releaseChapterIDs).
-				Updates(map[string]any{"status": status, "updated_at": now}).Error; err != nil {
-				return err
-			}
-		}
-		var count int64
-		if err := tx.Model(&model.ProjectUnit{}).Where("project_id = ? AND kind = ? AND status NOT IN ?", projectID, model.ProjectUnitKindChapter, []model.ProjectUnitStatus{model.ProjectUnitStatusReserved, model.ProjectUnitStatusRemoved}).Count(&count).Error; err != nil {
-			return err
-		}
-		return tx.Model(&model.DramaProduction{}).Where("project_id = ?", projectID).Updates(map[string]any{"plan_cursor": count, "updated_at": now}).Error
-	})
+	}
+	var count int64
+	if err := tx.Model(&model.ProjectUnit{}).Where("project_id = ? AND kind = ? AND status NOT IN ?", projectID, model.ProjectUnitKindChapter, []model.ProjectUnitStatus{model.ProjectUnitStatusReserved, model.ProjectUnitStatusRemoved}).Count(&count).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.DramaProduction{}).Where("project_id = ?", projectID).
+		Updates(map[string]any{"plan_cursor": count, "revision": gorm.Expr("revision + 1"), "updated_at": now}).Error
 }
 
 // 镜头被替换后，通过遗留的媒体槽找回历史。成功任务的资源可能尚未登记到版本。

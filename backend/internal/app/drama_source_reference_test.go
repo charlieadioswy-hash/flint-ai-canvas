@@ -94,6 +94,22 @@ func TestDramaSourceReferenceExcludedFromEpisodeDirectory(t *testing.T) {
 	}
 }
 
+func TestDramaSourceExportMarksDeletedEpisodeChapters(t *testing.T) {
+	svc, _ := newDramaTestService(t)
+	draft := createGuidedDrama(t, svc,
+		DramaChapterInput{Title: "保留", Text: "继续制作的原文"},
+		DramaChapterInput{Title: "移出", Text: "仍可在原著目录查到的原文"},
+	)
+	if err := svc.DeleteDramaEpisode("usr-drama", draft.Project.ID, draft.Episodes[1].ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	source, err := svc.DramaSourceExport("usr-drama", draft.Project.ID)
+	if err != nil || source.Revision != draft.Production.Revision+1 || len(source.Chapters) != 2 || source.Chapters[0].Removed ||
+		!source.Chapters[1].Removed || source.Chapters[1].Text != "仍可在原著目录查到的原文" {
+		t.Fatalf("source export must distinguish retained and removed chapters in the same revision: %+v, %v", source, err)
+	}
+}
+
 func TestDramaSourceReferenceReplacedWithDraft(t *testing.T) {
 	svc, _ := newDramaTestService(t)
 	request := CreateDramaRequest{

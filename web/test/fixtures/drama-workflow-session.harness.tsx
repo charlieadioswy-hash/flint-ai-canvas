@@ -2,7 +2,19 @@ import { afterAll, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
 import { createElement, StrictMode, useEffect, useState, type ReactNode } from "react";
 import { create } from "zustand";
-import type { DramaDrawingConfiguration, DramaEpisodeDetail, DramaEpisodeStyle, DramaGuideStep, DramaModelOption, DramaSettings, DramaSourceFormat, DramaSummary, UpdateDramaEpisodeStyleRequest } from "@/services/api/drama";
+import type {
+    addDramaEpisode,
+    DramaDrawingConfiguration,
+    DramaEpisodeDetail,
+    DramaEpisodeRow,
+    DramaEpisodeStyle,
+    DramaGuideStep,
+    DramaModelOption,
+    DramaSettings,
+    DramaSourceFormat,
+    DramaSummary,
+    UpdateDramaEpisodeStyleRequest,
+} from "@/services/api/drama";
 
 const browser = new Window({ url: "http://localhost/projects/project-a/guide" });
 for (const [key, value] of Object.entries({
@@ -28,7 +40,7 @@ for (const [key, value] of Object.entries({
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { createMemoryRouter, RouterProvider, useLocation, useNavigate, useSearchParams } = await import("react-router");
-const { QueryClient, QueryClientProvider, useQuery } = await import("@tanstack/react-query");
+const { onlineManager, QueryClient, QueryClientProvider, useQuery } = await import("@tanstack/react-query");
 const { environmentManager } = await import("@tanstack/query-core");
 environmentManager.setIsServer(() => false);
 
@@ -56,7 +68,13 @@ const castImageRequests: Array<{ castId: string; episodeId?: string }> = [];
 const modeConfigurationWrites: Array<Deferred<boolean>> = [];
 const projectTextRetries: string[] = [];
 const scopedRetries: Array<{ projectId: string; episodeId?: string }> = [];
+const addedEpisodes: Array<{ projectId: string; input: Parameters<typeof addDramaEpisode>[1] }> = [];
+const deletedEpisodes: Array<{ projectId: string; episodeId: string; confirm?: string }> = [];
+type ScriptChapter = { id: string; episodeId: string; title: string; sourceText: string };
+const savedChapters = new Map<string, ScriptChapter[]>();
 let chapterTitles = ["第一章"];
+let chapterListError: Error | undefined;
+let summaryReadError: Error | undefined;
 let episodeStyleReader: ((projectId: string, episodeId: string) => Promise<DramaEpisodeStyle>) | undefined;
 let queueJobs: Array<{ id: string; kind: string; status: string; createdAt: string }> = [];
 let chapterReads = 0;
@@ -76,7 +94,8 @@ mock.module("@/pages/projects/studio/drama-media-action-context", () => ({
 }));
 mock.module("antd", () => ({
     App: { useApp: () => ({ message }) },
-    Button: ({ children, icon, loading: _loading, type: _type, size: _size, danger: _danger, ...props }: Record<string, unknown>) => createElement("button", props, icon as ReactNode, children as ReactNode),
+    Button: ({ children, icon, loading: _loading, type: _type, size: _size, danger: _danger, block: _block, ...props }: Record<string, unknown>) => createElement("button", props, icon as ReactNode, children as ReactNode),
+    Checkbox: ({ children, ...props }: Record<string, unknown>) => createElement("label", null, createElement("input", { ...props, type: "checkbox" }), children as ReactNode),
     Dropdown: ({ children, menu }: { children: ReactNode; menu: { items: Array<{ key: string; label: ReactNode; onClick: () => void }> } }) => {
         const [open, setOpen] = useState(false);
         return (
@@ -101,11 +120,44 @@ const userScope = await import("@/lib/user-scope");
 mock.module("@/lib/user-scope", () => ({ ...userScope, getActiveUserScope: () => userStore.getState().user.id }));
 mock.module("@/components/layout/workspace-page", () => ({ WorkspacePage: ({ children, className }: { children?: ReactNode; className?: string }) => <main className={className}>{children}</main> }));
 mock.module("@/components/ui/product/app-modal", () => ({
-    AppModal: ({ open, title, children, footer }: { open: boolean; title: string; children?: ReactNode; footer?: ReactNode }) =>
+    AppModal: ({
+        open,
+        title,
+        children,
+        footer,
+        "aria-label": label,
+        cancelText,
+        okText,
+        okButtonProps,
+        confirmLoading,
+        onCancel,
+        onOk,
+    }: {
+        open: boolean;
+        title?: string | null;
+        children?: ReactNode;
+        footer?: ReactNode;
+        "aria-label"?: string;
+        cancelText?: string;
+        okText?: string;
+        okButtonProps?: { disabled?: boolean };
+        confirmLoading?: boolean;
+        onCancel?: () => void;
+        onOk?: () => void;
+    }) =>
         open ? (
-            <div role="dialog" aria-label={title}>
+            <div role="dialog" aria-label={label || title || undefined}>
                 {children}
-                {footer}
+                {footer === undefined && onOk ? (
+                    <>
+                        <button onClick={onCancel}>{cancelText || "取消"}</button>
+                        <button disabled={okButtonProps?.disabled || confirmLoading} onClick={onOk}>
+                            {okText || "确定"}
+                        </button>
+                    </>
+                ) : (
+                    footer
+                )}
             </div>
         ) : null,
 }));
@@ -357,6 +409,7 @@ mock.module("@/pages/projects/workflow-configuration", () => ({
 mock.module("@/pages/projects/drama-model-picker", () => ({ useDramaModelCatalog: () => ({ data: { options: { video: videoOptions } } }) }));
 mock.module("@/pages/projects/drama-shared", () => ({
     parseList: (raw?: string) => JSON.parse(raw || "[]"),
+    formatCount: (count: number) => count.toLocaleString(),
     SOURCE_FORMAT_LABEL: {
         novel: { title: "小说", detail: "保留章节标题", placeholder: "小说正文", guide: [] },
         script: { title: "剧本", detail: "保留分集标题", placeholder: "剧本正文", guide: [] },
@@ -370,19 +423,46 @@ mock.module("@/pages/projects/drama-shared", () => ({
     ),
 }));
 mock.module("@/pages/projects/drama-source-file", () => ({ DRAMA_SOURCE_FILE_MAX_BYTES: 10_000_000, formatDramaSourceFileSize: () => "10MB", readDramaSourceFile: async () => "替换正文" }));
-const summaryKey = (projectId: string) => ["drama", projectId, "summary"];
-const { dramaKeys: workflowQueryKeys } = await import("@/lib/drama/drama-query-keys");
+const { dramaKeys: workflowQueryKeys, useDramaInvalidate } = await import("@/pages/projects/studio/use-studio");
+const summaryKey = workflowQueryKeys.summary;
 mock.module("@/pages/projects/studio/use-studio", () => ({
-    dramaKeys: {
-        ...workflowQueryKeys,
-        summary: summaryKey,
-    },
-    useDramaSummary: (projectId: string) => useQuery({ queryKey: summaryKey(projectId), queryFn: async () => summaries.get(projectId)! }),
+    dramaKeys: workflowQueryKeys,
+    useDramaInvalidate,
+    useDramaSummary: (projectId: string) =>
+        useQuery({
+            queryKey: summaryKey(projectId),
+            queryFn: async () => {
+                if (summaryReadError) throw summaryReadError;
+                return summaries.get(projectId)!;
+            },
+        }),
     useDramaCast: () => ({ cast: [], isLoading: false, refetch: async () => ({ data: [] }) }),
 }));
 const dramaApi = await import("@/services/api/drama");
 mock.module("@/services/api/drama", () => ({
     ...dramaApi,
+    addDramaEpisode: async (projectId: string, input: Parameters<typeof addDramaEpisode>[1]) => {
+        addedEpisodes.push({ projectId, input });
+        const summary = summaries.get(projectId)!;
+        const episode = { ...scriptEpisode("episode-added", summary.episodes.length + 1, input.title), sourceFormat: input.sourceFormat };
+        const chapters = savedChapters.get(projectId)!;
+        const chapter = { id: "chapter-added", episodeId: episode.id, title: input.title, sourceText: input.text };
+        savedChapters.set(projectId, [...chapters, chapter]);
+        summaries.set(projectId, { ...summary, production: { ...summary.production, revision: summary.production.revision + 1 }, episodes: [...summary.episodes, episode] });
+        return {
+            episode: { ...episode, projectId, chapterIdsJson: JSON.stringify([chapter.id]) },
+            chapters: [{ id: chapter.id, title: chapter.title, wordCount: chapter.sourceText.length, position: chapters.length + 1 }],
+            shots: [],
+            segments: [],
+        };
+    },
+    deleteDramaEpisode: async (projectId: string, episodeId: string, confirm?: string) => {
+        deletedEpisodes.push({ projectId, episodeId, confirm });
+        const summary = summaries.get(projectId)!;
+        const episodes = summary.episodes.filter((episode) => episode.id !== episodeId).map((episode, index) => ({ ...episode, number: index + 1 }));
+        summaries.set(projectId, { ...summary, production: { ...summary.production, revision: summary.production.revision + 1 }, episodes });
+        return { deleted: true };
+    },
     confirmDramaGuide: (projectId: string, input: { expectedStep: DramaGuideStep; expectedRevision: number; episodeId?: string; settings?: DramaSettings }) => {
         const pending = deferred<DramaSummary>();
         confirms.push({ projectId, input: structuredClone(input), pending });
@@ -393,14 +473,39 @@ mock.module("@/services/api/drama", () => ({
         rescripts.push({ projectId, episodeId, pending });
         return pending.promise;
     },
-    listDramaChapters: async (projectId: string) => ({ chapters: chapterTitles.map((title, index) => ({ id: `${projectId}-chapter${index ? `-${index + 1}` : ""}`, title, wordCount: 4, position: index + 1, reserved: false })) }),
-    getDramaEpisode: async (projectId: string, episodeId: string) => ({
-        episode: { id: episodeId, number: 1, chapterIdsJson: JSON.stringify([`${projectId}-chapter`]) },
-        shots: episodeId === "episode-a" ? [{ id: "queue-shot", segmentIndex: 2 }] : [],
-        segments: [],
-    }),
+    listDramaChapters: async (projectId: string) => {
+        if (chapterListError) throw chapterListError;
+        const chapters = savedChapters.get(projectId);
+        const episodes = summaries.get(projectId)?.episodes;
+        return {
+            chapters: chapters
+                ? chapters.map((chapter, index) => {
+                      const episode = episodes?.find((episode) => episode.id === chapter.episodeId);
+                      return { id: chapter.id, title: chapter.title, wordCount: chapter.sourceText.length, position: index + 1, episodeNumber: episode?.number, episodeId: episode?.id, removed: !episode };
+                  })
+                : chapterTitles.map((title, index) => ({ id: `${projectId}-chapter${index ? `-${index + 1}` : ""}`, title, wordCount: 4, position: index + 1, reserved: false })),
+        };
+    },
+    getDramaEpisode: async (projectId: string, episodeId: string) => {
+        const chapters = savedChapters.get(projectId);
+        const savedEpisode = chapters && summaries.get(projectId)?.episodes.find((episode) => episode.id === episodeId);
+        if (chapters && !savedEpisode) throw new Error("本集已删除");
+        return {
+            episode: {
+                ...savedEpisode,
+                id: episodeId,
+                ...(chapters ? { projectId } : {}),
+                number: savedEpisode?.number ?? 1,
+                chapterIdsJson: JSON.stringify(chapters ? chapters.filter((chapter) => chapter.episodeId === episodeId).map((chapter) => chapter.id) : [`${projectId}-chapter`]),
+            },
+            shots: episodeId === "episode-a" ? [{ id: "queue-shot", segmentIndex: 2 }] : [],
+            segments: [],
+        };
+    },
     getDramaChapter: async (projectId: string, chapterId: string) => {
         chapterReads++;
+        const saved = savedChapters.get(projectId)?.find((chapter) => chapter.id === chapterId);
+        if (saved) return { chapter: { ...saved, position: 1, wordCount: saved.sourceText.length } };
         return { chapter: { id: chapterId, title: "第一章", sourceText: `${projectId}正文`, position: 1, wordCount: 4 } };
     },
     updateDramaChapter: (projectId: string, chapterId: string) => {
@@ -485,6 +590,27 @@ function makeEpisodeStyle(projectId: string, episodeId: string): DramaEpisodeSty
         settings: structuredClone(summary.production.settings),
     };
 }
+function scriptEpisode(id: string, number: number, title: string): DramaEpisodeRow {
+    return {
+        id,
+        number,
+        title,
+        synopsis: "",
+        stage: "draft",
+        sourceFormat: "script",
+        error: "",
+        shotCount: 0,
+        assetsReady: false,
+        storyboardReady: false,
+        videoReady: false,
+        durationMs: 0,
+        approved: false,
+        mediaReleased: false,
+        awaitingMedia: false,
+        finalStale: false,
+        stats: { segments: 0, promptReady: 0, promptSucceeded: 0, videoReady: 0, videoGenerated: 0, failed: 0 },
+    };
+}
 const settle = () => new Promise((resolve) => setTimeout(resolve, 10));
 async function mount(path = "/projects/project-a/guide?step=review", strict = false, stage: DramaGuideStep = "configuring") {
     notices.length = 0;
@@ -499,7 +625,12 @@ async function mount(path = "/projects/project-a/guide?step=review", strict = fa
     modeConfigurationWrites.length = 0;
     projectTextRetries.length = 0;
     scopedRetries.length = 0;
+    addedEpisodes.length = 0;
+    deletedEpisodes.length = 0;
+    savedChapters.clear();
     chapterTitles = ["第一章"];
+    chapterListError = undefined;
+    summaryReadError = undefined;
     episodeStyles.clear();
     episodeStyleReader = undefined;
     queueJobs = [];
@@ -552,6 +683,22 @@ async function mount(path = "/projects/project-a/guide?step=review", strict = fa
             host.remove();
         },
     };
+}
+async function seedSavedScripts(view: Awaited<ReturnType<typeof mount>>, count = 3) {
+    const projectId = "project-a";
+    const summary = makeSummary(projectId, "completed", 7);
+    summary.episodes = [scriptEpisode("episode-a", 1, "开篇"), scriptEpisode("episode-b", 2, "转折"), scriptEpisode("episode-c", 3, "尾声")].slice(0, count);
+    summaries.set(projectId, summary);
+    savedChapters.set(
+        projectId,
+        summary.episodes.map((episode) => ({ id: `${episode.id}-chapter`, episodeId: episode.id, title: episode.title, sourceText: `${episode.title}的剧本文字` })),
+    );
+    await act(async () => {
+        view.query.setQueryData(summaryKey(projectId), summary);
+        await view.query.invalidateQueries({ queryKey: ["drama", projectId] });
+        await settle();
+    });
+    await act(settle);
 }
 function button(host: HTMLElement, text: string) {
     const found = [...host.querySelectorAll<HTMLButtonElement>("button")].find((element) => element.textContent?.includes(text));
@@ -1765,6 +1912,178 @@ test("单集五步进入作品管理后内部推进留在四页，选择分集�
         expect(mounted.host.textContent).toContain("分集管理列表");
     } finally {
         await mounted.close();
+    }
+});
+
+function selectedScriptChapter(host: HTMLElement) {
+    return host.querySelector('[aria-label="章节列表"] [role="option"][aria-selected="true"]')?.textContent;
+}
+
+test("保存后的剧本设定可以增删分集，并在原页面选择新集或顺延后的邻集", async () => {
+    const view = await mount("/projects/project-a/guide?manage=script", false, "completed");
+    try {
+        await seedSavedScripts(view);
+        expect(selectedScriptChapter(view.host)).toContain("开篇");
+
+        await click(button(view.host, "新建分集"));
+        const adding = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label^="新建分集"]')!;
+        expect(adding).not.toBeNull();
+        await fill(adding, "集标题", "补录番外");
+        await fill(adding, "本集原文", "补录的分集正文");
+        await click(button(adding, "新建分集"));
+        await act(settle);
+        expect(addedEpisodes).toMatchObject([{ projectId: "project-a", input: { title: "补录番外", text: "补录的分集正文", expectedRevision: 7, createDraft: true } }]);
+        expect(view.router.state.location.pathname).toBe("/projects/project-a/guide");
+        expect(new URLSearchParams(view.router.state.location.search).get("manage")).toBe("script");
+        expect(selectedScriptChapter(view.host)).toContain("补录番外");
+        expect(view.host.querySelector('[aria-label="章节正文预览"]')?.textContent).toBe("补录的分集正文");
+
+        await click(button(view.host.querySelector<HTMLElement>('[aria-label="章节列表"]')!, "转折"));
+        expect(selectedScriptChapter(view.host)).toContain("第 2 集");
+        await click(button(view.host, "删除本集"));
+        const deleting = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label="删除第 2 集？"]')!;
+        expect(deleting?.textContent).toContain("转折");
+        expect(deletedEpisodes).toEqual([]);
+        await click(button(deleting, "删除本集"));
+        await act(settle);
+
+        expect(deletedEpisodes).toEqual([{ projectId: "project-a", episodeId: "episode-b", confirm: undefined }]);
+        expect(view.router.state.location.pathname).toBe("/projects/project-a/guide");
+        expect(new URLSearchParams(view.router.state.location.search).get("manage")).toBe("script");
+        expect(selectedScriptChapter(view.host)).toContain("尾声");
+        expect(selectedScriptChapter(view.host)).toContain("第 2 集");
+        expect(view.host.querySelector('[aria-label="章节列表"]')?.textContent).not.toContain("转折");
+    } finally {
+        await view.close();
+    }
+});
+
+test("单集剧本删除当前末集后替换路由到前一集的分集剧本", async () => {
+    const view = await mount("/projects/project-a/e/episode-c?step=review", false, "completed");
+    try {
+        await seedSavedScripts(view);
+        expect(selectedScriptChapter(view.host)).toContain("尾声");
+        await click(button(view.host, "删除本集"));
+        const dialog = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label="删除第 3 集？"]')!;
+        expect(dialog?.textContent).toContain("尾声");
+        await click(button(dialog, "删除本集"));
+        await act(settle);
+
+        expect(deletedEpisodes).toEqual([{ projectId: "project-a", episodeId: "episode-c", confirm: undefined }]);
+        expect(view.router.state.historyAction).toBe("REPLACE");
+        expect(view.router.state.location.pathname).toBe("/projects/project-a/e/episode-b");
+        expect(new URLSearchParams(view.router.state.location.search).get("step")).toBe("review");
+        expect(selectedScriptChapter(view.host)).toContain("转折");
+        expect(view.host.querySelector('[aria-label="章节正文预览"]')?.textContent).toBe("转折的剧本文字");
+    } finally {
+        await view.close();
+    }
+});
+
+test("删除已提交但暂时读不到章节目录时，不再显示旧分集，重试后继续编辑邻集", async () => {
+    const view = await mount("/projects/project-a/guide?manage=script", false, "completed");
+    try {
+        await seedSavedScripts(view);
+        await click(button(view.host.querySelector<HTMLElement>('[aria-label="章节列表"]')!, "转折"));
+        await click(button(view.host, "删除本集"));
+        const dialog = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label="删除第 2 集？"]')!;
+        chapterListError = new Error("暂时无法读取章节目录");
+        await click(button(dialog, "删除本集"));
+        await act(settle);
+
+        expect(deletedEpisodes).toEqual([{ projectId: "project-a", episodeId: "episode-b", confirm: undefined }]);
+        expect(view.host.textContent).toContain("章节列表读取失败");
+        const list = view.host.querySelector<HTMLElement>('[aria-label="章节列表"]')!;
+        expect(list.textContent).not.toContain("转折");
+
+        chapterListError = undefined;
+        await click(button(list, "重试"));
+        await act(settle);
+        expect(view.host.textContent).not.toContain("章节列表读取失败");
+        expect(selectedScriptChapter(view.host)).toContain("尾声");
+        expect(selectedScriptChapter(view.host)).toContain("第 2 集");
+    } finally {
+        await view.close();
+    }
+});
+
+test.each([
+    { entry: "剧本设定", path: "/projects/project-a/guide?manage=script", next: "/projects/project-a/guide?manage=script", pickChapter: true },
+    { entry: "分集剧本", path: "/projects/project-a/e/episode-b?step=review", next: "/projects/project-a/e/episode-a?step=review", pickChapter: false },
+])("从 $entry 删除已提交但暂时读不到作品摘要时，仍禁止删除最后一集", async ({ path, next, pickChapter }) => {
+    const view = await mount(path, false, "completed");
+    try {
+        await seedSavedScripts(view, 2);
+        if (pickChapter) await click(button(view.host.querySelector<HTMLElement>('[aria-label="章节列表"]')!, "转折"));
+        expect(selectedScriptChapter(view.host)).toContain("转折");
+        await click(button(view.host, "删除本集"));
+        const dialog = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label="删除第 2 集？"]')!;
+        summaryReadError = new Error("暂时无法读取作品摘要");
+        await click(button(dialog, "删除本集"));
+        await act(settle);
+
+        expect(deletedEpisodes).toEqual([{ projectId: "project-a", episodeId: "episode-b", confirm: undefined }]);
+        expect(view.router.state.location.pathname + view.router.state.location.search).toBe(next);
+        expect(view.host.textContent).toContain("短剧暂时无法读取");
+        expect(view.host.querySelector('[aria-label="章节列表"]')?.textContent).not.toContain("转折");
+        expect(selectedScriptChapter(view.host)).toContain("开篇");
+        const remove = button(view.host, "删除本集");
+        expect(remove.disabled).toBe(true);
+        await click(remove);
+        expect(view.host.querySelector('[role="dialog"]')).toBeNull();
+        expect(deletedEpisodes).toHaveLength(1);
+    } finally {
+        await view.close();
+    }
+});
+
+test("离线确认删除后切换账号，恢复网络不发送旧会话的删除请求", async () => {
+    const view = await mount("/projects/project-a/guide?manage=script", false, "completed");
+    try {
+        await seedSavedScripts(view, 2);
+        await click(button(view.host, "删除本集"));
+        const dialog = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label="删除第 1 集？"]')!;
+        await act(async () => onlineManager.setOnline(false));
+        await click(button(dialog, "删除本集"));
+        const paused = view.query
+            .getMutationCache()
+            .getAll()
+            .find((mutation) => mutation.state.isPaused);
+        expect(paused).toBeDefined();
+        expect(deletedEpisodes).toEqual([]);
+
+        await act(async () => {
+            userStore.setState({ user: { id: "user-b" } });
+            await settle();
+        });
+        await act(async () => {
+            onlineManager.setOnline(true);
+            await view.query.resumePausedMutations();
+            await settle();
+        });
+
+        expect(paused?.state.isPaused).toBe(false);
+        expect(deletedEpisodes).toEqual([]);
+        expect(notices.filter((notice) => notice.kind === "success")).toEqual([]);
+        expect(view.host.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+        await view.close();
+        onlineManager.setOnline(true);
+    }
+});
+
+test("剧本只剩最后一集时禁止删除", async () => {
+    const view = await mount("/projects/project-a/guide?manage=script", false, "completed");
+    try {
+        await seedSavedScripts(view, 1);
+        const remove = button(view.host, "删除本集");
+        expect(remove.disabled).toBe(true);
+        await click(remove);
+        expect(view.host.querySelector('[role="dialog"]')).toBeNull();
+        expect(deletedEpisodes).toEqual([]);
+        expect(selectedScriptChapter(view.host)).toContain("开篇");
+    } finally {
+        await view.close();
     }
 });
 

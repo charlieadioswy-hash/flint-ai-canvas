@@ -1,8 +1,10 @@
 package app
 
 import (
+	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
@@ -19,6 +21,8 @@ type guideEpisodeView struct {
 	ID           string
 	SourceFormat string
 	ChapterIDs   []string
+	CreatedAt    time.Time
+	Seconds      int
 }
 
 func loadGuideChapters(t *testing.T, svc *Service, projectID string) []guideChapterView {
@@ -46,6 +50,8 @@ func loadGuideEpisodes(t *testing.T, svc *Service, summary DramaSummary) []guide
 			ID:           row.ID,
 			SourceFormat: string(row.SourceFormat),
 			ChapterIDs:   decodeStringList(row.ChapterIDsJSON),
+			CreatedAt:    row.CreatedAt,
+			Seconds:      parseDramaSettings(row.SettingsJSON).EpisodeSeconds,
 		})
 	}
 	return views
@@ -84,6 +90,9 @@ func TestDramaGuideSourceSelectionSwitchesFormatWithoutLosingChapters(t *testing
 	before := loadGuideChapters(t, svc, projectID)
 	if len(before) != 3 || len(draft.Episodes) != 3 {
 		t.Fatalf("guided project must start with one episode per chapter: chapters=%d episodes=%d", len(before), len(draft.Episodes))
+	}
+	if err := fake.db.Model(&model.DramaEpisode{}).Where("id = ?", draft.Episodes[0].ID).UpdateColumn("source_format", production.SourceStoryboard).Error; err != nil {
+		t.Fatal(err)
 	}
 	requestsBefore := len(fake.requests)
 
@@ -131,7 +140,7 @@ func TestDramaGuideSourceSelectionSwitchesFormatWithoutLosingChapters(t *testing
 	episodes := loadGuideEpisodes(t, svc, saved)
 	wantRefs := []string{before[0].ID, before[1].ID, before[2].ID}
 	for i, episode := range episodes {
-		if episode.SourceFormat != string(production.SourceScript) || !sameStrings(episode.ChapterIDs, []string{wantRefs[i]}) {
+		if episode.ID != draft.Episodes[i].ID || episode.SourceFormat != production.SourceScript || !sameStrings(episode.ChapterIDs, []string{wantRefs[i]}) {
 			t.Fatalf("episode %d must reference its original script chapter: %+v", i, episode)
 		}
 		if _, err := svc.repo.DramaChaptersByIDs(projectID, episode.ChapterIDs); err != nil {
@@ -419,6 +428,239 @@ func TestDramaGuideSourceMetadataKeepsCompleteCatalog(t *testing.T) {
 		if _, err := svc.repo.DramaChaptersByIDs(projectID, episode.ChapterIDs); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestDramaGuideConfiguringEpisodeEditsSurviveFormatSave(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	draft := createGuidedDrama(t, svc,
+		DramaChapterInput{Title: "甲", Text: "甲原文"},
+		DramaChapterInput{Title: "乙", Text: "乙原文"},
+		DramaChapterInput{Title: "丙", Text: "丙原文"},
+	)
+	projectID := draft.Project.ID
+	before := loadGuideChapters(t, svc, projectID)
+	input := AddDramaEpisodeRequest{
+		ExpectedRevision: &draft.Production.Revision,
+		Title:            "丁",
+		Text:             "丁原文",
+		SourceFormat:     production.SourceStoryboard,
+		CreateDraft:      true,
+	}
+	anchored := input
+	anchored.AnchorEpisodeID, anchored.Position = draft.Episodes[0].ID, "after"
+	if _, err := svc.AddDramaEpisode("usr-drama", projectID, anchored); !isAppErrorStatus(err, http.StatusBadRequest) {
+		t.Fatalf("configuration must reject anchored draft insertion: %v", err)
+	}
+
+	added, err := svc.AddDramaEpisode("usr-drama", projectID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if added.Episode.Number != 4 || added.Episode.Stage != model.DramaEpisodeDraft || added.Episode.ScriptRequested || len(added.Chapters) != 1 || len(added.Jobs) != 0 {
+		t.Fatalf("configuration append must only create a new draft: %+v", added)
+	}
+	afterAdd := guideSummary(t, svc, projectID)
+	if len(afterAdd.Episodes) != 4 || afterAdd.Episodes[3].ID != added.Episode.ID || afterAdd.Production.Revision != draft.Production.Revision+1 ||
+		afterAdd.Production.GuideStep != model.DramaGuideConfiguring || afterAdd.Production.Status != draft.Production.Status ||
+		afterAdd.Production.Stage != draft.Production.Stage || afterAdd.Production.PlanCursor != 4 {
+		t.Fatalf("configuration append did not preserve the guide or advance the catalog: %+v", afterAdd)
+	}
+	for index, old := range draft.Episodes {
+		if afterAdd.Episodes[index].ID != old.ID {
+			t.Fatalf("configuration append replaced episode %s", old.ID)
+		}
+	}
+
+	if err := svc.DeleteDramaEpisode("usr-drama", projectID, draft.Episodes[1].ID, ""); err != nil {
+		t.Fatal(err)
+	}
+	afterDelete := guideSummary(t, svc, projectID)
+	if len(afterDelete.Episodes) != 3 || afterDelete.Episodes[1].ID != draft.Episodes[2].ID || afterDelete.Episodes[1].Number != 2 ||
+		afterDelete.Episodes[2].ID != added.Episode.ID || afterDelete.Episodes[2].Number != 3 ||
+		afterDelete.Production.Revision != afterAdd.Production.Revision+1 || afterDelete.Production.GuideStep != model.DramaGuideConfiguring || afterDelete.Production.PlanCursor != 3 {
+		t.Fatalf("configuration deletion did not preserve and renumber surviving episodes: %+v", afterDelete)
+	}
+	outline, err := svc.DramaChapterOutline("usr-drama", projectID)
+	if err != nil || len(outline) != 4 || outline[1].ID != before[1].ID || !outline[1].Removed || outline[1].Reserved || outline[1].EpisodeID != "" || outline[1].EpisodeNumber != 0 ||
+		outline[2].Removed || outline[2].EpisodeID != draft.Episodes[2].ID || outline[2].EpisodeNumber != 2 {
+		t.Fatalf("directory must distinguish removed source from surviving episodes: %+v %v", outline, err)
+	}
+	_, err = svc.UpdateDramaGuideSource("usr-drama", projectID, UpdateDramaGuideSourceRequest{ExpectedRevision: afterAdd.Production.Revision, SourceFormat: production.SourceScript})
+	requireGuideConflict(t, err)
+	survivors := loadGuideEpisodes(t, svc, afterDelete)
+
+	// 格式更新仍把历史预留章节加入分集，但已明确移出的原文继续保留在制作范围外。
+	legacy := model.ProjectUnit{ID: newID(), ProjectID: projectID, Kind: model.ProjectUnitKindChapter, Title: "历史预留", SourceText: "历史预留原文", WordCount: 6, Status: model.ProjectUnitStatusReserved, Position: 4}
+	if err := fake.db.Create(&legacy).Error; err != nil {
+		t.Fatal(err)
+	}
+	saved, err := svc.UpdateDramaGuideSource("usr-drama", projectID, UpdateDramaGuideSourceRequest{ExpectedRevision: afterDelete.Production.Revision, SourceFormat: production.SourceNovel})
+	if err != nil {
+		t.Fatal(err)
+	}
+	savedChapters := loadGuideChapters(t, svc, projectID)
+	if len(savedChapters) != 5 || savedChapters[1].ID != before[1].ID || savedChapters[1].Text != before[1].Text || savedChapters[1].Status != model.ProjectUnitStatusRemoved ||
+		savedChapters[4].ID != legacy.ID || savedChapters[4].Status != model.ProjectUnitStatusReady {
+		t.Fatalf("format save must preserve removed source and rebuild existing reserved source: %+v", savedChapters)
+	}
+	wantChapterIDs := []string{before[0].ID, before[2].ID, added.Chapters[0].ID, legacy.ID}
+	episodes := loadGuideEpisodes(t, svc, saved)
+	if len(episodes) != len(wantChapterIDs) || saved.Production.PlanCursor != len(wantChapterIDs) || saved.Production.Revision != afterDelete.Production.Revision+1 || len(fake.requests) != 0 {
+		t.Fatalf("format save must only rebuild included drafts: %+v", saved)
+	}
+	wantFormats := []string{production.SourceNovel, production.SourceNovel, production.SourceStoryboard, production.SourceNovel}
+	for index, episode := range episodes {
+		if episode.SourceFormat != wantFormats[index] || !sameStrings(episode.ChapterIDs, wantChapterIDs[index:index+1]) {
+			t.Fatalf("same-format save changed the source of episode %d: %+v", index, episode)
+		}
+		if index < len(survivors) && (episode.ID != survivors[index].ID || !episode.CreatedAt.Equal(survivors[index].CreatedAt)) {
+			t.Fatalf("same-format save replaced surviving episode %d: %+v", index, episode)
+		}
+	}
+	settings := saved.Production.Settings
+	settings.EpisodeSeconds += 10
+	confirmed, err := svc.ConfirmDramaGuide("usr-drama", projectID, ConfirmDramaGuideRequest{
+		ExpectedStep: saved.Production.GuideStep, ExpectedRevision: saved.Production.Revision, EpisodeID: added.Episode.ID, Settings: &settings,
+	})
+	if err != nil || len(confirmed.Episodes) != len(wantChapterIDs) {
+		t.Fatalf("confirming configuration must retain the surviving catalog: %+v %v", confirmed.Episodes, err)
+	}
+	for index, episode := range loadGuideEpisodes(t, svc, confirmed) {
+		if episode.ID != episodes[index].ID || !episode.CreatedAt.Equal(episodes[index].CreatedAt) ||
+			episode.SourceFormat != wantFormats[index] || !sameStrings(episode.ChapterIDs, wantChapterIDs[index:index+1]) || episode.Seconds != settings.EpisodeSeconds {
+			t.Fatalf("confirming must keep episode identity and source and apply final settings: %+v", episode)
+		}
+	}
+}
+
+func TestDramaGuideRebuildKeepsAppendedEpisodeSeparate(t *testing.T) {
+	for _, operation := range []string{"save source format", "confirm settings"} {
+		t.Run(operation, func(t *testing.T) {
+			svc, _ := newDramaTestService(t)
+			draft, err := svc.CreateDrama("usr-drama", CreateDramaRequest{
+				Name:   "独立追加分集",
+				Guided: true,
+				Settings: DramaSettings{
+					ReviewMode: DramaReviewAuto, MediaMode: DramaMediaManual, Models: fakeDramaModels,
+					EpisodeMode: DramaEpisodeModeChapter, ChaptersPerEpisode: 2,
+				},
+				Chapters: []DramaChapterInput{{Title: "甲", Text: "甲原文"}, {Title: "乙", Text: "乙原文"}, {Title: "丙", Text: "丙原文"}},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			projectID := draft.Project.ID
+			added, err := svc.AddDramaEpisode("usr-drama", projectID, AddDramaEpisodeRequest{
+				ExpectedRevision: &draft.Production.Revision, SourceFormat: production.SourceStoryboard,
+				Title: "丁", Text: "丁原文", CreateDraft: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			current := guideSummary(t, svc, projectID)
+			before := loadGuideEpisodes(t, svc, current)
+			if len(before) != 3 || len(before[0].ChapterIDs) != 2 || len(before[1].ChapterIDs) != 1 ||
+				before[2].ID != added.Episode.ID || !sameStrings(before[2].ChapterIDs, []string{added.Chapters[0].ID}) {
+				t.Fatalf("append must start a separate third episode: %+v", before)
+			}
+			var rebuilt DramaSummary
+			if operation == "save source format" {
+				rebuilt, err = svc.UpdateDramaGuideSource("usr-drama", projectID, UpdateDramaGuideSourceRequest{
+					ExpectedRevision: current.Production.Revision, SourceFormat: production.SourceNovel,
+				})
+			} else {
+				rebuilt, err = svc.ConfirmDramaGuide("usr-drama", projectID, ConfirmDramaGuideRequest{
+					ExpectedStep: current.Production.GuideStep, ExpectedRevision: current.Production.Revision,
+					EpisodeID: added.Episode.ID, Settings: &current.Production.Settings,
+				})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			after := loadGuideEpisodes(t, svc, rebuilt)
+			if len(after) != len(before) {
+				t.Fatalf("rebuild merged a separately appended episode: before=%+v after=%+v", before, after)
+			}
+			for i, episode := range after {
+				if episode.ID != before[i].ID || !episode.CreatedAt.Equal(before[i].CreatedAt) ||
+					episode.SourceFormat != before[i].SourceFormat || !sameStrings(episode.ChapterIDs, before[i].ChapterIDs) {
+					t.Fatalf("rebuild changed the episode or its chapter group: before=%+v after=%+v", before[i], episode)
+				}
+			}
+		})
+	}
+}
+
+func TestDramaGuideConfirmOnlyReusesMatchingChapterGroups(t *testing.T) {
+	svc, _ := newDramaTestService(t)
+	draft := createGuidedDrama(t, svc,
+		DramaChapterInput{Title: "甲", Text: "甲原文"},
+		DramaChapterInput{Title: "乙", Text: "乙原文"},
+		DramaChapterInput{Title: "丙", Text: "丙原文"},
+	)
+	before := loadGuideEpisodes(t, svc, draft)
+	settings := draft.Production.Settings
+	settings.ChaptersPerEpisode = 2
+	confirmed, err := svc.ConfirmDramaGuide("usr-drama", draft.Project.ID, ConfirmDramaGuideRequest{
+		ExpectedStep: draft.Production.GuideStep, ExpectedRevision: draft.Production.Revision, EpisodeID: before[1].ID, Settings: &settings,
+	})
+	if err != nil || len(confirmed.Episodes) != 2 {
+		t.Fatalf("confirming with two chapters per episode must regroup: %+v %v", confirmed.Episodes, err)
+	}
+	after := loadGuideEpisodes(t, svc, confirmed)
+	if !sameStrings(after[0].ChapterIDs, []string{before[0].ChapterIDs[0], before[1].ChapterIDs[0]}) ||
+		after[0].ID == before[0].ID || after[0].ID == before[1].ID ||
+		!sameStrings(after[1].ChapterIDs, before[2].ChapterIDs) || after[1].ID != before[2].ID || !after[1].CreatedAt.Equal(before[2].CreatedAt) {
+		t.Fatalf("only the unchanged chapter group may retain an episode ID: before=%+v after=%+v", before, after)
+	}
+	payload := decodeInitialAssetsTestPayload(t, initialAssetsTestJob(t, svc, draft.Project.ID))
+	if !sameStrings(payload.SourceEpisodeIDs, []string{after[0].ID}) || !sameStrings(payload.SourceChapterIDs, after[0].ChapterIDs) {
+		t.Fatalf("initial extraction must follow the selected source chapter into its new episode: %+v", payload)
+	}
+}
+
+func TestDramaGuideConfirmRegroupsAfterSettingsSavedSeparately(t *testing.T) {
+	svc, _ := newDramaTestService(t)
+	draft, err := svc.CreateDrama("usr-drama", CreateDramaRequest{
+		Name:   "先保存再确认分集设置",
+		Guided: true,
+		Settings: DramaSettings{
+			ReviewMode: DramaReviewAuto, MediaMode: DramaMediaManual, Models: fakeDramaModels,
+			EpisodeMode: DramaEpisodeModeChapter, ChaptersPerEpisode: 2,
+		},
+		Chapters: []DramaChapterInput{{Title: "甲", Text: "甲原文"}, {Title: "乙", Text: "乙原文"}, {Title: "丙", Text: "丙原文"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(draft.Episodes) != 2 {
+		t.Fatalf("expected episodes with two and one chapters: %+v", draft.Episodes)
+	}
+	selected := loadGuideEpisodes(t, svc, draft)[1]
+	settings := draft.Production.Settings
+	settings.ChaptersPerEpisode = 1
+	saved, err := svc.UpdateDramaSettings("usr-drama", draft.Project.ID, UpdateDramaSettingsRequest{
+		ExpectedRevision: &draft.Production.Revision, Settings: &settings,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Episodes) != len(draft.Episodes) || saved.Production.Settings.ChaptersPerEpisode != 1 {
+		t.Fatalf("saving settings must leave the directory pending its rebuild: %+v", saved)
+	}
+	confirmed, err := svc.ConfirmDramaGuide("usr-drama", draft.Project.ID, ConfirmDramaGuideRequest{
+		ExpectedStep: saved.Production.GuideStep, ExpectedRevision: saved.Production.Revision, EpisodeID: selected.ID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(confirmed.Episodes) != 3 || confirmed.Episodes[2].ID != selected.ID {
+		t.Fatalf("confirming must regroup using the settings saved before confirmation: %+v", confirmed.Episodes)
+	}
+	payload := decodeInitialAssetsTestPayload(t, initialAssetsTestJob(t, svc, draft.Project.ID))
+	if !sameStrings(payload.SourceEpisodeIDs, []string{selected.ID}) || !sameStrings(payload.SourceChapterIDs, selected.ChapterIDs) {
+		t.Fatalf("initial extraction must follow the selected episode after renumbering: %+v", payload)
 	}
 }
 

@@ -194,6 +194,19 @@ test("9章1集显示8章待加入，默认零选择，按真实章ID和版本提
     }
 });
 
+test("已从分集移除的章节仍可在原著目录中查看且不能加入制作", async () => {
+    reset();
+    outline.push({ id: "removed", title: "旧正文", position: 9, wordCount: 100, removed: true });
+    const view = await mount();
+    try {
+        expect(view.host.textContent).toContain("旧正文");
+        expect(view.host.textContent).toContain("已从分集移除");
+        expect(view.host.querySelector<HTMLInputElement>("[aria-label='选择 旧正文']")?.disabled).toBe(true);
+    } finally {
+        await view.close();
+    }
+});
+
 test("版本变化保留选择，重新载入过滤已加入章节并使用新版本", async () => {
     reset();
     const view = await mount();

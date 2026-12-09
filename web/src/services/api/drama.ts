@@ -563,8 +563,8 @@ export type DramaJobAttempt = { taskId?: string; status: string; error?: string;
 
 export type DramaJobDetail = { job: DramaJob; target: string; attempts: DramaJobAttempt[] };
 
-/** reserved / episodeNumber 只在原著目录（listDramaChapters）里给出：尚未加入制作、以及使用这一章的第一集。 */
-export type DramaChapterRef = { id: string; title: string; position: number; wordCount: number; reserved?: boolean; episodeNumber?: number };
+/** 原著目录还会返回制作状态及使用这一章的第一集。 */
+export type DramaChapterRef = { id: string; title: string; position: number; wordCount: number; reserved?: boolean; removed?: boolean; episodeId?: string; episodeNumber?: number };
 
 export type DramaEpisodeDetail = {
     episode: DramaEpisode;
@@ -906,7 +906,7 @@ export function saveDramaGuideSource(projectId: string, input: { expectedRevisio
 }
 
 export function getDramaSourceExport(projectId: string) {
-    return http.get<{ revision: number; sourceFormat: DramaSourceFormat; referenceText: string; chapters: Array<DramaChapterInput & { id: string }> }>(`${base(projectId)}/source-export`);
+    return http.get<{ revision: number; sourceFormat: DramaSourceFormat; referenceText: string; chapters: Array<DramaChapterInput & { id: string; removed?: boolean }> }>(`${base(projectId)}/source-export`);
 }
 
 export function confirmDramaGuide(projectId: string, input: { expectedStep: DramaGuideStep; expectedRevision: number; settings?: DramaSettings; episodeId?: string }) {

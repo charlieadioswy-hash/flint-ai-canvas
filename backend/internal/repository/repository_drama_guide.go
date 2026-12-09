@@ -17,6 +17,7 @@ type DramaSourceExportRow struct {
 	SourceType string
 	ID         string
 	Kind       model.ProjectUnitKind
+	Status     model.ProjectUnitStatus
 	Title      string
 	SourceText string
 }
@@ -25,7 +26,7 @@ type DramaSourceExportRow struct {
 func (r *Repository) DramaSourceExport(userID, projectID string) ([]DramaSourceExportRow, error) {
 	var rows []DramaSourceExportRow
 	result := r.db.Table("drama_productions").
-		Select("drama_productions.revision, projects.source_type, project_units.id, project_units.kind, project_units.title, project_units.source_text").
+		Select("drama_productions.revision, projects.source_type, project_units.id, project_units.kind, project_units.status, project_units.title, project_units.source_text").
 		Joins("JOIN projects ON projects.id = drama_productions.project_id").
 		Joins("LEFT JOIN project_units ON project_units.project_id = projects.id AND project_units.kind IN ?", []model.ProjectUnitKind{model.ProjectUnitKindChapter, model.ProjectUnitKindSourceReference}).
 		Where("projects.id = ? AND projects.user_id = ?", projectID, userID).
@@ -118,14 +119,15 @@ func (r *Repository) DramaGuideSourceChapters(projectID string) ([]model.Project
 	return units, err
 }
 
-// SetDramaGuideChapterSelection 只修改未开工章节的制作范围，保留正文和章节引用标识。
+// SetDramaGuideChapterSelection 只修改未开工且没有移出制作的章节，保留正文和章节引用标识。
 func (r *Repository) SetDramaGuideChapterSelection(projectID string, selectedIDs []string) error {
-	query := r.db.Model(&model.ProjectUnit{}).Where("project_id = ? AND kind = ?", projectID, model.ProjectUnitKindChapter)
+	query := r.db.Model(&model.ProjectUnit{}).
+		Where("project_id = ? AND kind = ? AND (status IS NULL OR status <> ?)", projectID, model.ProjectUnitKindChapter, model.ProjectUnitStatusRemoved).
+		Session(&gorm.Session{})
 	if err := query.Update("status", model.ProjectUnitStatusReserved).Error; err != nil {
 		return err
 	}
-	return r.db.Model(&model.ProjectUnit{}).Where("project_id = ? AND kind = ? AND id IN ?", projectID, model.ProjectUnitKindChapter, selectedIDs).
-		Update("status", model.ProjectUnitStatusReady).Error
+	return query.Where("id IN ?", selectedIDs).Update("status", model.ProjectUnitStatusReady).Error
 }
 
 func (r *Repository) ResetDramaGuideEpisodes(projectID, sourceFormat string, episodes []model.DramaEpisode, cursor int, done bool) error {

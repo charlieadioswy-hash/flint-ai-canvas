@@ -82,15 +82,15 @@ export function useDramaCast(projectId: string, active: boolean, contentRevision
 export function useDramaInvalidate(projectId: string) {
     const queryClient = useQueryClient();
     return (episodeId?: string, options: { renumbered?: boolean; removedEpisodeId?: string; assetsChanged?: boolean } = {}) => {
-        if (options.removedEpisodeId) queryClient.removeQueries({ queryKey: dramaKeys.episode(projectId, options.removedEpisodeId), exact: true });
-        void queryClient.invalidateQueries({ queryKey: dramaKeys.summary(projectId), exact: true });
+        if (options.removedEpisodeId) queryClient.removeQueries({ queryKey: dramaKeys.episode(projectId, options.removedEpisodeId) });
         void queryClient.invalidateQueries({ queryKey: dramaKeys.cast(projectId) });
         void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "cast-impact"] });
         void queryClient.invalidateQueries({ queryKey: dramaKeys.jobs(projectId) });
         void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "takes"] });
-        void queryClient.invalidateQueries({ queryKey: dramaKeys.chapters(projectId) });
-        if (options.renumbered || options.assetsChanged) return queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) });
-        if (episodeId) return queryClient.invalidateQueries({ queryKey: dramaKeys.episode(projectId, episodeId) });
+        const refresh = [queryClient.invalidateQueries({ queryKey: dramaKeys.summary(projectId), exact: true }), queryClient.invalidateQueries({ queryKey: dramaKeys.chapters(projectId) })];
+        if (options.renumbered || options.assetsChanged) refresh.push(queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) }));
+        else if (episodeId) refresh.push(queryClient.invalidateQueries({ queryKey: dramaKeys.episode(projectId, episodeId) }));
+        return Promise.all(refresh);
     };
 }
 

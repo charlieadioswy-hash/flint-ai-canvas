@@ -80,6 +80,18 @@ func TestDramaShotMediaActiveTaskBlocksEpisodeDelete(t *testing.T) {
 	if err := db.Create(&[]model.DramaEpisode{{ID: "second", ProjectID: project, Number: 2}, {ID: "third", ProjectID: project, Number: 3}}).Error; err != nil {
 		t.Fatal(err)
 	}
+	for _, row := range []any{
+		&model.DramaShotMedia{ID: "historical-slot", ProjectID: project, EpisodeID: episode, ShotID: "historical-shot", Kind: "image"},
+		&model.DramaTake{ID: "historical-take", ProjectID: project, OwnerID: "historical-shot", Kind: "shot_image"},
+		&model.DramaJob{ID: "historical-segment-job", ProjectID: project, EpisodeID: episode, ShotID: "historical-segment", Kind: model.DramaJobSegmentVideo, Status: model.DramaJobSucceeded},
+		&model.DramaTake{ID: "historical-segment-take", ProjectID: project, OwnerID: "historical-segment", Kind: "video"},
+		&model.DramaShotMedia{ID: "other-slot", ProjectID: project, EpisodeID: "second", ShotID: "other-shot", Kind: "image"},
+		&model.DramaTake{ID: "other-take", ProjectID: project, OwnerID: "other-shot", Kind: "shot_image"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
 	task, err := s.ExecuteDramaShotMedia(user, project, shot, "video", shotMediaConfirmed(t, s, "first"))
 	if err != nil {
 		t.Fatal(err)
@@ -111,6 +123,14 @@ func TestDramaShotMediaActiveTaskBlocksEpisodeDelete(t *testing.T) {
 	}
 	if err := s.DeleteDramaEpisode(user, project, episode, confirm); err != nil {
 		t.Fatalf("confirmed delete after cancellation: %v", err)
+	}
+	var slots []model.DramaShotMedia
+	if err := db.Where("project_id = ?", project).Find(&slots).Error; err != nil || len(slots) != 1 || slots[0].ID != "other-slot" {
+		t.Fatalf("only the surviving episode's shot media may remain: %+v %v", slots, err)
+	}
+	var takes []model.DramaTake
+	if err := db.Where("project_id = ?", project).Find(&takes).Error; err != nil || len(takes) != 1 || takes[0].ID != "other-take" {
+		t.Fatalf("only the surviving episode's takes may remain: %+v %v", takes, err)
 	}
 }
 

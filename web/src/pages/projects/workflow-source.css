@@ -343,6 +343,19 @@
     overflow: hidden;
 }
 
+.drama-source-chapter-sidebar {
+    display: flex;
+    min-width: 0;
+    min-height: 0;
+    flex-direction: column;
+}
+
+.drama-source-chapter-tools {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
+}
+
 .drama-source-chapter-list {
     min-width: 0;
     min-height: 0;

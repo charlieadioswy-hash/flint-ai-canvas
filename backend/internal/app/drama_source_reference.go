@@ -13,6 +13,7 @@ import (
 type DramaSourceExportChapter struct {
 	ID string `json:"id"`
 	DramaChapterInput
+	Removed bool `json:"removed,omitempty"`
 }
 
 type DramaSourceExport struct {
@@ -34,7 +35,9 @@ func (s *Service) DramaSourceExport(userID, projectID string) (DramaSourceExport
 	for _, row := range rows {
 		switch row.Kind {
 		case model.ProjectUnitKindChapter:
-			source.Chapters = append(source.Chapters, DramaSourceExportChapter{ID: row.ID, DramaChapterInput: DramaChapterInput{Title: row.Title, Text: row.SourceText}})
+			source.Chapters = append(source.Chapters, DramaSourceExportChapter{
+				ID: row.ID, DramaChapterInput: DramaChapterInput{Title: row.Title, Text: row.SourceText}, Removed: row.Status == model.ProjectUnitStatusRemoved,
+			})
 		case model.ProjectUnitKindSourceReference:
 			source.ReferenceText = row.SourceText
 		}

@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"reflect"
 	"strings"
 	"testing"
@@ -48,7 +49,7 @@ func decodeInitialAssetsTestPayload(t *testing.T, job model.DramaJob) initialAss
 	return payload
 }
 
-func TestDramaInitialAssetsFollowSelectedEpisodeAcrossDirectoryReset(t *testing.T) {
+func TestDramaInitialAssetsFollowSelectedEpisodeAcrossDirectoryRebuild(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	draft := createGuidedDrama(t, svc,
 		DramaChapterInput{Title: "第一集", Text: "第一集独有甲：甲走入森林。"},
@@ -71,14 +72,14 @@ func TestDramaInitialAssetsFollowSelectedEpisodeAcrossDirectoryReset(t *testing.
 		t.Fatal(err)
 	}
 	selected := assets.Episodes[1]
-	if selected.Number != 2 || selected.ID == oldID {
-		t.Fatalf("fixture must reset IDs while retaining the selected number: %+v", selected)
+	if selected.Number != 2 || selected.ID != oldID {
+		t.Fatalf("unchanged source group must retain the selected episode: %+v", selected)
 	}
 	job := initialAssetsTestJob(t, svc, projectID)
 	payload := decodeInitialAssetsTestPayload(t, job)
 	selectedRow, _ := svc.repo.DramaEpisode(projectID, selected.ID)
 	if !reflect.DeepEqual(payload.SourceEpisodeIDs, []string{selected.ID}) || !reflect.DeepEqual(payload.SourceChapterIDs, decodeStringList(selectedRow.ChapterIDsJSON)) {
-		t.Fatalf("initial scope must point to the replacement selected episode: %+v %+v", payload, selected)
+		t.Fatalf("initial scope must point to the selected episode: %+v %+v", payload, selected)
 	}
 	if scope, err := dramaAssetExtraction(&job); err != nil || scope != nil {
 		t.Fatalf("initial scope must not become a per-kind incremental job: %+v %v", scope, err)
@@ -125,6 +126,50 @@ func TestDramaInitialAssetsFollowSelectedEpisodeAcrossDirectoryReset(t *testing.
 	p, _ := svc.repo.DramaProduction(projectID)
 	if p.Stage != model.DramaStageProduce || p.GuideStep != model.DramaGuideAssets || p.BibleJSON == "" {
 		t.Fatalf("scoped initial extraction must still complete the initial Bible stage: %+v", p)
+	}
+}
+
+func TestDramaInitialAssetsProtectOnlyItsSourceEpisodeUntilCompletion(t *testing.T) {
+	svc, _ := newDramaTestService(t)
+	const userID = "usr-drama"
+	draft := createGuidedDrama(t, svc,
+		DramaChapterInput{Title: "甲", Text: "甲原文"},
+		DramaChapterInput{Title: "乙", Text: "萧炎在萧家大厅拿起退婚书。"},
+		DramaChapterInput{Title: "丙", Text: "丙原文"},
+	)
+	projectID, sourceID := draft.Project.ID, draft.Episodes[1].ID
+	assets, err := svc.ConfirmDramaGuide(userID, projectID, ConfirmDramaGuideRequest{
+		ExpectedStep: draft.Production.GuideStep, ExpectedRevision: draft.Production.Revision, EpisodeID: sourceID,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	job := initialAssetsTestJob(t, svc, projectID)
+	if job.Status != model.DramaJobQueued {
+		t.Fatalf("expected queued extraction: %+v", job)
+	}
+	if err := svc.DeleteDramaEpisode(userID, projectID, assets.Episodes[0].ID, ""); err != nil {
+		t.Fatalf("the job must not block deletion of an unrelated episode: %v", err)
+	}
+	for _, status := range []string{model.DramaJobQueued, model.DramaJobRunning, model.DramaJobFailed} {
+		job.Status = status
+		if err := svc.repo.SaveDramaJob(&job); err != nil {
+			t.Fatal(err)
+		}
+		if err := svc.DeleteDramaEpisode(userID, projectID, sourceID, ""); !isAppErrorStatus(err, http.StatusConflict) || !strings.Contains(err.Error(), "首次资产提取") {
+			t.Fatalf("deletion must protect the source of a %s extraction: %v", status, err)
+		}
+	}
+	retried, err := svc.RetryDramaProjectText(userID, projectID)
+	if err != nil || retried["jobs"] != 1 {
+		t.Fatalf("failed extraction should still be retryable: %+v %v", retried, err)
+	}
+	runDramaTicks(t, svc, projectID, 4)
+	if actual := initialAssetsTestJob(t, svc, projectID); actual.Status != model.DramaJobSucceeded || actual.PayloadJSON != job.PayloadJSON {
+		t.Fatalf("retry must complete with the original source: %+v", actual)
+	}
+	if err := svc.DeleteDramaEpisode(userID, projectID, sourceID, ""); err != nil {
+		t.Fatalf("initial extraction should release the source after completion: %v", err)
 	}
 }
 

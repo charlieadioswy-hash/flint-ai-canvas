@@ -1,7 +1,7 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
-import { CheckCircle2, Download, FileText, PencilLine, Plus, Save, Upload } from "lucide-react";
+import { CheckCircle2, Download, FileText, PencilLine, Plus, Save, Trash2, Upload } from "lucide-react";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { defaultDramaStyleForType } from "@/lib/drama/drama-styles";
@@ -18,6 +18,7 @@ import {
     updateDramaChapter,
     updateDramaSettings,
     type DramaChapterInput,
+    type DramaEpisodeRow,
     type DramaSourceFormat,
     type DramaSummary,
 } from "@/services/api/drama";
@@ -25,9 +26,12 @@ import { updateProject } from "@/services/api/projects";
 import { useUserStore } from "@/stores/use-user-store";
 
 import { SOURCE_FORMAT_LABEL, SourceFormatPicker } from "./drama-shared";
-import { dramaKeys } from "./studio/use-studio";
+import { EpisodeDeleteModal } from "./studio/episode-delete-modal";
+import { AddEpisodeModal } from "./studio/episode-source";
+import { dramaKeys, useDramaInvalidate } from "./studio/use-studio";
 import { DRAMA_SOURCE_FILE_MAX_BYTES, formatDramaSourceFileSize, readDramaSourceFile } from "./drama-source-file";
 import { DRAMA_TYPE_OPTIONS, dramaPresetSettings } from "./drama-style-selection";
+import { WorkflowImportEpisodes } from "./workflow-import-episodes";
 import { episodeAssetsPending } from "./workflow-state";
 
 import "./workflow-source.css";
@@ -36,7 +40,19 @@ type ChapterDraft = { id: string; title: string; text: string; baseline: string;
 type MetadataDraft = { format: DramaSourceFormat; baseline: DramaSourceFormat; revision: number };
 type Replacement = { fileName: string; chapters: DramaChapterInput[]; referenceText?: string; revision: number };
 type CreationDraft = { mode: "selected" | "single"; revision: number; format: DramaSourceFormat; name: string; description: string; dramaType: "comic" | "live_action" | "narration"; aspectRatio: string };
-type SourceProps = { summary: DramaSummary; step?: "source" | "review"; episodeId?: string; onChanged: () => void; onContinue?: () => void; onStoryboardStarted?: () => void; busy?: boolean; onDirtyChange?: (dirty: boolean, busy: boolean) => void };
+type SourceProps = {
+    summary: DramaSummary;
+    step?: "source" | "review";
+    episodeId?: string;
+    onChanged: () => void;
+    onContinue?: () => void;
+    onStoryboardStarted?: () => void;
+    onEpisodeChange?: (episodeId: string) => void;
+    deletedEpisodeIds?: readonly string[];
+    onEpisodeDeleted?: (episodeId: string) => void;
+    busy?: boolean;
+    onDirtyChange?: (dirty: boolean, busy: boolean) => void;
+};
 
 const DEFAULT_CREATION_DRAMA_TYPE = "comic";
 const VIDEO_RATIOS = [
@@ -69,10 +85,11 @@ export function WorkflowSourceReview(props: SourceProps) {
     return <SourceReview key={`${userId}:${props.summary.project.id}:${props.episodeId || ""}`} {...props} userId={userId} />;
 }
 
-function SourceReview({ summary, step = "review", episodeId, onChanged, onContinue, onStoryboardStarted, busy = false, onDirtyChange, userId }: SourceProps & { userId: string }) {
+function SourceReview({ summary, step = "review", episodeId, onChanged, onContinue, onStoryboardStarted, onEpisodeChange, deletedEpisodeIds, onEpisodeDeleted, busy = false, onDirtyChange, userId }: SourceProps & { userId: string }) {
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const projectId = summary.project.id;
+    const invalidate = useDramaInvalidate(projectId);
     const configuring = (summary.guide?.step || summary.production.guideStep) === "configuring";
     const revision = summary.production.revision;
     const serverFormat: DramaSourceFormat = ["novel", "script", "storyboard"].includes(summary.project.sourceType) ? (summary.project.sourceType as DramaSourceFormat) : summary.episodes[0]?.sourceFormat || "novel";
@@ -82,6 +99,11 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
     const [drafts, setDrafts] = useState<Record<string, ChapterDraft>>({});
     const [metadata, setMetadata] = useState<MetadataDraft | null>(null);
     const [replacement, setReplacement] = useState<Replacement | null>(null);
+    const [adjustingReplacement, setAdjustingReplacement] = useState(false);
+    const [addingEpisode, setAddingEpisode] = useState(false);
+    const [episodeDraft, setEpisodeDraft] = useState({ dirty: false, busy: false });
+    const [deletingEpisode, setDeletingEpisode] = useState<DramaEpisodeRow | null>(null);
+    const [deletingBusy, setDeletingBusy] = useState(false);
     const [inputMode, setInputMode] = useState<"file" | "paste">("file");
     const [pasteText, setPasteText] = useState("");
     const [reading, setReading] = useState(false);
@@ -93,7 +115,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
     const fileRef = useRef<HTMLInputElement>(null);
     const mounted = useRef(false);
     const readGeneration = useRef(0);
-    const latest = useRef({ onChanged, onDirtyChange, onContinue, onStoryboardStarted, chapterId: "" });
+    const latest = useRef({ onChanged, onDirtyChange, onContinue, onStoryboardStarted, onEpisodeChange, chapterId: "" });
     const current = () => mounted.current && (useUserStore.getState().user?.id || "") === userId;
 
     useEffect(() => {
@@ -105,15 +127,31 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
         };
     }, []);
 
+    const chaptersKey = [...dramaKeys.chapters(projectId), userId];
     const chapters = useQuery({
-        queryKey: [...dramaKeys.chapters(projectId), userId],
+        queryKey: chaptersKey,
         queryFn: ({ signal }) => listDramaChapters(projectId, signal),
     });
     const episode = useQuery({ queryKey: [...dramaKeys.episode(projectId, episodeId || ""), userId], queryFn: ({ signal }) => getDramaEpisode(projectId, episodeId!, signal), enabled: Boolean(episodeId) });
     const episodeChapterIDs = chapterIDsFromEpisode(episode.data?.episode.chapterIdsJson);
-    const visibleChapters = episodeId ? chapters.data?.chapters.filter((chapter) => episodeChapterIDs.includes(chapter.id)) : chapters.data?.chapters;
+    // 摘要和章节目录独立刷新，读取失败时不能恢复已经确认删除的分集。
+    const { deleted, episodeNumbers } = useMemo(() => {
+        const deleted = new Set(deletedEpisodeIds);
+        const episodeNumbers = new Map<string, number>();
+        let deletedBefore = 0;
+        for (const item of summary.episodes.slice().sort((left, right) => left.number - right.number)) {
+            if (deleted.has(item.id)) deletedBefore++;
+            else episodeNumbers.set(item.id, item.number - deletedBefore);
+        }
+        return { deleted, episodeNumbers };
+    }, [deletedEpisodeIds, summary.episodes]);
+    const activeChapters = chapters.data?.chapters.filter((chapter) => !chapter.removed && !deleted.has(chapter.episodeId || ""));
+    const visibleChapters = episodeId ? activeChapters?.filter((chapter) => episodeChapterIDs.includes(chapter.id)) : activeChapters;
     const chapterId = visibleChapters?.some((chapter) => chapter.id === selectedId) ? selectedId : visibleChapters?.[0]?.id || "";
-    latest.current = { onChanged, onDirtyChange, onContinue, onStoryboardStarted, chapterId };
+    const selectedChapter = visibleChapters?.find((chapter) => chapter.id === chapterId);
+    const selectedRow = summary.episodes.find((item) => item.id === (episodeId || selectedChapter?.episodeId) && !deleted.has(item.id));
+    const selectedEpisode = selectedRow ? { ...selectedRow, number: episodeNumbers.get(selectedRow.id) ?? selectedRow.number } : undefined;
+    latest.current = { onChanged, onDirtyChange, onContinue, onStoryboardStarted, onEpisodeChange, chapterId };
     const source = useQuery({
         queryKey: ["drama", projectId, "chapter", chapterId, userId, revision],
         queryFn: ({ signal }) => getDramaChapter(projectId, chapterId, signal),
@@ -144,7 +182,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
     const chapterDirty = Boolean(draft && isDirty(draft));
     const metadataDirty = Boolean(metadata && metadata.format !== metadata.baseline);
     const chapterDraftDirty = Object.values(drafts).some(isDirty);
-    const dirty = chapterDraftDirty || metadataDirty || Boolean(replacement) || Boolean(pasteText.trim()) || Boolean(creation);
+    const dirty = chapterDraftDirty || metadataDirty || Boolean(replacement) || Boolean(pasteText.trim()) || Boolean(creation) || episodeDraft.dirty;
     const stale = Boolean(draft && draft.revision !== revision);
     const tooLong = Boolean(draft && sourceChars(draft.text) > Math.max(EPISODE_SOURCE_CHARS, sourceChars(draft.baseline)));
 
@@ -187,7 +225,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
         mutationFn: async (input: MetadataDraft) => {
             if (!current()) throw new Error("登录状态已变更，请重新操作");
             if (input.revision !== revision) throw new Error("正文已有更新，请重新载入素材类型后再保存");
-            if (chapters.data?.chapters.some((chapter) => chapter.wordCount > EPISODE_SOURCE_CHARS)) throw new Error("单章不能超过 1.2 万字，请先拆分或缩短正文");
+            if (activeChapters?.some((chapter) => chapter.wordCount > EPISODE_SOURCE_CHARS)) throw new Error("单章不能超过 1.2 万字，请先拆分或缩短正文");
             return saveDramaGuideSource(projectId, { expectedRevision: input.revision, sourceFormat: input.format });
         },
         onSuccess: () => {
@@ -234,8 +272,8 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
             if (input.revision !== Math.max(revision, cached?.production.revision || 0)) throw new Error("正文或设置已有更新，请取消后重新打开创建窗口");
             if (!configuring || chapterDraftDirty || replacement || pasteText.trim()) throw new Error("请先保存或放弃未完成的正文修改");
             if (!input.name.trim()) throw new Error("请填写剧集名称");
-            if (!chapters.data?.chapters.length) throw new Error("没有可制作的正文");
-            if (chapters.data.chapters.some((chapter) => chapter.wordCount > EPISODE_SOURCE_CHARS)) throw new Error("单章不能超过 1.2 万字，请先拆分或缩短正文");
+            if (!activeChapters?.length) throw new Error("没有可制作的正文");
+            if (activeChapters.some((chapter) => chapter.wordCount > EPISODE_SOURCE_CHARS)) throw new Error("单章不能超过 1.2 万字，请先拆分或缩短正文");
             const checkpoint = (next: DramaSummary) => {
                 if (!current()) throw new Error("登录状态已变更，请重新操作");
                 queryClient.setQueryData<DramaSummary>(dramaKeys.summary(projectId), (old) => (old && old.production.revision > next.production.revision ? old : next));
@@ -300,13 +338,39 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
     const guideStep = summary.guide?.step || summary.production.guideStep;
     const assetsPending = episodeAssetsPending(summary, episodeId);
     const canStartStoryboard = (!guideStep || guideStep === "story" || guideStep === "completed") && !assetsPending;
-    const working = busy || reading || reloading || downloading || save.isPending || replace.isPending || saveMetadata.isPending || createEpisodes.isPending || storyboard.isPending;
-    const totalChapters = chapters.data?.chapters.length || 0;
-    const chapterScopeSummary = `原文共 ${totalChapters} 章 · 共 ${summary.episodes.length} 集`;
+    const working = busy || reading || reloading || downloading || save.isPending || replace.isPending || saveMetadata.isPending || createEpisodes.isPending || storyboard.isPending || episodeDraft.busy || deletingBusy;
+    const totalChapters = activeChapters?.length || 0;
+    const chapterScopeSummary = `原文共 ${totalChapters} 章 · 共 ${episodeNumbers.size} 集`;
     const replacementReferenceTooLong = Boolean(replacement?.referenceText && sourceChars(replacement.referenceText) > DRAMA_REFERENCE_SOURCE_CHARS);
+    const replacementUsesNovel = (metadata?.format || serverFormat) === "novel";
+    const replacementAuto = replacementUsesNovel && summary.production.settings.episodeMode === "auto";
+    const replacementChaptersPerEpisode = summary.production.settings.chaptersPerEpisode || 1;
+    const replacementEditsChapters = replacementUsesNovel && (replacementAuto || replacementChaptersPerEpisode > 1);
+    const planPending = !summary.production.planDone;
+    const deleteBlocked = planPending ? "请等待分集规划完成" : episodeNumbers.size <= 1 ? "作品至少保留一集" : !selectedEpisode ? "请先选择已建立的分集" : undefined;
     useEffect(() => {
         latest.current.onDirtyChange?.(dirty, working);
     }, [dirty, working]);
+
+    const selectEditedEpisode = (id: string, nextChapterId: string) => {
+        setEditing(false);
+        if (episodeId) latest.current.onEpisodeChange?.(id);
+        else setSelectedId(nextChapterId);
+    };
+
+    const afterDelete = async (id: string, deletedNumber: number) => {
+        const removed = new Set(deletedEpisodeIds).add(id);
+        onEpisodeDeleted?.(id);
+        await invalidate(undefined, { renumbered: true, removedEpisodeId: id });
+        if (!current()) return;
+        setDeletingEpisode(null);
+        const refreshed = queryClient.getQueryData<DramaSummary>(dramaKeys.summary(projectId)) ?? summary;
+        const remaining = refreshed.episodes.filter((item) => !removed.has(item.id)).sort((left, right) => left.number - right.number);
+        const neighbor = remaining.find((item) => item.number >= deletedNumber) ?? remaining.at(-1);
+        if (!neighbor) return;
+        const outline = queryClient.getQueryData<typeof chapters.data>(chaptersKey);
+        selectEditedEpisode(neighbor.id, outline?.chapters.find((chapter) => chapter.episodeId === neighbor.id)?.id || "");
+    };
 
     const openCreation = (mode: CreationDraft["mode"]) => {
         if (working || chapterDraftDirty || replacement || pasteText.trim() || !configuring || !metadata) return;
@@ -378,7 +442,8 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                 sourceFormat = episode.data?.episode.sourceFormat || serverFormat;
             } else {
                 const snapshot = await getDramaSourceExport(projectId);
-                const stored = new Map(snapshot.chapters.map((chapter) => [chapter.id, chapter]));
+                const included = snapshot.chapters.filter((chapter) => !chapter.removed);
+                const stored = new Map(included.map((chapter) => [chapter.id, chapter]));
                 const edits = Object.values(drafts).filter(isDirty);
                 const staleEdit = edits.some((edit) => {
                     const original = stored.get(edit.id);
@@ -388,7 +453,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                 if (staleEdit || (formatEdit && (formatEdit.revision !== snapshot.revision || formatEdit.baseline !== snapshot.sourceFormat))) {
                     throw new Error("作品已被更新。请核对未保存的修改后再下载。");
                 }
-                exportChapters = snapshot.chapters.map((chapter) => {
+                exportChapters = included.map((chapter) => {
                     const local = drafts[chapter.id];
                     return local && isDirty(local) ? { title: local.title, text: local.text } : chapter;
                 });
@@ -636,7 +701,10 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
             {replacement ? (
                 <div className="drama-source-replacement" aria-label="替换正文预览">
                     <h3>替换预览：{replacement.fileName}</h3>
-                    <p>解析出 {replacement.chapters.length} 章，全部加入分集列表。确认后会替换原正文与待制作分集。</p>
+                    <p>
+                        解析出 {replacement.chapters.length} 章。
+                        {replacementAuto ? "确认后会替换原正文并重新自动分集。" : replacementEditsChapters ? `确认后会替换原正文，按每 ${replacementChaptersPerEpisode} 章一集重新分集。` : "确认后会替换原正文与待制作分集。"}
+                    </p>
                     {replacementReferenceTooLong ? (
                         <p role="alert">请将作品参考资料缩短到 1.2 万字以内</p>
                     ) : replacement.referenceText ? (
@@ -653,6 +721,9 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                         <Button disabled={working} onClick={() => setReplacement(null)}>
                             取消替换
                         </Button>
+                        <Button disabled={working} aria-haspopup="dialog" onClick={() => setAdjustingReplacement(true)}>
+                            调整{replacementEditsChapters ? "章节" : "分集"}
+                        </Button>
                         <Button
                             type="primary"
                             disabled={working || replacementReferenceTooLong || replacement.chapters.some((chapter) => sourceChars(chapter.text) > EPISODE_SOURCE_CHARS)}
@@ -664,39 +735,63 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                     </div>
                 </div>
             ) : null}
+            {adjustingReplacement && replacement ? (
+                <WorkflowImportEpisodes
+                    chapters={replacement.chapters}
+                    unit={replacementEditsChapters ? "chapter" : "episode"}
+                    onCancel={() => setAdjustingReplacement(false)}
+                    onApply={(chapters) => {
+                        setReplacement({ ...replacement, chapters });
+                        setAdjustingReplacement(false);
+                    }}
+                />
+            ) : null}
             {step === "review" ? (
                 <div className="drama-source-review-layout">
-                    <div className="drama-source-chapter-list thin-scrollbar" role="listbox" aria-label="章节列表">
-                        <p>{episodeId && episode.isPending ? "正在读取本集章节" : visibleChapters ? (episodeId ? `本集关联 ${visibleChapters.length} 章` : chapterScopeSummary) : "正在读取章节"}</p>
-                        {visibleChapters?.map((chapter) => (
-                            <div key={chapter.id} className={`drama-source-chapter-item ${chapter.id === chapterId ? "is-selected" : ""}`}>
-                                <button type="button" role="option" aria-selected={chapter.id === chapterId} onClick={() => setSelectedId(chapter.id)}>
-                                    <strong>
-                                        {drafts[chapter.id]?.title || chapter.title || "未命名章节"}
-                                        {drafts[chapter.id] && isDirty(drafts[chapter.id]) ? " · 未保存" : ""}
-                                    </strong>
-                                    <span>
-                                        {chapter.wordCount.toLocaleString()} 字 · {chapter.episodeNumber ? `第 ${chapter.episodeNumber} 集` : "已加入分集列表"}
-                                    </span>
-                                </button>
-                            </div>
-                        ))}
-                        {chapters.isError ? (
-                            <p role="alert">
-                                章节列表读取失败。
-                                <Button size="small" type="link" onClick={() => void chapters.refetch()}>
-                                    重试
-                                </Button>
-                            </p>
-                        ) : null}
-                        {episodeId && episode.isError ? (
-                            <p role="alert">
-                                本集章节读取失败。
-                                <Button size="small" type="link" onClick={() => void episode.refetch()}>
-                                    重试
-                                </Button>
-                            </p>
-                        ) : null}
+                    <div className="drama-source-chapter-sidebar">
+                        <div className="drama-source-chapter-tools">
+                            <Button size="small" icon={<Plus className="size-3.5" />} disabled={working || dirty || planPending} title={planPending ? "请等待分集规划完成" : undefined} onClick={() => setAddingEpisode(true)}>
+                                新建分集
+                            </Button>
+                            <Button size="small" icon={<Trash2 className="size-3.5" />} disabled={working || dirty || Boolean(deleteBlocked)} title={deleteBlocked} onClick={() => setDeletingEpisode(selectedEpisode ?? null)}>
+                                删除本集
+                            </Button>
+                        </div>
+                        <div className="drama-source-chapter-list thin-scrollbar" role="listbox" aria-label="章节列表">
+                            <p>{episodeId && episode.isPending ? "正在读取本集章节" : visibleChapters ? (episodeId ? `本集关联 ${visibleChapters.length} 章` : chapterScopeSummary) : "正在读取章节"}</p>
+                            {visibleChapters?.map((chapter) => {
+                                const number = episodeNumbers.get(chapter.episodeId || "") ?? chapter.episodeNumber;
+                                return (
+                                    <div key={chapter.id} className={`drama-source-chapter-item ${chapter.id === chapterId ? "is-selected" : ""}`}>
+                                        <button type="button" role="option" aria-selected={chapter.id === chapterId} onClick={() => setSelectedId(chapter.id)}>
+                                            <strong>
+                                                {drafts[chapter.id]?.title || chapter.title || "未命名章节"}
+                                                {drafts[chapter.id] && isDirty(drafts[chapter.id]) ? " · 未保存" : ""}
+                                            </strong>
+                                            <span>
+                                                {chapter.wordCount.toLocaleString()} 字 · {number ? `第 ${number} 集` : chapter.reserved ? "待加入制作" : "原著章节"}
+                                            </span>
+                                        </button>
+                                    </div>
+                                );
+                            })}
+                            {chapters.isError ? (
+                                <p role="alert">
+                                    章节列表读取失败。
+                                    <Button size="small" type="link" onClick={() => void chapters.refetch()}>
+                                        重试
+                                    </Button>
+                                </p>
+                            ) : null}
+                            {episodeId && episode.isError ? (
+                                <p role="alert">
+                                    本集章节读取失败。
+                                    <Button size="small" type="link" onClick={() => void episode.refetch()}>
+                                        重试
+                                    </Button>
+                                </p>
+                            ) : null}
+                        </div>
                     </div>
                     <div className="drama-source-editor">
                         {source.isError && !draft ? (
@@ -801,6 +896,32 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                     if (file) void loadReplacement(file);
                     event.target.value = "";
                 }}
+            />
+            <AddEpisodeModal
+                open={addingEpisode}
+                projectId={projectId}
+                expectedRevision={revision}
+                nextNumber={Math.max(0, ...episodeNumbers.values()) + 1}
+                defaultFormat={serverFormat}
+                createDraft
+                blockedReason={planPending ? "请等待分集规划完成" : undefined}
+                onClose={() => setAddingEpisode(false)}
+                onDirtyChange={(dirty, busy = false) => setEpisodeDraft({ dirty, busy })}
+                onAdded={async (id, detail) => {
+                    queryClient.setQueryData([...dramaKeys.episode(projectId, id), userId], detail);
+                    await invalidate(id);
+                    if (!current()) return;
+                    setAddingEpisode(false);
+                    selectEditedEpisode(id, detail.chapters[0]?.id || "");
+                }}
+            />
+            <EpisodeDeleteModal
+                projectId={projectId}
+                episode={deletingEpisode}
+                blockedReason={planPending ? "请等待分集规划完成" : episodeNumbers.size <= 1 && !deletingBusy ? "作品至少保留一集" : undefined}
+                onClose={() => setDeletingEpisode(null)}
+                onDeleted={afterDelete}
+                onBusyChange={setDeletingBusy}
             />
             <AppModal
                 open={Boolean(creation)}

@@ -653,9 +653,11 @@ type DramaChapterRef struct {
 	Title     string `json:"title"`
 	Position  int    `json:"position"`
 	WordCount int    `json:"wordCount"`
-	// Reserved 表示原著章节尚未加入制作；EpisodeNumber 是使用这一章的第一集（未分到集时为 0）。只在章节目录里给出。
-	Reserved      bool `json:"reserved,omitempty"`
-	EpisodeNumber int  `json:"episodeNumber,omitempty"`
+	// Reserved 表示章节尚未加入制作，Removed 表示已移出制作。EpisodeID 和 EpisodeNumber 指向使用该章的第一集。只在章节目录里给出。
+	Reserved      bool   `json:"reserved,omitempty"`
+	Removed       bool   `json:"removed,omitempty"`
+	EpisodeID     string `json:"episodeId,omitempty"`
+	EpisodeNumber int    `json:"episodeNumber,omitempty"`
 }
 
 type DramaEpisodeDetail struct {

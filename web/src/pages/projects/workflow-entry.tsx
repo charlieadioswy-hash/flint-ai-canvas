@@ -10,7 +10,7 @@ import { defaultDramaStyleForType } from "@/lib/drama/drama-styles";
 import { dramaChoiceKey, dramaVideoOptionFits } from "@/lib/drama/model-choice";
 import { analyzeNovel, DRAMA_REFERENCE_SOURCE_CHARS, EPISODE_SOURCE_CHARS, sourceChars, titleFromFileName } from "@/lib/drama/novel-parse";
 import { DEFAULT_STORYBOARD } from "@/lib/drama/storyboard";
-import { createDrama, type DramaSourceFormat } from "@/services/api/drama";
+import { createDrama, type CreateDramaInput, type DramaSourceFormat } from "@/services/api/drama";
 import { ApiError } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -21,6 +21,7 @@ import { DRAMA_TYPE_OPTIONS, dramaPresetSettings } from "./drama-style-selection
 import { DRAMA_SOURCE_FILE_MAX_BYTES, formatDramaSourceFileSize, readDramaSourceFile } from "./drama-source-file";
 import { WorkflowIdea } from "./workflow-idea";
 import { WorkflowCanvasEntry } from "./workflow-canvas-entry";
+import { WorkflowImportEpisodes } from "./workflow-import-episodes";
 import { WORKFLOW_STEPS } from "./workflow-state";
 import "./workflow.css";
 import "./workflow-entry.css";
@@ -35,6 +36,14 @@ const SOURCE_DETAIL = { novel: "上传小说，改编创作漫剧", script: "上
 type EntryMode = "script" | "series" | "canvas";
 
 type EntryProps = { initialFile?: File; focusInput?: boolean };
+type ImportSource = Pick<CreateDramaInput, "chapters" | "referenceText" | "sourceFormat">;
+
+function parseImportSource(text: string, format?: DramaSourceFormat): ImportSource {
+    const analysis = analyzeNovel(text, { perEpisode: true, script: format ? format === "script" : "auto", novelReference: format !== "script" });
+    const chapters = analysis.chapters.map(({ title, text }) => ({ title, text }));
+    if (!chapters.length) throw new Error(analysis.issues.find((issue) => issue.kind === "invalid_export" || issue.kind === "reference_only")?.message || "没有读取到正文");
+    return { chapters, referenceText: analysis.referenceText, sourceFormat: format || analysis.sourceFormat || (analysis.detectedScript ? "script" : "novel") };
+}
 
 export function DramaWorkflowEntry(props: EntryProps) {
     const userId = useUserStore((state) => state.user?.id || "");
@@ -62,6 +71,8 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
     const format = chosenFormat || "novel";
     const [text, setText] = useState("");
     const [fileName, setFileName] = useState("");
+    const [episodeEditor, setEpisodeEditor] = useState<ImportSource>();
+    const [reviewedSource, setReviewedSource] = useState<ImportSource>();
     const [rename, setRename] = useState<{ name: string; error: string } | null>(null);
     const [reading, setReading] = useState(false);
     const [ideaOpen, setIdeaOpen] = useState(false);
@@ -130,22 +141,18 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
             if (!settings) throw new Error("默认制作配置还没准备好，请稍后重试");
             if (!name.trim()) throw new Error("请填写作品名称");
             if (Array.from(name.trim()).length > 80) throw new Error("作品名称不能超过 80 字");
-            const analysis = analyzeNovel(input, { perEpisode: true, script: chosenFormat ? chosenFormat === "script" : "auto", novelReference: chosenFormat !== "script" });
-            const chapters = analysis.chapters.map(({ title, text: chapterText }) => ({ title, text: chapterText }));
-            if (!chapters.length) throw new Error(analysis.issues.find((issue) => issue.kind === "invalid_export" || issue.kind === "reference_only")?.message || "没有读取到正文");
-            if (analysis.referenceText && sourceChars(analysis.referenceText) > DRAMA_REFERENCE_SOURCE_CHARS) throw new Error("请将作品参考资料缩短到 1.2 万字以内");
-            if (chapters.some((chapter) => sourceChars(chapter.text) > EPISODE_SOURCE_CHARS)) {
+            const source = reviewedSource || parseImportSource(input, chosenFormat);
+            if (source.referenceText && sourceChars(source.referenceText) > DRAMA_REFERENCE_SOURCE_CHARS) throw new Error("请将作品参考资料缩短到 1.2 万字以内");
+            if (!reviewedSource && source.chapters.some((chapter) => sourceChars(chapter.text) > EPISODE_SOURCE_CHARS)) {
                 throw new Error("单章正文超过 1.2 万字，请用章节标题拆分后再导入");
             }
             return createDrama({
                 name: name.trim(),
                 guided: true,
-                chapters,
-                referenceText: analysis.referenceText,
+                ...source,
                 settings,
                 budgetMicrocredits: 0,
                 start: false,
-                sourceFormat: chosenFormat || analysis.sourceFormat || (analysis.detectedScript ? "script" : "novel"),
                 episodeMode: "chapter",
             });
         },
@@ -170,6 +177,12 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
             creating.current = false;
         },
     });
+    const replaceImportSource = (content: string, name = "") => {
+        setText(content);
+        setFileName(name);
+        setEpisodeEditor(undefined);
+        setReviewedSource(undefined);
+    };
     const loadFile = (file: File, pending?: Promise<string>) => {
         if (!current() || creating.current || activity.current.ideaState.busy || activity.current.adoption) return;
         const generation = readGeneration.current + 1;
@@ -179,8 +192,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
         void (pending || readDramaSourceFile(file))
             .then((content) => {
                 if (!current() || readGeneration.current !== generation) return;
-                setText(content);
-                setFileName(file.name);
+                replaceImportSource(content, file.name);
                 if (file === initialFile) consumedFile.current = file;
             })
             .catch((error: unknown) => {
@@ -205,10 +217,9 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
         if (!current() || creating.current || readGeneration.current !== finishedRead.current) return;
         readGeneration.current += 1;
         finishedRead.current = readGeneration.current;
-        setText(content);
+        replaceImportSource(content);
         setFormat(sourceFormat);
         setInputMode("paste");
-        setFileName("");
         consumedFile.current = initialFile || null;
         setAdoption(undefined);
         setIdeaOpen(false);
@@ -221,14 +232,23 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
     };
     const problem = catalog.isError || assets.isError;
     const creationBlocked = create.isPending || reading || ideaState.busy || Boolean(adoption) || canvasLeave || canvasBusy;
-    const sourceFrozen = creationBlocked || ideaOpen || Boolean(rename);
+    const sourceFrozen = creationBlocked || ideaOpen || Boolean(rename) || Boolean(episodeEditor);
     const ready = Boolean(entryMode !== "canvas" && text.trim() && settings && !problem && !sourceFrozen);
     const sourcePage = entryMode === "series" && seriesSource;
     const selectedType = DRAMA_TYPE_OPTIONS.find((item) => item.value === dramaType)!;
+    const adjustEpisodes = () => {
+        try {
+            setEpisodeEditor(reviewedSource || parseImportSource(text.trim(), chosenFormat));
+        } catch (error) {
+            message.error(error instanceof Error ? error.message : "没有读取到正文");
+        }
+    };
     const submit = () => {
         if (!creating.current && ready) {
             creating.current = true;
-            create.mutate(fileName ? titleFromFileName(fileName) : text.trim().replace(/\s+/g, " ").slice(0, 24));
+            const firstChapter = reviewedSource?.chapters[0];
+            const nameSource = firstChapter ? `${firstChapter.title} ${firstChapter.text}` : text;
+            create.mutate(fileName ? titleFromFileName(fileName) : nameSource.trim().replace(/\s+/g, " ").slice(0, 24));
         }
     };
     const submitRename = () => {
@@ -284,6 +304,16 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                 if (event.target instanceof HTMLButtonElement) event.target.dataset.inputModality = inputModality.current;
             }}
         >
+            {episodeEditor ? (
+                <WorkflowImportEpisodes
+                    chapters={episodeEditor.chapters}
+                    onApply={(chapters) => {
+                        setReviewedSource({ ...episodeEditor, chapters });
+                        setEpisodeEditor(undefined);
+                    }}
+                    onCancel={() => setEpisodeEditor(undefined)}
+                />
+            ) : null}
             <AppModal
                 open={Boolean(rename)}
                 title="修改作品名称"
@@ -406,6 +436,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                                     disabled={sourceFrozen}
                                     onClick={() => {
                                         if (creating.current || sourceFrozen) return;
+                                        if (chosenFormat !== value) setReviewedSource(undefined);
                                         setFormat(value);
                                         setSeriesSource(true);
                                         setSourceChooser(false);
@@ -491,8 +522,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                                         if (creating.current || activity.current.ideaState.busy || activity.current.adoption || readGeneration.current !== finishedRead.current) return;
                                         readGeneration.current += 1;
                                         finishedRead.current = readGeneration.current;
-                                        setText(event.target.value);
-                                        setFileName("");
+                                        replaceImportSource(event.target.value);
                                         consumedFile.current = initialFile || null;
                                     }}
                                     autoSize={{ minRows: sourcePage ? 16 : 7, maxRows: 22 }}
@@ -503,10 +533,22 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                             <div className="drama-workflow-composer-bottom">
                                 <div>
                                     <p className="drama-workflow-file-hint">{text.trim() ? `${sourceChars(text).toLocaleString()} 字 · ${selectedType.label}` : "旧版 Word（.doc）请先另存为 DOCX"}</p>
+                                    {reviewedSource ? (
+                                        <p className="drama-workflow-file-hint" role="status">
+                                            已调整为 {reviewedSource.chapters.length} 集。修改原文或素材类型后将重新分集。
+                                        </p>
+                                    ) : null}
                                 </div>
-                                <Button type="primary" loading={create.isPending} disabled={!ready} onClick={submit}>
-                                    保存并确认正文
-                                </Button>
+                                <div className="flex flex-wrap gap-2">
+                                    {text.trim() ? (
+                                        <Button disabled={sourceFrozen} aria-haspopup="dialog" onClick={adjustEpisodes}>
+                                            调整分集
+                                        </Button>
+                                    ) : null}
+                                    <Button type="primary" loading={create.isPending} disabled={!ready} onClick={submit}>
+                                        保存并确认正文
+                                    </Button>
+                                </div>
                             </div>
                         </div>
                         <aside className="drama-entry-format-help" aria-label="正文格式说明">

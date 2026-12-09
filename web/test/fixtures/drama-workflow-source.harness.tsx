@@ -85,7 +85,7 @@ function chapterKey(projectId: string, chapterId: string) {
     return `${projectId}:${chapterId}`;
 }
 
-function seedChapters(projectId: string, chapters: Array<{ id: string; title: string; text: string; wordCount?: number; reserved?: boolean; episodeNumber?: number }>) {
+function seedChapters(projectId: string, chapters: Array<{ id: string; title: string; text: string; wordCount?: number; reserved?: boolean; removed?: boolean; episodeNumber?: number }>) {
     chapterLists.set(
         projectId,
         chapters.map((chapter, index) => ({
@@ -94,6 +94,7 @@ function seedChapters(projectId: string, chapters: Array<{ id: string; title: st
             position: index + 1,
             wordCount: chapter.wordCount ?? chapter.text.length,
             reserved: chapter.reserved ?? false,
+            removed: chapter.removed,
             episodeNumber: chapter.episodeNumber,
         })),
     );
@@ -129,6 +130,7 @@ mock.module("antd", () => ({
         danger: _danger,
         ...props
     }: { children?: ReactNode; icon?: ReactNode; loading?: boolean; size?: string; type?: string; htmlType?: string; danger?: boolean } & Record<string, unknown>) => createElement("button", { type: htmlType || "button", ...props }, icon, children),
+    Checkbox: ({ children, ...props }: { children?: ReactNode }) => createElement("label", {}, createElement("input", { type: "checkbox", ...props }), children),
     Input: Object.assign(({ autoSize: _autoSize, count: _count, status: _status, ...props }: Record<string, unknown>) => createElement("input", props), {
         TextArea: ({ autoSize: _autoSize, ...props }: Record<string, unknown>) => createElement("textarea", props),
     }),
@@ -200,6 +202,7 @@ mock.module("react-router", () => ({
 }));
 mock.module("@/stores/use-user-store", () => ({ useUserStore }));
 mock.module("@/pages/projects/drama-shared", () => ({
+    formatCount: (value: number) => value.toLocaleString(),
     SOURCE_FORMAT_LABEL: {
         novel: { title: "小说原文", detail: "按原文改编", placeholder: "粘贴小说" },
         script: { title: "剧本", detail: "只拆镜头", placeholder: "粘贴剧本" },
@@ -214,6 +217,7 @@ mock.module("@/pages/projects/drama-shared", () => ({
         ),
 }));
 mock.module("@/pages/projects/studio/use-studio", () => ({
+    useDramaInvalidate: () => async () => undefined,
     dramaKeys: {
         summary: (projectId: string) => ["drama", projectId] as const,
         episode: (projectId: string, episodeId: string) => ["drama", projectId, "episode", episodeId] as const,
@@ -293,15 +297,17 @@ mock.module("@/pages/projects/asset-scheme", () => ({
     }),
     defaultAssetSettings: () => ({ mode: "closeup_turnaround", characterPrompt: "角色提示", scenePrompt: "场景提示", characterRatio: "16:9" }),
 }));
+const dramaApi = await import("@/services/api/drama");
 mock.module("@/services/api/drama", () => ({
+    ...dramaApi,
     listDramaChapters: async (projectId: string) => ({ chapters: chapterLists.get(projectId) || [] }),
     getDramaSourceExport: async (projectId: string) => ({
         revision: sourceRevisions.get(projectId) ?? 4,
         sourceFormat: "novel",
         referenceText: sourceReferences.get(projectId) || "",
-        chapters: (chapterLists.get(projectId) || []).map(({ id }) => {
+        chapters: (chapterLists.get(projectId) || []).map(({ id, removed }) => {
             const { title, sourceText } = chapterBodies.get(chapterKey(projectId, id))!;
-            return { id, title, text: sourceText };
+            return { id, title, text: sourceText, removed };
         }),
     }),
     getDramaEpisode: async (projectId: string, episodeId: string) => ({
@@ -555,6 +561,12 @@ function ideaDialog(container: HTMLElement) {
     return found!;
 }
 
+function creationDialog(container: HTMLElement) {
+    const dialog = container.querySelector<HTMLElement>('[role="dialog"][aria-label="创建剧集设置"]');
+    expect(dialog).not.toBeNull();
+    return dialog!;
+}
+
 async function closeIdeaDialog(container: HTMLElement) {
     await act(async () => {
         const close = ideaDialog(container).querySelector<HTMLButtonElement>('[aria-label="关闭一句想法生成正文"]');
@@ -587,6 +599,116 @@ async function edit(node: HTMLInputElement | HTMLTextAreaElement, value: string)
         await settle();
     });
 }
+
+test("导入时移除和插入分集按编辑顺序提交，并保留作品参考资料", async () => {
+    resetFixture();
+    const view = await mount(() => createElement(DramaWorkflowEntry), summaryOf("project-a", 1));
+    try {
+        const reference = "人物小传\n林晚：新入职的调查员。";
+        const raw = `${reference}\n第1集\n林晚到家。\n第2集\n林晚从钱包里找到旧照片。\n第3集\n顾言向林晚道别。`;
+        await edit(field(view.container, "短剧正文"), raw);
+        await tap(view.container, "调整分集");
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="调整分集"]')!;
+        expect(dialog.querySelector("select")?.options).toHaveLength(3);
+
+        await tap(dialog, "移除本集");
+        expect(dialog.querySelector("textarea")?.value).toBe("林晚从钱包里找到旧照片。");
+        await tap(dialog, "在本集后添加");
+        await tap(dialog, "应用分集");
+        expect(dialog.querySelector('[role="alert"]')?.textContent).toContain("请填写本集正文");
+        await edit(dialog.querySelector("input")!, "重逢");
+        await edit(dialog.querySelector("textarea")!, "林晚在楼梯间与顾言重逢。");
+        await tap(dialog, "应用分集");
+
+        expect(createCalls).toHaveLength(0);
+        expect(field(view.container, "短剧正文").value).toBe(raw);
+        await tap(view.container, "保存并确认正文");
+        expect(createCalls).toHaveLength(1);
+        expect(createCalls[0].name).toStartWith("第2集 林晚从钱包里找到旧照片。");
+        expect(createCalls[0].referenceText).toBe(reference);
+        expect(createCalls[0].sourceFormat).toBe("script");
+        expect(createCalls[0].chapters).toEqual([
+            { title: "第2集", text: "林晚从钱包里找到旧照片。" },
+            { title: "重逢", text: "林晚在楼梯间与顾言重逢。" },
+            { title: "第3集", text: "顾言向林晚道别。" },
+        ]);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("替换上传文件或还原粘贴原文不会沿用此前的分集删减", async () => {
+    resetFixture();
+    const file = new File(["旧剧本"], "剧本.txt", { type: "text/plain" });
+    const raw = "第1集\n旧剧本第一集。\n第2集\n旧剧本第二集。";
+    const view = await mount(() => createElement(DramaWorkflowEntry, { initialFile: file }), summaryOf("project-a", 1));
+    const adjust = async () => {
+        await tap(view.container, "调整分集");
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="调整分集"]')!;
+        await tap(dialog, "移除本集");
+        expect(button(dialog, "移除本集").disabled).toBe(true);
+        await tap(dialog, "应用分集");
+        expect(view.container.textContent).toContain("已调整为 1 集");
+    };
+    try {
+        await act(async () => {
+            fileReads[0].resolve(raw);
+            await settle();
+        });
+        await adjust();
+        await act(async () => {
+            const input = field(view.container, "上传正文文件");
+            Object.defineProperty(input, "files", { configurable: true, value: [new File([raw], "另一份剧本.txt")] });
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            await settle();
+            fileReads[1].resolve(raw);
+            await settle();
+        });
+        expect(field(view.container, "短剧正文").value).toBe(raw);
+        expect(view.container.textContent).not.toContain("已调整为 1 集");
+
+        await adjust();
+        await edit(field(view.container, "短剧正文"), "第1集\n新剧本第一集。\n第2集\n新剧本第二集。");
+        expect(view.container.textContent).not.toContain("已调整为 1 集");
+        await edit(field(view.container, "短剧正文"), raw);
+        expect(view.container.textContent).not.toContain("已调整为 1 集");
+        await tap(view.container, "保存并确认正文");
+        expect(createCalls).toHaveLength(1);
+        expect(createCalls[0].chapters.map((chapter) => chapter.text)).toEqual(["旧剧本第一集。", "旧剧本第二集。"]);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("切换素材类型再切回不会恢复原类型下的旧分集", async () => {
+    resetFixture();
+    const view = await mount(() => createElement(DramaWorkflowEntry), summaryOf("project-a", 1));
+    try {
+        await tap(view.container, "剧集");
+        await tap(view.container, "漫剧");
+        await tap(view.container, "从剧本开始");
+        await edit(field(view.container, "短剧正文"), "第1集\n林晚推门。\n第2集\n顾言走进房间。");
+        await tap(view.container, "调整分集");
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="调整分集"]')!;
+        await tap(dialog, "移除本集");
+        await tap(dialog, "应用分集");
+        expect(view.container.textContent).toContain("已调整为 1 集");
+
+        await tap(view.container, "返回");
+        await tap(view.container, "漫剧");
+        await tap(view.container, "从小说开始");
+        await tap(view.container, "返回");
+        await tap(view.container, "漫剧");
+        await tap(view.container, "从剧本开始");
+        expect(view.container.textContent).not.toContain("已调整为 1 集");
+        await tap(view.container, "保存并确认正文");
+        expect(createCalls).toHaveLength(1);
+        expect(createCalls[0].sourceFormat).toBe("script");
+        expect(createCalls[0].chapters.map((chapter) => chapter.text)).toEqual(["林晚推门。", "顾言走进房间。"]);
+    } finally {
+        await view.dispose();
+    }
+});
 
 test("StrictMode 空白入口允许连续输入正文并保存，效果重放不伪造文件读取", async () => {
     resetFixture();
@@ -912,11 +1034,14 @@ test("待制作集在剧本页直接生成分镜，读取与阅读均不自动�
     }
 });
 
-test("粘贴来源先解析与预览，确认才写入并沿用原有分集设置", async () => {
+test.each([
+    { mode: "auto" as const, detail: "重新自动分集" },
+    { mode: "chapter" as const, detail: "按每 3 章一集重新分集" },
+])("粘贴来源先解析与预览，确认才写入并沿用原有分集设置：$mode", async ({ mode, detail }) => {
     resetFixture();
     const states: Array<[boolean, boolean]> = [];
     const initial = summaryOf("project-a", 4);
-    initial.production.settings.episodeMode = "auto";
+    initial.production.settings.episodeMode = mode;
     initial.production.settings.chaptersPerEpisode = 3;
     const view = await mount((props) => createElement(WorkflowSourceReview, { ...props, step: "source", onDirtyChange: (dirty: boolean, busy: boolean) => states.push([dirty, busy]) }), initial);
     try {
@@ -929,6 +1054,12 @@ test("粘贴来源先解析与预览，确认才写入并沿用原有分集设�
         expect(sourceWrites).toHaveLength(0);
         expect(view.container.querySelectorAll(".drama-source-replacement-item")).toHaveLength(2);
         expect(view.container.querySelector('input[aria-label^="替换范围 "]')).toBeNull();
+        expect(view.container.textContent).toContain(detail);
+        await tap(view.container, "调整章节");
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="调整章节"]')!;
+        expect(dialog.querySelector('[role="status"]')?.textContent).toBe("共 2 章");
+        expect(button(dialog, "移除本章").disabled).toBe(false);
+        await tap(dialog, "取消");
         await tap(view.container, "确认替换正文");
         expect(sourceWrites).toHaveLength(1);
         expect(sourceWrites[0]?.input).toEqual({
@@ -940,7 +1071,7 @@ test("粘贴来源先解析与预览，确认才写入并沿用原有分集设�
             referenceText: undefined,
             sourceFormat: "novel",
         });
-        expect(initial.production.settings.episodeMode).toBe("auto");
+        expect(initial.production.settings.episodeMode).toBe(mode);
         expect(initial.production.settings.chaptersPerEpisode).toBe(3);
         expect(field(view.container, "粘贴新的来源正文").value).toBe("");
     } finally {
@@ -990,10 +1121,15 @@ test("整部导出的空资料区清除旧资料，单集文件只替换正文",
     }
 });
 
-test("下载剧本包含全部章节、当前草稿和可重新导入的参考资料", async () => {
+test("下载剧本包含当前章节、草稿和参考资料，重新导入不会恢复已删集", async () => {
     resetFixture();
     const reference = "人物小传\n秦子文随身带一把刀。\n\n~~~md\n# 正文\n~~~";
     sourceReferences.set("project-a", reference);
+    seedChapters("project-a", [
+        { id: "chapter-a", title: "第一章 A", text: "A的服务器正文" },
+        { id: "chapter-removed", title: "已删除的分集", text: "保留在原著目录的正文", removed: true },
+        { id: "chapter-b", title: "第二章 B", text: "B的服务器正文" },
+    ]);
     const originalCreate = URL.createObjectURL;
     const originalRevoke = URL.revokeObjectURL;
     const originalClick = browser.HTMLAnchorElement.prototype.click;
@@ -1074,7 +1210,7 @@ test("新建单集保留全部原文章节，类型比例备注真实写入且�
             await settle();
         });
         await act(async () => {
-            const submit = button(view.container, "新建");
+            const submit = button(creationDialog(view.container), "新建");
             submit.click();
             submit.click();
             await settle();
@@ -1114,7 +1250,7 @@ for (const [action, selectedTypes] of [
                     await settle();
                 });
             }
-            await tap(view.container, "新建");
+            await tap(creationDialog(view.container), "新建");
             expect(settingsWrites).toHaveLength(1);
             expect(settingsWrites[0]?.input.settings).toMatchObject({ dramaType: "comic", styleName, stylePrompt });
             expect(settingsWrites[0]?.input.settings?.styleSelection).toEqual(styleSelection);
@@ -1142,13 +1278,13 @@ test("新建剧集的后续设置失败保留表单与已保存版本，重试�
         view.client.setQueryDefaults(["drama", "project-a"], { gcTime: Infinity });
         await tap(view.container, "创建剧集");
         await edit(field(view.container, "剧集名称"), "失败后保留的名称");
-        await tap(view.container, "新建");
+        await tap(creationDialog(view.container), "新建");
         expect(continued).toBe(0);
         expect(view.container.querySelector('[role="dialog"]')).not.toBeNull();
         expect(view.container.querySelector('[role="alert"]')?.textContent).toContain("设置暂时无法保存");
         expect(field(view.container, "剧集名称").value).toBe("失败后保留的名称");
         expect(view.client.getQueryData<DramaSummary>(["drama", "project-a"])?.production.revision).toBe(5);
-        await tap(view.container, "新建");
+        await tap(creationDialog(view.container), "新建");
         expect(sourceWrites.map(({ input }) => input.expectedRevision)).toEqual([4, 5]);
         expect(settingsWrites.map(({ input }) => input.expectedRevision)).toEqual([5, 6]);
         expect(continued).toBe(1);
@@ -1414,6 +1550,53 @@ test("替换预览全量章节，任一章节过长时必须先拆分再导入",
         await view.dispose();
     }
     expect(states.at(-1)).toEqual([false, false]);
+});
+
+test("替换正文可先调整分集并保留导出文件的空参考资料", async () => {
+    resetFixture();
+    const view = await mount((props) => createElement(WorkflowSourceReview, props), summaryOf("project-a", 4));
+    try {
+        const markdown = formatDramaSourceMarkdown({
+            sourceFormat: "novel",
+            referenceText: "",
+            chapters: [
+                { title: "旧第一集", text: "第一集正文。" },
+                { title: "保留第二集", text: "第二集正文。" },
+            ],
+        });
+        await act(async () => {
+            const input = field(view.container, "替换正文文件");
+            Object.defineProperty(input, "files", { configurable: true, value: [new File([markdown], "replace.md")] });
+            input.dispatchEvent(new Event("change", { bubbles: true }));
+            await settle();
+            fileReads.at(-1)!.resolve(markdown);
+            await settle();
+        });
+        await tap(view.container, "调整分集");
+        const dialog = view.container.querySelector<HTMLElement>('[role="dialog"][aria-label="调整分集"]')!;
+        await tap(dialog, "移除本集");
+        await tap(dialog, "在本集后添加");
+        await edit(dialog.querySelector("textarea")!, "新分集正文。");
+        await tap(dialog, "应用分集");
+        expect(sourceWrites).toHaveLength(0);
+        await tap(view.container, "确认替换正文");
+        expect(sourceWrites).toEqual([
+            {
+                projectId: "project-a",
+                input: {
+                    expectedRevision: 4,
+                    sourceFormat: "novel",
+                    referenceText: "",
+                    chapters: [
+                        { title: "保留第二集", text: "第二集正文。" },
+                        { title: "第 2 集", text: "新分集正文。" },
+                    ],
+                },
+            },
+        ]);
+    } finally {
+        await view.dispose();
+    }
 });
 
 test("汇总其他章的未保存修改，切章期间保存成功仍刷新当前项目", async () => {

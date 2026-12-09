@@ -7,7 +7,7 @@ import { AppModal } from "@/components/ui/product/app-modal";
 import { decodeNovelText } from "@/lib/canvas/canvas-document";
 import { EPISODE_SOURCE_CHARS, sourceChars } from "@/lib/drama/novel-parse";
 import { getActiveUserScope } from "@/lib/user-scope";
-import { addDramaEpisode, getDramaChapter, updateDramaChapter, updateDramaEpisode, type DramaChapterRef, type DramaSourceFormat } from "@/services/api/drama";
+import { addDramaEpisode, getDramaChapter, updateDramaChapter, updateDramaEpisode, type DramaChapterRef, type DramaEpisodeDetail, type DramaSourceFormat } from "@/services/api/drama";
 import { useUserStore } from "@/stores/use-user-store";
 
 import { formatCount, SOURCE_FORMAT_LABEL, SourceFormatPicker } from "../drama-shared";
@@ -189,7 +189,7 @@ type AddEpisodeProps = {
     defaultFormat: DramaSourceFormat;
     blockedReason?: string;
     onClose: () => void;
-    onAdded: (episodeId: string) => void;
+    onAdded: (episodeId: string, detail: DramaEpisodeDetail) => void | Promise<void>;
     onDirtyChange?: (dirty: boolean, busy?: boolean) => void;
 };
 
@@ -251,8 +251,7 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
             });
             if (!operation.isCurrent(ticket)) return;
             message.success(`已${placement ? "插入" : "新建"}第 ${detail.episode.number} 集`);
-            latest.current.onDirtyChange?.(false, false);
-            latest.current.onAdded(detail.episode.id);
+            await latest.current.onAdded(detail.episode.id, detail);
         } catch (reason) {
             if (!operation.isCurrent(ticket)) return;
             setError(reason instanceof Error ? reason.message : "提交结果未确认");

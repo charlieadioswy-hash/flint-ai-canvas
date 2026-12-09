@@ -24,7 +24,7 @@ type UpdateDramaGuideSourceRequest struct {
 	Chapters         []DramaChapterInput `json:"chapters,omitempty"`
 	SourceFormat     string              `json:"sourceFormat,omitempty"`
 	ReferenceText    *string             `json:"referenceText,omitempty"`
-	// 引导始终按全部正文建集；保留此字段仅供旧客户端提交。
+	// 仅供旧客户端提交。引导根据本次正文或现有未移出章节建集。
 	SelectedChapters []int `json:"selectedChapters,omitempty"`
 }
 
@@ -313,13 +313,12 @@ func (s *Service) ConfirmDramaGuide(userID, projectID string, req ConfirmDramaGu
 		fields := map[string]any{}
 		switch current.GuideStep {
 		case model.DramaGuideConfiguring:
-			selectedNumber := 0
-			if req.EpisodeID != "" {
-				selected, err := tx.DramaEpisode(projectID, req.EpisodeID)
+			var selected *model.DramaEpisode
+			if selectedEpisodeID != "" {
+				selected, err = tx.DramaEpisode(projectID, selectedEpisodeID)
 				if err != nil {
 					return dramaLookupError(err)
 				}
-				selectedNumber = selected.Number
 			}
 			chapters, err := tx.DramaChapters(projectID)
 			if err != nil {
@@ -329,20 +328,12 @@ func (s *Service) ConfirmDramaGuide(userID, projectID string, req ConfirmDramaGu
 			if format != production.SourceNovel {
 				settings.EpisodeMode, settings.ChaptersPerEpisode = DramaEpisodeModeChapter, 1
 			}
-			var episodes []model.DramaEpisode
-			cursor, done := 0, false
-			if settings.EpisodeMode == DramaEpisodeModeChapter {
-				episodes, err = groupDramaChapterEpisodesForStage(projectID, 1, chapters, settings.ChaptersPerEpisode, format, time.Now(), model.DramaEpisodeDraft)
-				if err != nil {
-					return err
-				}
-				cursor, done = len(chapters), true
-			}
-			initializeDramaEpisodeSettings(episodes, encodeDramaSettings(settings))
-			if err := tx.ResetDramaGuideEpisodes(projectID, format, episodes, cursor, done); err != nil {
+			previousSettings := parseDramaSettings(current.SettingsJSON)
+			episodes, err := rebuildDramaGuideEpisodes(tx, projectID, chapters, format, format, previousSettings, settings, time.Now())
+			if err != nil {
 				return err
 			}
-			if err := enqueueDramaInitialAssets(tx, projectID, chapters, episodes, selectedNumber); err != nil {
+			if err := enqueueDramaInitialAssets(tx, projectID, chapters, episodes, selected); err != nil {
 				return err
 			}
 			fields["settings_json"], fields["status"], fields["pause_reason"] = encodeDramaSettings(settings), model.DramaStatusRunning, ""
@@ -408,9 +399,10 @@ func (s *Service) UpdateDramaGuideSource(userID, projectID string, req UpdateDra
 	if req.Chapters == nil && req.ReferenceText != nil {
 		return DramaSummary{}, BadAuthRequest("请将作品参考资料和正式正文一并提交")
 	}
+	previousFormat := production.NormalizeSourceFormat(project.SourceType)
 	format := strings.TrimSpace(req.SourceFormat)
 	if format == "" {
-		format = production.NormalizeSourceFormat(project.SourceType)
+		format = previousFormat
 	} else if format != production.SourceNovel && format != production.SourceScript && format != production.SourceStoryboard {
 		return DramaSummary{}, BadAuthRequest("素材类型必须为小说、剧本或分镜")
 	}
@@ -423,7 +415,8 @@ func (s *Service) UpdateDramaGuideSource(userID, projectID string, req UpdateDra
 		if current.GuideStep != model.DramaGuideConfiguring {
 			return repository.ErrDramaGuideChanged
 		}
-		settings := parseDramaSettings(current.SettingsJSON)
+		previousSettings := parseDramaSettings(current.SettingsJSON)
+		settings := previousSettings
 		if format != production.SourceNovel {
 			settings.EpisodeMode, settings.ChaptersPerEpisode = DramaEpisodeModeChapter, 1
 		}
@@ -434,31 +427,37 @@ func (s *Service) UpdateDramaGuideSource(userID, projectID string, req UpdateDra
 			if err != nil {
 				return err
 			}
-			existing = stored
-			input = make([]DramaChapterInput, 0, len(existing))
-			for _, chapter := range existing {
+			existing = make([]model.ProjectUnit, 0, len(stored))
+			input = make([]DramaChapterInput, 0, len(stored))
+			for _, chapter := range stored {
+				if chapter.Status == model.ProjectUnitStatusRemoved {
+					continue
+				}
+				existing = append(existing, chapter)
 				input = append(input, DramaChapterInput{Title: chapter.Title, Text: chapter.SourceText})
 			}
 		}
 		now := time.Now()
-		chapters, episodes, cursor, done, err := prepareDramaSource(projectID, input, nil, settings, format, existing, now)
+		chapters, err := prepareDramaGuideSourceChapters(projectID, input, existing, now)
 		if err != nil {
 			return err
 		}
 		if req.Chapters == nil {
 			selectedIDs := make([]string, 0, len(chapters))
 			for _, chapter := range chapters {
-				if chapter.Status == model.ProjectUnitStatusReady {
-					selectedIDs = append(selectedIDs, chapter.ID)
-				}
+				selectedIDs = append(selectedIDs, chapter.ID)
 			}
 			if err := tx.SetDramaGuideChapterSelection(projectID, selectedIDs); err != nil {
 				return err
 			}
-			if err := tx.ResetDramaGuideEpisodes(projectID, format, episodes, cursor, done); err != nil {
+			if _, err := rebuildDramaGuideEpisodes(tx, projectID, chapters, previousFormat, format, previousSettings, settings, now); err != nil {
 				return err
 			}
 		} else {
+			episodes, cursor, done, err := buildDramaGuideDraftEpisodes(projectID, format, chapters, settings, nil, now)
+			if err != nil {
+				return err
+			}
 			if req.ReferenceText != nil {
 				reference, err := dramaSourceReferenceUnit(projectID, *req.ReferenceText, now)
 				if err != nil {
@@ -480,51 +479,129 @@ func (s *Service) UpdateDramaGuideSource(userID, projectID string, req UpdateDra
 	return s.DramaSummary(userID, projectID)
 }
 
-func prepareDramaSource(projectID string, input []DramaChapterInput, selectedInput []int, settings DramaSettings, format string, existing []model.ProjectUnit, now time.Time) ([]model.ProjectUnit, []model.DramaEpisode, int, bool, error) {
-	if len(input) == 0 || len(input) > dramaMaxChapters {
-		return nil, nil, 0, false, BadAuthRequest("章节数量必须在 1 到 3000 之间")
+// 同一组原文章节沿用草稿集的身份。重建使用当前初始配置，作品素材类型不变时保留各集的类型。
+func rebuildDramaGuideEpisodes(tx *repository.Repository, projectID string, chapters []model.ProjectUnit, previousFormat, format string, previousSettings, settings DramaSettings, now time.Time) ([]model.DramaEpisode, error) {
+	if settings.EpisodeMode != DramaEpisodeModeChapter || len(chapters) == 0 {
+		return nil, tx.ResetDramaGuideEpisodes(projectID, format, nil, 0, settings.EpisodeMode == DramaEpisodeModeChapter)
 	}
-	selected, err := dramaSelectedChapters(selectedInput, len(input))
+	existing, err := tx.DramaEpisodes(projectID)
 	if err != nil {
-		return nil, nil, 0, false, err
+		return nil, err
+	}
+	var boundaries []int
+	if previousFormat == format && previousSettings.EpisodeMode == settings.EpisodeMode && previousSettings.ChaptersPerEpisode == settings.ChaptersPerEpisode {
+		boundaries = dramaGuideEpisodeBoundaries(chapters, existing, settings)
+	}
+	episodes, cursor, done, err := buildDramaGuideDraftEpisodes(projectID, format, chapters, settings, boundaries, now)
+	if err != nil {
+		return nil, err
+	}
+	byChapters := make(map[string]*model.DramaEpisode, len(existing))
+	for i := range existing {
+		episode := &existing[i]
+		byChapters[encodeStringList(decodeStringList(episode.ChapterIDsJSON))] = episode
+	}
+	for i := range episodes {
+		episode := &episodes[i]
+		if previous := byChapters[episode.ChapterIDsJSON]; previous != nil {
+			episode.ID, episode.CreatedAt = previous.ID, previous.CreatedAt
+			episode.Revision = previous.Revision + 1
+			if previousFormat == format {
+				episode.SourceFormat = previous.SourceFormat
+			}
+		}
+	}
+	if err := tx.ResetDramaGuideEpisodes(projectID, format, episodes, cursor, done); err != nil {
+		return nil, err
+	}
+	return episodes, nil
+}
+
+// 现有分集按集号覆盖完整正文时保留边界，避免把显式追加的草稿并回前一集。
+func dramaGuideEpisodeBoundaries(chapters []model.ProjectUnit, episodes []model.DramaEpisode, settings DramaSettings) []int {
+	boundaries := make([]int, 0, len(episodes))
+	covered := 0
+	for _, episode := range episodes {
+		// 单独保存制作设置不重建目录，已有集的快照才是生成该分组时的设置。
+		if episode.SettingsJSON != "" {
+			previous := parseDramaSettings(episode.SettingsJSON)
+			if previous.EpisodeMode != settings.EpisodeMode || previous.ChaptersPerEpisode != settings.ChaptersPerEpisode {
+				return nil
+			}
+		}
+		ids := decodeStringList(episode.ChapterIDsJSON)
+		if len(ids) == 0 || covered+len(ids) > len(chapters) {
+			return nil
+		}
+		for i, id := range ids {
+			if chapters[covered+i].ID != id {
+				return nil
+			}
+		}
+		covered += len(ids)
+		boundaries = append(boundaries, covered)
+	}
+	if covered != len(chapters) {
+		return nil
+	}
+	return boundaries
+}
+
+func buildDramaGuideDraftEpisodes(projectID, format string, chapters []model.ProjectUnit, settings DramaSettings, boundaries []int, now time.Time) ([]model.DramaEpisode, int, bool, error) {
+	if settings.EpisodeMode != DramaEpisodeModeChapter {
+		return nil, 0, false, nil
+	}
+	var episodes []model.DramaEpisode
+	if len(boundaries) == 0 {
+		var err error
+		episodes, err = groupDramaChapterEpisodesForStage(projectID, 1, chapters, settings.ChaptersPerEpisode, format, now, model.DramaEpisodeDraft)
+		if err != nil {
+			return nil, 0, false, err
+		}
+	} else {
+		episodes = make([]model.DramaEpisode, 0, len(boundaries))
+		start := 0
+		for i, end := range boundaries {
+			episode, err := newDramaChapterGroupEpisode(projectID, i+1, chapters[start:end], format, now, model.DramaEpisodeDraft)
+			if err != nil {
+				return nil, 0, false, err
+			}
+			episodes = append(episodes, episode)
+			start = end
+		}
+	}
+	initializeDramaEpisodeSettings(episodes, encodeDramaSettings(settings))
+	return episodes, len(chapters), true, nil
+}
+
+func prepareDramaGuideSourceChapters(projectID string, input []DramaChapterInput, existing []model.ProjectUnit, now time.Time) ([]model.ProjectUnit, error) {
+	if len(input) == 0 || len(input) > dramaMaxChapters {
+		return nil, BadAuthRequest("章节数量必须在 1 到 3000 之间")
 	}
 	chapters := make([]model.ProjectUnit, 0, len(input))
-	var produced []model.ProjectUnit
-	totalRunes, producedRunes := 0, 0
+	totalRunes := 0
 	for index, item := range input {
 		text := strings.TrimSpace(strings.ReplaceAll(item.Text, "\r\n", "\n"))
 		runes := utf8.RuneCountInString(text)
 		if runes > dramaMaxChapterRunes {
-			return nil, nil, 0, false, BadAuthRequest("单章不能超过 6 万字，请检查章节拆分")
+			return nil, BadAuthRequest("单章不能超过 6 万字，请检查章节拆分")
 		}
-		if selected[index] && runes > production.ScriptSourceChapterRunes {
-			return nil, nil, 0, false, BadAuthRequest(fmt.Sprintf("第 %d 章原文 %d 字，单章不超过 %d 字，请检查章节拆分", index+1, runes, production.ScriptSourceChapterRunes))
+		if runes > production.ScriptSourceChapterRunes {
+			return nil, BadAuthRequest(fmt.Sprintf("第 %d 章原文 %d 字，单章不超过 %d 字，请检查章节拆分", index+1, runes, production.ScriptSourceChapterRunes))
 		}
 		totalRunes += runes
-		status := model.ProjectUnitStatusReserved
-		if selected[index] {
-			status = model.ProjectUnitStatusReady
-		}
-		chapter := model.ProjectUnit{ID: newID(), ProjectID: projectID, Kind: model.ProjectUnitKindChapter, Title: truncateRunes(firstNonEmpty(strings.TrimSpace(item.Title), fmt.Sprintf("第 %d 章", index+1)), 200), SourceText: text, WordCount: runes, Status: status, Position: index, CreatedAt: now, UpdatedAt: now}
+		chapter := model.ProjectUnit{ID: newID(), ProjectID: projectID, Kind: model.ProjectUnitKindChapter, Title: truncateRunes(firstNonEmpty(strings.TrimSpace(item.Title), fmt.Sprintf("第 %d 章", index+1)), 200), SourceText: text, WordCount: runes, Status: model.ProjectUnitStatusReady, Position: index, CreatedAt: now, UpdatedAt: now}
 		if existing != nil {
-			chapter.ID, chapter.CreatedAt = existing[index].ID, existing[index].CreatedAt
+			// 元数据重建沿用原始位置，跳过已移出的原文也不会合并原本不相邻的章节。
+			chapter.ID, chapter.CreatedAt, chapter.Position = existing[index].ID, existing[index].CreatedAt, existing[index].Position
 		}
 		chapters = append(chapters, chapter)
-		if selected[index] {
-			produced = append(produced, chapter)
-			producedRunes += runes
-		}
 	}
-	if totalRunes == 0 || producedRunes == 0 {
-		return nil, nil, 0, false, BadAuthRequest("原文为空")
+	if totalRunes == 0 {
+		return nil, BadAuthRequest("原文为空")
 	}
 	if totalRunes > dramaMaxNovelRunes {
-		return nil, nil, 0, false, BadAuthRequest("原文不能超过 600 万字")
+		return nil, BadAuthRequest("原文不能超过 600 万字")
 	}
-	if settings.EpisodeMode != DramaEpisodeModeChapter {
-		return chapters, nil, 0, false, nil
-	}
-	episodes, err := groupDramaChapterEpisodesForStage(projectID, 1, produced, settings.ChaptersPerEpisode, format, now, model.DramaEpisodeDraft)
-	initializeDramaEpisodeSettings(episodes, encodeDramaSettings(settings))
-	return chapters, episodes, len(produced), true, err
+	return chapters, nil
 }

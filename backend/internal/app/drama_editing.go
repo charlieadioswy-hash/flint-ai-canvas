@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -80,10 +81,21 @@ func (s *Service) AddDramaEpisode(userID, projectID string, req AddDramaEpisodeR
 			if err := requireDramaGuideComplete(current); err != nil {
 				return err
 			}
-		} else if current.GuideStep != "" && current.GuideStep != model.DramaGuideAssets && current.GuideStep != model.DramaGuideStory && current.GuideStep != model.DramaGuideCompleted {
-			return BadAuthRequest("请先确认制作方案；配置阶段请保存制作范围")
+		} else {
+			switch current.GuideStep {
+			case "", model.DramaGuideAssets, model.DramaGuideStory, model.DramaGuideCompleted:
+			case model.DramaGuideConfiguring:
+				if !req.CreateDraft {
+					return BadAuthRequest("制作方案确认前只能追加分集草稿")
+				}
+			default:
+				return BadAuthRequest("请先确认制作方案")
+			}
 		}
 		episode.SettingsJSON = dramaInitialEpisodeSettingsJSON(*current)
+		if current.GuideStep == model.DramaGuideConfiguring {
+			episode.SettingsJSON = current.SettingsJSON
+		}
 		if err := tx.AddDramaEpisodeSource(project.ID, &chapter, &episode, placement); err != nil {
 			return err
 		}
@@ -112,7 +124,7 @@ func (s *Service) AddDramaEpisode(userID, projectID string, req AddDramaEpisodeR
 }
 
 // DeleteDramaEpisode 删除一集：剧本、分镜、剧情段、段视频与成片的版本和调度作业一并删除，后续集号前移一位；
-// 只属于这一集的原文退回原著目录的预留章节，之后可以重新加入制作。
+// 原文保留在原著目录；引导和按章分集作品将本集独有的章节标记为移出制作。
 // 这一集生成过视频时 confirm 必须是“第 N 集”（不计空白），否则返回 409 drama_episode_confirm_required。
 func (s *Service) DeleteDramaEpisode(userID, projectID, episodeID, confirm string) error {
 	project, _, err := s.dramaForUser(userID, projectID)
@@ -134,42 +146,46 @@ func (s *Service) DeleteDramaEpisode(userID, projectID, episodeID, confirm strin
 }
 
 func (s *Service) deleteDramaEpisode(projectID, episodeID, confirm string) error {
-	episode, err := s.repo.DramaEpisode(projectID, episodeID)
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return NewAppError(http.StatusNotFound, "这一集不存在或已删除，请刷新后重试")
-	}
-	if err != nil {
-		return err
-	}
-	want := model.DramaEpisodeDefaultTitle(episode.Number)
-	confirmed := false
-	if confirm = strings.TrimSpace(confirm); confirm != "" {
+	var want string
+	err := s.repo.Transaction(func(tx *repository.Repository) error {
+		current, err := tx.DramaProductionForUpdate(projectID)
+		if err != nil {
+			return err
+		}
+		episode, err := tx.DramaEpisode(projectID, episodeID)
+		if err != nil {
+			return err
+		}
+		want = model.DramaEpisodeDefaultTitle(episode.Number)
+		confirmed := strings.TrimSpace(confirm) != ""
 		// 集号可能刚因插入或删除变动：确认文字必须对上当前集号，对不上要求重新确认，不按旧集号删除。
-		if strings.Join(strings.Fields(confirm), "") != strings.Join(strings.Fields(want), "") {
+		if confirmed && strings.Join(strings.Fields(confirm), "") != strings.Join(strings.Fields(want), "") {
 			return dramaEpisodeConfirmError(want, fmt.Sprintf("确认文字不一致，请输入“%s”", want))
 		}
-		confirmed = true
-	}
-	episodes, err := s.repo.DramaEpisodes(projectID)
-	if err != nil {
-		return err
-	}
-	shared := map[string]bool{}
-	for _, other := range episodes {
-		if other.ID == episode.ID {
-			continue
+		episodes, err := tx.DramaEpisodeChapterRefs(projectID)
+		if err != nil {
+			return err
 		}
-		for _, id := range decodeStringList(other.ChapterIDsJSON) {
-			shared[id] = true
+		shared := map[string]bool{}
+		for _, other := range episodes {
+			if other.ID == episode.ID {
+				continue
+			}
+			for _, id := range decodeStringList(other.ChapterIDsJSON) {
+				shared[id] = true
+			}
 		}
-	}
-	release := []string{}
-	for _, id := range decodeStringList(episode.ChapterIDsJSON) {
-		if !shared[id] {
-			release = append(release, id)
+		var release []string
+		for _, id := range decodeStringList(episode.ChapterIDsJSON) {
+			if !shared[id] {
+				release = append(release, id)
+			}
 		}
-	}
-	err = s.repo.DeleteDramaEpisode(projectID, episode.ID, release, confirmed)
+		if err := protectDramaInitialAssetsSource(tx, current, episodeID, release); err != nil {
+			return err
+		}
+		return tx.DeleteDramaEpisode(current, episode, release, confirmed)
+	})
 	switch {
 	case err == nil:
 		return nil
@@ -185,6 +201,36 @@ func (s *Service) deleteDramaEpisode(projectID, episodeID, confirm string) error
 		return dramaEpisodeConfirmError(want, fmt.Sprintf("%s生成过分镜视频，删除后视频与成片无法恢复；请输入“%s”确认删除", want, want))
 	}
 	return err
+}
+
+func protectDramaInitialAssetsSource(tx *repository.Repository, current *model.DramaProduction, episodeID string, releaseChapterIDs []string) error {
+	if current.GuideStep != model.DramaGuideAssets || current.Stage != model.DramaStageBible {
+		return nil
+	}
+	job, err := tx.LatestDramaJob(current.ProjectID, model.DramaJobBible, "")
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch job.Status {
+	case model.DramaJobQueued, model.DramaJobRunning, model.DramaJobFailed:
+	default:
+		return nil
+	}
+	// 首次提取的集和原文只记录在作品级作业的 payload 中，失败后也会按原范围重试。
+	source, err := dramaInitialAssets(job)
+	if err != nil || source == nil {
+		return err
+	}
+	losesSourceChapter := slices.ContainsFunc(releaseChapterIDs, func(id string) bool {
+		return slices.Contains(source.SourceChapterIDs, id)
+	})
+	if slices.Contains(source.SourceEpisodeIDs, episodeID) || losesSourceChapter {
+		return dramaGuideConflict("本集是首次资产提取的正文，请完成资产提取后再删除")
+	}
+	return nil
 }
 
 func dramaEpisodeConfirmError(confirmText, message string) *AppError {
@@ -225,17 +271,25 @@ func (s *Service) DramaChapterOutline(userID, projectID string) ([]DramaChapterR
 	if err != nil {
 		return nil, err
 	}
-	episodeByChapter := map[string]int{}
-	for _, episode := range episodes {
+	episodeByChapter := map[string]*model.DramaEpisode{}
+	for i := range episodes {
+		episode := &episodes[i]
 		for _, id := range decodeStringList(episode.ChapterIDsJSON) {
 			if _, exists := episodeByChapter[id]; !exists {
-				episodeByChapter[id] = episode.Number
+				episodeByChapter[id] = episode
 			}
 		}
 	}
 	result := make([]DramaChapterRef, 0, len(units))
 	for _, unit := range units {
-		result = append(result, DramaChapterRef{ID: unit.ID, Title: unit.Title, Position: unit.Position, WordCount: unit.WordCount, Reserved: unit.Status == model.ProjectUnitStatusReserved, EpisodeNumber: episodeByChapter[unit.ID]})
+		chapter := DramaChapterRef{
+			ID: unit.ID, Title: unit.Title, Position: unit.Position, WordCount: unit.WordCount,
+			Reserved: unit.Status == model.ProjectUnitStatusReserved, Removed: unit.Status == model.ProjectUnitStatusRemoved,
+		}
+		if episode := episodeByChapter[unit.ID]; episode != nil {
+			chapter.EpisodeID, chapter.EpisodeNumber = episode.ID, episode.Number
+		}
+		result = append(result, chapter)
 	}
 	return result, nil
 }

@@ -19,6 +19,7 @@ import (
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/platform"
 	"yingce/backend/internal/repository"
 )
 
@@ -178,6 +179,53 @@ func TestDramaStoryboardAdmissionUsesRealImageTaskAndQuote(t *testing.T) {
 	request.ConfirmationToken = "different"
 	if _, err := s.ExecuteDramaStoryboard("user", "drama-project", board.ID, request); !isAppErrorStatus(err, 409) {
 		t.Fatalf("changed operation payload = %v", err)
+	}
+}
+
+func TestDramaStoryboardEpisodeDeleteProtectsTasksAndRemovesHistory(t *testing.T) {
+	svc, db, board := storyboardFixture(t, 2, 2, 1)
+	const user, project, episode = "user", "drama-project", "episode"
+	svc.coordinator = platform.NewCoordinatorWithRedis(nil, t.Name())
+	if err := svc.repo.UpdateDramaProduction(project, map[string]any{"plan_done": true}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", episode).Update("number", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&model.DramaEpisode{ID: "other-episode", ProjectID: project, Number: 2},
+		&model.DramaStoryboardBoard{ID: "other-board", ProjectID: project, EpisodeID: "other-episode", UserID: user},
+		&model.DramaStoryboardCell{ID: "deleted-cell", ProjectID: project, BoardID: board.ID},
+		&model.DramaStoryboardCell{ID: "other-cell", ProjectID: project, BoardID: "other-board"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	task, err := svc.ExecuteDramaStoryboard(user, project, board.ID, storyboardConfirmed(t, svc, board))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteDramaEpisode(user, project, episode, ""); !isAppErrorStatus(err, 409) {
+		t.Fatalf("active storyboard task must block episode deletion: %v", err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Update("status", model.TaskStatusCancelled).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteDramaEpisode(user, project, episode, ""); err != nil {
+		t.Fatalf("delete episode after storyboard task cancellation: %v", err)
+	}
+	var boards []model.DramaStoryboardBoard
+	if err := db.Where("project_id = ?", project).Find(&boards).Error; err != nil || len(boards) != 1 || boards[0].ID != "other-board" {
+		t.Fatalf("only the surviving episode's storyboard may remain: %+v %v", boards, err)
+	}
+	var cells []model.DramaStoryboardCell
+	if err := db.Where("project_id = ?", project).Find(&cells).Error; err != nil || len(cells) != 1 || cells[0].ID != "other-cell" {
+		t.Fatalf("only the surviving episode's storyboard cells may remain: %+v %v", cells, err)
+	}
+	stored, err := svc.repo.TaskForUser(user, task.ID)
+	if err != nil || stored.Status != model.TaskStatusCancelled {
+		t.Fatalf("deleting the episode must retain its task record: %+v %v", stored, err)
 	}
 }
 

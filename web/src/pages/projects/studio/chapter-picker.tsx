@@ -84,7 +84,7 @@ function ChapterPickerSession({ summary, blockedReason, busy = false, onClose, o
         words: chapter.wordCount,
         warn: chapter.reserved && chapter.wordCount > EPISODE_SOURCE_CHARS,
         disabled: !chapter.reserved,
-        note: chapter.reserved ? "待加入制作" : chapter.episodeNumber ? `第 ${chapter.episodeNumber} 集` : "已加入制作",
+        note: chapter.removed ? "已从分集移除" : chapter.reserved ? "待加入制作" : chapter.episodeNumber ? `第 ${chapter.episodeNumber} 集` : "已加入制作",
     }));
     const preview = chapters.find((chapter) => chapter.id === previewId) || chapters.find((chapter) => chapter.reserved) || chapters[0];
     const previewIndex = chapters.findIndex((chapter) => chapter.id === preview?.id);

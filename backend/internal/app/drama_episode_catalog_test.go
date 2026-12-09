@@ -1,6 +1,7 @@
 package app
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -348,6 +349,43 @@ func TestDramaEpisodeCatalogDeletionDoesNotRecreateTheEpisode(t *testing.T) {
 	}
 	if len(fake.requests) != 0 {
 		t.Fatal("catalog refresh and extraction admission must not call models")
+	}
+}
+
+func TestDramaEpisodeDeleteRollsBackWhenVersionUpdateFails(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	before := createGuidedDrama(t, svc, DramaChapterInput{Text: "甲"}, DramaChapterInput{Text: "乙"}, DramaChapterInput{Text: "丙"})
+	projectID, episodeID := before.Project.ID, before.Episodes[1].ID
+	chapters := loadGuideChapters(t, svc, projectID)
+	versionError := errors.New("production version update failed")
+	const callback = "test:reject_delete_version_update"
+	updates := fake.db.Callback().Update()
+	if err := updates.Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		fields, _ := tx.Statement.Dest.(map[string]any)
+		if _, updatesCursor := fields["plan_cursor"]; tx.Statement.Table == "drama_productions" && updatesCursor {
+			tx.AddError(versionError)
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.DeleteDramaEpisode("usr-drama", projectID, episodeID, ""); !errors.Is(err, versionError) {
+		t.Fatalf("expected the reported version update failure: %v", err)
+	}
+	if err := updates.Remove(callback); err != nil {
+		t.Fatal(err)
+	}
+	after := guideSummary(t, svc, projectID)
+	if after.Production.Revision != before.Production.Revision || after.Production.PlanCursor != before.Production.PlanCursor ||
+		!reflect.DeepEqual(after.Episodes, before.Episodes) || !reflect.DeepEqual(loadGuideChapters(t, svc, projectID), chapters) {
+		t.Fatalf("a failed update must roll back episode deletion, renumbering, and chapter removal: before=%+v after=%+v", before, after)
+	}
+	if err := svc.DeleteDramaEpisode("usr-drama", projectID, episodeID, ""); err != nil {
+		t.Fatalf("episode deletion should succeed when retried: %v", err)
+	}
+	retried := guideSummary(t, svc, projectID)
+	if retried.Production.Revision != before.Production.Revision+1 || len(retried.Episodes) != 2 || retried.Episodes[1].ID != before.Episodes[2].ID ||
+		retried.Episodes[1].Number != 2 {
+		t.Fatalf("the retry must apply the deletion exactly once: %+v", retried)
 	}
 }
 
