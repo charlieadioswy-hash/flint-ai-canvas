@@ -75,9 +75,10 @@ async function render(onOptimize: OptimizationProps["onOptimize"], optimizationU
 const positive = () => host.querySelector<HTMLTextAreaElement>('[aria-label="发送给模型的正向提示词"]')!;
 const negative = () => host.querySelector<HTMLTextAreaElement>('[aria-label="发送给模型的负向提示词"]')!;
 
-async function enterPrompt(input: HTMLTextAreaElement, value: string) {
+async function enterPrompt(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
     await act(async () => {
-        Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, value);
+        const prototype = input.tagName === "TEXTAREA" ? dom.HTMLTextAreaElement.prototype : dom.HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(prototype, "value")!.set!.call(input, value);
         input.dispatchEvent(new dom.Event("input", { bubbles: true }));
     });
     expect(input.value).toBe(value);
@@ -89,7 +90,39 @@ function findButton(label: string) {
     return button!;
 }
 
-test("用键盘切换到仅使用线稿图后，焦点移到蒙版上传按钮", async () => {
+const noop = () => {};
+const wizardProps: Omit<ComponentProps<typeof ScreenWizard>, "step" | "fields" | "onChange"> = {
+    controls: {
+        config: defaultConfig,
+        model: "",
+        setModel: noop,
+        size: "",
+        setSize: noop,
+        mask: null,
+        clearMask: noop,
+        maskMode: "alpha",
+        prompt: "",
+        advanced: screenDefaultSettings(defaultConfig, ""),
+        setAdvanced: noop,
+        results: [],
+        selectedResultId: "",
+        setSelectedResultId: noop,
+        busy: false,
+        uploading: false,
+        loading: false,
+        canGenerate: false,
+        generate: noop,
+        openCanvas: noop,
+        downloadResult: noop,
+    },
+    onUploadUV: noop,
+    onUploadDisplayMask: noop,
+    onClearDisplayMask: noop,
+    onUploadSubject: noop,
+    onClearSubject: noop,
+    onDeliveryWidthChange: noop,
+};
+
 test("同一底图只生成一次精修提示词，每次提交后继续编辑上次提示词", async () => {
     const starts: { imageModel: string; textModel: string }[] = [];
     const submissions: { prompt: string; imageModel: string; textModel: string }[] = [];
@@ -162,48 +195,11 @@ test("同一底图只生成一次精修提示词，每次提交后继续编辑�
     expect(starts).toHaveLength(1);
 });
 
-    const noop = () => {};
+test("用键盘切换到仅使用线稿图后，焦点移到蒙版上传按钮", async () => {
     const lineDrawing = { url: "blob:line-drawing", name: "线稿图.png", width: 1280, height: 720 };
     function StructureStep() {
         const [mask, setMask] = useState<string | undefined>("blob:display-mask");
-        return (
-            <ScreenWizard
-                step={1}
-                fields={emptyScreenWizardFields()}
-                onChange={noop}
-                controls={{
-                    config: defaultConfig,
-                    model: "",
-                    setModel: noop,
-                    profile: undefined,
-                    size: "",
-                    setSize: noop,
-                    mask: lineDrawing,
-                    clearMask: noop,
-                    maskMode: "alpha",
-                    prompt: "",
-                    advanced: screenDefaultSettings(defaultConfig, ""),
-                    setAdvanced: noop,
-                    effectiveMaskUrl: mask,
-                    results: [],
-                    selectedResultId: "",
-                    setSelectedResultId: noop,
-                    busy: false,
-                    uploading: false,
-                    loading: false,
-                    canGenerate: false,
-                    generate: noop,
-                    openCanvas: noop,
-                    downloadResult: noop,
-                }}
-                onUploadUV={noop}
-                onUploadDisplayMask={noop}
-                onClearDisplayMask={() => setMask(undefined)}
-                onUploadSubject={noop}
-                onClearSubject={noop}
-                onDeliveryWidthChange={noop}
-            />
-        );
+        return <ScreenWizard {...wizardProps} step={1} fields={emptyScreenWizardFields()} onChange={noop} controls={{ ...wizardProps.controls, mask: lineDrawing, effectiveMaskUrl: mask }} onClearDisplayMask={() => setMask(undefined)} />;
     }
     await act(async () => root.render(<StructureStep />));
     const clear = findButton("仅使用线稿图");
@@ -212,6 +208,61 @@ test("同一底图只生成一次精修提示词，每次提交后继续编辑�
     await act(async () => clear.dispatchEvent(new dom.MouseEvent("click", { bubbles: true, detail: 0 })));
     expect(clear.isConnected).toBe(false);
     expect(document.activeElement?.getAttribute("aria-label")).toBe("上传显示范围蒙版");
+});
+
+test("光照预设仅在第二步展示，第四步保留选中的光照并允许修改", async () => {
+    let changes = 0;
+    function LightingWizard({ step }: Pick<ComponentProps<typeof ScreenWizard>, "step">) {
+        const [fields, setFields] = useState(emptyScreenWizardFields);
+        return (
+            <ScreenWizard
+                {...wizardProps}
+                step={step}
+                fields={fields}
+                onChange={(patch) => {
+                    changes++;
+                    setFields((current) => ({ ...current, ...patch }));
+                }}
+            />
+        );
+    }
+    const renderStep = (step: ComponentProps<typeof ScreenWizard>["step"]) => act(async () => root.render(<LightingWizard step={step} />));
+    const presets = () => host.querySelector('[role="group"][aria-label="光照预设"]');
+    const lightingInput = () => [...host.querySelectorAll("label")].find((label) => label.textContent?.startsWith("光照方向与氛围"))?.control as HTMLInputElement | undefined;
+
+    await renderStep(1);
+    expect(presets()).toBeNull();
+    await renderStep(2);
+    expect([...presets()!.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["暖金主光", "冷蓝轮廓", "侧面柔光"]);
+    expect(lightingInput()).toBeUndefined();
+    const coldLight = findButton("冷蓝轮廓");
+    await act(async () => coldLight.click());
+    expect(coldLight.getAttribute("aria-pressed")).toBe("true");
+    expect(changes).toBe(1);
+
+    await renderStep(3);
+    expect(presets()).toBeNull();
+    await renderStep(2);
+    await act(async () => findButton("冷蓝轮廓").click());
+    expect(changes).toBe(1);
+
+    await renderStep(4);
+    expect(presets()).toBeNull();
+    const input = lightingInput()!;
+    expect(input.getAttribute("aria-required")).toBe("true");
+    const presetText = "Cool blue rim light from the rear with a soft frontal fill.";
+    expect(input.value).toBe(presetText);
+    const edited = "后墙保留冷蓝轮廓光，右侧增加柔和补光。";
+    await enterPrompt(input, edited);
+    expect(positive().value).toContain(edited);
+
+    await renderStep(2);
+    const previousPreset = findButton("冷蓝轮廓");
+    expect(previousPreset.getAttribute("aria-pressed")).toBe("false");
+    await act(async () => previousPreset.click());
+    expect(previousPreset.getAttribute("aria-pressed")).toBe("true");
+    await renderStep(4);
+    expect(lightingInput()?.value).toBe(presetText);
 });
 
 test("问号显示说明与示例，Escape 和键盘移动焦点都能关闭弹层", async () => {

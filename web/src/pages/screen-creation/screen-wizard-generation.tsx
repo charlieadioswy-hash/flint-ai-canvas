@@ -13,12 +13,6 @@ import { ScreenCreationAdvanced } from "./screen-creation-advanced";
 import type { ScreenWizardProps } from "./screen-wizard";
 import { ScreenWizardPromptEditor } from "./screen-wizard-prompt-editor";
 
-const lights = [
-    { name: "暖金主光", file: "golden-hour", text: "Warm golden key light from above with a soft shadow behind the subject." },
-    { name: "冷蓝轮廓", file: "blue-backlight", text: "Cool blue rim light from the rear with a soft frontal fill." },
-    { name: "侧面柔光", file: "rembrandt", text: "Soft side lighting with gentle shadows that reveal surface texture and frame depth." },
-];
-
 export function ScreenWizardGeneration({ fields, onChange, controls, originalUV, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
     const [sizeOpen, setSizeOpen] = useState(false);
     const disabled = controls.busy || controls.uploading || controls.loading;
@@ -67,18 +61,7 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
             {(protocol === "liblib-image" || Boolean(controls.advanced.additionalNetwork?.length)) && (
                 <LiblibLoraFields value={controls.advanced.additionalNetwork} profile={controls.profile?.lora} protocol={protocol} disabled={disabled} onChange={(additionalNetwork) => controls.setAdvanced({ additionalNetwork })} />
             )}
-            <div className="screen-creation-field">
-                <span>光照预设</span>
-                <div className="screen-wizard-lights" role="group" aria-label="光照预设">
-                    {lights.map((light) => (
-                        <button key={light.file} type="button" aria-pressed={fields.lighting === light.text} onClick={() => onChange({ lighting: light.text })}>
-                            <img src={"/lighting-presets/" + light.file + ".png"} alt="" loading="lazy" />
-                            <span>{light.name}</span>
-                        </button>
-                    ))}
-                </div>
-            </div>
-            <WizardText label="光照方向与氛围" required value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="选择预设或自行填写" />
+            <WizardText label="光照方向与氛围" required value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="可在第 2 步选择预设，或直接填写" />
             <WizardText
                 label="表面材质"
                 required

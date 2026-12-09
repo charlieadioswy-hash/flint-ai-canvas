@@ -1150,7 +1150,9 @@ export function useScreenCreation(): ScreenStudioProps {
             }
             return next;
         });
-        setCompleted((previous) => previous.filter((s) => s !== step && s !== 4 && s !== 5));
+        // A lighting preset lives in step 2, but editing it only affects the generation and delivery steps.
+        const lightingOnly = patch.lighting !== undefined && Object.keys(patch).length === 1;
+        setCompleted((previous) => previous.filter((s) => (lightingOnly || s !== step) && s !== 4 && s !== 5));
     };
     const previewImage = (image: ScreenImage | null) => (image ? { ...image, name: image.name || "图片" } : null);
     return {

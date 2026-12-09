@@ -35,6 +35,12 @@ const stepContent = [
     { title: "设置光影并生成", hint: "选择本次使用的模型，核对光照、材质与生成输入。", preview: "生成输入预览", icon: Layers3 },
 ];
 
+const lightingPresets = [
+    { name: "暖金主光", file: "golden-hour", text: "Warm golden key light from above with a soft shadow behind the subject." },
+    { name: "冷蓝轮廓", file: "blue-backlight", text: "Cool blue rim light from the rear with a soft frontal fill." },
+    { name: "侧面柔光", file: "rembrandt", text: "Soft side lighting with gentle shadows that reveal surface texture and frame depth." },
+];
+
 const subjectHelp = {
     position: {
         description: "按观众看到的方向写左、右或中央，再用折角、圆台或内框作为参照。模型会根据位置描述和结构图近似安排主体。",
@@ -254,6 +260,24 @@ export function ScreenWizard(props: ScreenWizardProps) {
                             <WizardText label="边框材质" required value={fields.frameMaterial} setValue={(frameMaterial) => onChange({ frameMaterial })} placeholder="例如，雕花胡桃木或拉丝金属" />
                             <WizardText label="边框造型" required value={fields.frameShape} setValue={(frameShape) => onChange({ frameShape })} placeholder="例如，双层边框沿转角连续衔接" />
                             <WizardText label="屏内空间" multi value={fields.space} setValue={(space) => onChange({ space })} placeholder="顶面、侧壁与后墙怎样衔接" />
+                            <div className="screen-creation-field">
+                                <span>光照预设</span>
+                                <div className="screen-wizard-lights" role="group" aria-label="光照预设">
+                                    {lightingPresets.map((light) => (
+                                        <button
+                                            key={light.file}
+                                            type="button"
+                                            aria-pressed={fields.lighting === light.text}
+                                            onClick={() => {
+                                                if (fields.lighting !== light.text) onChange({ lighting: light.text });
+                                            }}
+                                        >
+                                            <img src={"/lighting-presets/" + light.file + ".png"} alt="" loading="lazy" />
+                                            <span>{light.name}</span>
+                                        </button>
+                                    ))}
+                                </div>
+                            </div>
                             {fields.legacyPrompt && (
                                 <details>
                                     <summary>原场景画面描述</summary>

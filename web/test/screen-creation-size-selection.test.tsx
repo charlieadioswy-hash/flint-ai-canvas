@@ -446,6 +446,51 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         });
     });
 
+    test("已保存的场景更换光照后可以直接返回生成，并恢复新光照", async () => {
+        const [{ createScreenProject }, { useCanvasStore }, sync, { emptyScreenWorkflow }] = await Promise.all([
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+        ]);
+        const uv = { storageKey: "resource:lighting-uv", width: 1280, height: 720 };
+        const draft = emptyScreenWorkflow().drafts.main;
+        const lighting = "Cool blue rim light from the rear with a soft frontal fill.";
+        const id = createScreenProject("已保存的场景", {
+            ...draft,
+            step: 2,
+            completedSteps: [1, 2, 3, 4],
+            model,
+            uv,
+            originalUV: uv,
+            fields: { ...draft.fields, scene: "A music box", frameMaterial: "Brass", frameShape: "Arch", finish: "Matte", lighting: "Warm light", promptOverride: "A brightly lit music box" },
+        });
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const path = "/screen-creation/" + id;
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        try {
+            await withScreen(path, async (screen) => {
+                expect(screen().prompt).toBe("A brightly lit music box");
+                await act(async () => screen().onFieldsChange({ lighting }));
+                expect(screen().completedSteps).toEqual([1, 2, 3]);
+                await act(async () => screen().goStep(4));
+                expect(screen().canGenerate, screen().disabledReason).toBe(true);
+                expect(screen().prompt).toContain(lighting);
+            });
+            await withScreen(path, async (screen) => {
+                expect(screen().step).toBe(4);
+                expect(screen().fields.lighting).toBe(lighting);
+                expect(screen().completedSteps).toEqual([1, 2, 3]);
+                await act(async () => screen().goStep(2));
+                await act(async () => screen().onFieldsChange({ frameShape: "Square" }));
+                await act(async () => screen().goStep(4));
+                expect(screen().disabledReason).toBe("请在第 2 步保存场景与边框");
+            });
+        } finally {
+            load.mockRestore();
+        }
+    });
+
     test("同步的草稿更新进入表单，修改边框保留另一设备的场景描述", async () => {
         const [{ createScreenProject }, { useCanvasStore }, sync] = await Promise.all([import("../src/pages/screen-creation/screen-project-storage"), import("../src/stores/canvas/use-canvas-store"), import("../src/services/user-data-sync")]);
         const id = createScreenProject("云端草稿");
