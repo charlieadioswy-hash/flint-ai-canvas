@@ -297,18 +297,19 @@ type DramaTake struct {
 
 // DramaJob 是调度队列中的一项工作；任务创建延迟到派发时，保证使用最新数据。
 type DramaJob struct {
-	ID          string `json:"id" gorm:"primaryKey;size:36"`
-	ProjectID   string `json:"projectId" gorm:"size:36;index:idx_drama_jobs_project_status,priority:1"`
-	Status      string `json:"status" gorm:"size:16;index:idx_drama_jobs_project_status,priority:2"`
-	Kind        string `json:"kind" gorm:"size:16"`
-	EpisodeID   string `json:"episodeId,omitempty" gorm:"index;size:36"`
-	ShotID      string `json:"shotId,omitempty" gorm:"index;size:36"`
-	CastID      string `json:"castId,omitempty" gorm:"size:36"`
-	TaskID      string `json:"taskId,omitempty" gorm:"index;size:36"`
-	Priority    int    `json:"priority"`
-	Attempt     int    `json:"attempt"`
-	Label       string `json:"label" gorm:"size:240"`
-	PayloadJSON string `json:"-" gorm:"type:text"`
+	ID          string   `json:"id" gorm:"primaryKey;size:36"`
+	ProjectID   string   `json:"projectId" gorm:"size:36;index:idx_drama_jobs_project_status,priority:1"`
+	Status      string   `json:"status" gorm:"size:16;index:idx_drama_jobs_project_status,priority:2"`
+	Kind        string   `json:"kind" gorm:"size:16"`
+	EpisodeID   string   `json:"episodeId,omitempty" gorm:"index;size:36"`
+	ShotID      string   `json:"shotId,omitempty" gorm:"index;size:36"`
+	ShotIDs     []string `json:"shotIds,omitempty" gorm:"-"`
+	CastID      string   `json:"castId,omitempty" gorm:"size:36"`
+	TaskID      string   `json:"taskId,omitempty" gorm:"index;size:36"`
+	Priority    int      `json:"priority"`
+	Attempt     int      `json:"attempt"`
+	Label       string   `json:"label" gorm:"size:240"`
+	PayloadJSON string   `json:"-" gorm:"type:text"`
 	// AttemptsJSON 记录每次提交过的任务（重试会清空 TaskID），用于在队列里回看历次请求。
 	AttemptsJSON     string     `json:"-" gorm:"type:text"`
 	Error            string     `json:"error" gorm:"type:text"`

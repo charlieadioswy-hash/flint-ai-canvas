@@ -9,4 +9,6 @@ type (
 	DramaShotMediaAdoptRequest  = app.DramaShotMediaAdoptRequest
 	DramaShotMediaView          = app.DramaShotMediaView
 	DramaShotMediaPreflight     = app.DramaShotMediaPreflight
+	DramaShotGroupMediaRequest  = app.DramaShotGroupMediaRequest
+	DramaShotVideoPromptRequest = app.DramaShotVideoPromptRequest
 )

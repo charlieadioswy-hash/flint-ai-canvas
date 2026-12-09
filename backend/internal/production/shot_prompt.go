@@ -357,6 +357,30 @@ func ShotVideoCameraPrompt(prompt, shotSize, inheritedCamera, explicit string) s
 	return strings.TrimSpace(strings.Join(retained, "\n") + "\n运镜要求：" + CameraPresetRule(intent) + "。如正文中的运镜描述与本项冲突，以本项为准；人物动作、场景与对白照原文执行。")
 }
 
+// ShotVideoGroupBody removes the generated single-request wrapper before a
+// shot is assigned a span in a shared timeline. The shot's scene, movement,
+// dialogue and manual prose remain in the body.
+func ShotVideoGroupBody(prompt string) string {
+	title, rest, ok := strings.Cut(strings.TrimSpace(prompt), "\n")
+	if !ok || !shotVideoPromptTitle.MatchString(title) {
+		return prompt
+	}
+	lines := strings.Split(rest, "\n")
+	for i, line := range lines {
+		switch {
+		case i <= 1 && strings.HasSuffix(line, "｜1个镜头"):
+			lines[i] = ""
+		case line == "仅生成当前一个镜头，完整覆盖下方时间范围；保持本场景的服装、道具状态、光线方向和机位轴线连续。":
+			lines[i] = "保持本场景的服装、道具状态、光线方向和机位轴线连续。"
+		default:
+			if match := shotWrittenHeading.FindStringSubmatch(line); len(match) > 0 {
+				lines[i] = "【景别与运镜：" + match[4] + "】"
+			}
+		}
+	}
+	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
 // 不复用段首栏目：其中可混有首镜动作、跨镜情绪变化和依赖上一段尾帧的指令。
 func writtenShotBody(in ShotVideoPromptInput, seconds int) (string, bool) {
 	shot := in.Segment.Shots[in.ShotIndex]

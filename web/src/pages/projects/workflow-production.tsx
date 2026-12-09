@@ -1,14 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Select } from "antd";
 import { Clapperboard, Film, Package, RefreshCw } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
-import { ensureDramaEpisodeStoryboard, getDramaEpisode, getDramaWorkflowReadiness, renderDramaEpisode, retryFailedDrama, type DramaEpisodeDetail, type DramaEpisodeRow, type DramaJob, type DramaSegment, type DramaSummary } from "@/services/api/drama";
+import { ensureDramaEpisodeStoryboard, getDramaEpisode, retryFailedDrama, type DramaEpisodeDetail, type DramaEpisodeRow, type DramaJob, type DramaSegment, type DramaSummary } from "@/services/api/drama";
 import { useUserStore } from "@/stores/use-user-store";
 
-import { SimpleEpisodeFinalCard } from "./simple-studio-final-card";
 import { SimpleStudioSegmentEditor } from "./simple-studio-segment-editor";
 import { CastEditorDialog } from "./studio/cast-editor-dialog";
 import { AssetPackageModal } from "./studio/asset-transfer";
@@ -19,9 +18,11 @@ import { useDramaMediaAction } from "./studio/use-drama-media-action";
 import { DramaMediaActionProvider } from "./studio/drama-media-action-context";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { WorkflowBatch } from "./workflow-batch";
+import { WorkflowEpisodeVideoPreview } from "./workflow-episode-video-preview";
 import { WorkflowStoryboardPage } from "./workflow-storyboard-page";
 import { WorkflowStoryboardDraft } from "./workflow-storyboard-draft";
 import { WorkflowShotMediaDialog } from "./workflow-shot-media-dialog";
+import { WorkflowShotGroupEditor } from "./workflow-shot-group-editor";
 import { keepWorkflowQuery, useWorkflowJobNavigation, workflowPath } from "./workflow-job-navigation";
 import { episodeAssetsPending, episodeCanPreview, isWorkflowStepAllowed } from "./workflow-state";
 import "./drama.css";
@@ -61,10 +62,6 @@ function textFailure(episode: DramaEpisodeRow, detail?: DramaEpisodeDetail) {
 function renderFailure(episode: DramaEpisodeRow, detail?: DramaEpisodeDetail) {
     const current = detail?.episode || episode;
     return current.stage === "render" ? current.error : "";
-}
-
-function readyVideos(detail?: DramaEpisodeDetail) {
-    return (detail?.segments || []).filter((segment) => segment.videoStatus === "ready" && segment.videoResourceId && (segment.videoSeconds || 0) > 0).length;
 }
 
 function needsStoryboard(detail: DramaEpisodeDetail, assetStageRevision?: number) {
@@ -117,7 +114,6 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
     const refresh = useCallback(async () => {
         await queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) });
         void invalidate();
-        void queryClient.invalidateQueries({ queryKey: ["drama", projectId, "workflow-readiness"] });
         void queryClient.invalidateQueries({ queryKey: ["drama-shot-media", userId, projectId] });
         await onChanged();
     }, [invalidate, onChanged, projectId, queryClient, userId]);
@@ -149,20 +145,15 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
     }, [projectId, queryClient, summary]);
 
     const retry = useMutation({
-        mutationFn: ({ episodeId, target, ticket }: { episodeId: string; target: "text" | "render"; ticket: ReturnType<typeof operation.capture> }) => {
+        mutationFn: ({ episodeId, ticket }: { episodeId: string; ticket: ReturnType<typeof operation.capture> }) => {
             if (!operation.isCurrent(ticket)) throw new Error("作品或账号已切换，请重新操作");
-            if (target === "render" && guidedRender) {
-                const ready = episodeReadiness(episodeId);
-                if (!ready?.canRender) throw new Error(ready?.renderBlockingReason || "本集视频或合成任务尚未就绪");
-                return renderDramaEpisode(ticket.projectId, episodeId, { expectedRevision: ready.revision });
-            }
-            return retryFailedDrama(ticket.projectId, episodeId, target);
+            return retryFailedDrama(ticket.projectId, episodeId, "text");
         },
-        onSuccess: (result, { target, ticket }) => {
+        onSuccess: (result, { ticket }) => {
             if (!operation.isCurrent(ticket)) return;
             void refresh();
-            if (result.jobs > 0) message.success(target === "render" ? "已提交本集成片合成重试" : "已提交本集重试");
-            else message.info(target === "render" ? "本集没有可重试的失败合成任务，已刷新最新状态" : "本集没有可重试的失败文字任务，已刷新最新状态");
+            if (result.jobs > 0) message.success("已提交本集重试");
+            else message.info("本集没有可重试的失败文字任务，已刷新最新状态");
         },
         onError: (error, { ticket }) => {
             if (operation.isCurrent(ticket)) message.error(error instanceof Error ? error.message : "重试失败");
@@ -174,7 +165,6 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
     const selectedStatus = search.get("status");
     const status = !selectedStatus || selectedStatus === "blocked" ? "all" : selectedStatus;
     const guideStep = summary.guide?.step || summary.production.guideStep;
-    const guidedRender = Boolean(guideStep && guideStep !== "completed");
     const canStartStoryboard = guideStep !== "configuring" && !episodeAssetsPending(summary, activeEpisodeId);
     const assetGuidePaused = guideStep === "assets" && summary.production.status === "paused";
     const activeEpisodeIndex = episodes.findIndex((episode) => episode.id === activeEpisodeId);
@@ -227,20 +217,6 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
         activeEpisodeId,
         operation,
     ]);
-    const readiness = useQuery({
-        queryKey: ["drama", projectId, "workflow-readiness", userId, summary.production.revision],
-        queryFn: ({ signal }) => getDramaWorkflowReadiness(projectId, signal),
-        enabled: Boolean(projectId && userId && step === "preview"),
-        refetchInterval: jobsActive ? 2_500 : false,
-    });
-    const readinessCurrent = !readiness.isError && readiness.data?.revision === summary.production.revision && readiness.data.guideStep === guideStep;
-    const episodeReadiness = (episodeId: string) => {
-        if (!readinessCurrent) return undefined;
-        const row = readiness.data?.episodes.find((item) => item.episodeId === episodeId);
-        const query = queries.find((query) => query.data?.episode.id === episodeId);
-        const detail = query?.data;
-        return row && detail && !query.isError && row.revision === detail.episode.revision ? row : undefined;
-    };
     const openDetail = queries.find((query) => query.data?.episode.id === activeEpisodeId)?.data;
     const currentEpisode = episodes.find((episode) => episode.id === activeEpisodeId);
     const canPreview = step === "story" && currentEpisode && isWorkflowStepAllowed(summary, "preview", { manualPreview: true, episodeId: currentEpisode.id });
@@ -330,6 +306,8 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
         });
     const mediaShot = step === "story" && search.get("editor") === "media" ? openDetail?.shots.find((shot) => shot.id === search.get("shot")) : undefined;
     const mediaSegmentShots = mediaShot ? openDetail?.shots.filter((shot) => shot.segmentIndex === mediaShot.segmentIndex) : undefined;
+    const groupShotIds = step === "story" && search.get("editor") === "multi-shot" ? (search.get("shot") || "").split(",").filter(Boolean) : undefined;
+    const groupShots = groupShotIds && openDetail ? openDetail.shots.filter((shot) => groupShotIds.includes(shot.id)).sort((left, right) => left.position - right.position) : undefined;
     const requestPrompt = (episode: DramaEpisodeRow, segment: DramaSegment) => {
         media.requestAction({ action: "segment_prompt", targetId: segment.id, episodeId: episode.id, episodeNumber: episode.number, segmentTitle: segment.title, targetRevision: segment.revision });
     };
@@ -359,6 +337,26 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                         onChanged={() => void refresh()}
                         onDirtyChange={mediaEditingChanged}
                     />
+                ) : groupShotIds && activeEpisodeQuery?.isPending ? (
+                    <WorkspaceLoadingState label="正在读取多镜头工作区" />
+                ) : groupShotIds ? (
+                    groupShots && groupShots.length >= 2 && groupShots.length === groupShotIds.length ? (
+                        <WorkflowShotGroupEditor
+                            key={JSON.stringify([userId, projectId, activeEpisodeId, groupShots.map((shot) => shot.id)])}
+                            projectId={projectId}
+                            episodeId={activeEpisodeId}
+                            userId={userId}
+                            shots={groupShots}
+                            onClose={() => openShot(activeEpisodeId, undefined, undefined, true)}
+                            onDirtyChange={mediaEditingChanged}
+                            onChanged={() => void refresh()}
+                        />
+                    ) : (
+                        <div className="drama-shot-media-loading">
+                            <WorkspaceErrorState description={activeEpisodeQuery?.isError ? "分镜读取失败" : "所选镜头已变更，请返回分镜重新选择"} onRetry={activeEpisodeQuery?.isError ? () => void activeEpisodeQuery.refetch() : undefined} />
+                            <Button onClick={() => openShot(activeEpisodeId, undefined, undefined, true)}>返回分镜</Button>
+                        </div>
+                    )
                 ) : (
                     <div className="drama-workflow-production-scroll thin-scrollbar">
                         <div className="drama-workflow-production-toolbar">
@@ -503,9 +501,9 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                                   <Button
                                                       size="small"
                                                       icon={<RefreshCw className="size-3.5" />}
-                                                      loading={retry.isPending && retry.variables?.episodeId === episode.id && retry.variables.target === "text"}
+                                                      loading={retry.isPending && retry.variables?.episodeId === episode.id}
                                                       disabled={retry.isPending || !detail || query?.isError}
-                                                      onClick={() => retry.mutate({ episodeId: episode.id, target: "text", ticket: operation.capture() })}
+                                                      onClick={() => retry.mutate({ episodeId: episode.id, ticket: operation.capture() })}
                                                   >
                                                       重试本集文字
                                                   </Button>
@@ -549,6 +547,18 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                                   shotEditingUnavailable={Boolean(query?.isError)}
                                                   onOpenShot={(shot, kind) => openShot(episode.id, shot.id, kind)}
                                                   onEditShot={(shot) => openShot(episode.id, shot.id, "video")}
+                                                  onOpenShotGroup={(shots) =>
+                                                      replaceQuery(
+                                                          episode.id,
+                                                          (next) => {
+                                                              next.set("editor", "multi-shot");
+                                                              next.set("shot", shots.map((shot) => shot.id).join(","));
+                                                              next.delete("media");
+                                                              if (!routeEpisodeId) next.set("episode", episode.id);
+                                                          },
+                                                          false,
+                                                      )
+                                                  }
                                                   onOpenCast={(id) => setCastSelection({ owner: castSelectionOwner, episodeId: episode.id, id })}
                                                   segmentIndex={episode.id === activeEpisodeId ? segmentIndex : undefined}
                                                   onSegmentChange={(index) =>
@@ -577,24 +587,12 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                             ? visibleEpisodes.map((episode) => {
                                   const query = queries[episodes.findIndex((item) => item.id === episode.id)];
                                   const detail = query?.data;
-                                  const renderReadiness = episodeReadiness(episode.id);
-                                  const renderCount = renderReadiness?.renderVideoCount ?? detail?.shotComposition?.total ?? detail?.segments.length ?? episode.stats.segments;
-                                  const renderReady = renderReadiness?.renderReadyVideos ?? detail?.shotComposition?.ready ?? (detail ? readyVideos(detail) : episode.stats.videoReady);
-                                  const renderSource = renderReadiness?.renderSource ?? detail?.shotComposition?.source;
-                                  const renderUnit = renderSource === "shots" ? "镜" : renderSource === "mixed" ? "个" : "段";
-                                  const missing = Math.max(0, renderCount - renderReady);
                                   const failed = renderFailure(episode, detail);
                                   return (
                                       <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集预览`}>
                                           <header>
                                               <span className="drama-workflow-production-number">{String(episode.number).padStart(2, "0")}</span>
-                                              <div>
-                                                  <h3>{episode.title || `第 ${episode.number} 集`}</h3>
-                                                  <p>
-                                                      {renderReady}/{renderCount} {renderUnit}视频就绪
-                                                      {failed ? " · 成片合成失败" : ""}
-                                                  </p>
-                                              </div>
+                                              <h3>{episode.title || `第 ${episode.number} 集`}</h3>
                                               <div className="drama-workflow-production-actions">
                                                   <Button size="small" icon={<Film className="size-3.5" />} onClick={() => replaceQuery(episode.id, (next) => next.set("step", "story"))}>
                                                       回到分镜
@@ -607,47 +605,19 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                               <div className="drama-workflow-production-error" role="alert">
                                                   <strong>第 {episode.number} 集成片合成失败</strong>
                                                   <p>{failed}</p>
-                                                  <Button
-                                                      size="small"
-                                                      icon={<RefreshCw className="size-3.5" />}
-                                                      loading={retry.isPending && retry.variables?.episodeId === episode.id && retry.variables.target === "render"}
-                                                      disabled={retry.isPending || (guidedRender && !renderReadiness?.canRender)}
-                                                      onClick={() => retry.mutate({ episodeId: episode.id, target: "render", ticket: operation.capture() })}
-                                                  >
-                                                      重试本集成片
-                                                  </Button>
                                               </div>
                                           ) : null}
-                                          {missing > 0 ? (
-                                              <div className="drama-workflow-production-notice" role="status">
-                                                  <p>
-                                                      还有 {missing} {renderUnit}视频未就绪，生成完成后可合成本集。
-                                                  </p>
-                                                  {renderReadiness?.renderBlockingReason ? <p>{renderReadiness.renderBlockingReason}</p> : null}
-                                              </div>
+                                          {detail ? (
+                                              <WorkflowEpisodeVideoPreview
+                                                  key={`${userId}:${projectId}:${episode.id}`}
+                                                  projectId={projectId}
+                                                  title={summary.project.name}
+                                                  detail={detail}
+                                                  jobsActive={jobsActive}
+                                                  unavailable={query?.isError}
+                                                  onChanged={refresh}
+                                              />
                                           ) : null}
-                                          <div className="drama-workflow-production-preview-grid">
-                                              <div className="drama-workflow-production-final">
-                                                  <SimpleEpisodeFinalCard
-                                                      projectId={projectId}
-                                                      title={summary.project.name}
-                                                      episode={episode}
-                                                      detail={detail}
-                                                      readiness={renderReadiness}
-                                                      unavailable={Boolean(query?.isError)}
-                                                      blockingReason={
-                                                          renderReadiness
-                                                              ? renderReadiness.renderBlockingReason || (renderReadiness.canRender ? "" : "本集视频或合成任务尚未就绪")
-                                                              : guidedRender
-                                                                ? readiness.isError
-                                                                    ? "本集视频状态读取失败，请刷新后再合成"
-                                                                    : "正在核对本集视频状态，请稍后或刷新"
-                                                                : ""
-                                                      }
-                                                      onChanged={refresh}
-                                                  />
-                                              </div>
-                                          </div>
                                       </section>
                                   );
                               })

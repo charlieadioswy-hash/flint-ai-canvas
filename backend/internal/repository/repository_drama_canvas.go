@@ -62,6 +62,12 @@ func (r *Repository) DramaTakesWithTotal(projectID, ownerID, kind string) ([]mod
 	return takes, rows[0].Total, nil
 }
 
+func (r *Repository) DramaTakeCount(projectID, ownerID, kind string) (int, error) {
+	var count int64
+	err := r.dramaTakeQuery(projectID, ownerID, kind).Count(&count).Error
+	return int(count), err
+}
+
 func (r *Repository) LatestDramaResourceTake(projectID, ownerID, kind, resourceID string) (*model.DramaTake, error) {
 	var take model.DramaTake
 	if err := r.db.Where("project_id = ? AND owner_id = ? AND kind = ? AND resource_id = ?", projectID, ownerID, kind, resourceID).

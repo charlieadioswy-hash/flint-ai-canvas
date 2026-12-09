@@ -90,10 +90,6 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	if err != nil {
 		return nil, err
 	}
-	segments, err := s.repo.DramaSegments(episode.ID)
-	if err != nil {
-		return nil, err
-	}
 	shots, err := s.repo.DramaShots(episode.ID)
 	if err != nil {
 		return nil, err
@@ -102,7 +98,19 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	byShots := dramaShotsBySegment(shots)
 	settings := dramaEpisodeSettings(parseDramaSettings(productionRow.SettingsJSON), *episode)
 	width, height := dramaRenderSize(settings.AspectRatio)
-	videos, err := s.dramaJianyingVideos(userID, project.ID, episode.ID, settings.AspectRatio, shots, segments, byShots)
+	var videos []dramaJianyingVideo
+	if req.TakeIDs != nil {
+		if err := validateDramaVideoTakeIDs(req.TakeIDs); err != nil {
+			return nil, err
+		}
+		videos, err = s.dramaJianyingSelectedVideos(userID, project.ID, episode.ID, req.TakeIDs, shots, byShots)
+	} else {
+		segments, segmentsErr := s.repo.DramaSegments(episode.ID)
+		if segmentsErr != nil {
+			return nil, segmentsErr
+		}
+		videos, err = s.dramaJianyingVideos(userID, project.ID, episode.ID, settings.AspectRatio, shots, segments, byShots)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -110,6 +118,9 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	plan := &dramaJianyingPlan{Preview: preview, Project: project, Episode: episode, Width: width, Height: height}
 	// 只对实际交付相关字段作指纹：不受任务日志或轮询时间变化干扰，也不缓存任何路径令牌。
 	fingerprints := []any{}
+	if req.TakeIDs != nil {
+		fingerprints = append(fingerprints, req.TakeIDs)
+	}
 	usesShots := slices.ContainsFunc(videos, func(video dramaJianyingVideo) bool { return video.Item.ShotNumber > 0 })
 	for order, video := range videos {
 		item, resource := video.Item, video.Resource
@@ -124,6 +135,9 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 			}
 		}
 		if item.Reason != "" {
+			if req.TakeIDs != nil {
+				return nil, BadAuthRequest(fmt.Sprintf("所选的第 %d 个版本无法导出：%s", order+1, item.Reason))
+			}
 			preview.MissingSegments++
 			preview.Segments = append(preview.Segments, item)
 			fingerprints = append(fingerprints, item)
@@ -138,7 +152,7 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 			preview.StaleSegments++
 		}
 		prefix := fmt.Sprintf("%02d", item.Index+1)
-		if usesShots {
+		if req.TakeIDs != nil || usesShots {
 			prefix = fmt.Sprintf("%03d", order+1)
 		}
 		if item.ShotNumber > 0 {
@@ -190,6 +204,59 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	digest := sha256.Sum256(payload)
 	preview.Revision = hex.EncodeToString(digest[:])
 	return plan, nil
+}
+
+func (s *Service) dramaJianyingSelectedVideos(userID, projectID, episodeID string, ids []string, shots []model.DramaShot, byShots map[int][]model.DramaShot) ([]dramaJianyingVideo, error) {
+	takes, err := selectedDramaVideoTakes(s.repo, userID, projectID, episodeID, ids)
+	if err != nil {
+		return nil, err
+	}
+	shotNumbers := make(map[string]int, len(shots))
+	for i, shot := range shots {
+		shotNumbers[shot.ID] = i + 1
+	}
+	videos := make([]dramaJianyingVideo, 0, len(takes))
+	for _, take := range takes {
+		row, video := take.Row, take.Video
+		item := DramaJianyingSegmentPreview{DurationMs: video.DurationMs, DurationEstimated: video.DurationEstimated}
+		var sourceShots []model.DramaShot
+		switch {
+		case row.ShotID != "":
+			item.ShotNumber = shotNumbers[row.ShotID]
+			item.Title = "历史分镜"
+			if item.ShotNumber > 0 {
+				shot := shots[item.ShotNumber-1]
+				item.Index = shot.SegmentIndex
+				item.Title = firstNonEmpty(shot.Name, shot.Scene, fmt.Sprintf("分镜 %d", item.ShotNumber))
+				sourceShots = []model.DramaShot{shot}
+			}
+		case row.GroupShotIDsJSON != "":
+			item.Title = "连续镜头组"
+			var shotIDs []string
+			if err := json.Unmarshal([]byte(row.GroupShotIDsJSON), &shotIDs); err != nil {
+				return nil, err
+			}
+			for _, id := range shotIDs {
+				number := shotNumbers[id]
+				if number == 0 {
+					// 有成员镜头已删除时，现有台词无法为这条历史组视频提供完整时间线。
+					sourceShots = nil
+					break
+				}
+				sourceShots = append(sourceShots, shots[number-1])
+			}
+			if len(sourceShots) > 0 {
+				item.Index = sourceShots[0].SegmentIndex
+				item.Title = fmt.Sprintf("连续镜头组（镜头 %d–%d）", shotNumbers[sourceShots[0].ID], shotNumbers[sourceShots[len(sourceShots)-1].ID])
+			}
+		default:
+			item.Index = *row.SegmentIndex
+			sourceShots = byShots[item.Index]
+			item.Title = dramaSegmentTitle(sourceShots, item.Index)
+		}
+		videos = append(videos, dramaJianyingVideo{Item: item, Resource: &video.Resource, Shots: sourceShots})
+	}
+	return videos, nil
 }
 
 func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect string, shots []model.DramaShot, segments []model.DramaSegment, byShots map[int][]model.DramaShot) ([]dramaJianyingVideo, error) {

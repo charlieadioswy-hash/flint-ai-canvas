@@ -100,8 +100,11 @@ func (r *Repository) BindDramaShotMediaTask(row *model.DramaShotMedia, take *mod
 	if err := r.CreateDramaTake(take); err != nil {
 		return err
 	}
-	result := r.db.Model(&model.DramaShotMedia{}).Where("id = ? AND project_id = ? AND revision = ?", row.ID, row.ProjectID, expected).
-		Updates(map[string]any{"revision": expected + 1, "pending_take_id": take.ID, "task_id": take.TaskID, "status": "queued", "script_hash": row.ScriptHash, "updated_at": row.UpdatedAt})
+	updates := map[string]any{"revision": expected + 1, "pending_take_id": take.ID, "task_id": take.TaskID, "status": "queued", "script_hash": row.ScriptHash, "updated_at": row.UpdatedAt}
+	if row.GroupShotIDsJSON != "" {
+		updates["config_json"] = row.ConfigJSON
+	}
+	result := r.db.Model(&model.DramaShotMedia{}).Where("id = ? AND project_id = ? AND revision = ?", row.ID, row.ProjectID, expected).Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}
@@ -165,17 +168,19 @@ func (r *Repository) CompleteDramaShotMediaTask(take *model.DramaTake, row *mode
 			}
 			return leavePending(fallback)
 		}
-		selected := tx.Model(&model.DramaShotMedia{}).
-			Where("id = ? AND revision = ? AND task_id = ? AND pending_take_id = ?", row.ID, revision, take.TaskID, take.ID).
-			Where("EXISTS (SELECT 1 FROM drama_shots WHERE drama_shots.id = ? AND drama_shots.project_id = ? AND drama_shots.updated_at = ?)", row.ShotID, row.ProjectID, scriptUpdatedAt).
-			Updates(map[string]any{"resource_id": take.ResourceID, "current_take_id": take.ID, "pending_take_id": "", "status": "ready", "script_hash": row.ScriptHash, "updated_at": time.Now()})
+		slot := tx.Model(&model.DramaShotMedia{}).
+			Where("id = ? AND revision = ? AND task_id = ? AND pending_take_id = ?", row.ID, revision, take.TaskID, take.ID)
+		if row.GroupShotIDsJSON == "" {
+			slot = slot.Where("EXISTS (SELECT 1 FROM drama_shots WHERE drama_shots.id = ? AND drama_shots.project_id = ? AND drama_shots.updated_at = ?)", row.ShotID, row.ProjectID, scriptUpdatedAt)
+		}
+		selected := slot.Updates(map[string]any{"resource_id": take.ResourceID, "current_take_id": take.ID, "pending_take_id": "", "status": "ready", "script_hash": row.ScriptHash, "updated_at": time.Now()})
 		if selected.Error != nil {
 			return selected.Error
 		}
 		if selected.RowsAffected == 0 {
 			return leavePending(model.DramaMediaStale)
 		}
-		if selected.RowsAffected == 1 && row.Kind == "video" && (row.ResourceID != take.ResourceID || row.CurrentTakeID != take.ID) {
+		if selected.RowsAffected == 1 && row.Kind == "video" && row.GroupShotIDsJSON == "" && (row.ResourceID != take.ResourceID || row.CurrentTakeID != take.ID) {
 			return markDramaShotVideoChanged(tx, row)
 		}
 		return nil

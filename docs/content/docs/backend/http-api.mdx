@@ -1573,11 +1573,12 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 | `POST /dramas/:id/episodes/:episodeId/approve` · `/rescript` | 确认本集提示词或重新编排本集。已保存的镜头可直接报价和生成。`/rescript` 默认 `preview=true`，已有分镜时先按本集切段模式生成可预览新稿，当前分镜和已采用的视频可继续使用和合成。仅显式传 `preview=false` 时直接清空重编。剧集详情包含 `storyboardPreview` 和 `storyboardDraft`，后者通过 `dialogueCheck` 提示漏台词，通过 `stale` 和 `blocked` 提示版本或结构冲突。`storyboardDraft.tailCompleted` 为 `true` 时，预览为遗漏分组的末尾镜头补齐归属。`storyboardDraft.recovered` 为 `true` 时，旧分镜时长或尾段分组错误已按当前规则解除。 |
 | `POST /dramas/:id/episodes/:episodeId/storyboard/apply` | 提交 `{id, groups?}`。剧情切段模式下每个剧情段与段索引 1:1 对应，使用从 1 起且包含两端的 `firstShot`、`lastShot` 和 `title`，按顺序覆盖每一镜且每段至少 10 秒，时长无上限。应用这类新稿无需可用的视频模型。非剧情切段模式按本集切段规则切分。遗漏台词显示在核对结果里，可应用后在镜头编辑补充。当前原文、素材类型、分镜、视频或本集设置变化时返回 409。已完成的作品在应用后恢复调度，继续生成新提示词。 |
 | `POST /dramas/:id/episodes/:episodeId/storyboard/ensure` | 无请求体，返回 `DramaEpisodeDetail`。资产页自动进入分镜时传查询参数 `preservePause=true`，作品已暂停则返回 409 并保留状态及版本。默认 `false`，用于显式开工。配置与首次资产提取完成后可逐集开始编排。开始编排时引导从 `assets` 进入 `story`。无结果的 `draft`、空 `done`，以及仍在 `assets` 且无分镜或剧本任务的旧 `queued/script` 集可进入 `script`。已有镜头、剧情段或活跃任务继续复用。首次编排会尝试一次长镜头补拆，仍无法拆分时保留原稿，遗漏台词在镜头编辑处理。失败集返回 409，需显式重试。恢复调度先校验模型与预算，失败时保留原状态。作品行锁与集版本校验防止重复开工。 |
-| `POST /dramas/:id/episodes/:episodeId/render` | `{ expectedRevision }` 必填本集当前版本，按本集顺序合成完整的已采用视频，兼容由旧段视频和逐镜视频组成的时间线。缺段或缺镜、脚本过期、采用记录不一致、资源或时长无效、本集有段视频任务时拒绝。运行中的引导还需等待本集相关文字任务。增量资产查漏及重编新稿的预览可并行，暂停中的作品可以保持暂停完成合成。版本变化返回 409。合成使用本地 FFmpeg，受任务数与存储配额限制。返回 `{ jobs }`，新合成、失败重试或重新合成为 1，同版本已有受理合成为 0。旧成片在替代版本完成前保留，与调度共用作品租约，等待超过 10 秒返回 409。 |
+| `GET /dramas/:id/episodes/:episodeId/video-takes` | 分页查询单镜、连续镜头组及旧剧情段视频的版本。每页最多 50 条，按创建时间从新到旧返回 `{ takes, nextBeforeTakeId? }`。有下一页时将 `nextBeforeTakeId` 作为 `beforeTakeId`。`current` 表示当前采用版本，`status` 为 `ready`、`generating`、`failed` 或 `unavailable`。可预览和导出的版本带有 `resourceId`。 |
+| `POST /dramas/:id/episodes/:episodeId/render` | `{ expectedRevision, takeIds? }` 必填本集当前版本。省略 `takeIds` 时按本集顺序合成完整的已采用视频，兼容旧段视频与逐镜视频混合时间线。缺镜、过期脚本、无效资源或本集有段视频任务时拒绝，运行中的引导还需等待相关文字任务。指定 `takeIds` 时，按提交顺序合成最多 200 个不同的本集可用视频版本，允许同一镜头的多个版本。返回 `{ jobs, jobId }`，前端凭 `jobId` 查询作业详情并下载独立视频，当前采用的素材与成片继续可用。相同合成正在进行时 `jobs` 为 0。合成支持暂停中的作品，由本地 FFmpeg 执行，受任务数与存储配额限制。 |
 | `POST /dramas/:id/episodes/:episodeId/compose` | 逐镜或混合合成要求所选时间线完整且就绪。仅使用段视频时可拼接有资源的 `ready`、`stale` 段，并跳过未就绪段。相同时间线的活动合成只入队一次，已有其他活动合成时返回 409。单集详情的 `composeJob` 返回最近的手动作业。部分成片可预览、下载，状态标记为待更新。部分合成回写时若当前成片已被替换，结果只进入版本历史，保留当前视频和字幕。 |
 | `POST /dramas/:id/episodes/:episodeId/segments/prompts` | `{ segments: number[] }` 让文本模型（重新）撰写这些剧情段的完整视频提示词，正在撰写或生成段视频的段在引导项目中跳过，受影响的旧段视频和成片标为待更新并保留资源。返回 `{ queued }` |
 | `PATCH /dramas/:id/episodes/:episodeId/segments/:index` | 保存剧情段视频提示词改写 `{ videoPromptOverride }`，最多 12000 字，空串恢复为模型撰写的版本。本段与后续已生成的段视频标记过期。`{ referenceCastIds: string[] }` 手动指定本段附图（本作品的资产 ID，最多 20 个，空数组表示不附主体图），`{ autoReferences: true }` 恢复按镜头自动选择。段视图的 `referenceMode` 为 auto/custom，`request` 附 `referenceCapacity`、`modelMaxImages`、`referenceLimited` 与 `unknownReferences`。未匹配的图片编号阻止生成，原因见 `request.warning`。 |
-| `POST /dramas/:id/episodes/:episodeId/segments/generate` | 已下线（固定返回 400）：不再支持按剧情段生成视频，视频仅允许按分镜逐镜生成后再合成为成片。 |
+| `POST /dramas/:id/episodes/:episodeId/segments/generate` | 已下线（固定返回 400）。可从分镜页生成单镜头视频或选中连续镜头生成一条视频。 |
 | `POST /dramas/:id/episodes/:episodeId/segments/:index/reprocess` | 重新处理已生成、但结果回写（如抽尾帧）失败的段视频：只重放最近一次已成功的生成任务结果，不重新调用模型、不重复扣费，返回 `{ reprocessing: true }`。段视频不是 failed、没有已入库视频或最近一次作业不可重放时返回 400。段视图的 `videoReprocessable` 为 true 时可调用 |
 | `POST /dramas/:id/shots/:shotId/insert` · `DELETE /dramas/:id/shots/:shotId` | `{ position: "before" \| "after" }` 在镜头前后插入空镜头（沿用场景与出场角色、归入同一剧情段，不受视频模型单次时长上限限制）/ 删除镜头（剧情段唯一的镜头不能删，剧情切段模式下删除后本剧情段不得短于 10 秒）；本段提示词与视频标记过期 |
 | `PATCH /dramas/:id/shots/:shotId` | 修改镜头脚本：说话人、台词（≤ 500 字）、动作、景别、运镜、起幅画面、运动描述、转场、时长（1–60 秒，不受剧情段总时长模型上限限制，剧情切段模式下调整后本剧情段不得短于 10 秒）；所在段的提示词改写被清空、视频标记过期；已写好的提示词标记过期，尚未写完的退回待撰写并自动按新镜头重写 |
@@ -1590,6 +1591,13 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 | `POST /dramas/:id/shots/:shotId/media/:kind/adopt` | `{expectedRevision,takeId}`；采用当前镜头的就绪历史版本并递增媒体版本。切换视频采用会将旧成片标记过期，即使两个 Take 指向同一资源也校验采用身份；不改变剧情段视频。进行中的旧任务仍保留，迟到结果只记入历史，不覆盖主动采用或已修改的镜头 |
 
 镜头媒体视图的 `totalTakes` 为当前镜头及媒体类型的完整版本数，包含各状态的已提交记录。`takes` 按版本从新到旧返回最近 100 条，分镜卡片的视频版本数取 `totalTakes`。
+
+| 连续多镜头视频接口 | 行为 |
+| --- | --- |
+| `GET /dramas/:id/episodes/:episodeId/shot-group-media?shotId=A&shotId=B` | 选择本集至少两个相邻镜头，可跨段。返回按集内顺序的 `shotIds`、原始镜头时长合计 `durationMs`、带剧集画风及重新编号引用的 `config.prompt`，以及该组独立的版本和完整版本数。缺图或未配置模型时仍可读取。以 `beforeTakeId` 传入响应的 `nextBeforeTakeId` 可继续加载历史。 |
+| `POST /dramas/:id/episodes/:episodeId/shot-group-media/quote` | 提交 `{shotIds, expectedRevision?, config?}`，只读返回合成提示词及报价；可生成时返回执行令牌。配置可选择模型、生成方式、画幅、分辨率、是否生成声音与时长。时长缺省时取所选镜头合计秒数向上取整，当前模型不支持时返回原因。参考生视频按需要附图，对同一资源的冲突主体绑定给出提示；图生视频读取所选首尾镜头的帧或采用图。 |
+| `POST /dramas/:id/episodes/:episodeId/shot-group-media/execute` | 提交相同镜头与参数，加上报价的 `expectedRevision`、`baseRevision`、`confirmationToken` 和本次操作的 `clientOperationId`。重新核对依赖、模型、报价后，把一个视频任务绑定到该镜头组版本。相同提交标识和请求可以恢复同一个任务。 |
+| `PATCH /dramas/:id/shots/:shotId/media/video/prompt` | 提交 `{expectedRevision,prompt}` 保存单镜头正文。无模型或缺参考图时仍可保存，组提示词在下一次读取或报价时重新合成。 |
 
 提示词编辑器按本镜关联的主体 ID 在正文中标记名称，支持 `@` 插入。无图资产仍可关联；同名与别名冲突不自动绑定，造型优先。单字资产仅显式 `@名称` 显示引用，不把正文中同字自动认领。显示关联保持原文，不触发保存；编辑后沿用配置自动保存。手工稿的图片引用使用 `@[shot-image:资源ID]` 稳定绑定，编辑器显示当前 `参考图N`；修改附图前将已有数字引用按原附图转换，删除或重排后不改绑。已移除图片保留失效引用提示，草稿可保存，但报价和生成会阻止缺失或越界引用。提交模型前统一按实际附件编译为 `参考图N`，首尾帧仍按角色独立引用；显示资产引用不代表已经附图。
 
@@ -1631,7 +1639,8 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 | `POST /dramas/:id/chapters/produce` | 保留传统接口 `{expectedRevision,chapterIds,chaptersPerEpisode?}`，版本、归属、原文长度和阶段校验保持；将仍为 `reserved` 的章节按原有规则加入制作，返回 `{episodeIds,revision}`。当前页面已移除选章入口，按章作品通过完整目录直接建立全部剧集；历史补齐的 `draft` 集从本集 `rescript` 显式启动，不能通过本接口重复创建 |
 | `GET /dramas/:id/chapters/:chapterId` · `PATCH …` | 读取单章原文 / 修改原文 `{ expectedRevision?, title?, text? }`（不能超过 1.2 万字与原字数中的较大值）。引导中必须携带作品版本；制作中携带版本时也校验并递增作品版本，过期返回 409。仍有文字作业排队或执行时拒绝修改；已写好的剧本、镜头、段与媒体不自动重写，需再调用 `rescript` |
 | `GET /dramas/:id/chapters/:chapterId/impact` | 查询正文保存的影响范围，返回 `{ chapterId, revision, episodes: [{ id, number, title, stage }], message }`。只包含直接引用该章节的剧集，按集号排序；没有引用时为 `episodes: []`。校验作品与章节归属，`revision` 为作品当前版本；查询不触发重新改编或媒体生成 |
-| `POST /dramas/:id/episodes/:episodeId/jianying-draft` | 导出剪映专业版草稿。提交预检返回的 `revision`、本机绝对草稿目录 `draftRoot`，以及字幕和跳过选项。逐镜与混合时间线沿用成片使用的素材顺序与时长，纯段视频模式也可确认后导出保留的旧版本。预检清单中的逐镜视频带有 `shotNumber`。确认跳过不可用视频后，导入说明会列出对应段号或镜号。没有可用视频时返回 400。ZIP 内含草稿 JSON、按顺序命名的 `materials/`、导入说明，以及可选封面和台词字幕。 |
+| `POST /dramas/:id/episodes/:episodeId/jianying-draft/preview` | 接收 `{ draftRoot, captions, takeIds? }` 并返回导出清单指纹 `revision`。指定 `takeIds` 时，按提交顺序核对最多 200 个不同的视频版本及其文件可读性。所选版本均可用时才生成清单。 |
+| `POST /dramas/:id/episodes/:episodeId/jianying-draft` | 导出剪映专业版草稿。提交预检返回的 `revision`、本机绝对草稿目录 `draftRoot` 以及字幕和跳过选项。按指定版本导出时，按预检时的顺序重复提交 `takeId` 表单字段。省略版本时，逐镜与混合时间线沿用成片的素材顺序与时长，纯段视频也可确认后导出保留的旧版本。预检清单中的逐镜视频带有 `shotNumber`。ZIP 内含草稿 JSON、按顺序命名的 `materials/`、导入说明，以及可选封面和台词字幕。 |
 | `POST /dramas/:id/asset-package` | 打包资产：表单字段 `episodeId`（可重复，最多 500，只能是已拆出分镜的集）、`media=1`（设定参考图、角色声音样本、段视频、成片及所选集已采用镜头图片/视频/音频）、`prompts=1`（`设定/设定提示词.md`、每集 `提示词.md` 与清单提示词字段），两者至少一项。全剧设定总会打包。`资产清单.json` 的 `format=yingce.drama-asset-package`、`version=1`；镜头 `image/video/audio` 为真实文件路径，`imagePrompt/videoPrompt` 为当前脚本，`imageTakePrompt/videoTakePrompt/audioText` 为已采用版本的实际提示词或朗读文本。图视频分别位于每集“镜头图片/镜头视频”目录；未采用历史不导出，采用与 Take 不一致或请求打包的资源不可读时返回 400，不生成伪空文件。可导出用户保留的旧采用素材，导出不代表当前成片就绪；音频不自动混入成片或剪映。合计超过 8 GB 返回 400。现有浏览器导入只消费已支持的设定、图片、镜头与剧情段字段，不将新增导出字段视为完整图视频/音频往返导入合同；无新增导入接口。 |
 | `DELETE /dramas/:id` | 在同一事务中删除作品、清理制作记录并解除画布关联 |
 | `DELETE /projects/:id` | 删除项目并返回 `{ id }`。项目有关联的短剧制作记录时，使用同一短剧删除流程 |

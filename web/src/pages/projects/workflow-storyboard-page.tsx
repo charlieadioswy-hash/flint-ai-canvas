@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
-import { Clapperboard, Minus, Pencil, Play, Plus, RefreshCw, Video } from "lucide-react";
+import { Clapperboard, ListChecks, Minus, Pencil, Play, Plus, RefreshCw, Video } from "lucide-react";
 
 import { AppModal } from "@/components/ui/product/app-modal";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
@@ -30,6 +30,7 @@ type Props = {
     onChanged: () => void | Promise<void>;
     onOpenShot: (shot: DramaShot, kind?: "image" | "video" | "audio") => void;
     onEditShot: (shot: DramaShot) => void;
+    onOpenShotGroup?: (shots: DramaShot[]) => void;
     onOpenCast: (id: string) => void;
     navigationVersion?: number;
     shotEditingUnavailable?: boolean;
@@ -49,6 +50,7 @@ export function WorkflowStoryboardPage({
     onChanged,
     onOpenShot,
     onEditShot,
+    onOpenShotGroup,
     onOpenCast,
     navigationVersion,
     shotEditingUnavailable = false,
@@ -60,6 +62,13 @@ export function WorkflowStoryboardPage({
     const segments = detail.segments.slice().sort((left, right) => left.index - right.index);
     const [selectedSegmentId, setSelectedSegmentId] = useState("");
     const [collapsed, setCollapsed] = useState(false);
+    const selectionScope = JSON.stringify([userId, summary.project.id, detail.episode.id]);
+    const [shotSelection, setShotSelection] = useState<{ scope: string; ids: ReadonlySet<string> }>();
+    const selectedShotIds = shotSelection?.scope === selectionScope ? shotSelection.ids : undefined;
+    const episodeShots = detail.shots.slice().sort((left, right) => left.position - right.position);
+    const selectedShots = selectedShotIds ? episodeShots.filter((shot) => selectedShotIds.has(shot.id)) : [];
+    const firstSelectedIndex = episodeShots.findIndex((shot) => shot.id === selectedShots[0]?.id);
+    const continuous = selectedShots.every((shot, offset) => episodeShots[firstSelectedIndex + offset]?.id === shot.id);
     const [board, setBoard] = useState<{ projectId: string; episodeId: string; shots: DramaShot[]; title: string }>();
     const boardOpen = Boolean(board && board.projectId === summary.project.id && board.episodeId === detail.episode.id);
     const [previewSegmentId, setPreviewSegmentId] = useState<string>();
@@ -73,7 +82,7 @@ export function WorkflowStoryboardPage({
     const segment = segments.find((item) => (segmentIndex === undefined ? item.id === selectedSegmentId : item.index === segmentIndex)) || segments[0];
     const storyOf = (shot?: DramaShot) => (shot?.storyIndex && shot.storyIndex > 0 ? shot.storyIndex : undefined);
     const shotsBySegment = new Map<number, DramaShot[]>();
-    for (const shot of detail.shots) {
+    for (const shot of episodeShots) {
         const group = shotsBySegment.get(shot.segmentIndex);
         if (group) group.push(shot);
         else shotsBySegment.set(shot.segmentIndex, [shot]);
@@ -96,7 +105,7 @@ export function WorkflowStoryboardPage({
             const video = videos[index];
             return { shot, video: video.data, state: shotVideoState(shot, video.data, video.isPending, video.isError) };
         })
-        .filter(({ state }) => status === "all" || (state.tone !== "error" && state.tone === status));
+        .filter(({ state }) => selectedShotIds || status === "all" || (state.tone !== "error" && state.tone === status));
     const failedVideos = videos.filter((video) => video.isError);
     const storyIndex = storyOf(shots[0]);
     const selectSegment = (item: DramaSegment) => {
@@ -311,8 +320,36 @@ export function WorkflowStoryboardPage({
                                 </Button>
                             </div>
                         ) : null}
+                        {onOpenShotGroup && episodeShots.length > 1 ? (
+                            <Button
+                                size="small"
+                                aria-pressed={Boolean(selectedShotIds)}
+                                icon={<ListChecks className="size-4" />}
+                                disabled={shotActionsDisabled}
+                                onClick={() => {
+                                    setShotSelection(selectedShotIds ? undefined : { scope: selectionScope, ids: new Set() });
+                                    setCollapsed(false);
+                                }}
+                            >
+                                {selectedShotIds ? "取消多选" : "多选镜头"}
+                            </Button>
+                        ) : null}
                     </div>
                 </header>
+                {selectedShotIds ? (
+                    <div className="drama-storyboard-shot-selection">
+                        <span role="status">
+                            {selectedShots.length < 2
+                                ? `已选 ${selectedShots.length} 镜 · 请选择至少两个连续镜头`
+                                : continuous
+                                  ? `已选第 ${selectedShots[0].position + 1}–${selectedShots.at(-1)!.position + 1} 镜 · ${secondsLabel(selectedShots.reduce((sum, shot) => sum + shot.durationMs, 0))}`
+                                  : `已选 ${selectedShots.length} 镜 · 请补选中间镜头，使选择连续`}
+                        </span>
+                        <Button type="primary" size="small" disabled={selectedShots.length < 2 || !continuous || shotActionsDisabled} onClick={() => onOpenShotGroup?.(selectedShots)}>
+                            生成多镜头视频
+                        </Button>
+                    </div>
+                ) : null}
                 {segment && segment.videoResourceId && previewSegmentId === segment.id ? (
                     <section className="drama-storyboard-segment-preview" aria-label={`第 ${storyIndex || segment.index + 1} 段视频预览`}>
                         <SegmentVideo segment={segment} aspectRatio={summary.production.settings.aspectRatio} />
@@ -356,8 +393,22 @@ export function WorkflowStoryboardPage({
                                 onOpenCast={onOpenCast}
                                 onInsert={() => insertAfter(shot)}
                                 onDelete={() => confirmDelete(shot)}
-                                actionsDisabled={shotActionsDisabled}
+                                actionsDisabled={shotActionsDisabled || Boolean(selectedShotIds)}
                                 canDelete={shots.length > 1}
+                                selected={selectedShotIds?.has(shot.id)}
+                                onSelect={
+                                    selectedShotIds
+                                        ? (checked) => {
+                                              setShotSelection((current) => {
+                                                  if (current?.scope !== selectionScope) return current;
+                                                  const ids = new Set(current.ids);
+                                                  if (checked) ids.add(shot.id);
+                                                  else ids.delete(shot.id);
+                                                  return { scope: selectionScope, ids };
+                                              });
+                                          }
+                                        : undefined
+                                }
                             />
                         ))}
                     </div>
@@ -461,6 +512,8 @@ function StoryboardShotCard({
     onDelete,
     actionsDisabled,
     canDelete,
+    selected,
+    onSelect,
 }: {
     shot: DramaShot;
     castById: Map<string, DramaCast>;
@@ -476,6 +529,8 @@ function StoryboardShotCard({
     onDelete: () => void;
     actionsDisabled: boolean;
     canDelete: boolean;
+    selected?: boolean;
+    onSelect?: (checked: boolean) => void;
 }) {
     const userId = useUserStore((state) => state.user?.id || "");
     const image = useQuery({
@@ -500,8 +555,14 @@ function StoryboardShotCard({
     const overflowSubjects = subjects.slice(visibleSubjects.length);
     const overflowSubjectLabel = `另有 ${overflowSubjects.length} 个主体：${overflowSubjects.map((cast) => cast.name).join("、")}`;
     return (
-        <article className="drama-storyboard-shot" data-tone={state.tone}>
-            <button className="drama-storyboard-shot-cover" type="button" aria-label={`编辑分镜 ${shot.position + 1} 的${draft ? "提示词" : "媒体"}`} onClick={() => (openVideoForEditing ? onEditVideo() : onOpen(coverKind))}>
+        <article className="drama-storyboard-shot" data-tone={state.tone} data-selected={selected}>
+            <button
+                className="drama-storyboard-shot-cover"
+                type="button"
+                aria-label={onSelect ? `${selected ? "取消选择" : "选择"}第 ${shot.position + 1} 镜` : `编辑分镜 ${shot.position + 1} 的${draft ? "提示词" : "媒体"}`}
+                aria-pressed={onSelect ? selected : undefined}
+                onClick={() => (onSelect ? onSelect(!selected) : openVideoForEditing ? onEditVideo() : onOpen(coverKind))}
+            >
                 {image.data?.resourceId ? (
                     <MediaThumb resourceId={image.data.resourceId} alt={`分镜 ${shot.position + 1}`} />
                 ) : videoUrl ? (
@@ -514,6 +575,11 @@ function StoryboardShotCard({
                 )}
                 <span className="drama-storyboard-shot-time">{(shot.durationMs / 1000).toFixed(1)}s</span>
             </button>
+            {onSelect ? (
+                <label className="drama-storyboard-shot-checkbox">
+                    <input type="checkbox" aria-label={`选择分镜：${name}`} checked={Boolean(selected)} onChange={(event) => onSelect(event.target.checked)} />
+                </label>
+            ) : null}
             {video && state.tone !== "error" ? <span className="drama-storyboard-shot-versions">{video.totalTakes ?? video.takes.length} 个版本</span> : null}
             <div className="drama-storyboard-shot-content">
                 <header>

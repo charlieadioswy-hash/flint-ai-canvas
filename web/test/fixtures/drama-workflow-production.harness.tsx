@@ -68,6 +68,13 @@ mock.module("@/pages/projects/workflow-scene-splits", () => ({ WorkflowSceneSpli
 mock.module("@/pages/projects/workflow-storyboard-dialog", () => ({ WorkflowStoryboardDialog: () => null }));
 mock.module("@/components/ui/base/tooltip/ant-tooltip", () => ({ AntTooltip: ({ children }: { children: ReactNode }) => children }));
 mock.module("@/components/ui/product/app-modal", () => ({ AppModal: () => null }));
+mock.module("@/pages/projects/workflow-shot-group-editor", () => ({
+    WorkflowShotGroupEditor: ({ shots, onClose }: { shots: DramaShot[]; onClose: () => void }) => (
+        <section data-multi-shot={shots.map((shot) => shot.id).join(",")}>
+            <button onClick={onClose}>多镜头返回分镜</button>
+        </section>
+    ),
+}));
 mock.module("@/pages/projects/workflow-shot-media-dialog", () => ({
     WorkflowShotMediaDialog: ({
         shot,
@@ -243,7 +250,7 @@ mock.module("@/pages/projects/workflow-batch", () => ({
         ),
 }));
 mock.module("@/pages/projects/studio/queue-bar", () => ({
-    QueueBar: ({ onJump }: { onJump: (job: { id: string; episodeId?: string; shotId?: string; kind: string }) => void }) =>
+    QueueBar: ({ onJump }: { onJump: (job: { id: string; episodeId?: string; shotId?: string; shotIds?: string[]; kind: string }) => void }) =>
         createElement(
             Fragment,
             null,
@@ -257,6 +264,7 @@ mock.module("@/pages/projects/studio/queue-bar", () => ({
                 "队列",
             ),
             createElement("button", { type: "button", onClick: () => onJump({ id: "shot-media:video", episodeId: "ep-ready", shotId: "shot-segment-1", kind: "shot_video" }) }, "定位单镜视频"),
+            createElement("button", { type: "button", onClick: () => onJump({ id: "shot-media:group", episodeId: "ep-ready", shotIds: ["shot-segment-1", "shot-segment-2"], kind: "shot_video" }) }, "定位多镜头视频"),
         ),
 }));
 mock.module("@/pages/projects/simple-studio-segment-editor", () => ({
@@ -290,9 +298,8 @@ mock.module("@/pages/projects/studio/asset-transfer", () => ({
     AssetPackageModal: ({ projectId, episodes, onClose }: { projectId: string; episodes: DramaEpisodeRow[]; onClose: () => void }) =>
         createElement("section", { role: "dialog", "aria-label": "导出资产包", "data-project": projectId, "data-episodes": episodes.map((episode) => episode.id).join(",") }, createElement("button", { onClick: onClose }, "关闭导出")),
 }));
-mock.module("@/pages/projects/simple-studio-final-card", () => ({
-    SimpleEpisodeFinalCard: ({ episode, blockingReason, readiness }: { episode: DramaEpisodeRow; blockingReason?: string; readiness?: { renderSource?: string } }) =>
-        createElement("article", { "data-final": episode.id, "data-blocking-reason": blockingReason, "data-render-source": readiness?.renderSource }, `第 ${episode.number} 集成片`),
+mock.module("@/pages/projects/workflow-episode-video-preview", () => ({
+    WorkflowEpisodeVideoPreview: ({ detail }: { detail: DramaEpisodeDetail }) => createElement("article", { "data-final": detail.episode.id }, `第 ${detail.episode.number} 集视频版本`),
 }));
 mock.module("@/pages/projects/drama-shared", () => ({
     MediaThumb: () => createElement("span", null, "缩略图"),
@@ -1011,17 +1018,13 @@ test("分镜页生成不等待整集制作状态接口", async () => {
     }
 });
 
-test("story 已就绪集失败合成按本集版本重试，不调用受全局阶段限制的旧重试", async () => {
-    readinessOverride = async () => {
-        const result = workflowReadiness([preview.id]);
-        result.episodes.find((row) => row.episodeId === preview.id)!.canRender = true;
-        return result;
-    };
+test("引导中的剧集可进入选片页，旧合成失败不会提交不含选片的重试", async () => {
     const view = await renderProduction("preview", summary("story", [preview, failed]));
     try {
-        expect(view.host.querySelector("[data-final='ep-preview']")?.getAttribute("data-blocking-reason")).toBe("");
-        await click(view.host, "重试本集成片");
-        expect(calls.renders).toEqual([[preview.id, 2]]);
+        expect(view.host.querySelector("[data-final='ep-preview']")).toBeTruthy();
+        expect(view.host.textContent).toContain("封装失败");
+        expect(view.host.textContent).not.toContain("重试本集成片");
+        expect(calls.renders).toEqual([]);
         expect(calls.retried).toEqual([]);
     } finally {
         await view.dispose();
@@ -1066,15 +1069,13 @@ test("跨集批量选择使用真实段 ID，切筛选与集数保留选择，�
     }
 });
 
-test("预览缺视频时说明数量且不显示全剧已完成", async () => {
+test("预览缺少未选镜头的视频时仍显示选片页，可回到分镜", async () => {
     const view = await renderProduction("preview", summary("completed", [preview]));
     try {
-        expect(view.host.textContent).toContain("还有 1 段视频未就绪");
+        expect(view.host.textContent).not.toContain("视频未就绪");
         expect(view.host.textContent).toContain("封装失败");
-        expect(view.host.textContent).toContain("重试本集成片");
+        expect(view.host.querySelector("[data-final='ep-preview']")).toBeTruthy();
         expect(view.host.textContent).not.toContain("全剧已完成");
-        await click(view.host, "重试本集成片");
-        expect(calls.retried).toEqual([["ep-preview", "render"]]);
         await click(view.host, "回到分镜");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("step=story");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("mode=simple");
@@ -1116,6 +1117,22 @@ test("定位同一镜头切换到任务媒体，手动切换同步当前路由",
         expect(destination).toContain("media=audio");
         expect(calls.allowedMediaNavigation).toHaveLength(1);
         expect(`${calls.allowedMediaNavigation[0].pathname}${calls.allowedMediaNavigation[0].search}`).toBe(destination);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("从队列打开多镜头视频时只带入本组镜头，关闭后返回原段", async () => {
+    const path = "/projects/project/e/ep-ready?step=story&segment=1";
+    const view = await renderProduction("story", summary("completed", [ready]), path);
+    try {
+        await click(view.host, "定位多镜头视频");
+        await waitFor(() => Boolean(view.host.querySelector("[data-multi-shot]")));
+        expect(view.host.querySelector("[data-multi-shot]")?.getAttribute("data-multi-shot")).toBe("shot-segment-1,shot-segment-2");
+        expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("editor=multi-shot");
+        await click(view.host, "多镜头返回分镜");
+        expect(view.host.querySelector("[data-multi-shot]")).toBeNull();
+        expect(view.host.querySelector("[aria-label='第 1 段分镜']")).toBeTruthy();
     } finally {
         await view.dispose();
     }
@@ -1205,18 +1222,17 @@ test("分集详情的新失败不会被旧的成功摘要掩盖", async () => {
     }
 });
 
-test("全镜头采用结果就绪时预览采用镜头计数，不再按缺失段视频阻塞", async () => {
-    readinessOverride = async () => ({
-        ...workflowReadiness([ready.id]),
-        guideStep: "completed",
-        episodes: workflowReadiness([ready.id]).episodes.map((row) => ({ ...row, canRender: true, renderSource: "shots", renderVideoCount: 2, renderReadyVideos: 2 })),
-    });
+test("预览可选择已有版本且不检查整个剧集的合成条件", async () => {
+    let checks = 0;
+    readinessOverride = async () => {
+        checks++;
+        throw new Error("本集其他镜头尚未选用视频");
+    };
     const view = await renderProduction("preview", summary("completed", [ready]));
     try {
-        await waitFor(() => view.host.querySelector("[data-render-source='shots']") !== null);
-        expect(view.host.textContent).toContain("2/2 镜视频就绪");
-        expect(view.host.textContent).not.toContain("段视频未就绪");
-        expect(view.host.querySelector("[data-final]")?.getAttribute("data-blocking-reason")).toBe("");
+        await waitFor(() => view.host.querySelector(`[data-final='${ready.id}']`) !== null);
+        expect(view.host.textContent).not.toContain("本集其他镜头尚未选用视频");
+        expect(checks).toBe(0);
     } finally {
         await view.dispose();
     }

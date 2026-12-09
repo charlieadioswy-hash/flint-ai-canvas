@@ -29,13 +29,22 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 	if err != nil {
 		return nil, dramaShotMediaError(err)
 	}
+	return s.executePreparedDramaShotMedia(userID, projectID, kind, req, submission, plan, func(repo *repository.Repository) (dramaShotMediaPlan, error) {
+		return s.prepareDramaShotMedia(repo, userID, projectID, shotID, kind, req)
+	})
+}
+
+func (s *Service) executePreparedDramaShotMedia(userID, projectID, kind string, req DramaShotMediaActionRequest, submission *taskSubmission, plan dramaShotMediaPlan, refresh func(*repository.Repository) (dramaShotMediaPlan, error)) (*model.Task, error) {
 	if !plan.view.Ready || plan.view.ConfirmationToken != req.ConfirmationToken {
 		return nil, dramaGuideConflict("镜头内容、依赖或报价已改变，请重新预检")
 	}
+	group := plan.row.GroupShotIDsJSON != ""
 	metadata := plan.request.Input["metadata"].(map[string]any)
 	metadata["dramaShotMediaId"], metadata["dramaShotMediaRevision"] = plan.row.ID, plan.row.Revision+1
 	metadata["dramaShotScriptHash"], metadata["dramaShotMediaRequestHash"] = dramaShotScriptHash(plan.shot), submission.Hash
-	if kind == "video" {
+	if group {
+		metadata["dramaShotScriptHash"] = plan.groupSourceHash
+	} else if kind == "video" {
 		metadata["dramaShotPromptHash"] = dramaShotMediaDigest(stringValue(plan.request.Input["prompt"]))
 		metadata["dramaShotCameraPromptVersion"] = dramaShotCameraPromptVersion
 		if key := plan.view.Config.unwrittenSegmentKey; key != "" {
@@ -59,7 +68,7 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 	if err != nil {
 		return nil, err
 	}
-	take := model.DramaTake{ID: newID(), ProjectID: projectID, OwnerID: shotID, Kind: "shot_" + kind, TaskID: task.ID, Prompt: task.Prompt, CreatedAt: time.Now()}
+	take := model.DramaTake{ID: newID(), ProjectID: projectID, OwnerID: plan.row.ShotID, Kind: "shot_" + kind, TaskID: task.ID, Prompt: task.Prompt, CreatedAt: time.Now()}
 	s.storageMu.Lock()
 	err = s.repo.Transaction(func(repo *repository.Repository) error {
 		if _, err := repo.DramaProductionForUpdate(projectID); err != nil {
@@ -73,7 +82,7 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 				return BadAuthRequest("参考图或首尾帧已变化，请重新预检")
 			}
 		}
-		fresh, err := s.prepareDramaShotMedia(repo, userID, projectID, shotID, kind, req)
+		fresh, err := refresh(repo)
 		if err != nil {
 			return err
 		}
@@ -84,7 +93,14 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 			return err
 		}
 		// While replacing an adopted video, the slot hash still describes the adopted take.
-		if kind != "video" || fresh.row.CurrentTakeID == "" {
+		if group {
+			if fresh.row.Revision == 0 {
+				fresh.row.CreatedAt = time.Now()
+				if err := repo.SaveDramaShotMediaConfig(&fresh.row, 0); err != nil {
+					return err
+				}
+			}
+		} else if kind != "video" || fresh.row.CurrentTakeID == "" {
 			fresh.row.ScriptHash = dramaShotScriptHash(fresh.shot)
 		} else if fresh.row.Status == model.DramaMediaStale {
 			fresh.row.ScriptHash = ""

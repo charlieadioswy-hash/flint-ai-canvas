@@ -52,11 +52,20 @@ export function useWorkflowJobNavigation(projectId: string) {
         else next.delete("episode");
         const shotMedia = workflowJobShotMedia(job.kind);
         const targetId = job.shotId;
-        if (targetId && (shotMedia || job.kind === "segment_video" || job.kind === "segment_prompt")) {
+        const groupShotIds = job.shotIds;
+        if (groupShotIds?.length || (targetId && (shotMedia || job.kind === "segment_video" || job.kind === "segment_prompt"))) {
             try {
                 const detail = await queryClient.fetchQuery({ queryKey: dramaKeys.episode(projectId, episodeId), queryFn: ({ signal }) => getDramaEpisode(projectId, episodeId, signal), staleTime: 0 });
                 if (!current()) return;
-                if (shotMedia) {
+                if (groupShotIds?.length) {
+                    const shots = detail.shots.slice().sort((left, right) => left.position - right.position);
+                    const first = shots.findIndex((shot) => shot.id === groupShotIds[0]);
+                    if (first >= 0 && groupShotIds.every((id, index) => shots[first + index]?.id === id)) {
+                        next.set("segment", String(shots[first].segmentIndex));
+                        next.set("editor", "multi-shot");
+                        next.set("shot", groupShotIds.join(","));
+                    } else message.info("多镜头任务对应的分镜已变更，已打开本集分镜");
+                } else if (shotMedia) {
                     const shot = detail.shots.find((item) => item.id === targetId);
                     if (shot) {
                         next.set("segment", String(shot.segmentIndex));

@@ -161,7 +161,7 @@ func TestMigrateSchemaV138PreservesExistingTasksAndArkAssets(t *testing.T) {
 	if err := db.Migrator().DropTable(&model.ArkPortraitApprovalBatch{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.Where("version = ?", 138).Delete(&schemaMigration{}).Error; err != nil {
+	if err := db.Where("version >= ?", 138).Delete(&schemaMigration{}).Error; err != nil {
 		t.Fatal(err)
 	}
 	if err := MigrateSchema(db); err != nil {

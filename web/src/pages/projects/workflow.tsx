@@ -264,7 +264,7 @@ function DramaWorkflowSession({
         const current = new URLSearchParams(currentLocation.search);
         const next = new URLSearchParams(nextLocation.search);
         const pageChanged = ["step", "manage", "episode"].some((key) => current.get(key) !== next.get(key));
-        const mediaChanged = (current.get("editor") === "media" || next.get("editor") === "media") && ["editor", "shot", "segment", "episode", "media", "scope"].some((key) => current.get(key) !== next.get(key));
+        const mediaChanged = [current.get("editor"), next.get("editor")].some((editor) => editor === "media" || editor === "multi-shot") && ["editor", "shot", "segment", "episode", "media", "scope"].some((key) => current.get(key) !== next.get(key));
         return (sourceState.dirty || sourceState.busy || (settingsDirty && !initialConfiguration)) && (pageChanged || mediaChanged);
     });
     const latestBlocker = useRef(blocker);

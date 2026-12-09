@@ -383,7 +383,8 @@ type UpdateDramaEpisodeRequest struct {
 }
 
 type RenderDramaEpisodeRequest struct {
-	ExpectedRevision *int64 `json:"expectedRevision"`
+	ExpectedRevision *int64   `json:"expectedRevision"`
+	TakeIDs          []string `json:"takeIds,omitempty"`
 }
 
 // InsertDramaShotRequest 在指定镜头前或后插入一个空镜头，归入同一剧情段。
@@ -577,6 +578,7 @@ type DramaJobView struct {
 	Error                string   `json:"error,omitempty"`
 	EpisodeID            string   `json:"episodeId,omitempty"`
 	ShotID               string   `json:"shotId,omitempty"`
+	ShotIDs              []string `json:"shotIds,omitempty"`
 	TaskID               string   `json:"taskId,omitempty"`
 	CostMicrocredits     int64    `json:"costMicrocredits"`
 	Attempt              int      `json:"attempt"`

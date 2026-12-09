@@ -296,7 +296,7 @@ export function AssetImportModal({ open, projectId, onClose }: { open: boolean; 
 }
 
 /** 先检查媒体与导入目录，再交给浏览器流式下载；页面无法观察附件下载完成。 */
-export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, onClose }: { open: boolean; projectId: string; episodeId: string; episodeLabel: string; onClose: () => void }) {
+export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, takeIds, onClose }: { open: boolean; projectId: string; episodeId: string; episodeLabel: string; takeIds?: string[]; onClose: () => void }) {
     const [root, setRoot] = useState(() => savedJianyingDraftRoot() || defaultJianyingDraftRoot());
     const [captions, setCaptions] = useState(true);
     const [preview, setPreview] = useState<JianyingDraftPreview | null>(null);
@@ -343,7 +343,7 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
         request.current?.abort();
         request.current = controller;
         try {
-            const result = await previewDramaJianyingDraft(projectId, episodeId, { draftRoot: root.trim(), captions }, controller.signal);
+            const result = await previewDramaJianyingDraft(projectId, episodeId, { draftRoot: root.trim(), captions, ...(takeIds ? { takeIds } : {}) }, controller.signal);
             if (controller.signal.aborted || !alive.current) return;
             setRoot(result.draftRoot);
             setPreview(result);
@@ -374,7 +374,7 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
             submitted.current = false;
         };
         try {
-            download.current = exportDramaJianyingDraft(projectId, episodeId, { draftRoot: preview.draftRoot, captions, revision: preview.revision, allowIncomplete, allowStale }, fail);
+            download.current = exportDramaJianyingDraft(projectId, episodeId, { draftRoot: preview.draftRoot, captions, revision: preview.revision, allowIncomplete, allowStale, ...(takeIds ? { takeIds } : {}) }, fail);
         } catch (cause) {
             fail(cause instanceof Error ? cause.message : "浏览器没有提交下载，请重新检查后重试");
         } finally {
@@ -387,7 +387,7 @@ export function JianyingDraftModal({ open, projectId, episodeId, episodeLabel, o
                 <header className="drama-composer-head">
                     <div className="min-w-0">
                         <strong>导出剪映草稿 · {episodeLabel}</strong>
-                        <span>核对可用视频和版本后，按剧集顺序导出到剪映。</span>
+                        <span>{takeIds ? "核对所选片段及版本，按选定顺序导出到剪映。" : "核对可用视频和版本后，按剧集顺序导出到剪映。"}</span>
                     </div>
                     <Button type="text" icon={<X className="size-4" />} aria-label="关闭" onClick={onClose} />
                 </header>

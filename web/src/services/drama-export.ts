@@ -71,6 +71,7 @@ export function exportDramaJianyingDraft(projectId: string, episodeId: string, o
             ["revision", options.revision],
             ["allowIncomplete", options.allowIncomplete ? "1" : "0"],
             ["allowStale", options.allowStale ? "1" : "0"],
+            ...(options.takeIds ?? []).map((id): [string, string] => ["takeId", id]),
         ],
         onError,
     );

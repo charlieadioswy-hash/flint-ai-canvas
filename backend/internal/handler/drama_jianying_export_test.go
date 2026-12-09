@@ -46,6 +46,8 @@ func TestDramaJianyingPreviewAndDownloadRoutes(t *testing.T) {
 		&model.DramaEpisode{ID: "other-episode", ProjectID: "foreign", Number: 1},
 		&model.DramaShot{ID: "shot", ProjectID: "project", EpisodeID: "episode", SegmentIndex: 0, DurationMs: 2000, Dialogue: "台词"},
 		&model.DramaSegment{ID: "segment", ProjectID: "project", EpisodeID: "episode", SegmentIndex: 0, VideoStatus: model.DramaMediaReady, VideoResourceID: "resource"},
+		&model.DramaTake{ID: "version-1", ProjectID: "project", OwnerID: "segment", Kind: "video", Version: 1, ResourceID: "resource"},
+		&model.DramaTake{ID: "version-2", ProjectID: "project", OwnerID: "segment", Kind: "video", Version: 2, ResourceID: "resource"},
 		&model.Resource{ID: "resource", UserID: "owner", Kind: "video", Status: model.ResourceStatusReady, Provider: "local", ObjectKey: "video.mp4", MimeType: "video/mp4", Size: 5, DurationMs: 2000, Width: 1080, Height: 1920},
 	} {
 		if err := db.Create(record).Error; err != nil {
@@ -115,6 +117,24 @@ func TestDramaJianyingPreviewAndDownloadRoutes(t *testing.T) {
 	}
 	if _, err := zip.NewReader(bytes.NewReader(response.Body.Bytes()), int64(response.Body.Len())); err != nil {
 		t.Fatal(err)
+	}
+	selectedBody := `{"draftRoot":"/Users/editor/Drafts","captions":true,"takeIds":["version-2","version-1"]}`
+	response = request(path+"/preview", "application/json", selectedBody, true)
+	var selectedEnvelope struct {
+		Data service.DramaJianyingDraftPreview `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &selectedEnvelope); err != nil || response.Code != 200 || selectedEnvelope.Data.AvailableSegments != 2 {
+		t.Fatalf("selected preview: %d %s (%v)", response.Code, response.Body.String(), err)
+	}
+	selectedFields := url.Values{"draftRoot": {"/Users/editor/Drafts"}, "captions": {"1"}, "revision": {selectedEnvelope.Data.Revision}, "takeId": {"version-2", "version-1"}}
+	response = request(path, "application/x-www-form-urlencoded", selectedFields.Encode(), true)
+	if response.Code != 200 || response.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("two repeated takeId fields must be accepted: %d %s", response.Code, response.Body.String())
+	}
+	selectedFields["takeId"] = []string{"version-1", "version-2"}
+	response = request(path, "application/x-www-form-urlencoded", selectedFields.Encode(), true)
+	if response.Code != 409 || response.Header().Get("Content-Disposition") != "" {
+		t.Fatalf("changed selection started attachment: %d %s", response.Code, response.Body.String())
 	}
 	if err := db.Model(&model.DramaShot{}).Where("id = ?", "shot").Update("dialogue", "修改台词").Error; err != nil {
 		t.Fatal(err)

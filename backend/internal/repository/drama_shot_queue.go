@@ -15,6 +15,7 @@ type DramaShotQueueJob struct {
 	TaskStage         string
 	StoryboardRows    int
 	StoryboardColumns int
+	GroupShotIDsJSON  string
 }
 
 // Adopted storyboard cells share their board's task ID and may also match a shot take.
@@ -54,11 +55,13 @@ func (r *Repository) dramaShotQueueTasks(projectID, userID string) *gorm.DB {
 func (r *Repository) dramaShotQueueJobs(projectID, userID string) *gorm.DB {
 	return r.dramaShotQueueTasks(projectID, userID).
 		Joins("LEFT JOIN drama_shots AS shot ON board.id IS NULL AND shot.id = take.owner_id AND shot.project_id = take.project_id").
-		Joins("LEFT JOIN drama_episodes AS episode ON episode.id = COALESCE(board.episode_id, shot.episode_id) AND episode.project_id = tasks.project_id").
+		Joins("LEFT JOIN drama_shot_media AS shot_group ON board.id IS NULL AND take.kind = 'shot_video' AND shot_group.shot_id = take.owner_id AND shot_group.project_id = take.project_id AND shot_group.kind = 'video' AND shot_group.group_shot_ids_json <> ''").
+		Joins("LEFT JOIN drama_episodes AS episode ON episode.id = COALESCE(board.episode_id, shot.episode_id, shot_group.episode_id) AND episode.project_id = tasks.project_id").
 		Joins("LEFT JOIN billing_orders AS bill ON bill.id = tasks.billing_order_id AND bill.user_id = tasks.user_id AND bill.status = ?", model.BillingStatusSettled).
 		Select(`tasks.id AS task_id, tasks.project_id, ` + dramaShotQueueKindSQL + ` AS kind, tasks.status, tasks.error,
 			COALESCE(episode.id, '') AS episode_id, COALESCE(shot.id, '') AS shot_id,
 			COALESCE(episode.number, 0) AS episode_number, COALESCE(shot.position, 0) AS shot_position,
+			COALESCE(shot_group.group_shot_ids_json, '') AS group_shot_ids_json,
 			COALESCE(board."rows", 0) AS storyboard_rows, COALESCE(board."columns", 0) AS storyboard_columns,
 			tasks.created_at, tasks.updated_at, tasks.started_at, tasks.completed_at AS finished_at,
 			tasks.stage AS task_stage, COALESCE(bill.actual_amount_microcredits, 0) AS cost_microcredits`)

@@ -1,0 +1,215 @@
+.drama-episode-video-preview {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 320px);
+    align-items: start;
+    gap: var(--space-4);
+    min-width: 0;
+}
+
+.drama-episode-video-library,
+.drama-episode-video-selection {
+    display: grid;
+    gap: var(--space-3);
+    min-width: 0;
+}
+
+.drama-episode-video-existing,
+.drama-episode-video-row,
+.drama-episode-video-selection {
+    border: 1px solid var(--drama-line);
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    background: var(--surface);
+}
+
+.drama-episode-video-existing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-size: var(--fs-label);
+}
+
+.drama-episode-video-existing > span {
+    margin-inline-end: auto;
+}
+
+.drama-episode-video-row {
+    display: grid;
+    grid-template-columns: minmax(112px, 152px) minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-3);
+}
+
+.drama-episode-video-label {
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.drama-episode-video-label > h4,
+.drama-episode-video-selection h4 {
+    margin: 0;
+    font-size: var(--fs-label);
+    font-weight: 600;
+}
+
+.drama-episode-video-label > p,
+.drama-episode-video-empty,
+.drama-episode-video-selection p,
+.drama-episode-video-selection > header > span {
+    margin: 0;
+    color: var(--drama-muted);
+    font-size: var(--fs-label);
+}
+
+.drama-episode-video-strip {
+    display: flex;
+    gap: var(--space-2);
+    margin: 0;
+    padding: var(--space-1);
+    overflow-x: auto;
+    list-style-type: none;
+}
+
+.drama-episode-video-take {
+    position: relative;
+    display: flex;
+    flex: 0 0 116px;
+    min-width: 0;
+    border: 1px solid var(--drama-line);
+    border-radius: var(--radius-sm);
+    background: var(--drama-sunken);
+}
+
+.drama-episode-video-take[data-selected="true"] {
+    border-color: var(--primary);
+    background: var(--control-selected-bg);
+}
+
+.drama-episode-video-take-main {
+    display: grid;
+    align-content: start;
+    flex: 1;
+    gap: var(--space-1);
+    min-width: 0;
+    min-height: 86px;
+    padding: var(--space-2);
+    border-radius: inherit;
+    text-align: left;
+    color: var(--foreground);
+    cursor: pointer;
+}
+
+.drama-episode-video-take-main:disabled {
+    color: var(--drama-muted);
+    cursor: not-allowed;
+}
+
+.drama-episode-video-take-main strong,
+.drama-episode-video-selection li strong {
+    font-size: var(--fs-label);
+}
+
+.drama-episode-video-take-main small,
+.drama-episode-video-selection li small {
+    overflow: hidden;
+    color: var(--drama-muted);
+    font-size: var(--fs-tiny);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.drama-episode-video-pick {
+    position: absolute;
+    top: var(--space-1);
+    right: var(--space-1);
+    display: grid;
+    place-items: center;
+    width: 28px;
+    height: 28px;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    cursor: pointer;
+}
+
+.drama-episode-video-pick input {
+    accent-color: var(--primary);
+}
+
+@media (hover: hover) and (pointer: fine) {
+    .drama-episode-video-take:not(:hover, :focus-within, [data-selected="true"]) .drama-episode-video-pick {
+        opacity: 0;
+    }
+}
+
+.drama-episode-video-selection {
+    position: sticky;
+    top: 0;
+}
+
+.drama-episode-video-selection > header,
+.drama-episode-video-selection li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+}
+
+.drama-episode-video-selection > ol {
+    display: grid;
+    gap: var(--space-2);
+    max-height: min(40dvh, 420px);
+    margin: 0;
+    padding: 0;
+    overflow-y: auto;
+    list-style-type: none;
+}
+
+.drama-episode-video-selection li {
+    padding: var(--space-2);
+    border-radius: var(--radius-sm);
+    background: var(--drama-sunken);
+}
+
+.drama-episode-video-selection li > div:first-child {
+    display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+
+.drama-episode-video-order,
+.drama-episode-video-selection > footer {
+    display: flex;
+    gap: var(--space-1);
+}
+
+.drama-episode-video-selection > footer {
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+
+.drama-episode-video-preview :is(button, input):focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+.drama-episode-video-preview p[role="alert"] {
+    margin: 0;
+    color: var(--drama-err);
+}
+
+@container drama-workflow-production (max-width: 760px) {
+    .drama-episode-video-preview {
+        grid-template-columns: minmax(0, 1fr);
+    }
+
+    .drama-episode-video-selection {
+        position: static;
+    }
+}
+
+@container drama-workflow-production (max-width: 400px) {
+    .drama-episode-video-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

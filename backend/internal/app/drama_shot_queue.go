@@ -2,6 +2,7 @@ package app
 
 import (
 	"cmp"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -43,12 +44,21 @@ func dramaQueueStatus(status string) string {
 func dramaShotQueueJobView(row repository.DramaShotQueueJob) model.DramaJob {
 	job := row.DramaJob
 	job.ID, job.Status = dramaShotQueueJobPrefix+job.TaskID, dramaQueueStatus(job.Status)
+	if row.GroupShotIDsJSON != "" {
+		// The synthetic queue entry retains the membership saved with the group.
+		if err := json.Unmarshal([]byte(row.GroupShotIDsJSON), &job.ShotIDs); err == nil && len(job.ShotIDs) >= 2 {
+			job.Label = fmt.Sprintf("多镜头视频 · %d 镜", len(job.ShotIDs))
+		} else {
+			job.Label = "多镜头视频 · 镜头数据不可用"
+			job.ShotIDs = nil
+		}
+	}
 	if job.Kind == "storyboard_image" {
 		job.Label = fmt.Sprintf("%d×%d 宫格故事板", row.StoryboardRows, row.StoryboardColumns)
-	} else if job.ShotID == "" {
+	} else if job.Label == "" && job.ShotID == "" {
 		job.Label = "原分镜已移除"
 		return job
-	} else {
+	} else if job.Label == "" {
 		job.Label = fmt.Sprintf("分镜 %d", row.ShotPosition+1)
 	}
 	if row.EpisodeNumber > 0 {

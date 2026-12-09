@@ -190,11 +190,12 @@ func dramaExportSegmentPrompt(segment model.DramaSegment, references []DramaSegm
 
 // DramaJianyingDraftRequest 中 DraftRoot 是用户本机的剪映草稿目录，素材绝对路径据此写入草稿。
 type DramaJianyingDraftRequest struct {
-	DraftRoot       string `json:"draftRoot"`
-	Captions        bool   `json:"captions"`
-	Revision        string `json:"revision,omitempty"`
-	AllowIncomplete bool   `json:"allowIncomplete,omitempty"`
-	AllowStale      bool   `json:"allowStale,omitempty"`
+	DraftRoot       string   `json:"draftRoot"`
+	Captions        bool     `json:"captions"`
+	Revision        string   `json:"revision,omitempty"`
+	AllowIncomplete bool     `json:"allowIncomplete,omitempty"`
+	AllowStale      bool     `json:"allowStale,omitempty"`
+	TakeIDs         []string `json:"takeIds,omitempty"`
 }
 
 // PrepareDramaJianyingDraft 重新核对预检清单后才装配 ZIP 清单，不预读整份视频。

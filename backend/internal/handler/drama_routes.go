@@ -348,7 +348,10 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		return svc.EnsureDramaEpisodeStoryboard(userID, c.Param("id"), c.Param("episodeId"))
 	}))
-	r.POST("/dramas/:id/episodes/:episodeId/render", dramaRoute(svc, 4<<10, func(c *gin.Context, userID string) (any, error) {
+	r.GET("/dramas/:id/episodes/:episodeId/video-takes", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
+		return svc.DramaEpisodeVideoTakes(userID, c.Param("id"), c.Param("episodeId"), c.Query("beforeTakeId"))
+	}))
+	r.POST("/dramas/:id/episodes/:episodeId/render", dramaRoute(svc, 16<<10, func(c *gin.Context, userID string) (any, error) {
 		var req service.RenderDramaEpisodeRequest
 		if err := bindDramaJSON(c, &req); err != nil {
 			return nil, err
@@ -463,7 +466,11 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 			return
 		}
 		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
-		archive, err := svc.PrepareDramaJianyingDraft(user.ID, c.Param("id"), c.Param("episodeId"), service.DramaJianyingDraftRequest{DraftRoot: c.PostForm("draftRoot"), Captions: c.PostForm("captions") == "1", Revision: c.PostForm("revision"), AllowIncomplete: c.PostForm("allowIncomplete") == "1", AllowStale: c.PostForm("allowStale") == "1"})
+		if err := c.Request.ParseMultipartForm(16 << 10); err != nil && !errors.Is(err, http.ErrNotMultipart) {
+			failService(c, service.BadAuthRequest("请求格式错误"))
+			return
+		}
+		archive, err := svc.PrepareDramaJianyingDraft(user.ID, c.Param("id"), c.Param("episodeId"), service.DramaJianyingDraftRequest{DraftRoot: c.PostForm("draftRoot"), Captions: c.PostForm("captions") == "1", Revision: c.PostForm("revision"), AllowIncomplete: c.PostForm("allowIncomplete") == "1", AllowStale: c.PostForm("allowStale") == "1", TakeIDs: c.PostFormArray("takeId")})
 		if err != nil {
 			failService(c, err)
 			return

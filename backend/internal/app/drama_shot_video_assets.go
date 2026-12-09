@@ -13,7 +13,11 @@ import (
 
 // 单镜正文可手工编写；发送时独立读取资产，避免保存的正文固化外观与声线。
 func (s *Service) dramaShotVideoAssetInstructions(repo *repository.Repository, userID string, shot model.DramaShot, config DramaShotMediaConfig) (string, []any, error) {
-	casts, err := repo.DramaCasts(shot.ProjectID)
+	return s.dramaVideoAssetInstructions(repo, userID, []model.DramaShot{shot}, config)
+}
+
+func (s *Service) dramaVideoAssetInstructions(repo *repository.Repository, userID string, shots []model.DramaShot, config DramaShotMediaConfig) (string, []any, error) {
+	casts, err := repo.DramaCasts(shots[0].ProjectID)
 	if err != nil {
 		return "", nil, err
 	}
@@ -33,7 +37,7 @@ func (s *Service) dramaShotVideoAssetInstructions(repo *repository.Repository, u
 			ids = append(ids, id)
 		}
 	}
-	for _, draft := range buildDramaSegmentDrafts(DramaSettings{}, dramaBibleMeta{}, []model.DramaShot{shot}, byID, nil) {
+	for _, draft := range buildDramaSegmentDrafts(DramaSettings{}, dramaBibleMeta{}, shots, byID, nil) {
 		for _, reference := range draft.view.Request.References {
 			include(reference.CastID)
 		}
@@ -45,9 +49,18 @@ func (s *Service) dramaShotVideoAssetInstructions(repo *repository.Repository, u
 			index.Add(cast.ID, append([]string{cast.Name}, decodeStringList(cast.AliasesJSON)...)...)
 		}
 	}
-	speakerID := ""
-	if strings.TrimSpace(shot.Dialogue) != "" && !production.IsNarrator(shot.Speaker) {
-		speakerID, _ = index.Lookup(shot.Speaker)
+	var speakers []string
+	seenSpeakers := map[string]bool{}
+	for _, shot := range shots {
+		if strings.TrimSpace(shot.Dialogue) == "" || production.IsNarrator(shot.Speaker) {
+			continue
+		}
+		speakerID, _ := index.Lookup(shot.Speaker)
+		if speakerID == "" || seenSpeakers[speakerID] {
+			continue
+		}
+		seenSpeakers[speakerID] = true
+		speakers = append(speakers, speakerID)
 		found := false
 		for _, id := range ids {
 			if id == speakerID || byID[id].ParentID == speakerID {
@@ -87,17 +100,29 @@ func (s *Service) dramaShotVideoAssetInstructions(repo *repository.Repository, u
 	}
 	generateAudio := config.GenerateAudio && profile.shotAudioSupported
 	audios := []any{}
-	audioLabel := ""
-	if generateAudio && config.Operation == "reference_to_video" && len(config.ReferenceResourceIDs) > 0 && profile.MaxAudios > 0 && speakerID != "" {
-		cast := byID[speakerID]
-		if cast.VoiceSampleResourceID != "" {
+	audioLabels := map[string]string{}
+	if generateAudio && config.Operation == "reference_to_video" && len(config.ReferenceResourceIDs) > 0 && profile.MaxAudios > 0 {
+		sampleLabels := map[string]string{}
+		for _, speakerID := range speakers {
+			cast := byID[speakerID]
+			if cast.VoiceSampleResourceID == "" {
+				continue
+			}
+			if label := sampleLabels[cast.VoiceSampleResourceID]; label != "" {
+				audioLabels[speakerID] = label
+				continue
+			}
+			if len(audios) >= profile.MaxAudios {
+				continue
+			}
 			resource, resourceErr := repo.ResourceForUser(userID, cast.VoiceSampleResourceID)
 			if resourceErr != nil && !errors.Is(resourceErr, gorm.ErrRecordNotFound) {
 				return "", nil, resourceErr
 			}
 			if resourceErr == nil && resource.Kind == "audio" && resource.Status == model.ResourceStatusReady && (profile.MaxAudioSeconds <= 0 || resource.DurationMs <= int64(profile.MaxAudioSeconds)*1000) {
-				audioLabel = "参考音频1"
-				audios = append(audios, map[string]any{"id": audioLabel, "name": audioLabel, "type": resource.MimeType, "mimeType": resource.MimeType, "storageKey": "resource:" + resource.ID, "bytes": resource.Size, "durationMs": resource.DurationMs})
+				label := fmt.Sprintf("参考音频%d", len(audios)+1)
+				audioLabels[speakerID], sampleLabels[resource.ID] = label, label
+				audios = append(audios, map[string]any{"id": label, "name": label, "type": resource.MimeType, "mimeType": resource.MimeType, "storageKey": "resource:" + resource.ID, "bytes": resource.Size, "durationMs": resource.DurationMs})
 			}
 		}
 	}
@@ -119,8 +144,12 @@ func (s *Service) dramaShotVideoAssetInstructions(repo *repository.Repository, u
 	}
 	if !generateAudio {
 		lines = append(lines, "本次不生成声音，不生成对白音轨与音效；上面的声线只记录资产设定，不要求本次发声。")
-	} else if audioLabel != "" {
-		lines = append(lines, audioLabel+"对应"+byID[speakerID].Name+"的声音；该角色音色以随请求附带的声音样本为准，正文只控制本镜情绪、语速、停顿与表演，不新增台词。")
+	} else if len(audioLabels) > 0 {
+		for _, speakerID := range speakers {
+			if label := audioLabels[speakerID]; label != "" {
+				lines = append(lines, label+"对应"+byID[speakerID].Name+"的声音；该角色音色以随请求附带的声音样本为准，正文只控制本镜情绪、语速、停顿与表演，不新增台词。")
+			}
+		}
 	} else {
 		lines = append(lines, "本次未附带声音样本，角色音色按最新固定声线文字设定，情绪、语速与停顿按本镜正文；不新增台词。")
 	}

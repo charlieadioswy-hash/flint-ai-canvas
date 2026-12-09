@@ -23,26 +23,46 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 	if err != nil {
 		return DramaShotMediaView{}, err
 	}
-	takes, total, err := s.repo.DramaTakesWithTotal(projectID, shotID, "shot_"+kind)
+	views, total, err := s.dramaShotMediaTakeViews(userID, projectID, shotID, kind)
 	if err != nil {
 		return DramaShotMediaView{}, err
 	}
+	if row.ID != "" {
+		fresh, freshConfig, err := s.loadDramaShotMedia(s.repo, *shot, *p, kind)
+		if err != nil {
+			return DramaShotMediaView{}, err
+		}
+		row, config = fresh, freshConfig
+	}
+	return dramaShotMediaView(row, config, views, total, dramaShotScriptHash(*shot)), nil
+}
+
+func (s *Service) dramaShotMediaTakeViews(userID, projectID, shotID, kind string) ([]DramaShotMediaTakeView, int, error) {
+	takes, total, err := s.repo.DramaTakesWithTotal(projectID, shotID, "shot_"+kind)
+	if err != nil {
+		return nil, 0, err
+	}
+	views, err := s.dramaShotMediaTakeViewsFor(userID, projectID, shotID, kind, takes)
+	return views, total, err
+}
+
+func (s *Service) dramaShotMediaTakeViewsFor(userID, projectID, shotID, kind string, takes []model.DramaTake) ([]DramaShotMediaTakeView, error) {
 	views := make([]DramaShotMediaTakeView, 0, len(takes))
 	for _, take := range takes {
 		view := DramaShotMediaTakeView{DramaTake: take, Status: "ready"}
 		if take.TaskID != "" {
 			task, err := s.repo.TaskForUser(userID, take.TaskID)
 			if err != nil {
-				return DramaShotMediaView{}, err
+				return nil, err
 			}
-			view.Status, view.Error = string(task.Status), task.Error
+			view.Status, view.Error, view.Model = string(task.Status), task.Error, task.Model
 			if task.Status == model.TaskStatusSucceeded && take.ResourceID == "" {
 				if _, err := s.RegisterDramaShotMediaTaskOutput(*task); err != nil {
-					return DramaShotMediaView{}, err
+					return nil, err
 				}
 				stored, err := s.repo.DramaShotMediaTake(projectID, shotID, kind, take.ID)
 				if err != nil {
-					return DramaShotMediaView{}, err
+					return nil, err
 				}
 				view.DramaTake = *stored
 			}
@@ -52,13 +72,10 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 		}
 		views = append(views, view)
 	}
-	if row.ID != "" {
-		fresh, freshConfig, err := s.loadDramaShotMedia(s.repo, *shot, *p, kind)
-		if err != nil {
-			return DramaShotMediaView{}, err
-		}
-		row, config = fresh, freshConfig
-	}
+	return views, nil
+}
+
+func dramaShotMediaView(row model.DramaShotMedia, config DramaShotMediaConfig, views []DramaShotMediaTakeView, total int, sourceHash string) DramaShotMediaView {
 	result := DramaShotMediaView{DramaShotMedia: row, Config: config, Takes: views, TotalTakes: total}
 	for index := range result.Takes {
 		take := &result.Takes[index]
@@ -67,17 +84,17 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 			result.Status, result.Error = take.Status, take.Error
 			if take.Status == "ready" && row.ResourceID != take.ResourceID {
 				result.Status = "stale"
-				if kind == "audio" {
+				if row.Kind == "audio" {
 					result.Status = "awaiting_adoption"
 				}
 			}
 		}
 	}
 	pending := result.Status == model.DramaMediaQueued || result.Status == model.DramaMediaRunning
-	if !pending && row.ScriptHash != "" && row.ScriptHash != dramaShotScriptHash(*shot) && result.ResourceID != "" {
+	if !pending && row.ScriptHash != "" && row.ScriptHash != sourceHash && result.ResourceID != "" {
 		result.Status = "stale"
 	}
-	return result, nil
+	return result
 }
 
 type DramaShotVideoSummary struct {
@@ -207,6 +224,9 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 		}
 		if row == nil {
 			row = &model.DramaShotMedia{}
+		}
+		if row.GroupShotIDsJSON != "" {
+			return s.withRepo(repo).completeDramaShotGroupMedia(repo, task.UserID, p, take, row, input.Metadata.MediaID, input.Metadata.MediaRevision, input.Metadata.ScriptHash)
 		}
 		shot, shotErr := repo.DramaShot(task.ProjectID, take.OwnerID)
 		if shotErr != nil && !errors.Is(shotErr, gorm.ErrRecordNotFound) {

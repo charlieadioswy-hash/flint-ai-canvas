@@ -116,6 +116,10 @@ export function saveDramaShotMedia(projectId: string, shotId: string, kind: Dram
     return http.put<DramaShotMedia>(mediaPath(projectId, shotId, kind), input);
 }
 
+export function saveDramaShotVideoPrompt(projectId: string, shotId: string, input: { expectedRevision: number; prompt: string }) {
+    return http.patch<DramaShotMedia>(`${mediaPath(projectId, shotId, "video")}/prompt`, input);
+}
+
 export function preflightDramaShotMedia(projectId: string, shotId: string, kind: DramaShotMediaKind, input: DramaShotMediaAction) {
     return http.post<DramaShotMediaPreflight>(`${mediaPath(projectId, shotId, kind)}/preflight`, input);
 }

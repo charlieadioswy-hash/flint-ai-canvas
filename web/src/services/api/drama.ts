@@ -526,6 +526,7 @@ export type DramaJob = {
     sourceChapterIds?: string[];
     sourceEpisodeIds?: string[];
     shotId?: string;
+    shotIds?: string[];
     taskId?: string;
     costMicrocredits: number;
     attempt: number;
@@ -929,8 +930,27 @@ export function pauseDrama(projectId: string) {
     return http.post<DramaSummary>(`${base(projectId)}/pause`);
 }
 
-export function renderDramaEpisode(projectId: string, episodeId: string, input: { expectedRevision: number }) {
-    return http.post<{ jobs: number }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/render`, input);
+export function renderDramaEpisode(projectId: string, episodeId: string, input: { expectedRevision: number; takeIds?: string[] }) {
+    return http.post<{ jobs: number; jobId?: string }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/render`, input);
+}
+
+export type DramaEpisodeVideoTake = {
+    id: string;
+    resourceId?: string;
+    taskId?: string;
+    kind: "shot" | "segment" | "group";
+    shotIds: string[];
+    segmentIndex?: number;
+    version: number;
+    durationMs?: number;
+    model?: string;
+    status: "ready" | "generating" | "failed" | "unavailable";
+    current: boolean;
+    createdAt: string;
+};
+
+export function listDramaEpisodeVideoTakes(projectId: string, episodeId: string, beforeTakeId?: string, signal?: AbortSignal) {
+    return http.get<{ takes: DramaEpisodeVideoTake[]; nextBeforeTakeId?: string }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/video-takes`, { params: { beforeTakeId }, signal });
 }
 
 export function retryFailedDrama(projectId: string, episodeId?: undefined): Promise<{ segments: number; casts: number }>;

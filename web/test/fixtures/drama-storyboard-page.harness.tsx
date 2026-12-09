@@ -482,6 +482,39 @@ async function choose(host: HTMLElement, label: string, value: string) {
 }
 const waitGeneration = () => act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
 
+test("多选跨剧情段保留选择，阻止不连续组合，按镜头顺序打开编辑器", async () => {
+    const open = mock((_shots: DramaShot[]) => undefined);
+    const view = await mount(
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={detail}
+            castById={new Map()}
+            status="ready"
+            onChanged={() => undefined}
+            onOpenShot={() => undefined}
+            onEditShot={() => undefined}
+            onOpenCast={() => undefined}
+            onOpenShotGroup={open}
+        />,
+    );
+    try {
+        await click(view.host, "多选镜头");
+        await click(view.host, "选择第 1 镜");
+        await click(view.host, "查看第 2 段：打开灯");
+        await click(view.host, "选择第 3 镜");
+        expect(view.host.textContent).toContain("请补选中间镜头");
+        await click(view.host, "生成多镜头视频");
+        expect(open).not.toHaveBeenCalled();
+        await click(view.host, "查看第 1 段：推门与回头");
+        await click(view.host, "选择第 2 镜");
+        await click(view.host, "生成多镜头视频");
+        expect(open.mock.calls[0]?.[0].map((shot) => shot.id)).toEqual(["s1", "s2", "s3"]);
+    } finally {
+        await view.close();
+    }
+});
+
 test("按真实段导航，段内跨场景仍显示完整镜头", async () => {
     const opened: Array<[string, string | undefined]> = [];
     const view = await mount(

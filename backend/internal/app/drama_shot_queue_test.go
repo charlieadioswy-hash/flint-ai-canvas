@@ -1,11 +1,38 @@
 package app
 
 import (
+	"slices"
 	"testing"
 	"time"
 
 	"yingce/backend/internal/model"
 )
+
+func TestDramaQueueLocatesMultiShotVideo(t *testing.T) {
+	s, db, _ := shotMediaFixture(t)
+	const user, project, episode, group, taskID = "user", "drama-project", "episode", "group-video", "group-task"
+	if err := db.Model(&model.DramaEpisode{}).Where("id = ?", episode).Update("number", 1).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&model.DramaShotMedia{ID: group, ProjectID: project, EpisodeID: episode, ShotID: group, Kind: "video", GroupShotIDsJSON: `["real-shot","next-shot"]`},
+		&model.DramaTake{ID: "group-take", ProjectID: project, OwnerID: group, Kind: "shot_video", TaskID: taskID},
+		&model.Task{ID: taskID, UserID: user, ProjectID: project, Type: "canvas_video", Status: model.TaskStatusRunning},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := []string{"real-shot", "next-shot"}
+	jobs, err := s.DramaJobs(user, project, 1)
+	if err != nil || len(jobs) != 1 || jobs[0].EpisodeID != episode || jobs[0].ShotID != "" || !slices.Equal(jobs[0].ShotIDs, want) {
+		t.Fatalf("expected queue entry with the group's original shots: %+v %v", jobs, err)
+	}
+	detail, err := s.DramaJobDetail(user, project, jobs[0].ID)
+	if err != nil || detail.Target != "第 1 集 · 多镜头视频 · 2 镜" || !slices.Equal(detail.Job.ShotIDs, want) {
+		t.Fatalf("expected group target in job detail: %+v %v", detail, err)
+	}
+}
 
 func TestDramaQueueIncludesDirectShotMediaTask(t *testing.T) {
 	s, db, _ := shotMediaFixture(t)

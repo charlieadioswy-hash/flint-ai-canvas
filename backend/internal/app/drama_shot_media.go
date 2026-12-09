@@ -47,6 +47,11 @@ type DramaShotMediaSaveRequest struct {
 	Config           DramaShotMediaConfig `json:"config"`
 }
 
+type DramaShotVideoPromptRequest struct {
+	ExpectedRevision *int64  `json:"expectedRevision"`
+	Prompt           *string `json:"prompt"`
+}
+
 type DramaShotMediaActionRequest struct {
 	ExpectedRevision  *int64 `json:"expectedRevision"`
 	BaseRevision      *int64 `json:"baseRevision,omitempty"`
@@ -64,6 +69,7 @@ type DramaShotMediaTakeView struct {
 	Status  string `json:"status"`
 	Current bool   `json:"current"`
 	Error   string `json:"error,omitempty"`
+	Model   string `json:"model,omitempty"`
 }
 
 type DramaShotMediaView struct {
@@ -90,11 +96,12 @@ type DramaShotMediaPreflight struct {
 }
 
 type dramaShotMediaPlan struct {
-	view       DramaShotMediaPreflight
-	row        model.DramaShotMedia
-	shot       model.DramaShot
-	production model.DramaProduction
-	request    CreateTaskRequest
+	view            DramaShotMediaPreflight
+	row             model.DramaShotMedia
+	shot            model.DramaShot
+	production      model.DramaProduction
+	request         CreateTaskRequest
+	groupSourceHash string
 }
 
 func validDramaShotMediaKind(kind string) bool {
@@ -476,6 +483,21 @@ func (s *Service) defaultDramaShotVideoReferences(repo *repository.Repository, s
 // Config saves are separate from generation. They never reserve credits or
 // release the existing segment pipeline.
 func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req DramaShotMediaSaveRequest) (DramaShotMediaView, error) {
+	return s.saveDramaShotMedia(userID, projectID, shotID, kind, req, nil)
+}
+
+func (s *Service) SaveDramaShotVideoPrompt(userID, projectID, shotID string, req DramaShotVideoPromptRequest) (DramaShotMediaView, error) {
+	if req.Prompt == nil {
+		return DramaShotMediaView{}, BadAuthRequest("请提供镜头提示词")
+	}
+	prompt := strings.TrimSpace(*req.Prompt)
+	if utf8.RuneCountInString(prompt) > 50000 {
+		return DramaShotMediaView{}, BadAuthRequest("镜头提示词过长")
+	}
+	return s.saveDramaShotMedia(userID, projectID, shotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: req.ExpectedRevision}, &prompt)
+}
+
+func (s *Service) saveDramaShotMedia(userID, projectID, shotID, kind string, req DramaShotMediaSaveRequest, prompt *string) (DramaShotMediaView, error) {
 	_, _, err := s.dramaShotMediaScope(userID, projectID, shotID, kind)
 	if err != nil {
 		return DramaShotMediaView{}, err
@@ -500,41 +522,15 @@ func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req
 		if row.Revision != *req.ExpectedRevision {
 			return repository.ErrDramaShotMediaChanged
 		}
-		config := inheritDramaShotCustomReferenceSelection(req.Config, existing)
-		if err := validateDramaShotReferenceSlotInput(kind, config); err != nil {
-			return err
-		}
-		retainDisplayReferences := retainsDramaShotTextReferences(kind, config, existing)
-		automaticReferences := dramaShotUsesVideoReferences(kind, config.Operation) && config.CustomReferenceSelection != nil && !*config.CustomReferenceSelection
-		if !retainDisplayReferences && !automaticReferences {
-			if err := lockDramaShotReferenceSubjects(repo, projectID, kind, config); err != nil {
+		config := existing
+		if prompt != nil {
+			manual := ""
+			config.Prompt, config.PromptSourceHash = *prompt, &manual
+		} else {
+			config, err = scoped.prepareDramaShotMediaConfigSave(repo, userID, *shot, *p, kind, req.Config, existing)
+			if err != nil {
 				return err
 			}
-		}
-		config, issue, err := scoped.resolveDramaShotMediaReferences(repo, userID, *shot, *p, kind, config)
-		if err != nil {
-			return err
-		}
-		if issue != "" && !retainDisplayReferences {
-			return BadAuthRequest(issue)
-		}
-		config, err = scoped.normalizeDramaShotMediaConfigWithReferences(repo, userID, projectID, kind, config, retainDisplayReferences)
-		if err != nil {
-			return err
-		}
-		if kind == "video" {
-			if err := scoped.validateDramaShotVideoScreen(repo, config); err != nil {
-				return err
-			}
-		}
-		if !retainDisplayReferences {
-			if err := repo.LockDramaCastImageReferences(userID, dramaShotMediaReferenceIDs(config)); err != nil {
-				return BadAuthRequest("参考图或首尾帧已变化，请重新选择")
-			}
-		}
-		config, err = scoped.enrichDramaShotMediaPrompt(repo, *shot, *p, kind, config, "")
-		if err != nil {
-			return err
 		}
 		if row.TaskID != "" {
 			task, err := repo.TaskForUser(userID, row.TaskID)
@@ -560,6 +556,42 @@ func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req
 		return DramaShotMediaView{}, dramaShotMediaError(err)
 	}
 	return s.DramaShotMedia(userID, projectID, shotID, kind)
+}
+
+func (s *Service) prepareDramaShotMediaConfigSave(repo *repository.Repository, userID string, shot model.DramaShot, p model.DramaProduction, kind string, proposed, existing DramaShotMediaConfig) (DramaShotMediaConfig, error) {
+	config := inheritDramaShotCustomReferenceSelection(proposed, existing)
+	if err := validateDramaShotReferenceSlotInput(kind, config); err != nil {
+		return config, err
+	}
+	retainDisplayReferences := retainsDramaShotTextReferences(kind, config, existing)
+	automaticReferences := dramaShotUsesVideoReferences(kind, config.Operation) && config.CustomReferenceSelection != nil && !*config.CustomReferenceSelection
+	if !retainDisplayReferences && !automaticReferences {
+		if err := lockDramaShotReferenceSubjects(repo, shot.ProjectID, kind, config); err != nil {
+			return config, err
+		}
+	}
+	config, issue, err := s.resolveDramaShotMediaReferences(repo, userID, shot, p, kind, config)
+	if err != nil {
+		return config, err
+	}
+	if issue != "" && !retainDisplayReferences {
+		return config, BadAuthRequest(issue)
+	}
+	config, err = s.normalizeDramaShotMediaConfigWithReferences(repo, userID, shot.ProjectID, kind, config, retainDisplayReferences)
+	if err != nil {
+		return config, err
+	}
+	if kind == "video" {
+		if err := s.validateDramaShotVideoScreen(repo, config); err != nil {
+			return config, err
+		}
+	}
+	if !retainDisplayReferences {
+		if err := repo.LockDramaCastImageReferences(userID, dramaShotMediaReferenceIDs(config)); err != nil {
+			return config, BadAuthRequest("参考图或首尾帧已变化，请重新选择")
+		}
+	}
+	return s.enrichDramaShotMediaPrompt(repo, shot, p, kind, config, "")
 }
 
 func dramaShotMediaReferenceIDs(config DramaShotMediaConfig) []string {
@@ -875,6 +907,12 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	if kind == "video" && row.CurrentTakeID != "" && slotHashKnown {
 		input["metadata"].(map[string]any)["dramaShotHashSource"] = "adopted"
 	}
+	return s.prepareDramaShotMediaSubmission(repo, userID, kind, plan, input, []any{projectID, shot, kind}, []any{projectID, shot, row})
+}
+
+func (s *Service) prepareDramaShotMediaSubmission(repo *repository.Repository, userID, kind string, plan dramaShotMediaPlan, input map[string]any, scope, confirmationScope []any) (dramaShotMediaPlan, error) {
+	config, p := plan.view.Config, &plan.production
+	blocked := func(reason string) (dramaShotMediaPlan, error) { plan.view.Reason = reason; return plan, nil }
 	// Keep the logical choice unresolved for CreateTask. Passing the resolved
 	// channel beside logicalModelId would turn it into a conflicting selection.
 	requestInputJSON, _ := json.Marshal(input)
@@ -922,11 +960,11 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	}
 	plan.view.Ready = true
 	effectivePrompt := stringValue(requestInput["prompt"])
-	plan.view.ScopeHash = dramaShotMediaDigest([]any{projectID, shot, kind, config, effectivePrompt, p.Revision, p.GuideStep, intent})
+	plan.view.ScopeHash = dramaShotMediaDigest(append(scope, config, effectivePrompt, p.Revision, p.GuideStep, intent))
 	// The digest never contains credentials or signed URLs. Resource identities
 	// and normalized parameters are immutable inputs; the real request is private.
-	plan.view.ConfirmationToken = dramaShotMediaDigest([]any{projectID, shot, row, config, effectivePrompt, p.Revision, p.GuideStep, quote, intent, routeSnapshot})
-	plan.request = CreateTaskRequest{ProjectID: projectID, Type: "canvas_" + kind, Operation: config.Operation, Prompt: stringValue(requestInput["prompt"]), LogicalModelID: config.Model.LogicalModelID, Model: config.Model.ModelKey, Input: requestInput}
+	plan.view.ConfirmationToken = dramaShotMediaDigest(append(confirmationScope, config, effectivePrompt, p.Revision, p.GuideStep, quote, intent, routeSnapshot))
+	plan.request = CreateTaskRequest{ProjectID: plan.row.ProjectID, Type: "canvas_" + kind, Operation: config.Operation, Prompt: effectivePrompt, LogicalModelID: config.Model.LogicalModelID, Model: config.Model.ModelKey, Input: requestInput}
 	if routeSnapshot != nil {
 		plan.request.expectedRouteID = routed.Route.ID
 	}
@@ -954,6 +992,10 @@ func dramaShotVideoRequestScreen(profile dramaVideoProfile, config DramaShotMedi
 }
 
 func (s *Service) dramaShotMediaInputForCameraVersion(repo *repository.Repository, userID string, shot model.DramaShot, kind string, config DramaShotMediaConfig, cameraVersion int) (map[string]any, error) {
+	return s.dramaShotMediaInputWithGroup(repo, userID, shot, kind, config, cameraVersion, nil)
+}
+
+func (s *Service) dramaShotMediaInputWithGroup(repo *repository.Repository, userID string, shot model.DramaShot, kind string, config DramaShotMediaConfig, cameraVersion int, group *dramaShotGroupCompilation) (map[string]any, error) {
 	if kind == "audio" {
 		return dramaShotAudioInput(shot, config), nil
 	}
@@ -1001,6 +1043,14 @@ func (s *Service) dramaShotMediaInputForCameraVersion(repo *repository.Repositor
 		if frame.id != "" {
 			metadata[frame.key] = frame.id
 		}
+	}
+	if group != nil {
+		metadata["dramaShotId"] = group.row.ShotID
+		input := map[string]any{"mode": "video", "prompt": config.Prompt, "config": providerConfig, "referenceImages": refs, "metadata": metadata}
+		if len(group.audios) > 0 {
+			input["referenceAudios"] = group.audios
+		}
+		return input, nil
 	}
 	promptConfig := config
 	if kind == "video" && config.visualDirection != "" {

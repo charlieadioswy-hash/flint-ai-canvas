@@ -50,7 +50,7 @@ const preview: JianyingDraftPreview = {
 let host: HTMLDivElement;
 let root: ReturnType<typeof createRoot>;
 let posts: Array<{ url: string; body: any; config: any }>;
-let forms: Array<{ action: string; method: string; target: string; fields: Record<string, string> }>;
+let forms: Array<{ action: string; method: string; target: string; fields: Record<string, string>; takeIds: string[] }>;
 let preflight: () => Promise<JianyingDraftPreview>;
 let closes: number;
 
@@ -68,7 +68,8 @@ beforeEach(() => {
         return preflight() as never;
     });
     spyOn(dom.HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) {
-        forms.push({ action: this.action, method: this.method, target: this.target, fields: Object.fromEntries([...this.querySelectorAll<HTMLInputElement>("input")].map((input) => [input.name, input.value])) });
+        const inputs = [...this.querySelectorAll<HTMLInputElement>("input")];
+        forms.push({ action: this.action, method: this.method, target: this.target, fields: Object.fromEntries(inputs.map((input) => [input.name, input.value])), takeIds: inputs.filter((input) => input.name === "takeId").map((input) => input.value) });
     });
 });
 afterEach(async () => {
@@ -79,7 +80,7 @@ afterEach(async () => {
 });
 afterAll(() => dom.happyDOM.abort());
 
-async function mount() {
+async function mount(takeIds?: string[]) {
     await act(async () =>
         root.render(
             <App>
@@ -88,6 +89,7 @@ async function mount() {
                     projectId="project"
                     episodeId="episode"
                     episodeLabel="第 1 集"
+                    takeIds={takeIds}
                     onClose={() => {
                         closes++;
                     }}
@@ -186,6 +188,17 @@ test("rapid clicks send one preflight and one form, without claiming completed d
     expect(closes).toBe(0);
     expect(document.querySelector("form")).toBeNull();
     expect(document.querySelector("iframe")).not.toBeNull();
+});
+
+test("explicit clip order is sent in both the preflight JSON and the streaming form", async () => {
+    const takeIds = ["group-older", "shot-newer"];
+    await mount(takeIds);
+    await accept();
+    expect(posts[0].body).toEqual({ draftRoot: preview.draftRoot, captions: true, takeIds });
+    await click("确认并请求下载");
+    expect(forms).toHaveLength(1);
+    expect(forms[0].takeIds).toEqual(takeIds);
+    expect(forms[0].fields.revision).toBe(preview.revision);
 });
 
 test("form validation error keeps settings and offers a new check", async () => {

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentProps } from "react";
-import { isVideoProvider, MediaPlayer, MediaProvider, type MediaPlayerInstance, type VideoMimeType } from "@vidstack/react";
+import { isVideoProvider, MediaPlayer, MediaProvider, SeekButton, type MediaPlayerInstance, type VideoMimeType } from "@vidstack/react";
 import { DefaultVideoLayout, defaultLayoutIcons, type DefaultLayoutTranslations } from "@vidstack/react/player/layouts/default";
+import { RotateCcw, RotateCw } from "lucide-react";
 import { detectVideoAudioTrack, detectVideoAudioTrackFromUrl } from "@/lib/video-poster";
 import "@vidstack/react/player/styles/base.css";
 import "@vidstack/react/player/styles/default/theme.css";
@@ -20,6 +21,7 @@ type VideoPlayerProps = {
     autoPlay?: boolean;
     dataCanvasNoZoom?: boolean;
     compactControls?: boolean;
+    showPlaybackControls?: boolean;
     /** Explicitly marks videos known to have an audio track (or not). */
     hasAudio?: boolean;
     onCanPlay?: MediaPlayerProps["onCanPlay"];
@@ -75,7 +77,22 @@ const supportedVideoMimeTypes = new Set<VideoMimeType>(["video/mp4", "video/webm
  * 统一视频播放表面，保留原生媒体 URL 契约，同时提供可访问的完整控件布局。
  * 画布节点需要隔离播放器手势，避免拖动进度条时被误判为拖动画布。
  */
-export function VideoPlayer({ src, mimeType, title = "视频", className, brandColor = "#f5f5f5", preload = "metadata", autoPlay = false, dataCanvasNoZoom = false, compactControls = false, hasAudio, onCanPlay, onPlay, onError }: VideoPlayerProps) {
+export function VideoPlayer({
+    src,
+    mimeType,
+    title = "视频",
+    className,
+    brandColor = "#f5f5f5",
+    preload = "metadata",
+    autoPlay = false,
+    dataCanvasNoZoom = false,
+    compactControls = false,
+    showPlaybackControls = false,
+    hasAudio,
+    onCanPlay,
+    onPlay,
+    onError,
+}: VideoPlayerProps) {
     const [detectedHasAudio, setDetectedHasAudio] = useState<boolean | undefined>(undefined);
     const autoPlayAttemptedRef = useRef(false);
     const audioProbeGenerationRef = useRef(0);
@@ -223,10 +240,21 @@ export function VideoPlayer({ src, mimeType, title = "视频", className, brandC
                 // otherwise toggle the freshly mounted player a second time,
                 // causing the intermittent play-then-pause-at-zero bug.
                 noGestures={dataCanvasNoZoom}
+                seekStep={showPlaybackControls ? 3 : undefined}
                 slots={{
-                    // 节点外部已经显示标题，播放器内不再重复渲染章节标题和设置菜单。
+                    // 画布节点仅保留紧凑控件，预览弹窗显示倍速和跳转按钮。
                     chapterTitle: null,
-                    settingsMenu: null,
+                    settingsMenu: showPlaybackControls ? undefined : null,
+                    beforePlayButton: showPlaybackControls ? (
+                        <SeekButton className="vds-button" seconds={-3} aria-label="快退 3 秒" title="快退 3 秒">
+                            <RotateCcw className="vds-icon" aria-hidden />
+                        </SeekButton>
+                    ) : undefined,
+                    afterPlayButton: showPlaybackControls ? (
+                        <SeekButton className="vds-button" seconds={3} aria-label="快进 3 秒" title="快进 3 秒">
+                            <RotateCw className="vds-icon" aria-hidden />
+                        </SeekButton>
+                    ) : undefined,
                 }}
             />
         </MediaPlayer>

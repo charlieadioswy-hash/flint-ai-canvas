@@ -1,6 +1,6 @@
 import { http } from "./request";
 
-export type JianyingDraftOptions = { draftRoot: string; captions: boolean };
+export type JianyingDraftOptions = { draftRoot: string; captions: boolean; takeIds?: string[] };
 export type JianyingDraftPreview = {
     draftRoot: string;
     revision: string;

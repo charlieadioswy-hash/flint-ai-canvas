@@ -553,7 +553,7 @@ func (r *dramaRun) failJob(job *model.DramaJob, reason string) error {
 			if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 				return err
 			}
-			if job.Kind == model.DramaJobCompose && (payload.Incomplete || episode.Stage != model.DramaEpisodeRender) {
+			if job.Kind == model.DramaJobCompose && (len(payload.TakeIDs) > 0 || payload.Incomplete || episode.Stage != model.DramaEpisodeRender) {
 				return nil
 			}
 			_, err = r.s.repo.UpdateDramaEpisodeIfRevision(episode.ID, payload.Revision, map[string]any{"error": truncateRunes(reason, 300)})
@@ -2106,15 +2106,19 @@ func (r *dramaRun) applyRender(job *model.DramaJob, task *model.Task) error {
 	if err := json.Unmarshal([]byte(task.ResultJSON), &result); err != nil || result.ResourceID == "" {
 		return errors.New("成片渲染没有返回视频")
 	}
+	var payload dramaRenderRevision
+	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+		return err
+	}
+	// 所选版本生成独立导出，任务保留产物，本集仍使用当前采用的成片。
+	if len(payload.TakeIDs) > 0 {
+		return nil
+	}
 	episode, err := r.s.repo.DramaEpisode(r.project.ID, job.EpisodeID)
 	if err != nil {
 		return err
 	}
 	if err := r.s.repo.CreateDramaTake(&model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: episode.ID, Kind: "final", ResourceID: result.ResourceID, TaskID: task.ID, DurationMs: result.DurationMs, CreatedAt: time.Now()}); err != nil {
-		return err
-	}
-	var payload dramaRenderRevision
-	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 		return err
 	}
 	if episode.Revision != payload.Revision || (job.Kind == model.DramaJobRender && episode.Stage != model.DramaEpisodeRender) {
@@ -2860,6 +2864,10 @@ func (r *dramaRun) submitRender(job *model.DramaJob) (*model.Task, bool, error) 
 		var payload dramaComposePayload
 		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 			return nil, false, err
+		}
+		// 导出用提交时的版本和时间线，后续改稿或改画幅不会改变此导出。
+		if len(payload.TakeIDs) > 0 {
+			return r.s.createDramaRenderTask(r.project, payload.Timeline, job)
 		}
 		if episode.Revision != payload.Revision || !r.dramaCompositionAspectMatches(*episode, payload.Timeline) {
 			return nil, true, nil
