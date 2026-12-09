@@ -18,7 +18,7 @@ func TestDramaCatalogAcceptsRequiredReference(t *testing.T) {
 	video.Operations = []string{"reference_to_video", "image_to_video"}
 	video.DefaultOperation = "reference_to_video"
 	setDramaVideoCapability(t, svc, fake, video)
-	if issue := svc.dramaChoiceIssue(nil, fakeDramaModels.Video, "video"); issue != "" {
+	if _, issue := svc.dramaChoiceCatalogDetails(nil, fakeDramaModels.Video, "video"); issue != "" {
 		t.Fatalf("reference model excluded from catalog: %s", issue)
 	}
 	profile, err := svc.dramaVideoProfile(fakeDramaModels.Video)
@@ -93,7 +93,7 @@ func TestDramaVideoSettingsAcceptIndependentShotModels(t *testing.T) {
 			video.Resolutions, video.DefaultResolution = []string{"720p"}, "720p"
 			setDramaVideoCapability(t, svc, fake, video)
 			settings := DramaSettings{Settings: production.Settings{AspectRatio: "9:16"}, Models: fakeDramaModels, VideoContinuity: DramaContinuityTailFrame}
-			if issue := svc.dramaChoiceIssue(nil, settings.Models.Video, "video"); issue != "" {
+			if _, issue := svc.dramaChoiceCatalogDetails(nil, settings.Models.Video, "video"); issue != "" {
 				t.Fatalf("video model excluded from catalog: %s", issue)
 			}
 			option := svc.dramaModelOption(nil, settings.Models.Video, "video", "测试模型", "")
@@ -121,6 +121,88 @@ func TestDramaLogicalVideoOperationsUseProductAndRouteCapabilities(t *testing.T)
 	}
 	if got := dramaLogicalVideoOperations(item); !slices.Equal(got, []string{"text_to_video", "image_to_video"}) {
 		t.Fatalf("logical video operations = %v", got)
+	}
+}
+
+func TestDramaTextCatalogExposesConcreteThinkingLevels(t *testing.T) {
+	const protocol = model.ChannelInterfaceChatCompletion
+	profile := DefaultModelCapabilityConfigForModel(string(protocol), "text")
+	profile.Text.Thinking = &TextThinkingConfig{Preset: "openai-gpt5", Levels: []string{ThinkingLevelMax, ThinkingLevelOff, ThinkingLevelHigh}}
+	svc, db, channel, row := createSystemChannelSelectionFixture(t, "text", protocol, profile, []model.ChannelModelPriceTier{
+		newSelectionPriceTier("thinking-price", `{}`, "text", "fixed_request"),
+	})
+	if err := db.Create(&model.User{ID: "user", Email: "thinking@example.com", Username: "thinking"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	options, _, err := svc.dramaModelOptions("user", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{ThinkingLevelOff, ThinkingLevelHigh, ThinkingLevelMax}
+	for _, option := range options {
+		if option.Choice.ChannelID == channel.ID && option.Choice.ModelKey == row.ModelKey {
+			if !slices.Equal(option.ThinkingLevels, want) {
+				t.Fatalf("catalog thinking levels = %v, want %v", option.ThinkingLevels, want)
+			}
+			return
+		}
+	}
+	t.Fatalf("text model missing from catalog: %+v", options)
+}
+
+func TestDramaTextCatalogOmitsClaudeThinkingGradesAboveOutputLimit(t *testing.T) {
+	const protocol = model.ChannelInterfaceClaudeAPI
+	profile := DefaultModelCapabilityConfigForModel(string(protocol), "claude-sonnet")
+	profile.Text.MaxOutputTokens = thinkingBudgetFloor
+	profile.Text.Thinking = &TextThinkingConfig{Preset: "claude-budget"}
+	svc, db, channel, row := createSystemChannelSelectionFixture(t, "text", protocol, profile, []model.ChannelModelPriceTier{
+		newSelectionPriceTier("thinking-price", `{}`, "claude-sonnet", "fixed_request"),
+	})
+	if err := db.Create(&model.User{ID: "user", Email: "thinking@example.com", Username: "thinking"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	options, _, err := svc.dramaModelOptions("user", "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, option := range options {
+		if option.Choice.ChannelID == channel.ID && option.Choice.ModelKey == row.ModelKey {
+			if !slices.Equal(option.ThinkingLevels, []string{ThinkingLevelOff}) {
+				t.Fatalf("catalog thinking levels = %v, want only off", option.ThinkingLevels)
+			}
+			return
+		}
+	}
+	t.Fatalf("text model missing from catalog: %+v", options)
+}
+
+func TestDramaLogicalTextCatalogUsesCommonRouteThinkingLevels(t *testing.T) {
+	svc, _, _, _ := creationTestService(t)
+	spec := CapabilitySpec{Capability: "text", Operations: []string{"text"}}
+	route := func(id string, priority int, levels ...string) cachedLogicalRoute {
+		const protocol = model.ChannelInterfaceChatCompletion
+		profile := DefaultModelCapabilityConfigForModel(string(protocol), id)
+		profile.Text.Thinking = &TextThinkingConfig{
+			Mode: ThinkingModeLevels, Levels: levels,
+			Switch: ThinkingSwitchConfig{Kind: ThinkingSwitchEffortNone}, Intensity: ThinkingIntensityConfig{Kind: ThinkingIntensityEffort},
+		}
+		return cachedLogicalRoute{
+			Route:          model.LogicalModelRoute{ID: id, Priority: priority, Weight: 1, Enabled: true},
+			CapabilitySpec: spec,
+			ChannelModel:   model.ChannelModel{ID: id, ChannelID: "channel", ModelKey: id, Capability: "text", Protocol: protocol, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, profile)},
+		}
+	}
+	svc.routeCatalogTTL = time.Hour
+	svc.routeCatalog = &routeCatalogSnapshot{LoadedAt: time.Now(), CatalogVersion: svc.currentRouteCatalogVersion(), Models: map[string]cachedLogicalModel{
+		"logical-text": {ProductSpec: spec, Routes: []cachedLogicalRoute{
+			route("primary-with-max", 10, ThinkingLevelOff, ThinkingLevelHigh, ThinkingLevelMax),
+			route("primary-without-max", 10, ThinkingLevelOff, ThinkingLevelLow, ThinkingLevelHigh),
+			route("fallback", 1, ThinkingLevelOff, ThinkingLevelLow),
+		}},
+	}}
+	levels, issue := svc.dramaChoiceCatalogDetails(nil, DramaModelChoice{LogicalModelID: "logical-text"}, "text")
+	if issue != "" || !slices.Equal(levels, []string{ThinkingLevelOff, ThinkingLevelHigh}) {
+		t.Fatalf("logical catalog levels = %v, issue = %q", levels, issue)
 	}
 }
 

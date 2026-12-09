@@ -65,9 +65,7 @@ func (t DramaTextThinking) levelFor(step string) string {
 	case DramaStepPrompt:
 		level = t.Prompt
 	}
-	// 作品圣经、分集、分镜和视频提示词都必须返回完整的结构化正文。
-	// 未单独指定等级时关闭思考，避免推理内容占满模型的输出预算而截断 JSON；
-	// 用户明确选择的档位或 deep 意图仍原样交给模型能力归一。
+	// 旧作品未保存的档位沿用关闭思考，给结构化正文保留输出预算。
 	switch strings.TrimSpace(level) {
 	case "":
 		return ThinkingLevelOff
@@ -923,6 +921,8 @@ type DramaModelOption struct {
 	Capability string           `json:"capability"`
 	Label      string           `json:"label"`
 	PriceLabel string           `json:"priceLabel"`
+	// ThinkingLevels 仅文本模型：当前可选线路共同支持的思考档位，按强度从低到高排列。
+	ThinkingLevels []string `json:"thinkingLevels,omitempty"`
 	// MaxVideoSeconds 仅视频模型：单次最长生成秒数，0 表示未声明。
 	MaxVideoSeconds int `json:"maxVideoSeconds,omitempty"`
 	// VideoDuration 仅视频模型：生效的固定档位或范围与步长。

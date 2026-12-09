@@ -38,6 +38,7 @@ import { applyDramaGenerationConfiguration, dramaGenerationConfiguration } from 
 import { getActiveUserScope } from "@/lib/user-scope";
 import { ApiError } from "@/services/api/request";
 import { dramaChoiceKey, dramaResolutionAfterModelChange, dramaVideoRatioIssue, dramaVideoResolutionIssue } from "@/lib/drama/model-choice";
+import { needsDramaTextThinkingCatalog, withDramaTextThinkingDefaults } from "@/lib/drama/text-thinking";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 import { useUserStore } from "@/stores/use-user-store";
 import {
@@ -61,7 +62,6 @@ import {
     type DramaReviewMode,
     type DramaSummary,
     type DramaTake,
-    type DramaTextThinking,
 } from "@/services/api/drama";
 
 import { aspectRatioValue, CAST_KIND_LABEL, EpisodeGroupField, formatCredits, MEDIA_MODE_LABEL, mediaBusy, MediaThumb, parseList } from "../drama-shared";
@@ -1618,13 +1618,17 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
         window.addEventListener("beforeunload", preventLeave);
         return () => window.removeEventListener("beforeunload", preventLeave);
     }, [mediaDirty, mediaSaving]);
+    const catalogQuery = useDramaModelCatalog();
+    const configuredSettings = withDramaTextThinkingDefaults(settings, catalogQuery.data);
+    const settingsCatalogUnavailable = !catalogQuery.data && needsDramaTextThinkingCatalog(settings, current.models);
     const save = useMutation({
         mutationFn: async () => {
             if (writeLock.current || mediaDirty || !sameAccount()) throw new Error("请等待生成配置自动保存完成");
+            if (settingsCatalogUnavailable) throw new Error("制作模型尚未加载完成");
             const ticket = operation.capture();
             writeLock.current = true;
             try {
-                const saved = await updateDramaSettings(projectId, { settings, budgetMicrocredits: Math.max(0, Math.round((budget || 0) * 1_000_000)), expectedRevision: baseline.current.production.revision });
+                const saved = await updateDramaSettings(projectId, { settings: configuredSettings, budgetMicrocredits: Math.max(0, Math.round((budget || 0) * 1_000_000)), expectedRevision: baseline.current.production.revision });
                 return { saved, ticket };
             } finally {
                 writeLock.current = false;
@@ -1644,7 +1648,6 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
         },
     });
     const [restyleSegments, setRestyleSegments] = useState(true);
-    const catalogQuery = useDramaModelCatalog();
     const videoOptionFor = (choice?: DramaModelChoice) => catalogQuery.data?.options.video?.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(choice));
     const videoOption = videoOptionFor(settings.models.video);
     // 角色参考图用单独指定的模型，没有就用默认图片模型；参考图方案按它检查角色画幅。
@@ -1687,12 +1690,22 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                         >
                             还原其他设置
                         </Button>
-                        <Button type="primary" disabled={!dirty || mediaSaving || mediaDirty} loading={save.isPending} onClick={() => save.mutate()}>
+                        <Button type="primary" disabled={settingsCatalogUnavailable || (!dirty && configuredSettings === settings) || mediaSaving || mediaDirty} loading={save.isPending} onClick={() => save.mutate()}>
                             保存其他设置
                         </Button>
                     </div>
                 </div>
                 <div className="drama-view-scroll thin-scrollbar">
+                    {settingsCatalogUnavailable ? (
+                        <p role={catalogQuery.isError ? "alert" : "status"}>
+                            {catalogQuery.isError ? "制作模型加载失败" : "正在加载制作模型…"}
+                            {catalogQuery.isError ? (
+                                <Button size="small" loading={catalogQuery.isFetching} onClick={() => void catalogQuery.refetch()}>
+                                    重新加载
+                                </Button>
+                            ) : null}
+                        </p>
+                    ) : null}
                     {mediaError ? (
                         <p role="alert">
                             {mediaError}{" "}
@@ -1717,14 +1730,14 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                                 />
                             </section>
                             <section className="drama-cfg-card">
-                                <SettingsTitle title="文字步骤" detail="每一步可以单独设置思考意图、文本模型和写作技能；思考等级按实际使用模型的能力归一化，对之后执行的步骤生效" icon={<ScrollText className="size-4" />} />
+                                <SettingsTitle title="文字步骤" detail="每一步的思考档位、文本模型和写作技能对之后执行的步骤生效" icon={<ScrollText className="size-4" />} />
                                 <DramaTextSteps
                                     models={settings.models}
                                     onModelsChange={setModels}
                                     skills={{ bible: settings.bibleSkill, script: settings.scriptSkill, prompt: settings.promptSkill }}
                                     onSkillChange={(step, value) => setSettings({ ...settings, [step === "bible" ? "bibleSkill" : step === "script" ? "scriptSkill" : "promptSkill"]: value })}
                                     textThinking={settings.textThinking || {}}
-                                    onThinkingChange={(step, level) => setSettings({ ...settings, textThinking: { ...settings.textThinking, [step]: level === "auto" ? undefined : level } as DramaTextThinking })}
+                                    onThinkingChange={(step, level) => setSettings({ ...settings, textThinking: { ...settings.textThinking, [step]: level } })}
                                 />
                             </section>
                             <section className="drama-cfg-card">

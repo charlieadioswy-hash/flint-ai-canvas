@@ -15,6 +15,7 @@ import { groupChapterEpisodes } from "@/lib/drama/chapter-selection";
 import { ApiError } from "@/services/api/request";
 import { linkCanvasToDrama } from "@/services/drama-canvas";
 import { dramaChoiceKey, dramaResolutionAfterModelChange, dramaVideoOptionFits, dramaVideoRatioIssue, dramaVideoResolutionIssue, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
+import { withDramaTextThinkingDefaults } from "@/lib/drama/text-thinking";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 import { DEFAULT_STORYBOARD, episodeDurationLabel } from "@/lib/drama/storyboard";
 import {
@@ -319,7 +320,7 @@ export default function DramaCreatePage() {
                 name: name.trim(),
                 chapters: analysis!.chapters.map((chapter) => ({ title: chapter.title, text: chapter.text })),
                 referenceText: analysis!.referenceText,
-                settings: { ...settings, models: resolvedModels },
+                settings: withDramaTextThinkingDefaults(settings, catalogQuery.data),
                 budgetMicrocredits: Math.max(0, Math.round(budget * 1_000_000)),
                 start,
                 sourceFormat,
@@ -625,7 +626,7 @@ export default function DramaCreatePage() {
                     <section>
                         <div className="drama-section-title">
                             <h2>文字步骤</h2>
-                            <span>每一步可以单独设置思考意图、文本模型和写作技能；思考档位按实际使用模型归一</span>
+                            <span>每一步可单独设置思考档位、文本模型和写作技能</span>
                         </div>
                         <DramaTextSteps
                             models={resolvedModels}
@@ -633,7 +634,7 @@ export default function DramaCreatePage() {
                             skills={{ bible: bibleSkill, script: scriptSkill, prompt: promptSkill }}
                             onSkillChange={(step, value) => (step === "bible" ? setBibleSkill(value) : step === "script" ? setScriptSkill(value) : setPromptSkill(value))}
                             textThinking={textThinking}
-                            onThinkingChange={(step, level) => setTextThinking((current) => ({ ...current, [step]: level === "auto" ? undefined : level }))}
+                            onThinkingChange={(step, level) => setTextThinking((current) => ({ ...current, [step]: level }))}
                         />
                     </section>
                     <section>

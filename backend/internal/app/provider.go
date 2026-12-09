@@ -456,9 +456,14 @@ func (s *Service) resolveProviderConfig(config providerConfig, tasks ...*model.T
 	}
 	capability := normalizeCapability(channelModel.Capability)
 	if profile != nil || capability == "text" || config.pinned {
-		profile, err = NormalizeModelCapabilityConfigForModel(capability, string(channelModel.Protocol), firstNonEmpty(channelModel.ProviderModelKey, channelModel.ModelKey), profile, config.registry)
+		modelName := firstNonEmpty(channelModel.ProviderModelKey, channelModel.ModelKey)
+		profile, err = NormalizeModelCapabilityConfigForModel(capability, string(channelModel.Protocol), modelName, profile, config.registry)
 		if err != nil {
 			return providerConfig{}, InvalidModelSelection("指定的模型能力配置无效，请联系管理员")
+		}
+		if profile != nil && profile.Text != nil && profile.Text.Thinking == nil {
+			// 在请求执行时补上已知开关，包括价格档改写上游模型 ID 的情况。
+			profile.Text.Thinking = inferredDeepSeekThinkingConfig(thinkingWireForProtocol(string(channelModel.Protocol), config.registry), modelName)
 		}
 	}
 	config.CapabilityConfig = profile

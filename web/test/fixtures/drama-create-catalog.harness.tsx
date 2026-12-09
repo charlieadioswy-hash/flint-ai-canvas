@@ -59,7 +59,18 @@ mock.module("@/pages/projects/asset-scheme", () => ({
     AssetSchemePicker: () => null,
 }));
 const model = { channelId: "fixture", modelKey: "fixture", label: "测试模型" };
-const catalog = { defaults: { text: model, image: model, video: model }, options: { text: [], image: [], video: [{ choice: model, videoRatios: ["9:16"], tailFrameChain: false }] } } as unknown as DramaModelCatalog;
+const scriptModel = { ...model, modelKey: "script-model" };
+const catalog = {
+    defaults: { text: model, image: model, video: model },
+    options: {
+        text: [
+            { choice: model, thinkingLevels: ["off", "medium", "high"] },
+            { choice: scriptModel, thinkingLevels: ["off", "low", "max"] },
+        ],
+        image: [],
+        video: [{ choice: model, videoRatios: ["9:16"], tailFrameChain: false }],
+    },
+} as unknown as DramaModelCatalog;
 mock.module("@/pages/projects/drama-model-picker", () => ({ DramaModelPicker: () => null, useDramaModelCatalog: () => ({ data: catalog }) }));
 mock.module("@/pages/projects/step-settings", () => ({ DramaAssetImageModels: () => null, DramaTextSteps: () => null, VideoResolutionField: () => null }));
 mock.module("@/pages/projects/storyboard-rules", () => ({
@@ -169,6 +180,7 @@ test("新建九集原文全部进入报价与提交，点击第九集只切预�
         expect(saves[0].input.chapters).toHaveLength(9);
         expect(saves[0].input.selectedChapters).toBeUndefined();
         expect(saves[0].input.start).toBe(false);
+        expect(saves[0].input.settings?.textThinking).toEqual({ plan: "high", bible: "high", script: "high", prompt: "high" });
     } finally {
         await view.close();
     }
@@ -284,7 +296,7 @@ test("旧草稿重新保存包含全部九集，并单独保存开头的参考�
         chapterCount: 9,
         selectedChapters: [0],
         budgetMicrocredits: 0,
-        settings: { models: catalog.defaults, videoContinuity: "tail_frame", aspectRatio: "9:16", episodeMode: "chapter" },
+        settings: { models: { ...catalog.defaults, scriptText: scriptModel }, textThinking: { plan: "auto", prompt: "off" }, videoContinuity: "tail_frame", aspectRatio: "9:16", episodeMode: "chapter" },
         form: { sourceText: referenceText + "\n" + sourceText },
     } as DramaDraft;
     const view = await mount(<DramaCreatePage />, ["/projects/new?draft=old-draft"]);
@@ -303,6 +315,7 @@ test("旧草稿重新保存包含全部九集，并单独保存开头的参考�
         expect(saves[0].input.budgetMicrocredits).toBe(0);
         expect(saves[0].input.selectedChapters).toBeUndefined();
         expect(saves[0].input.start).toBe(false);
+        expect(saves[0].input.settings?.textThinking).toEqual({ plan: "auto", bible: "high", script: "max", prompt: "off" });
     } finally {
         draft = undefined;
         await view.close();

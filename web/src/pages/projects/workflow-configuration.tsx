@@ -191,7 +191,7 @@ export function WorkflowConfiguration({
                         models={settings.models}
                         onModelsChange={(change) => patch({ models: { ...settings.models, ...change } })}
                         textThinking={settings.textThinking || {}}
-                        onThinkingChange={(step, level) => patch({ textThinking: { ...settings.textThinking, [step]: level === "auto" ? undefined : level } })}
+                        onThinkingChange={(step, level) => patch({ textThinking: { ...settings.textThinking, [step]: level } })}
                         skills={{ bible: settings.bibleSkill, script: settings.scriptSkill, prompt: settings.promptSkill }}
                         onSkillChange={(step, value) => patch({ [step === "bible" ? "bibleSkill" : step === "script" ? "scriptSkill" : "promptSkill"]: value })}
                     />

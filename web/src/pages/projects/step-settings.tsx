@@ -5,6 +5,7 @@ import { Button, Select } from "antd";
 import { TriangleAlert } from "lucide-react";
 
 import { dramaChoiceKey, dramaVideoResolutionTiers, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
+import { dramaTextThinkingLevels, resolveDramaTextThinkingLevel, type DramaTextStep } from "@/lib/drama/text-thinking";
 import { formatVideoResolutionLabel, videoResolutionComparisonKey } from "@/lib/video-generation-options";
 import type { DramaAssetSettings, DramaCastKind, DramaModelChoice, DramaModelOption, DramaModelOverride, DramaModels, DramaSkillRef, DramaTextThinking } from "@/services/api/drama";
 import { THINKING_REQUEST_OPTIONS, type ThinkingRequest } from "@/lib/text-thinking";
@@ -28,7 +29,6 @@ const IMAGE_KINDS: Array<{ kind: DramaCastKind; override: DramaModelOverride; re
 ];
 
 export type DramaStepSkills = { bible?: DramaSkillRef; script?: DramaSkillRef; prompt?: DramaSkillRef };
-type DramaTextStep = keyof NonNullable<DramaTextThinking>;
 
 const SKILL_FIELD: Record<DramaSkillStep, keyof DramaStepSkills> = { bible: "bible", script: "script", prompt: "prompt" };
 
@@ -73,11 +73,20 @@ export function DramaTextSteps({
 }) {
     const canUseSkills = useSkillLibraryAccess();
     const hydrated = useUserStore((state) => state.hydrated);
+    const catalog = useDramaModelCatalog().data;
     useEffect(() => {
         if (!hydrated || canUseSkills) return;
         const selected = TEXT_STEPS.find((item) => skills[SKILL_FIELD[item.step]]);
         if (selected) onSkillChange(selected.step, undefined);
     }, [canUseSkills, hydrated, skills, onSkillChange]);
+    const thinkingSelect = (step: DramaTextStep, label: string) => {
+        const saved = textThinking[step];
+        const levels = dramaTextThinkingLevels(step, models, catalog);
+        const value = resolveDramaTextThinkingLevel(saved, levels);
+        const canUseDeep = levels?.some((level) => level !== "off" && level !== "max");
+        const options = THINKING_REQUEST_OPTIONS.filter((option) => option.value === value || option.value === "auto" || (option.value === "deep" && canUseDeep) || levels?.some((level) => level === option.value));
+        return <Select aria-label={`${label}思考等级`} disabled={!levels && !saved} placeholder="请选择文本模型" value={value} options={options} onChange={(level: ThinkingRequest) => onThinkingChange(step, level)} />;
+    };
     return (
         <div className="drama-steps" role="list" aria-label="文字步骤">
             <div className="drama-step-row" role="listitem">
@@ -97,7 +106,7 @@ export function DramaTextSteps({
                 )}
                 <div className="drama-step-field">
                     <span className="drama-step-caption">思考等级</span>
-                    <Select aria-label="分集规划思考等级" value={textThinking.plan || "auto"} options={THINKING_REQUEST_OPTIONS} onChange={(value) => onThinkingChange("plan", value)} />
+                    {thinkingSelect("plan", "分集规划")}
                 </div>
             </div>
             {TEXT_STEPS.map((item) => (
@@ -118,7 +127,7 @@ export function DramaTextSteps({
                     )}
                     <div className="drama-step-field">
                         <span className="drama-step-caption">思考等级</span>
-                        <Select aria-label={`${item.label}思考等级`} value={textThinking[item.step] || "auto"} options={THINKING_REQUEST_OPTIONS} onChange={(value) => onThinkingChange(item.step, value)} />
+                        {thinkingSelect(item.step, item.label)}
                     </div>
                 </div>
             ))}

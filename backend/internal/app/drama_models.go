@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -81,17 +82,19 @@ func (s *Service) dramaModelOptions(userID string, capability string) ([]DramaMo
 			return
 		}
 		seen[key] = true
+		var thinkingLevels []string
 		reason := ""
 		if !available {
 			reason = "模型暂不可用或未配置有效价格"
 		} else {
-			reason = s.dramaChoiceIssue(access, choice, capability)
+			thinkingLevels, reason = s.dramaChoiceCatalogDetails(access, choice, capability)
 		}
 		if reason != "" {
 			unavailable = append(unavailable, DramaModelUnavailable{Choice: choice, Reason: reason})
 			return
 		}
 		option := s.dramaModelOption(access, choice, capability, label, priceLabel)
+		option.ThinkingLevels = thinkingLevels
 		if capability == "video" && logical != nil {
 			option.VideoOperations = dramaLogicalVideoOperations(*logical)
 			audio := dramaVideoAudioSupported(logical.CapabilitySpec) && slices.ContainsFunc(logical.CapabilityProfiles, dramaVideoAudioSupported)
@@ -146,26 +149,34 @@ func dramaLogicalVideoOperations(item PublicLogicalModel) []string {
 	return operations
 }
 
-// dramaChoiceIssue 返回模型不能用于短剧的原因；空串表示可用。
-func (s *Service) dramaChoiceIssue(access *userGroupAccess, choice DramaModelChoice, capability string) string {
+// dramaChoiceCatalogDetails 校验模型能否用于短剧，并返回文本模型可预选的思考档位。
+func (s *Service) dramaChoiceCatalogDetails(access *userGroupAccess, choice DramaModelChoice, capability string) ([]string, string) {
 	intent := dramaModelIntent(capability)
+	var thinkingLevels []string
 	if choice.LogicalModelID != "" {
+		if capability == "text" {
+			levels, err := s.dramaLogicalThinkingLevels(access, choice.LogicalModelID, *intent)
+			if err != nil {
+				return nil, dramaIntentIssue(capability, err.Error())
+			}
+			return levels, ""
+		}
 		if _, err := s.resolveDramaLogicalModel(access, choice.LogicalModelID, capability); err != nil {
-			return dramaIntentIssue(capability, err.Error())
+			return nil, dramaIntentIssue(capability, err.Error())
 		}
 	} else {
 		row, err := s.repo.ChannelModelByKey(choice.ChannelID, choice.ModelKey)
 		if err != nil {
-			return "模型不存在或已下架"
+			return nil, "模型不存在或已下架"
 		}
 		if normalizeCapability(row.Capability) != "audio" {
-			config, err := normalizedChannelModelCapability(row, s.protocolRegistry())
+			profile, registry, err := channelModelCapabilityWithReleaseRegistry(row, s.protocolRegistry())
 			if err != nil {
-				return "模型能力配置无效：" + err.Error()
+				return nil, "模型能力配置无效：" + err.Error()
 			}
-			spec, err := CapabilitySpecFromModelCapabilityConfig(config, row.Capability)
+			spec, err := CapabilitySpecFromModelCapabilityConfig(profile, row.Capability)
 			if err != nil {
-				return "模型能力配置无效：" + err.Error()
+				return nil, "模型能力配置无效：" + err.Error()
 			}
 			match := MatchCapability(spec, *intent)
 			// 只在缺参考图时改按一张参考图再匹配；其他原因不重试，避免给不收图片的模型多报一条“不支持图片输入”。
@@ -174,27 +185,71 @@ func (s *Service) dramaChoiceIssue(access *userGroupAccess, choice DramaModelCho
 				match = MatchCapability(spec, *intent)
 			}
 			if !match.Matched {
-				return dramaIntentIssue(capability, strings.Join(match.Reasons, "；"))
+				return nil, dramaIntentIssue(capability, strings.Join(match.Reasons, "；"))
 			}
+			thinkingLevels = dramaConfiguredThinkingLevels(profile, string(row.Protocol), registry)
 		}
 	}
 	if capability == "video" {
-		profile, err := s.dramaVideoProfile(choice)
+		video, err := s.dramaVideoProfile(choice)
 		if err != nil {
-			return err.Error()
+			return nil, err.Error()
 		}
 		// 一个作品画幅都给不出的模型对短剧没有用；能给出部分画幅的由前端按作品画幅置灰。
-		if len(profile.ratios()) == 0 {
-			return profile.screen(production.AspectRatios[0], "").Issue
+		if len(video.ratios()) == 0 {
+			return nil, video.screen(production.AspectRatios[0], "").Issue
 		}
 	}
 	if capability == "image" {
 		// 场景与道具参考图固定横版 16:9：给不出接近尺寸的模型会把它们画成方图。
 		if request := s.dramaImageRequestFor(choice, production.AssetImageRatio, ""); request.Issue != "" {
-			return request.Issue
+			return nil, request.Issue
 		}
 	}
-	return ""
+	return thinkingLevels, ""
+}
+
+func dramaConfiguredThinkingLevels(profile *ModelCapabilityConfig, protocolID string, registry *protocol.Registry) []string {
+	if profile == nil || profile.Text == nil || profile.Text.Thinking == nil {
+		return nil
+	}
+	wire := textThinkingWire(withProtocolRegistry(context.Background(), registry), protocolID, false)
+	if shouldDisableClaudeBudgetThinking(profile.Text.Thinking, wire, profile.Text.MaxOutputTokens) {
+		return []string{ThinkingLevelOff}
+	}
+	return profile.Text.Thinking.Levels
+}
+
+func (s *Service) dramaLogicalThinkingLevels(access *userGroupAccess, modelID string, intent ModelRequestIntent) ([]string, error) {
+	snapshot, err := s.routeCatalogSnapshot()
+	if err != nil {
+		return nil, err
+	}
+	cached, ok := snapshot.Models[modelID]
+	if !ok {
+		return nil, BadAuthRequest("所选模型不可用")
+	}
+	_, routes, err := s.logicalModelRoutesForIntent(access, cached, intent)
+	if err != nil {
+		return nil, err
+	}
+	var levels []string
+	for i, route := range routes {
+		profile, registry, err := channelModelCapabilityWithReleaseRegistry(&route.ChannelModel, s.protocolRegistry())
+		if err != nil {
+			return nil, err
+		}
+		supported := dramaConfiguredThinkingLevels(profile, string(route.ChannelModel.Protocol), registry)
+		if i == 0 {
+			levels = slices.Clone(supported)
+		} else {
+			levels = slices.DeleteFunc(levels, func(level string) bool { return !slices.Contains(supported, level) })
+		}
+		if len(levels) == 0 {
+			break
+		}
+	}
+	return levels, nil
 }
 
 // validateDramaImageSettings 在保存设置时确认角色、道具、场景各自的图片模型能按该类参考图的画幅与分辨率出图，

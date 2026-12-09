@@ -58,19 +58,15 @@ func TestValidateImageTaskRejectsOversizedGrokPromptByUTF8Bytes(t *testing.T) {
 	}
 }
 
-func TestNormalizeDeepSeekCapabilityInfersThinkingContract(t *testing.T) {
+func TestDeepSeekThinkingInferenceOnlyDuringExecution(t *testing.T) {
 	config := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceChatCompletion), "deepseek-v4-1-flash-260910")
 	config.Text.Thinking = nil
 	normalized, err := NormalizeModelCapabilityConfigForModel("text", string(model.ChannelInterfaceChatCompletion), "deepseek-v4-1-flash-260910", config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if normalized == nil || normalized.Text == nil || normalized.Text.Thinking == nil {
-		t.Fatalf("deepseek thinking contract was not inferred: %#v", normalized)
-	}
-	thinking := normalized.Text.Thinking
-	if thinking.Preset != "deepseek" || thinking.Switch.Kind != ThinkingSwitchThinkingType || thinking.Default != "" {
-		t.Fatalf("unexpected deepseek thinking contract: %#v", thinking)
+	if normalized.Text.Thinking != nil {
+		t.Fatalf("inferred DeepSeek thinking must not become a saved configuration: %#v", normalized.Text.Thinking)
 	}
 	body := map[string]interface{}{"model": "deepseek-v4-1-flash-260910"}
 	input := canvasGenerationInput{Mode: "text", Config: providerConfig{Model: "deepseek-v4-1-flash-260910", CapabilityConfig: normalized}, TextOptions: canvasTextOptions{ThinkingLevel: ThinkingLevelOff}}

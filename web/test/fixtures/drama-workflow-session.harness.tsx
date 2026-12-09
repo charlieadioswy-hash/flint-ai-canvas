@@ -82,6 +82,8 @@ let episodeStyleReader: ((projectId: string, episodeId: string) => Promise<Drama
 let queueJobs: Array<{ id: string; kind: string; status: string; createdAt: string }> = [];
 let chapterReads = 0;
 let videoOptions: DramaModelOption[] = [];
+let textOptions: DramaModelOption[] = [];
+let modelCatalogReady = true;
 const userStore = create(() => ({ user: { id: "user-a" } }));
 const noop = () => undefined;
 const message = Object.fromEntries(["success", "error", "info", "warning"].map((kind) => [kind, (text: string) => notices.push({ kind, text })]));
@@ -409,7 +411,7 @@ mock.module("@/pages/projects/workflow-configuration", () => ({
         </>
     ),
 }));
-mock.module("@/pages/projects/drama-model-picker", () => ({ useDramaModelCatalog: () => ({ data: { options: { video: videoOptions } } }) }));
+mock.module("@/pages/projects/drama-model-picker", () => ({ useDramaModelCatalog: () => ({ data: modelCatalogReady ? { options: { video: videoOptions, text: textOptions } } : undefined }) }));
 mock.module("@/pages/projects/drama-shared", () => ({
     parseList: (raw?: string) => JSON.parse(raw || "[]"),
     formatCount: (count: number) => count.toLocaleString(),
@@ -657,6 +659,8 @@ async function mount(path = "/projects/project-a/guide?step=review", strict = fa
     queueJobs = [];
     chapterReads = 0;
     videoOptions = [];
+    textOptions = [];
+    modelCatalogReady = true;
     summaries.clear();
     summaries.set("project-a", makeSummary("project-a", stage));
     summaries.set("project-b", makeSummary("project-b"));
@@ -854,10 +858,27 @@ test("正文保存进行中同样阻止离开，允许明确离开且迟到结�
 test("确认配置复用 CAS 并进入资产步骤，不触发媒体生成", async () => {
     const mounted = await mount("/projects/project-a/guide?step=style&scope=all");
     try {
+        const data = makeSummary("project-a");
+        const choice = { logicalModelId: "configured-text" };
+        data.production.settings.models.text = choice;
+        modelCatalogReady = false;
+        textOptions = [{ choice, capability: "text", label: "测试文本", priceLabel: "", thinkingLevels: ["medium", "high"] }];
+        summaries.set("project-a", data);
+        await act(async () => {
+            mounted.query.setQueryData(summaryKey("project-a"), data);
+            await settle();
+        });
         await fill(mounted.host, "风格配置", "确认的风格");
+        expect(button(mounted.host, "下一步：角色场景").disabled).toBe(true);
+        await click(button(mounted.host, "下一步：角色场景"));
+        expect(confirms).toHaveLength(0);
+        modelCatalogReady = true;
+        await fill(mounted.host, "风格配置", "目录加载后的风格");
+        expect(button(mounted.host, "下一步：角色场景").disabled).toBe(false);
         await click(button(mounted.host, "下一步：角色场景"));
         expect(confirms).toHaveLength(1);
-        expect(confirms[0]).toMatchObject({ projectId: "project-a", input: { expectedStep: "configuring", expectedRevision: 1, settings: { styleName: "确认的风格" } } });
+        expect(confirms[0]).toMatchObject({ projectId: "project-a", input: { expectedStep: "configuring", expectedRevision: 1, settings: { styleName: "目录加载后的风格" } } });
+        expect(confirms[0].input.settings?.textThinking).toEqual({ plan: "high", bible: "high", script: "high", prompt: "high" });
         const next = makeSummary("project-a", "assets", 2);
         summaries.set("project-a", next);
         await act(async () => {
@@ -2240,10 +2261,36 @@ test("剧本只剩最后一集时禁止删除", async () => {
     }
 });
 
+test.each([true, false])("旧集没有配置改动时直接进入角色场景，目录就绪为 %s", async (catalogReady) => {
+    const mounted = await mount("/projects/project-a/e/episode-a?step=style", false, "completed");
+    try {
+        const data = makeSummary("project-a", "completed", 2);
+        const choice = { logicalModelId: "configured-text" };
+        data.production.settings.models.text = choice;
+        data.jobCounts.queued = 1;
+        modelCatalogReady = catalogReady;
+        textOptions = [{ choice, capability: "text", label: "测试文本", priceLabel: "", thinkingLevels: ["high"] }];
+        summaries.set("project-a", data);
+        await act(async () => {
+            mounted.query.setQueryData(summaryKey("project-a"), data);
+            await settle();
+        });
+        await act(settle);
+        await click(button(mounted.host, "继续：角色场景"));
+        expect(mounted.router.state.location.search).toBe("?step=assets");
+        expect(episodeStyleSaves).toHaveLength(0);
+    } finally {
+        await mounted.close();
+    }
+});
+
 test("本集直接编辑配置，双版本保存后只进入本集角色场景", async () => {
     const mounted = await mount("/projects/project-a/e/episode-a?step=style");
     try {
         const completed = makeSummary("project-a", "completed", 7);
+        const choice = { logicalModelId: "configured-text" };
+        completed.production.settings.models.text = choice;
+        textOptions = [{ choice, capability: "text", label: "测试文本", priceLabel: "", thinkingLevels: ["high"] }];
         summaries.set("project-a", completed);
         await act(async () => {
             mounted.query.setQueryData(summaryKey("project-a"), completed);
@@ -2260,6 +2307,7 @@ test("本集直接编辑配置，双版本保存后只进入本集角色场景",
         await click(button(mounted.host, "保存并继续"));
         expect(episodeStyleSaves).toHaveLength(1);
         expect(episodeStyleSaves[0]).toMatchObject({ projectId: "project-a", episodeId: "episode-a", input: { expectedRevision: 7, expectedEpisodeRevision: 3, settings: { styleName: "仅本集的风格", stylePrompt: "原始提示" } } });
+        expect(episodeStyleSaves[0].input.settings.textThinking).toEqual({ plan: "high", bible: "high", script: "high", prompt: "high" });
         expect(Object.keys(episodeStyleSaves[0].input).sort()).toEqual(["expectedEpisodeRevision", "expectedRevision", "settings"]);
         const next = makeSummary("project-a", "completed", 8);
         summaries.set("project-a", next);

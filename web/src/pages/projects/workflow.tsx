@@ -11,6 +11,7 @@ import { dramaChoiceKey, dramaVideoRatioIssue, dramaVideoResolutionIssue } from 
 import { dramaDrawingConfiguration } from "@/lib/drama/drawing-configuration";
 import { applyDramaGenerationConfiguration, dramaGenerationConfiguration } from "@/lib/drama/generation-configuration";
 import { DRAMA_STYLE_PROMPT_MAX_LENGTH } from "@/lib/drama/style-limits";
+import { needsDramaTextThinkingCatalog, withDramaTextThinkingDefaults } from "@/lib/drama/text-thinking";
 import { ApiError } from "@/services/api/request";
 import {
     confirmDramaGuide,
@@ -237,6 +238,7 @@ function DramaWorkflowSession({
     const generationKey = settings ? JSON.stringify(dramaGenerationConfiguration(settings)) : "";
     const generationDirty = Boolean(settingsDraft && generationKey !== JSON.stringify(dramaGenerationConfiguration(settingsDraft.baseline)));
     const otherSettingsDirty = Boolean(settingsDraft && !sameSettings(settingsDraft.value, applyDramaGenerationConfiguration(settingsDraft.baseline, settingsDraft.value)));
+    const styleCatalogUnavailable = (initialConfiguration || Boolean(episodeStyleId && otherSettingsDirty)) && !catalog.data && Boolean(settings && needsDramaTextThinkingCatalog(settings, savedSettings?.models));
     const confirmedNavigation = useRef<string | undefined>(undefined);
     const confirmedPathNavigation = useRef<{ pathname: string; search: string } | undefined>(undefined);
     const blocker = useBlocker(({ currentLocation, nextLocation }) => {
@@ -318,13 +320,14 @@ function DramaWorkflowSession({
         mutationFn: async ({ ticket, episodeId }: { ticket: ReturnType<typeof operation.capture>; episodeId?: string; episodeNumber?: number }) => {
             if (!operation.isCurrent(ticket)) throw new Error("作品或登录状态已变化，请重新操作");
             if (!summary || !settings) throw new Error("作品还没加载完成");
+            if (styleCatalogUnavailable) throw new Error("制作模型尚未加载完成");
             if (sourceState.dirty || sourceState.busy) throw new Error("请先保存或放弃当前修改");
             if (settingsDraft && settingsDraft.revision !== summary.production.revision) throw new Error("配置已有更新，请重新载入后再确认");
             return confirmDramaGuide(projectId, {
                 expectedStep: "configuring",
                 expectedRevision: summary.production.revision,
                 ...(episodeId ? { episodeId } : {}),
-                settings,
+                settings: withDramaTextThinkingDefaults(settings, catalog.data),
             });
         },
         onSuccess: async (next, { ticket, episodeNumber }) => {
@@ -371,9 +374,10 @@ function DramaWorkflowSession({
         setSearchParams(params, { replace: true });
     };
     const saveStyle = useMutation({
-        mutationFn: async ({ ticket, draft }: { ticket: ReturnType<typeof operation.capture>; draft: SettingsDraft; automatic?: boolean }) => {
+        mutationFn: async ({ ticket, draft, automatic }: { ticket: ReturnType<typeof operation.capture>; draft: SettingsDraft; automatic?: boolean }) => {
             if (!operation.isCurrent(ticket)) throw new Error("作品或登录状态已变化，请重新操作");
             if (draft.revision !== summary?.production.revision) throw new Error("配置已有更新，请重新载入后再保存");
+            if (!automatic && styleCatalogUnavailable) throw new Error("制作模型尚未加载完成");
             const drawing = dramaDrawingConfiguration(draft.value);
             const drawingChange = JSON.stringify(drawing) !== JSON.stringify(dramaDrawingConfiguration(draft.baseline)) ? { drawing } : {};
             if (episodeStyleId) {
@@ -381,11 +385,14 @@ function DramaWorkflowSession({
                 const style = await updateDramaEpisodeStyle(ticket.projectId, episodeStyleId, {
                     expectedRevision: draft.revision,
                     expectedEpisodeRevision: draft.episodeRevision,
-                    settings: draft.value,
+                    settings: automatic ? draft.value : withDramaTextThinkingDefaults(draft.value, catalog.data),
                 });
                 return { scope: "episode" as const, style };
             }
-            if (initialConfiguration) return { scope: "project" as const, summary: await updateDramaSettings(ticket.projectId, { expectedRevision: draft.revision, settings: draft.value }) };
+            if (initialConfiguration) {
+                const settings = automatic ? draft.value : withDramaTextThinkingDefaults(draft.value, catalog.data);
+                return { scope: "project" as const, summary: await updateDramaSettings(ticket.projectId, { expectedRevision: draft.revision, settings }) };
+            }
             const styleSelection = draft.value.styleSelection ? { styleSelection: draft.value.styleSelection } : {};
             return { scope: "project" as const, summary: await updateDramaWorkflowStyle(ticket.projectId, { expectedRevision: draft.revision, styleName: draft.value.styleName, stylePrompt: draft.value.stylePrompt, ...styleSelection, ...drawingChange }) };
         },
@@ -876,7 +883,9 @@ function DramaWorkflowSession({
                                         ) : null}
                                         <Button
                                             type="primary"
-                                            disabled={saveStyle.isPending || episodeConfigurationBusy || (episodeStyleId ? Boolean(configIssue || episodeStyleIssue) : !settings?.styleName.trim() || !settings?.stylePrompt.trim())}
+                                            disabled={
+                                                styleCatalogUnavailable || saveStyle.isPending || episodeConfigurationBusy || (episodeStyleId ? Boolean(configIssue || episodeStyleIssue) : !settings?.styleName.trim() || !settings?.stylePrompt.trim())
+                                            }
                                             loading={saveStyle.isPending}
                                             onClick={() => (settingsDirty && settingsDraft ? saveStyle.mutate({ ticket: operation.capture(), draft: settingsDraft }) : continueToAssets())}
                                         >
@@ -894,12 +903,22 @@ function DramaWorkflowSession({
                                 ) : stage === "configuring" && active === "style" ? (
                                     <Button
                                         type="primary"
-                                        disabled={!canConfirm || Boolean(configIssue)}
+                                        disabled={styleCatalogUnavailable || !canConfirm || Boolean(configIssue)}
                                         loading={confirm.isPending}
                                         onClick={() => confirm.mutate({ ticket: operation.capture(), episodeId: selectedEpisodeId, episodeNumber: summary.episodes.find((episode) => episode.id === selectedEpisodeId)?.number })}
                                     >
                                         下一步：角色场景
                                     </Button>
+                                ) : null}
+                                {active === "style" && styleCatalogUnavailable ? (
+                                    <span role={catalog.isError ? "alert" : "status"}>
+                                        {catalog.isError ? "制作模型加载失败" : "正在加载制作模型…"}
+                                        {catalog.isError ? (
+                                            <Button type="link" size="small" loading={catalog.isFetching} onClick={() => void catalog.refetch()}>
+                                                重新加载
+                                            </Button>
+                                        ) : null}
+                                    </span>
                                 ) : null}
                                 {active === "style" && (initialConfiguration || episodeStyleId) && configIssue ? (
                                     <span role="alert">

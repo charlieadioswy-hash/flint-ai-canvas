@@ -416,22 +416,22 @@ func legacyTextThinkingConfig(wire string) *TextThinkingConfig {
 	}
 }
 
+// inferredDeepSeekThinkingConfig 仅在执行时使用。部分 DeepSeek 接口省略 thinking 会开启推理，关闭时需要显式传参。
+func inferredDeepSeekThinkingConfig(wire, modelName string) *TextThinkingConfig {
+	if wire != protocolcontract.TextWireChatCompletion || !strings.Contains(strings.ToLower(modelName), "deepseek") {
+		return nil
+	}
+	config := textThinkingPresets["deepseek"]
+	return &config
+}
+
 // effectiveTextThinkingConfig 取本次请求实际生效的思考能力：模型声明优先，未声明按协议兜底。
 func effectiveTextThinkingConfig(input canvasGenerationInput, wire string) *TextThinkingConfig {
 	if capability := input.Config.CapabilityConfig; capability != nil && capability.Text != nil && capability.Text.Thinking != nil {
 		return capability.Text.Thinking
 	}
-	// Some DeepSeek-compatible chat endpoints enable reasoning when the
-	// `thinking` field is omitted.  Older channel capability records predate
-	// the thinking contract and therefore have no explicit configuration.  Use
-	// the known DeepSeek wire contract as a runtime fallback so a structured
-	// task that explicitly requests `off` can actually disable reasoning and
-	// keep its JSON response within the output budget.  An empty/auto request
-	// still resolves to the model default because the preset has no default.
-	modelName := strings.ToLower(strings.TrimSpace(input.Config.Model))
-	if wire == protocolcontract.TextWireChatCompletion && strings.HasPrefix(strings.TrimPrefix(modelName, "models/"), "deepseek") {
-		config := textThinkingPresets["deepseek"]
-		return &config
+	if config := inferredDeepSeekThinkingConfig(wire, input.Config.Model); config != nil {
+		return config
 	}
 	return legacyTextThinkingConfig(wire)
 }
@@ -580,6 +580,12 @@ func resolveTextThinkingPlan(input canvasGenerationInput, wire string) (textThin
 	return textThinkingPlan{Config: config, Level: level}, nil
 }
 
+// Claude 要求 max_tokens 严格大于思考预算，输出上限不足时可关闭可选思考以保留正文空间。
+func shouldDisableClaudeBudgetThinking(config *TextThinkingConfig, wire string, outputLimit int) bool {
+	return wire == protocolcontract.TextWireClaude && config.Intensity.Kind == ThinkingIntensityBudget &&
+		thinkingLevelsContain(config.Levels, ThinkingLevelOff) && outputLimit <= thinkingBudgetFloor
+}
+
 // applyTextThinking 按模型声明把思考档位写进上游请求体，返回是否开启了思考。
 // 请求档位在任务创建与执行入口已校验；这里解析失败时不写参数。
 func applyTextThinking(body map[string]interface{}, input canvasGenerationInput, wire string) bool {
@@ -592,6 +598,9 @@ func applyTextThinking(body map[string]interface{}, input canvasGenerationInput,
 	plan, err := resolveTextThinkingPlan(input, wire)
 	if err != nil || plan.Level == "" || plan.Config == nil {
 		return false
+	}
+	if input.AgentRequests == nil && plan.enabled() && shouldDisableClaudeBudgetThinking(plan.Config, wire, thinkingOutputLimit(body, wire, input.MaxOutputTokens)) {
+		plan.Level = ThinkingLevelOff
 	}
 	return writeTextThinking(body, plan, wire, input.MaxOutputTokens)
 }

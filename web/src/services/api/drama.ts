@@ -1,7 +1,7 @@
 import { hasSkillLibraryAccess } from "@/lib/skill-access";
 import { compactApiParams, http } from "@/services/api/request";
 import type { Project } from "@/services/api/projects";
-import type { ThinkingRequest } from "@/lib/text-thinking";
+import type { ThinkingLevel, ThinkingRequest } from "@/lib/text-thinking";
 
 export type DramaStudioAction = "segment_video" | "segment_assets" | "cast_image" | "segment_prompt" | "segment_reprocess";
 
@@ -342,7 +342,7 @@ export type DramaSettings = {
     mediaMode: DramaMediaMode;
     concurrency: number;
     models: DramaModels;
-    /** 各文字阶段独立的思考意图；缺省按对应模型默认值执行。 */
+    /** 各文字阶段独立的思考档位；auto 使用模型默认档。 */
     textThinking?: DramaTextThinking;
     /** 自动取参考图时每段最多发送的张数，0 为按视频模型上限；手动指定参考图的段只受模型上限约束。 */
     referenceLimit: number;
@@ -770,6 +770,8 @@ export type DramaModelOption = {
     capability: DramaCapability;
     label: string;
     priceLabel: string;
+    /** 仅文本模型：渠道为模型明确配置的思考档位。 */
+    thinkingLevels?: ThinkingLevel[];
     maxVideoSeconds?: number;
     videoDuration?: { values?: number[]; min?: number; max?: number; step?: number };
     maxAudios?: number;

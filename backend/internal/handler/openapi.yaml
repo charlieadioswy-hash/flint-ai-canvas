@@ -7729,11 +7729,12 @@ components:
             targetShotCount: { type: integer, minimum: 0, maximum: 240, description: 智能模式为 0 时按原文拆镜，正数只作镜数参考。固定模式需为正数 }
         textThinking:
           type: object
+          description: 短剧文字步骤的思考档位。前端预选并保存模型配置中的具体档位。auto 使用模型默认档，省略或填写空串时按关闭处理。
           properties:
-            bible: { type: string }
-            plan: { type: string }
-            script: { type: string }
-            prompt: { type: string }
+            bible: { $ref: "#/components/schemas/ThinkingRequest" }
+            plan: { $ref: "#/components/schemas/ThinkingRequest" }
+            script: { $ref: "#/components/schemas/ThinkingRequest" }
+            prompt: { $ref: "#/components/schemas/ThinkingRequest" }
         promptSkill: { $ref: "#/components/schemas/DramaSkillRef" }
         bibleSkill: { $ref: "#/components/schemas/DramaSkillRef" }
         scriptSkill: { $ref: "#/components/schemas/DramaSkillRef" }
@@ -8234,9 +8235,10 @@ components:
     ThinkingRequest:
       type: string
       enum: ["", auto, deep, off, minimal, low, medium, high, max]
-      description: 空串或省略等同 auto（模型默认）；deep 取模型支持的最高非 max 档位。具体档位按实际渠道模型的思考能力归一，不改变计价。
+      description: auto 使用模型默认档，deep 取模型支持的最高非 max 档位。具体档位按实际渠道模型的思考能力归一，不改变计价。
     CanvasTextOptions:
       type: object
+      description: 通用文本任务的 thinkingLevel 省略或填写空串时等同 auto。
       properties:
         stream:
           type: boolean

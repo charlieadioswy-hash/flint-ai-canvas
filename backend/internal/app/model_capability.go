@@ -208,25 +208,31 @@ func DecodeModelCapabilityConfig(raw string) (*ModelCapabilityConfig, error) {
 
 // normalizedChannelModelCapability 按渠道模型绑定的插件版本读取能力配置。
 func normalizedChannelModelCapability(channelModel *model.ChannelModel, registries ...*protocolcontract.Registry) (*ModelCapabilityConfig, error) {
+	profile, _, err := channelModelCapabilityWithReleaseRegistry(channelModel, registries...)
+	return profile, err
+}
+
+func channelModelCapabilityWithReleaseRegistry(channelModel *model.ChannelModel, registries ...*protocolcontract.Registry) (*ModelCapabilityConfig, *protocolcontract.Registry, error) {
 	if channelModel == nil {
-		return nil, errors.New("渠道模型为空")
+		return nil, nil, errors.New("渠道模型为空")
 	}
 	var registry *protocolcontract.Registry
 	if len(registries) > 0 && registries[0] != nil {
 		release, err := selectModelRelease(registries[0], string(channelModel.Protocol), channelModel.ProtocolRelease, true)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		registry = release.Registry
 	}
 	if channelModel.Capability == "audio" {
-		return nil, nil
+		return nil, registry, nil
 	}
 	config, err := DecodeModelCapabilityConfig(channelModel.CapabilityConfigJSON)
 	if err != nil {
-		return nil, fmt.Errorf("解析渠道模型能力配置失败：%w", err)
+		return nil, nil, fmt.Errorf("解析渠道模型能力配置失败：%w", err)
 	}
-	return NormalizeModelCapabilityConfigForModel(normalizeCapability(channelModel.Capability), string(channelModel.Protocol), firstNonEmpty(channelModel.ProviderModelKey, channelModel.ModelKey), config, registry)
+	profile, err := NormalizeModelCapabilityConfigForModel(normalizeCapability(channelModel.Capability), string(channelModel.Protocol), firstNonEmpty(channelModel.ProviderModelKey, channelModel.ModelKey), config, registry)
+	return profile, registry, err
 }
 
 func NormalizeModelCapabilityConfig(capability string, protocol string, input *ModelCapabilityConfig) (*ModelCapabilityConfig, error) {
@@ -290,14 +296,7 @@ func NormalizeModelCapabilityConfigForModel(capability string, protocol string, 
 			return nil, err
 		}
 		wire := thinkingWireForProtocol(protocol, registry)
-		thinkingConfig := text.Thinking
-		// DeepSeek 的推理开关默认由上游开启。旧的渠道模型记录没有保存
-		// Text.Thinking 时，不能把它当成通用 chat 模型的“省略参数”，
-		// 否则短剧请求即使选择 off 也无法关闭推理，结构化 JSON 容易被截断。
-		if thinkingConfig == nil && wire == protocolcontract.TextWireChatCompletion && strings.Contains(strings.ToLower(strings.TrimSpace(modelName)), "deepseek") {
-			thinkingConfig = &TextThinkingConfig{Preset: "deepseek"}
-		}
-		thinking, err := normalizeTextThinkingConfig(thinkingConfig, wire, text.MaxOutputTokens)
+		thinking, err := normalizeTextThinkingConfig(text.Thinking, wire, text.MaxOutputTokens)
 		if err != nil {
 			return nil, err
 		}

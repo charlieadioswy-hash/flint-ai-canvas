@@ -22,6 +22,12 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 let option: DramaModelOption;
+const textModel = { logicalModelId: "test-text" };
+const scriptModel = { logicalModelId: "test-script" };
+const textOptions: DramaModelOption[] = [
+    { choice: textModel, capability: "text", label: "默认文本", priceLabel: "", thinkingLevels: ["high", "off", "medium"] },
+    { choice: scriptModel, capability: "text", label: "分镜模型", priceLabel: "", thinkingLevels: ["max", "low"] },
+];
 mock.module("antd", () => ({
     App: { useApp: () => ({ modal: { confirm: () => undefined } }) },
     Button: ({ children, type: _type, size: _size, ...props }: Record<string, unknown>) => createElement("button", props, children as ReactNode),
@@ -46,17 +52,8 @@ mock.module("@/components/canvas/canvas-style-picker-modal", () => ({
 mock.module("@/services/api/style-profiles", () => ({ listStyleProfiles: async () => ({ profiles: [] }) }));
 mock.module("@/pages/projects/asset-scheme", () => ({ AssetSchemePicker: () => null, useAssetSchemes: () => ({ data: { schemes: [], sceneSchemes: [] } }) }));
 mock.module("@/pages/projects/character-template-picker", () => ({ CharacterTemplatePicker: () => null }));
-mock.module("@/pages/projects/drama-model-picker", () => ({ DramaModelPicker: () => null, useDramaModelCatalog: () => ({ data: { options: { video: [option], image: [] } } }) }));
+mock.module("@/pages/projects/drama-model-picker", () => ({ DramaModelPicker: () => null, useDramaModelCatalog: () => ({ data: { options: { video: [option], image: [], text: textOptions } } }) }));
 mock.module("@/pages/projects/style-picker", () => ({ DramaStylePicker: () => null }));
-mock.module("@/pages/projects/step-settings", () => ({
-    DramaAssetImageModels: () => null,
-    DramaTextSteps: () => null,
-    VideoResolutionField: () => (
-        <select aria-label="视频分辨率">
-            <option>模型默认</option>
-        </select>
-    ),
-}));
 mock.module("@/pages/projects/storyboard-rules", () => ({ EpisodeDurationInput: ({ label }: { label: string }) => <input aria-label={label} readOnly />, StoryboardRules: () => null }));
 const { WorkflowConfiguration } = await import("@/pages/projects/workflow-configuration");
 import type { WorkflowConfigurationHandle } from "@/pages/projects/workflow-configuration";
@@ -155,7 +152,32 @@ test("分辨率错误只展开外层，错误旁定位到对应分辨率控件",
         expect(document.activeElement).toBe(view.sentinel);
         const alert = [...view.host.querySelectorAll('[role="alert"]')].find((item) => item.textContent?.includes("分辨率"));
         await click(alert!.querySelector<HTMLButtonElement>("button")!);
-        expect(document.activeElement?.getAttribute("aria-label")).toBe("视频分辨率");
+        expect(document.activeElement?.closest('[role="radiogroup"]')?.getAttribute("aria-label")).toBe("视频分辨率");
+    } finally {
+        await view.close();
+    }
+});
+
+test("文字步骤按各自模型预选具体最高档，显式的模型默认档可选", async () => {
+    const view = await mount({ ...baseSettings, models: { ...baseSettings.models, text: textModel, scriptText: scriptModel }, textThinking: { plan: "auto", script: "high", prompt: "off" } }, {}, false, "episode");
+    try {
+        const [parameters, advanced] = parameterSections(view.host);
+        await click(parameters.querySelector<HTMLElement>("summary")!);
+        await click(advanced.querySelector<HTMLElement>("summary")!);
+        const select = (step: string) => advanced.querySelector<HTMLSelectElement>(`select[aria-label="${step}思考等级"]`)!;
+        const plan = select("分集规划");
+        const script = select("分镜拆分");
+        expect([plan.value, select("资产提取").value, script.value, select("视频提示词").value]).toEqual(["auto", "high", "max", "off"]);
+        expect(script.selectedOptions[0]?.textContent).toBe("极限");
+        expect(Array.from(script.options, (option) => option.value)).toEqual(["auto", "low", "max", "deep"]);
+        const choose = async (field: HTMLSelectElement, value: string) => {
+            await act(async () => {
+                field.value = value;
+                field.dispatchEvent(new Event("change", { bubbles: true }));
+            });
+        };
+        await choose(script, "auto");
+        expect(JSON.parse(JSON.stringify(view.changes.at(-1)?.textThinking))).toEqual({ plan: "auto", script: "auto", prompt: "off" });
     } finally {
         await view.close();
     }
