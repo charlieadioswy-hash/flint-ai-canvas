@@ -418,9 +418,10 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
             });
         }
 
-        test("projects the executed prompt, automatic LoRA and pre-mask image onto the version while keeping its editable draft", async () => {
+        test("projects executed parameters onto the version while keeping the submitted negative prompt and editable draft", async () => {
             const { buildGenerationTaskNodeResult } = await import("../src/lib/canvas/canvas-generation-task-sync");
-            const original = { draft: emptyScreenWorkflow().drafts.main, prompt: "clock", loras: [], modelLabel: "Liblib", createdAt: "2026-01-01" };
+            const draft = { ...emptyScreenWorkflow().drafts.main, advanced: { ...model.screenDefaultSettings(config, config.model), negativePrompt: "避免模糊" } };
+            const original = { draft, prompt: "clock", negativePrompt: "Avoid blur.", loras: [], modelLabel: "Liblib", createdAt: "2026-01-01" };
             node().metadata = { ...node().metadata, taskId: "screen-task", screenVersionSnapshot: original };
             const effective = { prompt: "clock\nproject style\ntrigger", loras: [{ modelId: "automatic", name: "项目画风", weight: 0.8 }], rawImage: { storageKey: "resource:raw" } };
             const completed = { ...task("succeeded"), resultJson: JSON.stringify({ mode: "image", images: [{ dataUrl: "/result.png", storageKey: "resource:result", width: 1024, height: 1024 }], screenGeneration: effective }) };

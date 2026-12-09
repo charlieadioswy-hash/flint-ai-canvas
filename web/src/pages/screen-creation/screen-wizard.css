@@ -228,16 +228,25 @@ button.screen-wizard-image {
 }
 .screen-wizard-prompt-actions {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
     justify-content: flex-end;
     gap: 8px;
+    min-width: 0;
     max-width: 100%;
     margin-inline-start: auto;
 }
 .screen-wizard-prompt-model {
-    width: min(11rem, 100%);
+    width: 11rem;
     min-width: 0;
+    container-type: inline-size;
+}
+.screen-wizard-prompt-actions > button {
+    flex-shrink: 0;
+}
+@container (max-width: 8rem) {
+    .screen-wizard-prompt-model .canvas-model-picker-trigger-icon {
+        display: none;
+    }
 }
 .screen-wizard-prompt-restore {
     justify-self: end;

@@ -13,9 +13,11 @@ export type ScreenPromptOptimizationInput = {
     supportsNegative?: boolean;
     structure: "uv" | "mask";
     geometry?: ScreenUVGeometry;
+    geometryControlled?: boolean;
     attachedReferenceRoles?: readonly ScreenPromptReferenceRole[];
     triggerWords?: readonly string[];
     reservedPositiveCharacters?: number;
+    composeImagePositive?: (positive: string) => string;
 };
 
 /** Match the host's append-in-order and substring checks when recording the version's effective prompt. */
@@ -55,7 +57,8 @@ export function buildScreenPromptOptimization(input: ScreenPromptOptimizationInp
     const supportsNegative = input.supportsNegative !== false;
     const triggerWords = [...new Set(input.triggerWords?.map((word) => word.trim()).filter(Boolean))];
     // The host automatically appends triggers absent from the positive prompt.
-    const triggerLength = Array.from(screenWizardEffectivePrompt("", triggerWords)).length;
+    const structure = input.composeImagePositive?.("") ?? "";
+    const triggerLength = Array.from(screenWizardEffectivePrompt(structure, triggerWords)).length - Array.from(structure).length;
     const budget = maxLiblibPromptCharacters - triggerLength - (input.reservedPositiveCharacters ?? 0);
     const positiveLimit = supportsNegative && budget > 0 && budget < maxLiblibPromptCharacters ? `Aim for at most ${budget} characters in positive to leave room for text appended at submission.` : "";
     return [
@@ -69,7 +72,7 @@ export function buildScreenPromptOptimization(input: ScreenPromptOptimizationInp
         referenceInstructions,
         !attachedRoles.includes("structure") && "No structure image is attached for this text step. Do not guess the outline, viewing angle, fold count, or details absent from the measured working geometry and brief.",
         input.geometry &&
-            `Read-only working geometry for the target-sized artwork: ${screenUVGeometryPrompt(input.geometry)} The image request includes these constraints separately. Use them to place scene elements. Keep raster coordinates, boundary measurements and standalone geometry instructions out of the editable positive prompt. The contour points describe the outside boundary and do not identify interior seams.`,
+            `Read-only working geometry for the target-sized artwork: ${screenUVGeometryPrompt(input.geometry)} ${input.geometryControlled ? "The image model receives a geometry control image." : "The image request includes these constraints separately."} Use the working geometry to place scene elements. Keep raster coordinates, boundary measurements and standalone geometry instructions out of the editable positive prompt. The contour points describe the outside boundary and do not identify interior seams.`,
         "Separate the foreground, focal subject, and recessed background. Name the objects in those layers and how their relative size, perspective and contact shadows make the depth visible. Keep the subject at the requested scale. Where occlusion or a pop-out is requested, state exactly which foreground part overlaps which inner edge, fold, or object, what remains visible behind it, and how that part points toward the viewer while staying inside the display silhouette.",
         attachedRoles.includes("subject")
             ? "The image model receives no subject photo. Write the subject's visible details explicitly into the positive prompt, including the appearance and pose needed to recreate it from text. Follow the user's explicit subject, theme, material, placement, scale, and framing. Use the photo to fill gaps only where it is compatible with the brief. Describe the requested contact with the scene."
@@ -106,14 +109,15 @@ export function parseScreenPromptOptimization(output: string, input: ScreenPromp
     }
     const positive = value.positive.trim();
     const negative = value.negative.trim();
+    if (!positive) throw new Error("文本模型未返回正向提示词，请重试");
     if (input.supportsNegative === false) {
-        if (!positive) throw new Error("文本模型未返回正向提示词，请重试");
         if (negative) throw new Error("文本模型未将限制写入正向提示词，请重试");
         if (hasScreenPromptChinese(positive)) throw new Error("文本模型未返回英文提示词，请重试");
         return { positive, negative };
     }
     if (input.negative.trim() && !negative) throw new Error("文本模型遗漏了原负向提示词，请重试");
-    const error = screenWizardLiblibPromptError(positive, negative, input.triggerWords, input.reservedPositiveCharacters);
+    const submittedPositive = input.composeImagePositive?.(positive);
+    const error = screenWizardLiblibPromptError(submittedPositive ?? positive, negative, input.triggerWords, submittedPositive === undefined ? input.reservedPositiveCharacters : undefined);
     if (error) throw new Error(error);
     return { positive, negative };
 }

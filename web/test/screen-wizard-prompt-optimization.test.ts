@@ -128,4 +128,14 @@ describe("AI optimization for irregular-screen prompts", () => {
         expect(parseScreenPromptOptimization(JSON.stringify({ positive, negative: "blur" }), withUVReservation).positive).toBe(positive);
         expect(() => parseScreenPromptOptimization(JSON.stringify({ positive: positive + "x", negative: "blur" }), withUVReservation)).toThrow("UV 结构要求");
     });
+
+    test("counts a LoRA trigger already present in the submitted structure prompt only once", () => {
+        const structure = "Keep the full subject inside the UV silhouette.";
+        const reservedPositiveCharacters = structure.length + 2;
+        const positive = "🌕".repeat(2000 - reservedPositiveCharacters);
+        const request = { ...input, triggerWords: ["UV"], reservedPositiveCharacters, composeImagePositive: (text: string) => [structure, text].filter(Boolean).join("\n\n") };
+        expect(buildScreenPromptOptimization(request)).toContain(`Aim for at most ${2000 - reservedPositiveCharacters} characters`);
+        expect(parseScreenPromptOptimization(JSON.stringify({ positive, negative: "blur" }), request).positive).toBe(positive);
+        expect(() => parseScreenPromptOptimization(JSON.stringify({ positive: positive + "x", negative: "blur" }), request)).toThrow("超过 2000 字符");
+    });
 });

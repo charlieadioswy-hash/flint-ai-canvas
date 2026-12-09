@@ -174,7 +174,7 @@ export function ScreenWizard(props: ScreenWizardProps) {
             <section className="screen-wizard-panel" aria-label={info.title}>
                 <div className="screen-wizard-panel-head">
                     <h2>{info.title}</h2>
-                    <p>{info.hint}</p>
+                    <p>{step === 4 && controls.optimizeBeforeGeneration ? "点击生成画面时，尚未优化的提示词将先由 AI 优化并译为英文，再生成图片。" : info.hint}</p>
                 </div>
                 <fieldset disabled={disabled} className="screen-wizard-fields">
                     {step === 1 && (

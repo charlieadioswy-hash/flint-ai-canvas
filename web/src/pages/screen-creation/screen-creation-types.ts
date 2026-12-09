@@ -94,6 +94,7 @@ export type ScreenCreationWorkspaceProps = {
     fixedStructureControls?: boolean;
     prompt: string;
     automaticPrompt?: string;
+    optimizeBeforeGeneration?: boolean;
     promptOptimizationUnavailableReason?: string;
     promptOptimizationPicker?: { config: AiConfig; value: string; choices: string[]; requirements?: ModelRequirements; onChange: (model: string) => void };
     promptOptimization?: {

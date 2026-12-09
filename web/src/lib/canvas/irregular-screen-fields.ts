@@ -58,7 +58,10 @@ const displayMaskAreaConstraint = "The display mask defines the usable area and 
 const uvGeometryPrompt =
     "Preserve the fixed screen projection. Match its orientation, scale, and corners. Align fold lines, inner-frame edges, and floor, wall, ceiling or platform boundaries to the layout below. Continue matching edges across faces and omit guide lines.";
 
-export function screenWizardAutomaticPrompt({ hasUV, geometry }: { hasUV: boolean; geometry?: ScreenUVGeometry }, leadingPositive = "") {
+export function screenWizardAutomaticPrompt({ hasUV, geometry, geometryControlled }: { hasUV: boolean; geometry?: ScreenUVGeometry; geometryControlled?: boolean }, leadingPositive = "") {
+    if (geometryControlled) {
+        return ["Keep subjects and key props fully inside the visible area, clear of edges and openings.", leadingPositive, hasUV && "Keep objects continuous across visible UV folds and omit guide lines."].filter(Boolean).join("\n\n");
+    }
     return [
         screenDisplayBoundaryConstraint,
         leadingPositive,

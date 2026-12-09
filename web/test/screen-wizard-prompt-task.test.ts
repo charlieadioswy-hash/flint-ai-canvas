@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
 import { runBackendGenerationTask } from "../src/services/api/generation-task";
+import { apiClient } from "../src/services/api/request";
+import * as taskCenter from "../src/services/api/task-center";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
 import { createModelChannel, defaultConfig, encodeChannelModel } from "../src/stores/use-config-store";
 
@@ -81,7 +83,7 @@ test("submits the optimizer as a backend text task with the existing screen imag
         config,
         vision,
         { positive: "圆台中央双人木雕\nWood grain", negative: "模糊", structure: "mask", geometry: { width: 1280, height: 720, hasMask: true } },
-        [{ role: "structure", image: { storageKey: "resource:screen-mask", url: "", name: "屏幕蒙版", mimeType: "image/png", width: 1280, height: 720 } }],
+        [{ role: "structure", prepare: async () => ({ storageKey: "resource:screen-mask", url: "", name: "屏幕蒙版", mimeType: "image/png", width: 1280, height: 720 }) }],
         signal,
         (options) =>
             runBackendGenerationTask(options, {
@@ -112,7 +114,7 @@ test("submits the optimizer as a backend text task with the existing screen imag
 });
 
 test("attaches the UV and subject with distinct roles in the text task and returns standalone scene text", async () => {
-    const references = (["subject", "structure"] as const).map((role): ScreenPromptReference => ({ role, image: { storageKey: "resource:" + role, url: "", width: 1280, height: 720 } }));
+    const references = (["subject", "structure"] as const).map((role): ScreenPromptReference => ({ role, prepare: async () => ({ storageKey: "resource:" + role, url: "", width: 1280, height: 720 }) }));
     const positive = "Two light carved wooden dancers embrace on the pedestal, cheek to cheek. The front lip overlaps the center fold.";
     const result = await optimizeScreenWizardPrompts(config, visionPair, { positive: "一对木雕舞者在圆台上", negative: "", structure: "uv", supportsNegative: false }, references, new AbortController().signal, async (options) => {
         expect(options.mode).toBe("text");
@@ -123,4 +125,138 @@ test("attaches the UV and subject with distinct roles in the text task and retur
         return { text: JSON.stringify({ positive, negative: "" }) };
     });
     expect(result).toEqual({ positive, negative: "" });
+});
+
+test("resumes the original optimizer task after a lost response without preparing references again", async () => {
+    const clientOperationId = "screen-prompt-resume";
+    const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };
+    const response = { positive: "A carved wooden dancer.", negative: "" };
+    const existing: GenerationTask = { id: "text-task", clientOperationId, type: "canvas_text", status: "running", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
+    const signal = new AbortController().signal;
+    const prepare = mock(async () => ({ storageKey: "resource:screen-uv", url: "", width: 1280, height: 720 }));
+    const references: ScreenPromptReference[] = [{ role: "structure", prepare }];
+    const run = mock(async () => {
+        throw new Error("response lost");
+    });
+    const onCompleted = mock(() => {});
+    const tracking = { clientOperationId, onCompleted };
+    await expect(optimizeScreenWizardPrompts(config, vision, input, references, signal, run, tracking)).rejects.toThrow("response lost");
+    expect(prepare).toHaveBeenCalledTimes(1);
+    prepare.mockRejectedValue(new Error("reference upload unavailable"));
+    expect(onCompleted).not.toHaveBeenCalled();
+
+    const originalAdapter = apiClient.defaults.adapter;
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValue({ ...existing, status: "succeeded", resultJson: JSON.stringify({ text: JSON.stringify(response) }) });
+    apiClient.defaults.adapter = async (request) => {
+        expect(request.method).toBe("get");
+        expect(request.url).toBe("/tasks");
+        expect(request.params).toEqual({ pageSize: 1, projectId: "", clientOperationId });
+        return { config: request, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: [existing] } };
+    };
+    try {
+        expect(await optimizeScreenWizardPrompts({ ...config, channels: [] }, vision, input, references, signal, run, { ...tracking, resume: true })).toEqual(response);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(wait).toHaveBeenCalledWith(existing.id, { signal, initialTask: existing });
+        expect(onCompleted).toHaveBeenCalledTimes(1);
+
+        wait.mockResolvedValue({ ...existing, status: "succeeded", resultJson: "" });
+        await expect(optimizeScreenWizardPrompts(config, vision, input, references, signal, run, { ...tracking, resume: true })).rejects.toThrow("后端任务没有返回结果");
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(onCompleted).toHaveBeenCalledTimes(2);
+        expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+        apiClient.defaults.adapter = originalAdapter;
+        wait.mockRestore();
+    }
+});
+
+test("reuses the submission ID when a resumed optimizer task has no recorded receipt", async () => {
+    const clientOperationId = "screen-prompt-retry";
+    const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };
+    const response = { positive: "A carved wooden dancer.", negative: "" };
+    const completed: GenerationTask = { id: "text-task", type: "canvas_text", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "", resultJson: JSON.stringify({ text: JSON.stringify(response) }) };
+    const prepare = mock(async () => ({ storageKey: "resource:screen-uv", url: "", width: 1280, height: 720 }));
+    const references: ScreenPromptReference[] = [{ role: "structure", prepare }];
+    const requests: CreateTaskInput[] = [];
+    const run: typeof runBackendGenerationTask = (options) =>
+        runBackendGenerationTask(options, {
+            createId: () => "new-id",
+            createTask: async (request) => {
+                requests.push(request);
+                if (requests.length === 1) throw new Error("connection lost before receipt");
+                return completed;
+            },
+            waitTask: async () => completed,
+        });
+    const signal = new AbortController().signal;
+    await expect(optimizeScreenWizardPrompts(config, vision, input, references, signal, run, { clientOperationId })).rejects.toThrow("connection lost before receipt");
+
+    const originalAdapter = apiClient.defaults.adapter;
+    apiClient.defaults.adapter = async (request) => {
+        expect(prepare).toHaveBeenCalledTimes(1);
+        return { config: request, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: [] } };
+    };
+    try {
+        expect(await optimizeScreenWizardPrompts(config, vision, input, references, signal, run, { clientOperationId, resume: true })).toEqual(response);
+        expect(prepare).toHaveBeenCalledTimes(2);
+        expect(requests).toHaveLength(2);
+        expect(requests[0]?.clientOperationId).toBe(clientOperationId);
+        expect(requests[1]).toEqual(requests[0]);
+    } finally {
+        apiClient.defaults.adapter = originalAdapter;
+    }
+});
+
+test("keeps a succeeded submission receipt when fetching the result fails", async () => {
+    const clientOperationId = "screen-prompt-result-interrupted";
+    const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };
+    const receipt: GenerationTask = { id: "text-task", clientOperationId, type: "canvas_text", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
+    const onCompleted = mock(() => {});
+    const signal = new AbortController().signal;
+    const run: typeof runBackendGenerationTask = (options) =>
+        runBackendGenerationTask(options, {
+            createId: () => "new-id",
+            createTask: async (request) => {
+                expect(request.clientOperationId).toBe(clientOperationId);
+                return receipt;
+            },
+            waitTask: async (id, waitOptions) => {
+                expect(id).toBe(receipt.id);
+                expect(waitOptions?.initialTask).toBe(receipt);
+                throw new Error("result lookup interrupted");
+            },
+        });
+
+    await expect(optimizeScreenWizardPrompts(config, plain, input, [], signal, run, { clientOperationId, onCompleted })).rejects.toThrow("result lookup interrupted");
+    expect(onCompleted).not.toHaveBeenCalled();
+});
+
+test("reports completion before rejecting an unusable optimization result", async () => {
+    const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };
+    const signal = new AbortController().signal;
+    const onCompleted = mock(() => {});
+    const tracking = { clientOperationId: "screen-prompt-invalid", onCompleted };
+    await expect(optimizeScreenWizardPrompts(config, plain, input, [], signal, async () => ({ text: "not JSON" }), tracking)).rejects.toThrow("文本模型返回的提示词格式无效");
+    expect(onCompleted).toHaveBeenCalledTimes(1);
+
+    const completed: GenerationTask = { id: "text-task", type: "canvas_text", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
+    const run: typeof runBackendGenerationTask = (options) =>
+        runBackendGenerationTask(options, {
+            createId: () => "new-id",
+            createTask: async () => ({ ...completed, status: "running" }),
+            waitTask: async (_, waitOptions) => {
+                waitOptions?.onTaskUpdate?.(completed);
+                return completed;
+            },
+        });
+    await expect(optimizeScreenWizardPrompts(config, plain, input, [], signal, run, tracking)).rejects.toThrow("后端任务没有返回结果");
+    expect(onCompleted).toHaveBeenCalledTimes(2);
+});
+
+test("checks model limits against the complete optimizer prompt before submission", async () => {
+    const run = mock(async () => ({}));
+    const input = { positive: "木".repeat(32768), negative: "", structure: "uv" as const, supportsNegative: false };
+    await expect(optimizeScreenWizardPrompts(config, plain, input, [], new AbortController().signal, run)).rejects.toThrow("当前文本模型提示词最多 32768 个字符");
+    expect(run).not.toHaveBeenCalled();
 });

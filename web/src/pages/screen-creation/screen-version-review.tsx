@@ -127,6 +127,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
     const snapshot = item.snapshot;
     const standardImageModel = snapshot?.standardImageModel || snapshot?.standardReferences;
     const draft = snapshot?.draft;
+    const negativePrompt = snapshot?.negativePrompt ?? draft?.advanced?.negativePrompt;
     const structureBase = snapshot?.structureBase;
     const multiReferenceRefinement = item.refinementReferenceMode === "multi";
     const subject = draft?.fields.useSubject && (multiReferenceRefinement || draft.fields.referenceMode !== "structure") ? draft.subject || draft.subjectOriginal : undefined;
@@ -219,9 +220,9 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                                 <p>
                                     <b>{multiReferenceRefinement ? "编辑指令" : snapshot.executionConfirmed ? "实际提示词" : "提交提示词"}</b> {snapshot.prompt}
                                 </p>
-                                {!standardImageModel && draft.advanced?.negativePrompt && (
+                                {!standardImageModel && negativePrompt && (
                                     <p>
-                                        <b>负面提示词</b> {draft.advanced.negativePrompt}
+                                        <b>负面提示词</b> {negativePrompt}
                                     </p>
                                 )}
                                 {parent && (

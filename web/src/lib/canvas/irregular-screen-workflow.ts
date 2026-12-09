@@ -43,6 +43,7 @@ export function screenRefinementRoundId(baseVersionId: string, round: number, ru
 export type ScreenProjectDraft = {
     step: ScreenProjectStep;
     fields: ScreenWizardFields;
+    optimizedPromptFingerprint?: string;
     completedSteps?: ScreenProjectStep[];
     model: string;
     size?: string;
@@ -88,6 +89,8 @@ export type ScreenVersionSnapshot = {
     draftId?: string;
     draft: ScreenProjectDraft;
     prompt: string;
+    /** Submitted Liblib negative prompt. Legacy snapshots omit this field. */
+    negativePrompt?: string;
     modelLabel: string;
     standardImageModel?: true;
     standardReferences?: true;

@@ -586,6 +586,22 @@ test("standard model history hides Liblib parameter labels for new and legacy ve
     }
 });
 
+test("Liblib history uses the submitted negative prompt and falls back for legacy versions", () => {
+    const draft = { ...emptyScreenWorkflow().drafts.main, advanced: { ...fixture().advanced, negativePrompt: "避免模糊" } };
+    const snapshot = { draft, prompt: "actual prompt", modelLabel: "F.1", createdAt: "2026-12-01" };
+    const results = [
+        { id: "legacy", url: "blob:legacy", snapshot },
+        { id: "optimized", url: "blob:optimized", snapshot: { ...snapshot, negativePrompt: "Avoid blur." } },
+        { id: "empty", url: "blob:empty", snapshot: { ...snapshot, negativePrompt: "" } },
+    ];
+    const review = (selectedResultId: string) => render({ step: 5, results, selectedResultId });
+    expect(review("legacy")).toContain("<b>负面提示词</b> 避免模糊");
+    const optimized = review("optimized");
+    expect(optimized).toContain("<b>负面提示词</b> Avoid blur.");
+    expect(optimized).not.toContain("避免模糊");
+    expect(review("empty")).not.toContain("负面提示词");
+});
+
 test("F.1 history renders the recorded Inpaint and Canny control values", () => {
     const draft = emptyScreenWorkflow().drafts.main;
     const controls = [
@@ -757,6 +773,14 @@ test("a stale default or saved control never becomes selectable outside the conf
 test("generation readiness and active work control the real submit button and editable fields", () => {
     const ready = render({ canGenerate: true, disabledReason: undefined, prompt: "水下世界" });
     expect(buttonAttributes(ready, "生成一张")).not.toContain("disabled");
+    const hint = "点击生成画面时，尚未优化的提示词将先由 AI 优化并译为英文，再生成图片。";
+    expect(ready).not.toContain(hint);
+    const optimizing = render({ step: 4, canGenerate: false, busy: true, generateLabel: "生成画面", optimizeBeforeGeneration: true, statusText: "正在执行 AI 优化并译为英文…" });
+    expect(optimizing).toContain(hint);
+    expect(buttonAttributes(optimizing, "生成画面")).toContain("disabled");
+    const document = new Window().document;
+    document.body.innerHTML = optimizing;
+    expect(document.querySelector('[role="status"][aria-live="polite"]')?.textContent).toContain("正在执行 AI 优化并译为英文…");
     const running = render({ canGenerate: true, busy: true, statusText: "正在生成屏幕画面…" });
     expect(buttonAttributes(running, "生成一张")).toContain("disabled");
     expect(running).toMatch(/<fieldset[^>]*disabled/);
