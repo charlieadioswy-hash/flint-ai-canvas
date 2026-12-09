@@ -378,6 +378,7 @@ export type AdminArkPrivateAssetSetting = {
     region: string;
     projectName: string;
     defaultGroupId?: string;
+    defaultGroupCleanupThreshold?: number;
     accessKeyId: string;
     accessKeySecret?: string;
     hasAccessKeySecret: boolean;

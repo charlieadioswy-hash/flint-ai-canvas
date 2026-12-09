@@ -6,6 +6,7 @@ package app
 // 取消认证时据此恢复。
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -230,10 +231,13 @@ func (s *Service) uncertifyArkLibraryAsset(userID string, libraryAssetID string,
 	return err
 }
 
-// copyArkResourceForUser 把平台素材的图片复制成用户自己的资源；上传幂等键绑定方舟素材，重复加入复用同一份文件。
+// Public upload keys are hex digests. The prefix reserves this key for copies made by the server.
+const arkPortraitCopyKeyPrefix = "ark-portrait-copy:"
+
+// copyArkResourceForUser 把平台素材的图片复制成用户自己的资源，重复加入复用经校验的文件。
 func (s *Service) copyArkResourceForUser(userID string, asset model.ArkPortraitAsset) (*model.Resource, error) {
-	uploadKey := normalizedResourceUploadKey([]string{"ark-portrait:" + asset.ID})
-	existing, err := s.resourceForUploadKey(userID, uploadKey)
+	uploadKey := arkPortraitCopyKeyPrefix + asset.ID
+	existing, err := s.resourceForUploadKey(userID, &uploadKey)
 	if err != nil {
 		return nil, err
 	}
@@ -258,7 +262,31 @@ func (s *Service) copyArkResourceForUser(userID string, asset model.ArkPortraitA
 	if len(data) > arkPortraitMaxImageBytes {
 		return nil, BadAuthRequest("方舟素材图片超过 30MB，无法加入素材库")
 	}
-	return s.storeFetchedResource(userID, existing, uploadKey, fmt.Sprintf("ark-%s%s", asset.ID, arkImageExtension(source.MimeType)), data, source.Width, source.Height, 0)
+	if existing == nil {
+		legacy, err := s.resourceForUploadKey(userID, normalizedResourceUploadKey([]string{"ark-portrait:" + asset.ID}))
+		if err != nil {
+			return nil, err
+		}
+		if legacy != nil && legacy.Status == model.ResourceStatusReady && legacy.Size == int64(len(data)) {
+			copied, err := s.readArkPortraitCopy(legacy)
+			if err != nil {
+				return nil, err
+			}
+			if bytes.Equal(data, copied) {
+				return legacy, nil
+			}
+		}
+	}
+	return s.storeFetchedResource(userID, existing, &uploadKey, fmt.Sprintf("ark-%s%s", asset.ID, arkImageExtension(source.MimeType)), data, source.Width, source.Height, 0)
+}
+
+func (s *Service) readArkPortraitCopy(resource *model.Resource) ([]byte, error) {
+	stream, err := s.openResourceRange(resource.UserID, resource, "")
+	if err != nil {
+		return nil, err
+	}
+	defer stream.Body.Close()
+	return io.ReadAll(io.LimitReader(stream.Body, arkPortraitMaxImageBytes+1))
 }
 
 func arkImageExtension(mimeType string) string {

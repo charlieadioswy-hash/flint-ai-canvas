@@ -2874,6 +2874,53 @@ paths:
       summary: 管理员修改功能开关并记录审计，未提交的字段保持原值
       requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { teamsEnabled: { type: boolean, default: false }, creditsEnabled: { type: boolean }, welcomeEnabled: { type: boolean } } } } } }
       responses: { '200': { description: data.features 为保存后的完整设置 }, '403': { $ref: '#/components/responses/Error' } }
+  /admin/settings/ark-private-assets/project-asset-count:
+    get:
+      tags: [admin]
+      summary: 查询当前方舟项目私域素材总数（管理员）
+      description: 汇总当前项目的 AIGC 和 LivenessFace 素材。任一类型查询失败时返回错误。
+      responses:
+        "200": { description: "data={configured,total}。configured 为 false 表示未配置完整的方舟凭据。" }
+        "401": { $ref: '#/components/responses/Error' }
+        "403": { $ref: '#/components/responses/Error' }
+        default: { $ref: '#/components/responses/Error' }
+  /admin/settings/ark-private-assets/default-group/assets:
+    get:
+      tags: [admin]
+      summary: 查询方舟默认可信素材组（管理员）
+      description: 以当前配置中的方舟项目和默认素材组 ID 实时查询方舟。groupId 为空表示尚无默认组。
+      parameters:
+        - { in: query, name: page, schema: { type: integer, default: 1, minimum: 1 }, description: 页码查询使用，page 乘以 pageSize 最大为 20000 }
+        - { in: query, name: pageSize, schema: { type: integer, default: 20, minimum: 1, maximum: 100 } }
+        - { in: query, name: pagination, schema: { type: string, enum: [cursor] }, description: 使用游标分页 }
+        - { in: query, name: nextToken, schema: { type: string }, description: 游标分页时传入上一页返回的凭证 }
+      responses:
+        "200": { description: "data={groupId,items[{id,name,assetType,status,url?,createdAt?}],pageSize,page?,total?,nextToken?}。页码查询返回 page 和 total，游标分页有下一页时返回 nextToken。" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        default: { $ref: "#/components/responses/Error" }
+  /admin/settings/ark-private-assets/default-group/assets/batch-delete:
+    post:
+      tags: [admin]
+      summary: 批量删除方舟默认可信素材组内的素材（管理员）
+      description: 校验当前组和素材归属，逐项返回结果。影策原始资源保留。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [groupId, assetIds]
+              properties:
+                groupId: { type: string, minLength: 1 }
+                assetIds: { type: array, minItems: 1, maxItems: 20, uniqueItems: true, items: { type: string, minLength: 1, maxLength: 120 } }
+      responses:
+        "200": { description: "data={deleted: string[], failed: [{id, error}]}" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "403": { $ref: "#/components/responses/Error" }
+        "409": { description: 当前默认组与请求中的 groupId 不一致 }
   /public/welcome:
     get:
       tags: [meta]

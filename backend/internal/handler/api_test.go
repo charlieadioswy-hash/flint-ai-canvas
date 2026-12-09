@@ -44,6 +44,10 @@ func TestRegisterCanvasAPIExposesOpenAPIAndProjects(t *testing.T) {
 		"POST /api/dramas/:id/episodes":                                     false,
 		"POST /api/dramas/:id/chapters/produce":                             false,
 		"GET /api/dramas/:id/source-export":                                 false,
+
+		"GET /api/admin/settings/ark-private-assets/project-asset-count":                false,
+		"GET /api/admin/settings/ark-private-assets/default-group/assets":               false,
+		"POST /api/admin/settings/ark-private-assets/default-group/assets/batch-delete": false,
 	}
 	for _, route := range router.Routes() {
 		key := route.Method + " " + route.Path

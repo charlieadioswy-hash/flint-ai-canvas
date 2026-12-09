@@ -50,6 +50,7 @@ type ArkPrivateAssetSettingRequest struct {
 	AccessKeyID                   string  `json:"accessKeyId"`
 	AccessKeySecret               string  `json:"accessKeySecret"`
 	DefaultGroupID                *string `json:"defaultGroupId"`
+	DefaultGroupCleanupThreshold  *int    `json:"defaultGroupCleanupThreshold"`
 }
 
 type PublicArkPrivateAssetSetting struct {
@@ -70,6 +71,7 @@ type PublicArkPrivateAssetSetting struct {
 	ProjectName                   string    `json:"projectName"`
 	AccessKeyID                   string    `json:"accessKeyId"`
 	DefaultGroupID                string    `json:"defaultGroupId"`
+	DefaultGroupCleanupThreshold  int       `json:"defaultGroupCleanupThreshold"`
 	HasAccessKeySecret            bool      `json:"hasAccessKeySecret"`
 	UpdatedBy                     string    `json:"updatedBy"`
 	CreatedAt                     time.Time `json:"createdAt"`
@@ -95,6 +97,7 @@ type arkPrivateAssetSettingValue struct {
 	AccessKeyID                   string     `json:"accessKeyId"`
 	AccessKeySecret               string     `json:"accessKeySecret"`
 	DefaultGroupID                string     `json:"defaultGroupId"`
+	DefaultGroupCleanupThreshold  int        `json:"defaultGroupCleanupThreshold"`
 	DefaultGroupCreationStartedAt *time.Time `json:"defaultGroupCreationStartedAt,omitempty"`
 }
 
@@ -192,6 +195,7 @@ func (s *Service) UpdateArkPrivateAssetSetting(actor *model.User, req ArkPrivate
 		"realGroupLimit": next.RealGroupLimit, "virtualGroupLimit": next.VirtualGroupLimit,
 		"realReviewRequired": next.RealReviewRequired, "virtualReviewRequired": next.VirtualReviewRequired, "realAuthorizationDays": next.RealAuthorizationDays,
 		"site": next.Site, "region": next.Region, "projectName": next.ProjectName, "defaultGroupId": next.DefaultGroupID,
+		"defaultGroupCleanupThreshold": next.DefaultGroupCleanupThreshold,
 	}); err != nil {
 		return nil, err
 	}
@@ -276,9 +280,16 @@ func arkPrivateAssetSettingFromRequest(req ArkPrivateAssetSettingRequest, curren
 		ProjectName:                   req.ProjectName,
 		AccessKeyID:                   req.AccessKeyID,
 		AccessKeySecret:               req.AccessKeySecret,
+		DefaultGroupCleanupThreshold:  current.DefaultGroupCleanupThreshold,
 	})
 	if next.AccessKeySecret == "" && next.AccessKeyID == current.AccessKeyID {
 		next.AccessKeySecret = current.AccessKeySecret
+	}
+	if req.DefaultGroupCleanupThreshold != nil {
+		if *req.DefaultGroupCleanupThreshold < 0 {
+			return next, BadAuthRequest("方舟素材自动清理阈值必须是非负整数")
+		}
+		next.DefaultGroupCleanupThreshold = *req.DefaultGroupCleanupThreshold
 	}
 	// 上限与有效期为 0 表示沿用当前值；负数或超出范围直接拒绝。
 	if req.RealGroupLimit < 0 || req.RealGroupLimit > maxArkGroupLimit || req.VirtualGroupLimit < 0 || req.VirtualGroupLimit > maxArkGroupLimit {
@@ -385,6 +396,7 @@ func publicArkPrivateAssetSetting(setting *model.SystemSetting, value arkPrivate
 		ProjectName:                   value.ProjectName,
 		AccessKeyID:                   value.AccessKeyID,
 		DefaultGroupID:                value.DefaultGroupID,
+		DefaultGroupCleanupThreshold:  value.DefaultGroupCleanupThreshold,
 		HasAccessKeySecret:            value.AccessKeySecret != "",
 	}
 	if setting != nil {

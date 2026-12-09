@@ -168,6 +168,35 @@ export function listAdminArkGroups(query: AdminArkGroupQuery, signal?: AbortSign
     return http.get<AdminArkGroupPage>("/admin/ark-portraits/groups", { params: compactApiParams(query), signal });
 }
 
+export type AdminArkDefaultGroupAsset = {
+    id: string;
+    name: string;
+    assetType: string;
+    status: string;
+    url?: string;
+    createdAt?: string;
+};
+
+const ARK_DEFAULT_GROUP_ASSETS_PATH = "/admin/settings/ark-private-assets/default-group/assets";
+
+export function getAdminArkProjectAssetCount(signal?: AbortSignal) {
+    return http.get<{ configured: boolean; total: number }>("/admin/settings/ark-private-assets/project-asset-count", { signal });
+}
+
+export function getAdminArkDefaultGroupAssetCount(signal?: AbortSignal) {
+    return http.get<{ groupId: string; total: number }>(ARK_DEFAULT_GROUP_ASSETS_PATH, { params: { page: 1, pageSize: 1 }, signal });
+}
+
+export function listAdminArkDefaultGroupAssets(query: { pageSize: number; nextToken?: string }, signal?: AbortSignal) {
+    return http.get<{ groupId: string; items: AdminArkDefaultGroupAsset[]; pageSize: number; nextToken?: string }>(ARK_DEFAULT_GROUP_ASSETS_PATH, { params: compactApiParams({ pagination: "cursor", ...query }), signal });
+}
+
+export type AdminArkDefaultGroupDeleteResult = { deleted: string[]; failed: { id: string; error: string }[] };
+
+export function deleteAdminArkDefaultGroupAssets(groupId: string, assetIds: string[]) {
+    return http.post<AdminArkDefaultGroupDeleteResult>(`${ARK_DEFAULT_GROUP_ASSETS_PATH}/batch-delete`, { groupId, assetIds });
+}
+
 export function getAdminArkGroup(id: string, signal?: AbortSignal) {
     return http.get<{ group: ArkPortraitGroup }>(`/admin/ark-portraits/groups/${encodeURIComponent(id)}`, { signal });
 }

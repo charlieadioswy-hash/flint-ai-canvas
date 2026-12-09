@@ -1,4 +1,5 @@
 import { App, Button, Form, Input, InputNumber, Skeleton } from "antd";
+import { useQueryClient } from "@tanstack/react-query";
 import { Select } from "@/components/ui/base/select";
 import { AdminSegmented, Switch } from "@/pages/admin/ui/controls";
 import { AlertTriangle, CloudUpload, Coins, KeyRound, RefreshCw, RotateCcw, Save, UsersRound } from "lucide-react";
@@ -9,7 +10,8 @@ import { cn } from "@/lib/utils";
 import { getAdminArkPrivateAssetSetting, updateAdminArkPrivateAssetSetting, type AdminArkPrivateAssetSetting } from "@/services/api/auth";
 import { AdminPageFrame } from "../components/admin-shell";
 import { AdminStatusBadge, configuredSecretText, SettingsSectionCard } from "../components/admin-ui";
-import { ArkAdminGroupsTab } from "./ark-assets/ark-admin-groups-tab";
+import { adminArkDefaultGroupAssetsQueryKey } from "./ark-assets/ark-admin-default-group-card";
+import { adminArkProjectAssetCountQueryKey, ArkAdminGroupsTab } from "./ark-assets/ark-admin-groups-tab";
 import { ArkAdminReviewsTab } from "./ark-assets/ark-admin-reviews-tab";
 import "./ark-assets/ark-admin.css";
 
@@ -36,6 +38,7 @@ type ArkPrivateAssetForm = {
     region: string;
     projectName: string;
     defaultGroupId: string;
+    defaultGroupCleanupThreshold: number;
     accessKeyId: string;
     accessKeySecret: string;
 };
@@ -58,6 +61,7 @@ type ArkPrivateAssetPayload = Pick<
     | "region"
     | "projectName"
     | "defaultGroupId"
+    | "defaultGroupCleanupThreshold"
     | "accessKeyId"
     | "accessKeySecret"
 >;
@@ -111,6 +115,7 @@ export default function ArkPrivateAssetsSettingsPage() {
 
 function ArkPrivateAssetsSettingsForm() {
     const { message, modal } = App.useApp();
+    const queryClient = useQueryClient();
     const [setting, setSetting] = useState<AdminArkPrivateAssetSetting | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -244,6 +249,8 @@ function ArkPrivateAssetsSettingsForm() {
         setSaveError("");
         try {
             const result = await updateAdminArkPrivateAssetSetting(expected);
+            void queryClient.resetQueries({ queryKey: adminArkDefaultGroupAssetsQueryKey });
+            void queryClient.resetQueries({ queryKey: adminArkProjectAssetCountQueryKey });
             if (!isAdminArkPrivateAssetSetting(result.setting) || !arkPrivateAssetResponseMatches(result.setting, expected, expectedHasSecret)) {
                 throw new Error("服务端返回的方舟素材库配置与本次保存内容不一致，请重新读取后核对");
             }
@@ -393,6 +400,14 @@ function ArkPrivateAssetsSettingsForm() {
                             </Form.Item>
                             <Form.Item name="defaultGroupId" label="默认可信素材组 ID" extra="留空时自动创建。建组结果未确认时，填写在方舟核对过的素材组 ID。">
                                 <Input autoComplete="off" placeholder="group-…" maxLength={120} />
+                            </Form.Item>
+                            <Form.Item
+                                name="defaultGroupCleanupThreshold"
+                                label="素材自动清理阈值"
+                                extra="每分钟检查当前方舟项目的私域素材总数。超过阈值时从默认可信组清理最早的可删除图片，填 0 关闭。"
+                                rules={[{ type: "integer", min: 0, max: Number.MAX_SAFE_INTEGER, message: "请填写非负整数" }]}
+                            >
+                                <InputNumber min={0} max={Number.MAX_SAFE_INTEGER} precision={0} className="w-full" />
                             </Form.Item>
                         </div>
                     </SettingsSectionCard>
@@ -546,6 +561,7 @@ function toFormValues(setting: AdminArkPrivateAssetSetting): ArkPrivateAssetForm
         region: setting.region || "",
         projectName: setting.projectName || "",
         defaultGroupId: setting.defaultGroupId || "",
+        defaultGroupCleanupThreshold: setting.defaultGroupCleanupThreshold ?? 0,
         accessKeyId: setting.accessKeyId || "",
         accessKeySecret: "",
     };
@@ -574,6 +590,7 @@ function normalizeArkPrivateAssetPayload(values: Partial<ArkPrivateAssetForm>): 
         region: values.region?.trim().toLowerCase() || "",
         projectName: values.projectName?.trim() || "",
         defaultGroupId: values.defaultGroupId?.trim() || "",
+        defaultGroupCleanupThreshold: values.defaultGroupCleanupThreshold ?? 0,
         accessKeyId: values.accessKeyId?.trim() || "",
         accessKeySecret: values.accessKeySecret?.trim() || "",
     };
@@ -596,6 +613,7 @@ const COMPARED_FIELDS = [
     "region",
     "projectName",
     "defaultGroupId",
+    "defaultGroupCleanupThreshold",
     "accessKeyId",
 ] as const;
 
@@ -654,6 +672,7 @@ function isAdminArkPrivateAssetSetting(value: unknown): value is AdminArkPrivate
         typeof setting.site === "string" &&
         typeof setting.region === "string" &&
         typeof setting.projectName === "string" &&
+        (setting.defaultGroupCleanupThreshold === undefined || (Number.isSafeInteger(setting.defaultGroupCleanupThreshold) && setting.defaultGroupCleanupThreshold >= 0)) &&
         typeof setting.accessKeyId === "string" &&
         typeof setting.hasAccessKeySecret === "boolean"
     );

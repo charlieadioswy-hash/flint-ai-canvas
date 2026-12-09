@@ -47,6 +47,10 @@ func newAdminAuditEvent(actor *model.User, action string, targetType string, tar
 	if actor == nil {
 		return nil, Unauthorized("请先登录")
 	}
+	return newAuditEvent(actor.ID, action, targetType, targetID, summary, metadata)
+}
+
+func newAuditEvent(actorID string, action string, targetType string, targetID string, summary string, metadata any) (*model.AdminAuditEvent, error) {
 	encoded := ""
 	if metadata != nil {
 		data, err := json.Marshal(metadata)
@@ -56,7 +60,7 @@ func newAdminAuditEvent(actor *model.User, action string, targetType string, tar
 		encoded = string(data)
 	}
 	return &model.AdminAuditEvent{
-		ID: newID(), ActorUserID: actor.ID, Action: strings.TrimSpace(action), TargetType: strings.TrimSpace(targetType),
+		ID: newID(), ActorUserID: actorID, Action: strings.TrimSpace(action), TargetType: strings.TrimSpace(targetType),
 		TargetID: strings.TrimSpace(targetID), Summary: truncateRunes(strings.TrimSpace(summary), 500), MetadataJSON: encoded, CreatedAt: time.Now(),
 	}, nil
 }

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"yingce/backend/internal/model"
 )
 
 func TestArkPrivateAssetUsesRegionalArkControlPlane(t *testing.T) {
@@ -169,6 +171,38 @@ func TestArkPrivateAssetSettingsEncryptSecret(t *testing.T) {
 	}
 }
 
+func TestArkPrivateAssetCleanupThresholdSetting(t *testing.T) {
+	svc, _, _, _ := creationTestService(t)
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	before, err := svc.AdminArkPrivateAssetSetting(admin)
+	if err != nil || before.DefaultGroupCleanupThreshold != 0 {
+		t.Fatalf("missing threshold should disable cleanup: %+v, %v", before, err)
+	}
+	limit, invalid, disabled := 45, -1, 0
+	for _, test := range []struct {
+		name      string
+		threshold *int
+		want      int
+		wantError bool
+	}{
+		{name: "enable", threshold: &limit, want: 45},
+		{name: "omitted keeps existing", want: 45},
+		{name: "negative rejected", threshold: &invalid, want: 45, wantError: true},
+		{name: "zero disables", threshold: &disabled, want: 0},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := svc.UpdateArkPrivateAssetSetting(admin, ArkPrivateAssetSettingRequest{DefaultGroupCleanupThreshold: test.threshold})
+			if (err != nil) != test.wantError {
+				t.Fatalf("update error = %v, want error: %t", err, test.wantError)
+			}
+			saved, err := svc.AdminArkPrivateAssetSetting(admin)
+			if err != nil || saved.DefaultGroupCleanupThreshold != test.want {
+				t.Fatalf("saved threshold = %+v, %v; want %d", saved, err, test.want)
+			}
+		})
+	}
+}
+
 func TestArkPrivateAssetResponseFieldReadsNestedAssetStatus(t *testing.T) {
 	response := map[string]interface{}{
 		"Result": map[string]interface{}{
@@ -220,21 +254,21 @@ func TestCallArkPrivateAssetAPIPassesThroughUpstreamHTTPErrors(t *testing.T) {
 	}
 }
 
-func TestArkPrivateAssetUpstreamDetail(t *testing.T) {
-	if got := arkPrivateAssetUpstreamDetail(map[string]interface{}{}); got != "" {
-		t.Fatalf("empty response detail = %q, want empty", got)
+func TestArkPrivateAssetUpstreamError(t *testing.T) {
+	if code, detail := arkPrivateAssetUpstreamError(map[string]interface{}{}); code != "" || detail != "" {
+		t.Fatalf("empty response code=%q detail=%q", code, detail)
 	}
 	response := map[string]interface{}{
 		"ResponseMetadata": map[string]interface{}{
 			"Error": map[string]interface{}{"Code": "FaceMismatch", "Message": "Face consistency verification failed."},
 		},
 	}
-	if got := arkPrivateAssetUpstreamDetail(response); got != "FaceMismatch Face consistency verification failed." {
-		t.Fatalf("detail = %q", got)
+	if code, detail := arkPrivateAssetUpstreamError(response); code != "FaceMismatch" || detail != "FaceMismatch Face consistency verification failed." {
+		t.Fatalf("code=%q detail=%q", code, detail)
 	}
 	emptyError := map[string]interface{}{"ResponseMetadata": map[string]interface{}{"Error": map[string]interface{}{}}}
-	if got := arkPrivateAssetUpstreamDetail(emptyError); got != "方舟素材库请求失败" {
-		t.Fatalf("empty upstream error detail = %q", got)
+	if code, detail := arkPrivateAssetUpstreamError(emptyError); code != "" || detail != "方舟素材库请求失败" {
+		t.Fatalf("empty upstream error code=%q detail=%q", code, detail)
 	}
 }
 

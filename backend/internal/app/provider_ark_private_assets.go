@@ -153,7 +153,7 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 	for ctx.Err() == nil {
 		binding, err := s.repo.ArkPrivateAssetBinding(resource.ID, setting.ProjectName, scope)
 		if errors.Is(err, gorm.ErrRecordNotFound) {
-			_, err = s.repo.CreateArkPrivateAssetBinding(&model.ArkPrivateAssetBinding{
+			err = s.createArkPrivateAssetBinding(ctx, &model.ArkPrivateAssetBinding{
 				ID: newID(), UserID: userID, ResourceID: resource.ID, ProjectName: setting.ProjectName, ArkScope: scope,
 				Status: arkPrivateAssetStatusQueued, AssetGroupID: setting.DefaultGroupID,
 			})
@@ -278,6 +278,19 @@ func (s *Service) ensureArkPrivateAsset(ctx context.Context, userID string, reso
 		return s.waitForArkPrivateAsset(ctx, binding, setting)
 	}
 	return "", ctx.Err()
+}
+
+func (s *Service) createArkPrivateAssetBinding(ctx context.Context, binding *model.ArkPrivateAssetBinding) error {
+	release, acquired, err := s.acquireArkAssetBindingWrite(ctx, binding.ArkScope, binding.ResourceID)
+	if err != nil {
+		return err
+	}
+	if !acquired {
+		return providerUploadPending{delay: arkPrivateAssetPollInterval}
+	}
+	defer release()
+	_, err = s.repo.WithContext(ctx).CreateArkPrivateAssetBinding(binding)
+	return err
 }
 
 var errArkBindingQueued = errors.New("方舟素材绑定已进入上传队列")
@@ -692,6 +705,7 @@ func (e arkPrivateAssetUploadStateError) Unwrap() error { return e.err }
 
 type arkPrivateAssetAPIError struct {
 	upstream providerHTTPError
+	code     string
 	message  string
 }
 
@@ -754,12 +768,12 @@ func doArkPrivateAssetRequest(req *http.Request, action string) (map[string]inte
 			if strings.TrimSpace(httpErr.Body) != "" {
 				var body map[string]interface{}
 				if json.Unmarshal([]byte(httpErr.Body), &body) == nil {
-					if detail := arkPrivateAssetUpstreamDetail(body); detail != "" {
+					if code, detail := arkPrivateAssetUpstreamError(body); detail != "" {
 						message := fmt.Sprintf("方舟素材库请求失败（HTTP %d）：%s", httpErr.StatusCode, detail)
 						if action == "CreateAsset" && httpErr.StatusCode == http.StatusTooManyRequests {
 							return nil, arkPrivateAssetRateLimitError{upstream: httpErr, message: message}
 						}
-						return nil, arkPrivateAssetAPIError{upstream: httpErr, message: message}
+						return nil, arkPrivateAssetAPIError{upstream: httpErr, code: code, message: message}
 					}
 				}
 			}
@@ -770,30 +784,26 @@ func doArkPrivateAssetRequest(req *http.Request, action string) (map[string]inte
 		}
 		return nil, err
 	}
-	if detail := arkPrivateAssetUpstreamDetail(response); detail != "" {
+	if _, detail := arkPrivateAssetUpstreamError(response); detail != "" {
 		return nil, errors.New(detail)
 	}
 	return response, nil
 }
 
-// arkPrivateAssetUpstreamDetail 提取方舟控制面响应里 ResponseMetadata.Error 的 Code/Message，
-// 用于把上游真实失败原因透传给用户；没有上游错误时返回空串。
-func arkPrivateAssetUpstreamDetail(response map[string]interface{}) string {
+// arkPrivateAssetUpstreamError 保留方舟 ResponseMetadata.Error 的错误码与展示文案。
+func arkPrivateAssetUpstreamError(response map[string]interface{}) (code, detail string) {
 	metadata, _ := response["ResponseMetadata"].(map[string]interface{})
-	if metadata == nil {
-		return ""
-	}
 	upstream, _ := metadata["Error"].(map[string]interface{})
 	if upstream == nil {
-		return ""
+		return "", ""
 	}
-	code := stringField(upstream, "Code")
+	code = stringField(upstream, "Code")
 	message := stringField(upstream, "Message")
-	detail := strings.TrimSpace(strings.Trim(strings.Join([]string{code, message}, " "), " "))
+	detail = strings.TrimSpace(strings.Join([]string{code, message}, " "))
 	if detail == "" {
-		return "方舟素材库请求失败"
+		detail = "方舟素材库请求失败"
 	}
-	return detail
+	return code, detail
 }
 
 // arkPrivateAssetControlPlaneURL 按站点和 Region 推导方舟控制面（OpenAPI）地址：

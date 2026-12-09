@@ -1127,11 +1127,19 @@ Agent 的聊天列表缓存只负责 UI 恢复；运行、技能快照、审批�
 
 管理员可在「资源与策略 → 平台素材上传」调整每分钟额度。`GET/PUT /api/admin/settings/runtime-policy` 中，`request.arkUploadPerMinute` 控制方舟，`request.providerUploadPerMinute` 控制其他平台的默认额度，每个平台独立计数，默认 100 次。队列按滚动一分钟计算并分散请求，配置 Redis 的实例共享额度。生成任务等待时显示「等待平台素材上传」。
 
-所有素材组都建在平台配置的方舟账号下，分三类：`real` 真人人像（本人 H5 活体认证生成）、`virtual` 虚拟人像（直接建组）、`ip` 版权 IP（只能由管理员创建并授权）。`scope=user` 为用户自建、只属于本人；`scope=platform` 为管理员创建，按授权（全部用户或指定用户）只读使用。
+影策登记的人像与版权 IP 素材组建在平台配置的方舟账号下，分三类：`real` 真人人像（本人 H5 活体认证生成）、`virtual` 虚拟人像（直接建组）、`ip` 版权 IP（只能由管理员创建并授权）。`scope=user` 为用户自建、只属于本人；`scope=platform` 为管理员创建，按授权（全部用户或指定用户）只读使用。
 
 管理员配置 `GET/PATCH /api/admin/settings/ark-private-assets`：`site`（`volcengine` / `byteplus`，决定控制面 `ark.<region>.volcengineapi.com` 或 `ark.<region>.byteplusapi.com`）、`enabled`（可信素材自动同步，与素材组相互独立）、`realEnabled` / `virtualEnabled`（开放用户自建真人 / 虚拟素材组）、`realGroupLimit` / `virtualGroupLimit`（每人上限 1–200，真人包含认证中的会话）、`billingEnabled` 与 `realGroupPriceMicrocredits` / `virtualGroupPriceMicrocredits`（按组一次性收费，0–10¹² 微积分）、`realReviewRequired` / `virtualReviewRequired`（用户上传先经平台审核）、`realAuthorizationDays`（真人授权有效期 1–3650 天，从认证完成起算）和 `callbackBaseUrl`（站点公网根地址，空时使用 `CANVAS_PUBLIC_BASE_URL`）。上限与天数传 0 表示保持原值。保存写入管理员审计 `ark_private_assets.update`。更换站点、Region、ProjectName 或 AccessKey 会使已有素材组标记为不可用（`available=false`）。
 
 `defaultGroupId` 用于指定与当前方舟账号和项目对应的默认可信素材组。首次同步且该字段为空时由后台创建。建组结果未确认时，管理员可核对方舟侧的素材组并填写其 ID，使新的同步请求继续处理。
+
+`defaultGroupCleanupThreshold` 是当前 Ark 项目私域素材总数的清理阈值，默认 0（关闭），PATCH 省略时保留原值。启用后，后台每分钟查询项目总量。超过阈值时，只清理默认可信组内最早的可删除图片，保留审核中或仍被影策引用的素材。清理释放方舟素材，影策原图仍可用于后续同步。
+
+管理员可用 `GET /api/admin/settings/ark-private-assets/project-asset-count` 读取 `{ configured, total }`。总数为当前 `ProjectName` 下 AIGC 和真人（`LivenessFace`）两类素材的 `TotalCount` 之和，包含上传至 AIGC 组的版权参考图。凭据未配置完整时 `configured=false`，任一类型的方舟查询失败时返回错误。
+
+管理员可用 `GET /api/admin/settings/ark-private-assets/default-group/assets` 查看当前默认可信素材组。服务端用已配置的方舟项目和素材组 ID 调用 `ListAssets`，IAM 凭据需有该操作权限。`page`、`pageSize` 默认分别为 1、20，页码查询返回 `{ groupId, items, total, page, pageSize }`。素材列表使用 `pagination=cursor`，后续请求原样传回上一页的 `nextToken`，响应为 `{ groupId, items, pageSize, nextToken? }`，省略 `nextToken` 表示已经到末页。素材条目包含 `id`、`name`、`assetType`、`status`，以及方舟提供的 `url` 和 `createdAt`。`groupId` 为空表示尚无默认组，方舟查询失败会返回错误。
+
+`POST /api/admin/settings/ark-private-assets/default-group/assets/batch-delete` 接收 `{ groupId, assetIds }`，每批 1–20 个不同 ID，返回 `{ deleted, failed: [{ id, error }] }`。服务端通过 `GetAsset` 校验素材归属，检查登记记录、素材库和活动任务引用，再逐项调用 `DeleteAsset`。影策原始资源保留，同步绑定在发起远端删除前失效，因此方舟响应中断后，后续生成仍可用原图重新同步。确认远端素材已不存在时，接口可清理遗留的同步绑定。
 
 收费走 `billing_orders`（场景 `ark_asset_group`）：真人在发起认证时冻结、认证成功后扣除，失败、过期或取消退回；虚拟在 `CreateAssetGroup` 成功后扣除，失败退回。平台积分功能关闭或平台素材组不收费，删除素材组不退款。后台 worker 每 30 秒结束过期会话、退回滞留冻结并刷新方舟审核中的素材。
 

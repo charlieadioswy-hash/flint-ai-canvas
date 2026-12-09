@@ -693,6 +693,34 @@ func (r *Repository) ArkPortraitAssetsByIDs(ids []string) ([]model.ArkPortraitAs
 	return assets, err
 }
 
+func (r *Repository) ArkPortraitAssetsForReferences(userID string, resourceIDs, arkAssetIDs []string) ([]model.ArkPortraitAsset, error) {
+	if len(resourceIDs) == 0 && len(arkAssetIDs) == 0 {
+		return nil, nil
+	}
+	var assets []model.ArkPortraitAsset
+	err := r.db.Where("(user_id = ? AND resource_id IN ? AND status = ? AND asset_type = ?) OR ark_asset_id IN ?",
+		userID, resourceIDs, "active", "Image", arkAssetIDs).
+		Order("updated_at DESC, id ASC").Find(&assets).Error
+	return assets, err
+}
+
+// ArkPortraitLibraryCopyHints locates legacy platform copies by their library entries.
+// A library payload is user-editable. Callers must verify the source and the copied bytes.
+func (r *Repository) ArkPortraitLibraryCopyHints(userID string, storageKeys []string) ([]model.Asset, error) {
+	if len(storageKeys) == 0 {
+		return nil, nil
+	}
+	storageKey := "json_extract(payload_json, '$.data.storageKey')"
+	if r.db.Dialector.Name() == "postgres" {
+		storageKey = "payload_json::jsonb->'data'->>'storageKey'"
+	}
+	var assets []model.Asset
+	err := r.db.Select("id", "payload_json").
+		Where("user_id = ? AND kind = ? AND category = ? AND id LIKE 'ark-%'", userID, "image", model.AssetCategoryArk).
+		Where(storageKey+" IN ?", storageKeys).Order("id ASC").Find(&assets).Error
+	return assets, err
+}
+
 // ArkPortraitAssetAccess 是生成前校验方舟素材 ID 所需的归属与授权字段。
 type ArkPortraitAssetAccess struct {
 	ArkAssetID  string

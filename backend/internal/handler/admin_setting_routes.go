@@ -80,6 +80,75 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		ok(c, gin.H{"setting": setting})
 	})
+	r.GET("/admin/settings/ark-private-assets/project-asset-count", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		count, err := svc.AdminArkProjectAssetCount(c.Request.Context(), user)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		ok(c, count)
+	})
+	r.GET("/admin/settings/ark-private-assets/default-group/assets", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		page, pageSize, err := parsePaginationQuery(c, 20)
+		if err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		query := service.ArkDefaultGroupAssetsQuery{Page: page, PageSize: pageSize}
+		switch c.Query("pagination") {
+		case "":
+			if c.Query("nextToken") != "" {
+				failService(c, service.BadAuthRequest("nextToken 仅用于游标分页"))
+				return
+			}
+		case "cursor":
+			if _, present := c.GetQuery("page"); present {
+				failService(c, service.BadAuthRequest("游标分页无需传入 page"))
+				return
+			}
+			query.Cursor, query.NextToken = true, c.Query("nextToken")
+		default:
+			failService(c, service.BadAuthRequest("pagination 参数无效"))
+			return
+		}
+		assets, err := svc.AdminArkDefaultGroupAssets(c.Request.Context(), user, query)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Header("Cache-Control", "private, no-store")
+		ok(c, assets)
+	})
+	r.POST("/admin/settings/ark-private-assets/default-group/assets/batch-delete", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 8<<10)
+		var req service.ArkDefaultGroupDeleteRequest
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		result, err := svc.AdminDeleteArkDefaultGroupAssets(c.Request.Context(), user, req)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, result)
+	})
 	r.PATCH("/admin/settings/ark-private-assets", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {

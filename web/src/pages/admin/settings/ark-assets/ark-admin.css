@@ -72,7 +72,7 @@
 }
 .admin-ark-tiles {
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
     gap: 10px;
     margin: 0;
     padding: 0;
@@ -89,6 +89,7 @@
     background: var(--admin-layer-1);
 }
 .admin-ark-tile img,
+.admin-ark-tile-placeholder,
 .admin-ark-review-thumb img {
     width: 56px;
     height: 72px;
@@ -96,6 +97,11 @@
     border-radius: 6px;
     object-fit: cover;
     background: var(--admin-divider);
+}
+.admin-ark-tile-placeholder {
+    display: grid;
+    place-items: center;
+    color: var(--admin-text-muted);
 }
 .admin-ark-tile-body {
     display: flex;
@@ -171,7 +177,7 @@
 }
 [data-admin-root] .admin-ark-stats {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
     gap: 12px;
 }
 [data-admin-root] .admin-ark-stat {
@@ -186,16 +192,18 @@
     background: var(--admin-surface);
     color: var(--admin-text);
     text-align: left;
+}
+[data-admin-root] button.admin-ark-stat {
     cursor: pointer;
     transition:
         border-color var(--admin-motion),
         background-color var(--admin-motion);
 }
-[data-admin-root] .admin-ark-stat:hover {
+[data-admin-root] button.admin-ark-stat:hover {
     border-color: var(--admin-border-strong);
     background: color-mix(in srgb, var(--admin-surface-2) 45%, var(--admin-surface));
 }
-[data-admin-root] .admin-ark-stat:focus-visible {
+[data-admin-root] button.admin-ark-stat:focus-visible {
     outline: 2px solid var(--admin-focus);
     outline-offset: 2px;
 }
@@ -378,14 +386,11 @@
     line-height: 18px;
 }
 @media (prefers-reduced-motion: reduce) {
-    [data-admin-root] .admin-ark-stat {
+    [data-admin-root] button.admin-ark-stat {
         transition: none;
     }
 }
 @media (max-width: 1100px) {
-    [data-admin-root] .admin-ark-stats {
-        grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
     [data-admin-root] .admin-ark-groups .admin-list-toolbar {
         flex-wrap: wrap;
     }

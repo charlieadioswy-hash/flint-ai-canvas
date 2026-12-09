@@ -110,6 +110,8 @@ type (
 	AdminArkGroupQuery                     = app.AdminArkGroupQuery
 	AdminArkGroupUpdateRequest             = app.AdminArkGroupUpdateRequest
 	ArkAssetUploadInput                    = app.ArkAssetUploadInput
+	ArkDefaultGroupAssetsQuery             = app.ArkDefaultGroupAssetsQuery
+	ArkDefaultGroupDeleteRequest           = app.ArkDefaultGroupDeleteRequest
 	ArkGroupInput                          = app.ArkGroupInput
 	ArkPrivateAssetSettingRequest          = app.ArkPrivateAssetSettingRequest
 	ArkPrivateAssetSyncResult              = app.ArkPrivateAssetSyncResult

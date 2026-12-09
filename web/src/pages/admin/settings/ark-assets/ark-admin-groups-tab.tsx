@@ -1,21 +1,22 @@
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
 import type { ColumnsType } from "antd/es/table";
-import { ArrowRight, ClipboardCheck, Copyright, FolderPlus, Plus, RefreshCw, Search, Sparkles, UserRound, type LucideIcon } from "lucide-react";
+import { ArrowRight, ClipboardCheck, Copyright, Database, FolderPlus, Plus, RefreshCw, Search, Sparkles, UserRound, type LucideIcon } from "lucide-react";
 import { useState, type ReactNode } from "react";
 
 import { useDebouncedValue } from "@/hooks/use-debounced-value";
-import { cn } from "@/lib/utils";
-import { deleteAdminArkGroup, listAdminArkGroups, type ArkExpiryStatus, type ArkGroupKind, type ArkGroupScope, type ArkPortraitGroup, type ArkPortraitSession } from "@/services/api/ark-portraits";
+import { deleteAdminArkGroup, getAdminArkProjectAssetCount, listAdminArkGroups, type ArkExpiryStatus, type ArkGroupKind, type ArkGroupScope, type ArkPortraitGroup, type ArkPortraitSession } from "@/services/api/ark-portraits";
 import { AdminDataTable, AdminFilterChip, AdminRowActions, AdminStatusBadge, AdminTableEmpty, PaginationBar } from "../../components/admin-ui";
 import { Callout, Select, Tooltip } from "../../ui/controls";
 import { ArkAdminCreateModal } from "./ark-admin-create-modal";
+import { ArkAdminDefaultGroupCard, ArkAdminDefaultGroupTable, useArkAdminDefaultGroupCount } from "./ark-admin-default-group-card";
 import { ArkAdminGroupDrawer } from "./ark-admin-group-drawer";
-import { ARK_KIND_LABEL, ARK_SOURCE_LABEL, ArkExpiryBadge, arkGrantSummary, formatArkAdminDate } from "./ark-admin-shared";
+import { ARK_ASSET_COUNT_REFRESH_INTERVAL, ARK_KIND_LABEL, ARK_SOURCE_LABEL, ArkExpiryBadge, ArkStatCard, arkGrantSummary, formatArkAdminDate } from "./ark-admin-shared";
 
 type ExpiryFilter = Exclude<ArkExpiryStatus, "none">;
 
 export const adminArkGroupsQueryKey = ["admin-ark-groups"] as const;
+export const adminArkProjectAssetCountQueryKey = ["admin-ark-project-asset-count"] as const;
 
 const ARK_KIND_ICON: Record<ArkGroupKind, LucideIcon> = { real: UserRound, virtual: Sparkles, ip: Copyright };
 
@@ -31,6 +32,15 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
     const [pageSize, setPageSize] = useState(20);
     const [detailId, setDetailId] = useState<string | null>(null);
     const [creating, setCreating] = useState<{ resume?: ArkPortraitSession } | null>(null);
+    const [defaultGroupActive, setDefaultGroupActive] = useState(false);
+    const defaultGroupCount = useArkAdminDefaultGroupCount();
+    const projectAssetCount = useQuery({
+        queryKey: adminArkProjectAssetCountQueryKey,
+        queryFn: ({ signal }) => getAdminArkProjectAssetCount(signal),
+        staleTime: ARK_ASSET_COUNT_REFRESH_INTERVAL,
+        refetchInterval: ARK_ASSET_COUNT_REFRESH_INTERVAL,
+        refetchIntervalInBackground: false,
+    });
     const debouncedKeyword = useDebouncedValue(keyword.trim(), 250);
     const query = useQuery({
         queryKey: [...adminArkGroupsQueryKey, kind, scope, expiry, debouncedKeyword, page, pageSize],
@@ -39,7 +49,14 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
     });
     const data = query.data;
     const filtered = Boolean(kind || scope || expiry || debouncedKeyword);
-    const refresh = () => void queryClient.invalidateQueries({ queryKey: adminArkGroupsQueryKey });
+    const refreshArkCounts = () => {
+        void defaultGroupCount.refetch();
+        void projectAssetCount.refetch();
+    };
+    const refresh = () => {
+        void queryClient.invalidateQueries({ queryKey: adminArkGroupsQueryKey });
+        refreshArkCounts();
+    };
     const resetFilters = () => {
         setKind("");
         setScope("");
@@ -48,8 +65,13 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
         setPage(1);
     };
     const toggleKind = (next: ArkGroupKind) => {
-        setKind((current) => (current === next ? "" : next));
+        setKind((current) => (!defaultGroupActive && current === next ? "" : next));
+        setDefaultGroupActive(false);
         setPage(1);
+    };
+    const toggleDefaultGroup = () => {
+        setDefaultGroupActive(!defaultGroupActive);
+        if (!defaultGroupActive) refreshArkCounts();
     };
     const showPagination = Boolean(data && (data.total > pageSize || page > 1));
     const stats = data?.stats;
@@ -161,10 +183,17 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
 
     return (
         <div className="admin-ark-groups">
-            <div className="admin-ark-stats" role="group" aria-label="素材组概览，点击类型卡片按类型筛选">
-                <ArkStatCard icon={UserRound} label="真人素材组" value={stats?.real} detail={expiryDetail} active={kind === "real"} onClick={() => toggleKind("real")} />
-                <ArkStatCard icon={Sparkles} label="虚拟素材组" value={stats?.virtual} detail="AI 生成或绘制的虚拟形象" active={kind === "virtual"} onClick={() => toggleKind("virtual")} />
-                <ArkStatCard icon={Copyright} label="版权 IP 素材组" value={stats?.ip} detail="仅管理员创建并授权" active={kind === "ip"} onClick={() => toggleKind("ip")} />
+            <div className="admin-ark-stats" role="group" aria-label="素材组概览">
+                <ArkStatCard icon={UserRound} label="真人素材组" value={stats?.real} detail={expiryDetail} active={!defaultGroupActive && kind === "real"} onClick={() => toggleKind("real")} />
+                <ArkStatCard icon={Sparkles} label="虚拟素材组" value={stats?.virtual} detail="AI 生成或绘制的虚拟形象" active={!defaultGroupActive && kind === "virtual"} onClick={() => toggleKind("virtual")} />
+                <ArkStatCard icon={Copyright} label="版权 IP 素材组" value={stats?.ip} detail="仅管理员创建并授权" active={!defaultGroupActive && kind === "ip"} onClick={() => toggleKind("ip")} />
+                <ArkAdminDefaultGroupCard active={defaultGroupActive} count={defaultGroupCount} onClick={toggleDefaultGroup} />
+                <ArkStatCard
+                    icon={Database}
+                    label="方舟项目素材总数"
+                    value={!projectAssetCount.isError && projectAssetCount.data?.configured ? projectAssetCount.data.total : undefined}
+                    detail={projectAssetCount.isError ? "项目素材总数读取失败" : projectAssetCount.isPending ? "正在读取方舟素材" : projectAssetCount.data?.configured ? "AIGC 与真人素材" : "尚未配置方舟项目"}
+                />
                 <ArkStatCard
                     icon={ClipboardCheck}
                     label="待审核上传"
@@ -183,7 +212,7 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
                 />
             </div>
 
-            {data?.sessions.length ? (
+            {!defaultGroupActive && data?.sessions.length ? (
                 <Callout tone="info" title="进行中的平台真人认证">
                     <div className="flex flex-wrap gap-2 pt-1">
                         {data.sessions.map((session) => (
@@ -195,96 +224,100 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
                 </Callout>
             ) : null}
 
-            <AdminDataTable<ArkPortraitGroup>
-                toolbar={
-                    <Input
-                        allowClear
-                        className="admin-ark-search"
-                        prefix={<Search className="size-4 opacity-40" />}
-                        placeholder="搜索名称或方舟素材组 ID"
-                        value={keyword}
-                        onChange={(event) => {
-                            setKeyword(event.target.value);
-                            setPage(1);
-                        }}
-                    />
-                }
-                toolbarActive={filtered}
-                toolbarFilters={
-                    <>
-                        <Select<ArkGroupScope | "">
-                            ariaLabel="素材组归属"
-                            value={scope}
-                            onChange={(value) => {
-                                setScope(value);
+            {defaultGroupActive ? (
+                <ArkAdminDefaultGroupTable key={defaultGroupCount.data?.groupId} count={defaultGroupCount} onRefreshCounts={refreshArkCounts} />
+            ) : (
+                <AdminDataTable<ArkPortraitGroup>
+                    toolbar={
+                        <Input
+                            allowClear
+                            className="admin-ark-search"
+                            prefix={<Search className="size-4 opacity-40" />}
+                            placeholder="搜索名称或方舟素材组 ID"
+                            value={keyword}
+                            onChange={(event) => {
+                                setKeyword(event.target.value);
                                 setPage(1);
                             }}
-                            options={[
-                                { value: "", label: "全部归属" },
-                                { value: "user", label: "用户自建" },
-                                { value: "platform", label: "平台素材组" },
-                            ]}
                         />
-                        <Select<ExpiryFilter | "">
-                            ariaLabel="授权状态"
-                            value={expiry}
-                            onChange={(value) => {
-                                setExpiry(value);
-                                setPage(1);
-                            }}
-                            options={[
-                                { value: "", label: "全部授权状态" },
-                                { value: "valid", label: "有效" },
-                                { value: "expiring", label: "30 天内到期" },
-                                { value: "expired", label: "已过期" },
-                            ]}
-                        />
-                    </>
-                }
-                toolbarActiveFilters={kind ? <AdminFilterChip label={`类型：${ARK_KIND_LABEL[kind]}`} onRemove={() => toggleKind(kind)} /> : undefined}
-                onReset={resetFilters}
-                trailing={
-                    <>
-                        <Tooltip title="刷新列表">
-                            <Button aria-label="刷新列表" icon={<RefreshCw className="size-4" />} loading={query.isFetching} onClick={refresh} />
-                        </Tooltip>
-                        <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreating({})}>
-                            新建平台素材组
-                        </Button>
-                    </>
-                }
-                table={{ rowKey: "id", columns, dataSource: data?.items || [], loading: query.isLoading, pagination: false, size: "middle", scroll: data?.items.length ? { x: 980 } : undefined }}
-                empty={
-                    filtered ? (
-                        <AdminTableEmpty filtered action={<Button onClick={resetFilters}>清除筛选</Button>} />
-                    ) : (
-                        <div className="admin-ark-empty-state">
-                            <span className="admin-ark-empty-icon" aria-hidden="true">
-                                <FolderPlus className="size-5" />
-                            </span>
-                            <h3>还没有素材组</h3>
-                            <p>用户自建的真人、虚拟素材组，以及管理员创建的平台素材组都会显示在这里。</p>
-                            <Button icon={<Plus className="size-4" />} onClick={() => setCreating({})}>
+                    }
+                    toolbarActive={filtered}
+                    toolbarFilters={
+                        <>
+                            <Select<ArkGroupScope | "">
+                                ariaLabel="素材组归属"
+                                value={scope}
+                                onChange={(value) => {
+                                    setScope(value);
+                                    setPage(1);
+                                }}
+                                options={[
+                                    { value: "", label: "全部归属" },
+                                    { value: "user", label: "用户自建" },
+                                    { value: "platform", label: "平台素材组" },
+                                ]}
+                            />
+                            <Select<ExpiryFilter | "">
+                                ariaLabel="授权状态"
+                                value={expiry}
+                                onChange={(value) => {
+                                    setExpiry(value);
+                                    setPage(1);
+                                }}
+                                options={[
+                                    { value: "", label: "全部授权状态" },
+                                    { value: "valid", label: "有效" },
+                                    { value: "expiring", label: "30 天内到期" },
+                                    { value: "expired", label: "已过期" },
+                                ]}
+                            />
+                        </>
+                    }
+                    toolbarActiveFilters={kind ? <AdminFilterChip label={`类型：${ARK_KIND_LABEL[kind]}`} onRemove={() => toggleKind(kind)} /> : undefined}
+                    onReset={resetFilters}
+                    trailing={
+                        <>
+                            <Tooltip title="刷新列表">
+                                <Button aria-label="刷新列表" icon={<RefreshCw className="size-4" />} loading={query.isFetching} onClick={refresh} />
+                            </Tooltip>
+                            <Button type="primary" icon={<Plus className="size-4" />} onClick={() => setCreating({})}>
                                 新建平台素材组
                             </Button>
-                        </div>
-                    )
-                }
-                footer={
-                    data && showPagination ? (
-                        <PaginationBar
-                            current={page}
-                            pageSize={pageSize}
-                            total={data.total}
-                            onChange={(nextPage, nextSize) => {
-                                setPage(nextSize !== pageSize ? 1 : nextPage);
-                                setPageSize(nextSize);
-                            }}
-                            itemLabel="组"
-                        />
-                    ) : null
-                }
-            />
+                        </>
+                    }
+                    table={{ rowKey: "id", columns, dataSource: data?.items || [], loading: query.isLoading, pagination: false, size: "middle", scroll: data?.items.length ? { x: 980 } : undefined }}
+                    empty={
+                        filtered ? (
+                            <AdminTableEmpty filtered action={<Button onClick={resetFilters}>清除筛选</Button>} />
+                        ) : (
+                            <div className="admin-ark-empty-state">
+                                <span className="admin-ark-empty-icon" aria-hidden="true">
+                                    <FolderPlus className="size-5" />
+                                </span>
+                                <h3>还没有素材组</h3>
+                                <p>用户自建的真人、虚拟素材组，以及管理员创建的平台素材组都会显示在这里。</p>
+                                <Button icon={<Plus className="size-4" />} onClick={() => setCreating({})}>
+                                    新建平台素材组
+                                </Button>
+                            </div>
+                        )
+                    }
+                    footer={
+                        data && showPagination ? (
+                            <PaginationBar
+                                current={page}
+                                pageSize={pageSize}
+                                total={data.total}
+                                onChange={(nextPage, nextSize) => {
+                                    setPage(nextSize !== pageSize ? 1 : nextPage);
+                                    setPageSize(nextSize);
+                                }}
+                                itemLabel="组"
+                            />
+                        ) : null
+                    }
+                />
+            )}
             <ArkAdminGroupDrawer groupId={detailId} onClose={() => setDetailId(null)} onChanged={refresh} />
             <ArkAdminCreateModal
                 open={Boolean(creating)}
@@ -297,23 +330,6 @@ export function ArkAdminGroupsTab({ onOpenReviews }: { onOpenReviews: () => void
                 }}
             />
         </div>
-    );
-}
-
-/** 概览卡片：传 active 时是类型筛选开关（aria-pressed），否则是跳转按钮。 */
-function ArkStatCard({ icon: Icon, label, value, detail, active, tone, onClick }: { icon: LucideIcon; label: string; value?: number; detail?: ReactNode; active?: boolean; tone?: "warning"; onClick: () => void }) {
-    return (
-        <button type="button" className={cn("admin-ark-stat", active && "is-active", tone && `is-${tone}`)} aria-pressed={active} onClick={onClick}>
-            <span className="admin-ark-stat-head">
-                <span className="admin-ark-stat-icon" aria-hidden="true">
-                    <Icon className="size-4" />
-                </span>
-                <span className="admin-ark-stat-label">{label}</span>
-                {active ? <span className="admin-ark-stat-flag">筛选中</span> : null}
-            </span>
-            <span className="admin-ark-stat-value">{value ?? "–"}</span>
-            <span className="admin-ark-stat-detail">{detail}</span>
-        </button>
     );
 }
 

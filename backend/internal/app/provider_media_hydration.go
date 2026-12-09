@@ -50,6 +50,10 @@ func (s *Service) hydrateGenerationMedia(userID string, input *canvasGenerationI
 			}
 		}
 		for index := range group {
+			// Verified Ark IDs already resolve upstream, even when their local resource has no public URL.
+			if groupIndex == 0 && policy.verifiedArkPortraitImages[index] {
+				continue
+			}
 			if err := s.hydrateProviderMedia(userID, &group[index], mediaPolicy); err != nil {
 				return err
 			}

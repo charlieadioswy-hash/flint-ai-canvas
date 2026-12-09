@@ -743,9 +743,7 @@ func (s *Service) validateArkPortraitReferences(userID string, input *canvasGene
 		}
 		allowed, expired := false, false
 		for _, row := range candidates {
-			permitted := (row.Scope != arkGroupScopePlatform && row.GroupUserID == userID) ||
-				(row.Scope == arkGroupScopePlatform && (row.GrantAll || row.GroupUserID == userID || granted[row.GroupID]))
-			if !permitted {
+			if !canUseArkPortraitGroup(userID, row.GroupUserID, row.Scope, row.GrantAll, granted[row.GroupID]) {
 				continue
 			}
 			if row.ExpiresAt != nil && !row.ExpiresAt.After(now) {
@@ -763,6 +761,10 @@ func (s *Service) validateArkPortraitReferences(userID string, input *canvasGene
 		return Forbidden("参考素材包含未授权给你的方舟素材，不能用于生成")
 	}
 	return nil
+}
+
+func canUseArkPortraitGroup(userID, ownerID, scope string, grantAll, granted bool) bool {
+	return ownerID == userID || (scope == arkGroupScopePlatform && (grantAll || granted))
 }
 
 func arkPortraitCallbackBase(setting arkPrivateAssetSettingValue) (string, error) {

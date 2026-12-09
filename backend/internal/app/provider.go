@@ -280,6 +280,9 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 			return nil, err
 		}
 		mediaPolicy := providerMediaHydrationPolicyFor(ctx, input)
+		if err := s.prepareArkPortraitVideoReferences(ctx, userID, &input, &mediaPolicy); err != nil {
+			return nil, providerPreparationError{Err: err}
+		}
 		if err := s.hydrateGenerationMedia(userID, &input, mediaPolicy); err != nil {
 			return nil, err
 		}
@@ -327,12 +330,13 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 }
 
 type providerMediaHydrationPolicy struct {
-	forceBase64       bool
-	explicitTransport string
-	requireURL        bool
-	preferURL         bool
-	imageOnly         bool
-	maxBytes          int64
+	forceBase64               bool
+	explicitTransport         string
+	requireURL                bool
+	preferURL                 bool
+	imageOnly                 bool
+	maxBytes                  int64
+	verifiedArkPortraitImages map[int]bool
 }
 
 func providerMediaHydrationPolicyFor(ctx context.Context, input canvasGenerationInput) providerMediaHydrationPolicy {

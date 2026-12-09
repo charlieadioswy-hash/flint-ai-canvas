@@ -1,7 +1,48 @@
 // 管理端方舟素材库共用的标签、状态与格式化。
 
+import type { LucideIcon } from "lucide-react";
+import type { ReactNode } from "react";
+
+import { cn } from "@/lib/utils";
 import type { ArkAssetStatus, ArkGroupKind, ArkPortraitGroup, ArkUserSummary } from "@/services/api/ark-portraits";
 import { AdminStatusBadge, type AdminStatusTone } from "../../components/admin-ui";
+
+export const ARK_ASSET_COUNT_REFRESH_INTERVAL = 60_000;
+
+export function ArkStatCard({
+    icon: Icon,
+    label,
+    value,
+    detail,
+    active,
+    activeLabel = "筛选中",
+    tone,
+    onClick,
+}: {
+    icon: LucideIcon;
+    label: string;
+    value?: number;
+    detail?: ReactNode;
+    active?: boolean;
+    activeLabel?: string;
+    tone?: "warning";
+    onClick?: () => void;
+}) {
+    const Card = onClick ? "button" : "div";
+    return (
+        <Card type={onClick ? "button" : undefined} className={cn("admin-ark-stat", active && "is-active", tone && `is-${tone}`)} aria-pressed={active} onClick={onClick}>
+            <span className="admin-ark-stat-head">
+                <span className="admin-ark-stat-icon" aria-hidden="true">
+                    <Icon className="size-4" />
+                </span>
+                <span className="admin-ark-stat-label">{label}</span>
+                {active && activeLabel ? <span className="admin-ark-stat-flag">{activeLabel}</span> : null}
+            </span>
+            <span className="admin-ark-stat-value">{value ?? "–"}</span>
+            <span className="admin-ark-stat-detail">{detail}</span>
+        </Card>
+    );
+}
 
 export const ARK_KIND_LABEL: Record<ArkGroupKind, string> = { real: "真人", virtual: "虚拟", ip: "版权 IP" };
 
