@@ -286,6 +286,21 @@ test("mask help renders opaque corner faces over a transparent SVG and explains 
     expect(markup).toContain("棋盘格仅用于展示透明度，请勿画进蒙版");
 });
 
+test("the subject step exposes six independent composition help buttons", () => {
+    const document = new Window().document;
+    document.body.innerHTML = render({ step: 3 });
+    for (const label of ["主体位置", "主体尺度", "前景", "中景", "远景", "主体探出内框平面"]) {
+        const help = document.querySelector<HTMLButtonElement>(`button[aria-label="查看${label}说明"]`);
+        expect(help?.type).toBe("button");
+        expect(help?.getAttribute("aria-expanded")).toBe("false");
+        expect(help?.closest("label")).toBeNull();
+        expect(help?.parentElement?.querySelector("label")?.textContent).toBe(label);
+    }
+    const checkbox = document.querySelector('label:has(> input[type="checkbox"])');
+    expect(checkbox?.textContent).toBe("主体探出内框平面");
+    expect(checkbox?.parentElement?.querySelector('button[aria-label="查看主体探出内框平面说明"]')).not.toBeNull();
+});
+
 test("the scene step requires its own fields and the independent subject step can be skipped", () => {
     const fields = emptyScreenWizardFields();
     expect(buttonAttributes(render({ step: 2, fields }), "保存场景并继续")).toContain("disabled");

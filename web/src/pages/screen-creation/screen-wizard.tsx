@@ -4,7 +4,7 @@ import { useState, type ReactNode } from "react";
 import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 import { Checkbox } from "@/components/ui/base/checkbox";
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
-import { ImageUpload, WizardText } from "./screen-creation-inputs";
+import { ImageUpload, WizardFieldHelp, WizardText } from "./screen-creation-inputs";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { ScreenCreationMaskGuide } from "./screen-creation-mask-guide";
 import type { ScreenCreationImage, ScreenCreationWorkspaceProps } from "./screen-creation-types";
@@ -34,6 +34,33 @@ const stepContent = [
     { title: "设定画面主体", hint: "可直接用文字描述主体，或上传参考图供 AI 优化提示词时提取主体特征。", preview: "结构与主体对照", icon: UserRound },
     { title: "设置光影并生成", hint: "选择本次使用的模型，核对光照、材质与生成输入。", preview: "生成输入预览", icon: Layers3 },
 ];
+
+const subjectHelp = {
+    position: {
+        description: "按观众看到的方向写左、右或中央，再用折角、圆台或内框作为参照。模型会根据位置描述和结构图近似安排主体。",
+        example: "舞者站在画面右侧的圆台中央，位于折角前方，双脚踩在台面上。",
+    },
+    scale: {
+        description: "用屏幕有效显示高度或场景物体作为比例参照。希望保留全身时，可以同时说明头顶和脚底要留多少空间。比例由模型近似呈现。",
+        example: "舞者全身约占有效显示高度的一半，头顶和脚底都留出空隙。",
+    },
+    foreground: {
+        description: "前景是最靠近观众的一层。写明是什么物体、位于画面哪一侧，以及会遮住后方物体的哪一部分。",
+        example: "低矮栏杆靠近画面下沿，只遮住圆台底座，舞者全身可见。",
+    },
+    midground: {
+        description: "中景通常放主体和承托主体的物体。写清主体与地面、台面或道具的接触关系，可用接触阴影表现落点。",
+        example: "舞者站在圆台中央，脚下有贴着台面的柔和阴影。",
+    },
+    background: {
+        description: "远景是主体后方的空间。写清远处有什么，并用透视、相对大小或明暗描述空间向后延伸的效果。",
+        example: "舞者身后是向内延伸的三道拱门，越远越小、越暗。",
+    },
+    pop: {
+        description: "勾选后，提示词会要求主体遮住一部分画面内框，形成向观众探出的视觉效果。可以在主体描述里补充探出的部位和遮挡关系。主体仍应完整留在有效显示范围内。使用显示范围蒙版时，系统会遮黑屏外和开孔。",
+        example: "舞者右手朝观众伸出，遮住右侧内框的一小段，手指全部留在有效显示区域内。",
+    },
+};
 
 function ImageFigure({ image, title, children }: { image?: ScreenCreationImage | null; title: string; children?: ReactNode }) {
     const [previewOpen, setPreviewOpen] = useState(false);
@@ -240,17 +267,20 @@ export function ScreenWizard(props: ScreenWizardProps) {
                             )}
                             <WizardText label="主体描述" multi value={fields.subject} setValue={(subject) => subjectChange({ subject })} placeholder="主体是什么，需要保留哪些外形特征" />
                             <div className="screen-wizard-duo">
-                                <WizardText label="主体位置" value={fields.position} setValue={(position) => subjectChange({ position })} placeholder="例如，转角前方" />
-                                <WizardText label="主体尺度" value={fields.scale} setValue={(scale) => subjectChange({ scale })} placeholder="例如，占屏高一半" />
+                                <WizardText label="主体位置" value={fields.position} setValue={(position) => subjectChange({ position })} placeholder="例如，转角前方" help={subjectHelp.position} />
+                                <WizardText label="主体尺度" value={fields.scale} setValue={(scale) => subjectChange({ scale })} placeholder="例如，占屏高一半" help={subjectHelp.scale} />
                             </div>
                             <details className="screen-wizard-details">
                                 <summary>前中远景与探出效果</summary>
-                                <WizardText label="前景" value={fields.foreground} setValue={(foreground) => subjectChange({ foreground })} />
-                                <WizardText label="中景" value={fields.midground} setValue={(midground) => subjectChange({ midground })} />
-                                <WizardText label="远景" value={fields.background} setValue={(background) => subjectChange({ background })} />
-                                <Checkbox checked={fields.pop} onChange={(event) => subjectChange({ pop: event.target.checked })}>
-                                    主体探出内框平面
-                                </Checkbox>
+                                <WizardText label="前景" value={fields.foreground} setValue={(foreground) => subjectChange({ foreground })} help={subjectHelp.foreground} />
+                                <WizardText label="中景" value={fields.midground} setValue={(midground) => subjectChange({ midground })} help={subjectHelp.midground} />
+                                <WizardText label="远景" value={fields.background} setValue={(background) => subjectChange({ background })} help={subjectHelp.background} />
+                                <div className="screen-creation-setting-label">
+                                    <Checkbox checked={fields.pop} onChange={(event) => subjectChange({ pop: event.target.checked })}>
+                                        主体探出内框平面
+                                    </Checkbox>
+                                    <WizardFieldHelp label="主体探出内框平面" {...subjectHelp.pop} />
+                                </div>
                             </details>
                         </>
                     )}

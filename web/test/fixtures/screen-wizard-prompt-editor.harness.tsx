@@ -27,6 +27,7 @@ for (const [key, value] of Object.entries({
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { ScreenWizardPromptEditor } = await import("../../src/pages/screen-creation/screen-wizard-prompt-editor");
+const { WizardText } = await import("../../src/pages/screen-creation/screen-creation-inputs");
 
 const sourcePrompt = "圆台中央的双人木雕";
 const sourceNegative = "空圆台";
@@ -81,6 +82,48 @@ function findButton(label: string) {
     expect(button).toBeDefined();
     return button!;
 }
+
+test("问号显示说明与示例，Escape 和键盘移动焦点都能关闭弹层", async () => {
+    const description = "用圆台作为主体位置的参照。";
+    const example = "舞者站在圆台中央。";
+    await act(async () =>
+        root.render(
+            <>
+                <WizardText label="主体位置" value="折角前方" setValue={() => {}} help={{ description, example }} />
+                <details open>
+                    <summary>前中远景与探出效果</summary>
+                    <WizardText label="前景" value="低矮栏杆" setValue={() => {}} help={{ description: "写明靠近观众的物体。", example: "低矮栏杆靠近画面下沿。" }} />
+                </details>
+            </>,
+        ),
+    );
+    const help = host.querySelector<HTMLButtonElement>('button[aria-label="查看主体位置说明"]')!;
+    expect(help.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => {
+        help.focus();
+        help.click();
+    });
+    expect(help.getAttribute("aria-expanded")).toBe("true");
+    const popup = document.getElementById(help.getAttribute("aria-describedby")!);
+    expect(popup?.textContent).toContain(description);
+    expect(popup?.textContent).toContain(example);
+    expect(host.querySelector<HTMLInputElement>("input")?.value).toBe("折角前方");
+    await act(async () => help.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
+    expect(help.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(help);
+
+    const foreground = host.querySelector<HTMLButtonElement>('button[aria-label="查看前景说明"]')!;
+    await act(async () => help.click());
+    expect(help.getAttribute("aria-expanded")).toBe("true");
+    await act(async () => foreground.focus());
+    expect(help.getAttribute("aria-expanded")).toBe("false");
+    await act(async () => foreground.dispatchEvent(new dom.MouseEvent("click", { bubbles: true, detail: 0 })));
+    expect(foreground.getAttribute("aria-expanded")).toBe("true");
+
+    const summary = host.querySelector("summary")!;
+    await act(async () => summary.focus());
+    expect(foreground.getAttribute("aria-expanded")).toBe("false");
+});
 
 test("AI 收到发送框里的完整手改中英文，应用两段优化结果后仍可恢复分步描述", async () => {
     const result = {

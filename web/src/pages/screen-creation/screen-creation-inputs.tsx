@@ -1,24 +1,84 @@
-import { Button, Input } from "antd";
-import { ImagePlus, Scan, Upload, X } from "lucide-react";
+import { Button, Input, Popover } from "antd";
+import { CircleHelp, ImagePlus, Scan, Upload, X } from "lucide-react";
 import { useId, useRef, useState, type ChangeEvent, type DragEvent } from "react";
 import { cn } from "@/lib/utils";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import type { ScreenCreationImage } from "./screen-creation-types";
 
-export function WizardText({ label, value, setValue, placeholder, hint, multi = false, required = false }: { label: string; value: string; setValue: (s: string) => void; placeholder?: string; hint?: string; multi?: boolean; required?: boolean }) {
+type FieldHelp = { description: string; example: string };
+
+export function WizardFieldHelp({ label, description, example }: FieldHelp & { label: string }) {
+    const [open, setOpen] = useState(false);
+    return (
+        <Popover
+            trigger="click"
+            placement="bottomLeft"
+            open={open}
+            onOpenChange={setOpen}
+            destroyOnHidden
+            content={
+                <div className="w-72 max-w-[calc(100vw-48px)] space-y-2 leading-relaxed">
+                    <p>{description}</p>
+                    <p>例如，{example}</p>
+                </div>
+            }
+        >
+            <button
+                type="button"
+                className="screen-creation-help size-6 shrink-0"
+                aria-label={`查看${label}说明`}
+                aria-expanded={open}
+                onBlur={(event) => {
+                    if (event.relatedTarget) setOpen(false);
+                }}
+                onKeyDown={(event) => {
+                    if (open && event.key === "Escape") {
+                        event.stopPropagation();
+                        setOpen(false);
+                    }
+                }}
+            >
+                <CircleHelp aria-hidden="true" />
+            </button>
+        </Popover>
+    );
+}
+
+export function WizardText({
+    label,
+    value,
+    setValue,
+    placeholder,
+    hint,
+    help,
+    multi = false,
+    required = false,
+}: {
+    label: string;
+    value: string;
+    setValue: (s: string) => void;
+    placeholder?: string;
+    hint?: string;
+    help?: FieldHelp;
+    multi?: boolean;
+    required?: boolean;
+}) {
     const id = useId();
     const hintId = hint ? `${id}-hint` : undefined;
     const props = { id, value, placeholder, onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setValue(e.target.value), "aria-required": required, "aria-describedby": hintId };
     return (
         <div className="screen-creation-field">
-            <label htmlFor={id}>
-                {label}
-                {required && (
-                    <small className="screen-wizard-required" aria-hidden="true">
-                        必填
-                    </small>
-                )}
-            </label>
+            <div className="screen-creation-setting-label">
+                <label htmlFor={id}>
+                    {label}
+                    {required && (
+                        <small className="screen-wizard-required" aria-hidden="true">
+                            必填
+                        </small>
+                    )}
+                </label>
+                {help && <WizardFieldHelp label={label} {...help} />}
+            </div>
             {multi ? <Input.TextArea {...props} autoSize={{ minRows: 2, maxRows: 7 }} /> : <Input {...props} />}
             {hint && (
                 <p id={hintId} className="text-muted-foreground leading-relaxed">
