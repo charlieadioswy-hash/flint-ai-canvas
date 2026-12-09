@@ -48,7 +48,6 @@ type Props = {
     segmentLabel?: string;
     initialKind?: DramaShotMediaKind;
     onKindChange?: (kind: DramaShotMediaKind) => void;
-    canOpenVideo?: (shot: DramaShot) => boolean;
     onSelectShot?: (shot: DramaShot, kind: DramaShotMediaKind) => void;
     onDirtyChange?: (dirty: boolean, busy?: boolean, automatic?: boolean) => void;
 };
@@ -58,7 +57,8 @@ type VisualMediaKind = Exclude<DramaShotMediaKind, "audio">;
 const STATE: Record<string, string> = { idle: "待生成", ready: "可使用", queued: "排队中", running: "生成中", succeeded: "已完成", failed: "生成失败", cancelled: "已取消", stale: "已有变更，请核对版本" };
 
 function visibleReferenceConfig(config: DramaShotMediaConfig, kind: VisualMediaKind): DramaShotMediaConfig {
-    if (kind === "video" && config.operation === "image_to_video") return config.referenceResourceIds.length ? { ...config, ...preserveShotImageMentions(config, { referenceResourceIds: [] }, kind) } : config;
+    if (kind === "video" && config.operation === "image_to_video")
+        return config.referenceResourceIds.length || config.referenceSlots?.length ? { ...config, ...preserveShotImageMentions(config, { referenceResourceIds: [], referenceSlots: undefined }, kind) } : config;
     return config.firstFrameResourceId || config.lastFrameResourceId ? { ...config, firstFrameResourceId: "", lastFrameResourceId: "" } : config;
 }
 
@@ -130,7 +130,7 @@ function ShotMediaSession(props: Props & { shot: DramaShot; userId: string }) {
                     aria-pressed={kind === value}
                     disabled={busy}
                     onClick={() => {
-                        if (kind === value || (value === "video" && props.canOpenVideo?.(props.shot) === false)) return;
+                        if (kind === value) return;
                         leave(() => {
                             setDirty(false);
                             if (props.onKindChange) props.onKindChange(value);
@@ -172,7 +172,7 @@ function ShotMediaSession(props: Props & { shot: DramaShot; userId: string }) {
                             disabled={busy}
                             userId={props.userId}
                             onClick={() => {
-                                if (shot.id === props.shot.id || (kind === "video" && props.canOpenVideo?.(shot) === false)) return;
+                                if (shot.id === props.shot.id) return;
                                 leave(() => props.onSelectShot?.(shot, kind));
                             }}
                         />
@@ -313,7 +313,6 @@ function ShotMediaEditor({
     userId,
     kind,
     onChanged,
-    canOpenVideo,
     onDirtyChange,
     onBusyChange,
     onSyncBlockedChange,
@@ -361,8 +360,6 @@ function ShotMediaEditor({
     const refreshReferences = useCallback(() => void query.refetch(), [query.refetch]);
     const [previewTakeId, setPreviewTakeId] = useState("");
     const locked = useRef(false);
-    const videoGate = useRef({ shot, canOpenVideo });
-    videoGate.current = { shot, canOpenVideo };
     const current = query.data;
     const isVideo = kind === "video";
     const videoCatalogUnavailable = isVideo && !catalog.data;
@@ -463,9 +460,18 @@ function ShotMediaEditor({
         if (!draft && (kind !== "video" || (!query.isFetching && !query.isError))) {
             setDraft(visibleReferenceConfig(current.config, kind));
             setBaseline({ config: JSON.stringify(current.config), revision: current.revision });
-        } else if (kind === "video" && draft && draft.operation !== "image_to_video" && !dirty && !stale && !busy && !saving && !quote?.uncertain && current.config.referenceResourceIds.join("\n") !== draft.referenceResourceIds.join("\n")) {
-            // An asset adoption can change the effective images without changing this shot's saved revision.
-            setDraft(current.config);
+        } else if (
+            draft &&
+            draft.operation !== "image_to_video" &&
+            !dirty &&
+            !stale &&
+            !busy &&
+            !saving &&
+            !quote?.uncertain &&
+            (current.config.referenceResourceIds.join("\n") !== draft.referenceResourceIds.join("\n") || JSON.stringify(current.config.referenceSlots) !== JSON.stringify(draft.referenceSlots))
+        ) {
+            // Adopting or removing an image can change its availability without changing the shot's saved revision.
+            setDraft(visibleReferenceConfig(current.config, kind));
             setBaseline({ config: JSON.stringify(current.config), revision: current.revision });
         }
     }, [current, draft, kind, query.isFetching, query.isError, dirty, stale, busy, saving, pendingReceipt, quote?.uncertain]);
@@ -504,8 +510,8 @@ function ShotMediaEditor({
         if (!current || current.operation === mode) return;
         const change: Partial<DramaShotMediaConfig> = {
             operation: mode,
-            ...(mode === "image_to_video" ? { referenceResourceIds: [], customReferenceSelection: undefined } : { firstFrameResourceId: "", lastFrameResourceId: "" }),
-            ...(mode === "text_to_image" ? { referenceResourceIds: [] } : {}),
+            ...(mode === "image_to_video" ? { referenceResourceIds: [], referenceSlots: undefined, customReferenceSelection: undefined } : { firstFrameResourceId: "", lastFrameResourceId: "" }),
+            ...(mode === "text_to_image" ? { referenceResourceIds: [], referenceSlots: undefined } : {}),
             ...(isVideo && current.operation === "image_to_video" ? { customReferenceSelection: false } : {}),
         };
         if (isVideo && !model?.videoOperations?.includes(mode)) {
@@ -623,27 +629,19 @@ function ShotMediaEditor({
         run("execute", async (ticket) => {
             let submission = quote?.uncertain ? quote : undefined;
             if (!submission) {
-                const videoAssetsReady = () => !isVideo || videoGate.current.canOpenVideo?.(videoGate.current.shot) !== false;
                 if (!current || !draft || !baseline || videoSaveBlocked || durationText !== undefined || stale || active || pendingReceipt || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash) return;
                 const value = await save(ticket, true);
-                if (!operation.isCurrent(ticket) || !videoAssetsReady()) return;
+                if (!operation.isCurrent(ticket)) return;
                 const preview = await preflightDramaShotMedia(projectId, shot.id, kind, { expectedRevision: value.revision });
                 if (!operation.isCurrent(ticket)) return;
                 const config = acceptPreviewConfig(preview, value.config, value.revision);
                 if (!config) return;
                 setPrice({ key: priceKey(config, value.revision), version: priceVersion, preview });
-                if (
-                    !preview.ready ||
-                    !preview.priced ||
-                    !preview.confirmationToken ||
-                    preview.scopeHash !== displayedPrice.scopeHash ||
-                    preview.amountMicrocredits !== displayedPrice.amountMicrocredits ||
-                    preview.config.seconds !== displayedPrice.config.seconds
-                ) {
+                if (!preview.ready) return;
+                if (!preview.priced || !preview.confirmationToken || preview.scopeHash !== displayedPrice.scopeHash || preview.amountMicrocredits !== displayedPrice.amountMicrocredits || preview.config.seconds !== displayedPrice.config.seconds) {
                     setNotice("费用或生成范围已更新，请查看生成按钮后再操作。当前配置已保存。");
                     return;
                 }
-                if (!videoAssetsReady()) return;
                 submission = { preview, request: { expectedRevision: preview.revision, baseRevision: preview.baseRevision, confirmationToken: preview.confirmationToken, clientOperationId: `shot-media:${createClientUUID()}` } };
                 setQuote(submission);
             }

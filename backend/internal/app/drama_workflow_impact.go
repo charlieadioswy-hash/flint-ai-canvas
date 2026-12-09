@@ -80,7 +80,7 @@ func (s *Service) dramaWorkflowImpact(userID, projectID, castID string) (DramaWo
 				return err
 			}
 			mediaSubjects = mediaRefs.Shots
-			view.DeleteScopeToken = dramaCastDeleteScopeToken(projectID, castID, p.Revision, mediaRefs.Bindings)
+			view.DeleteScopeToken = dramaCastDeleteScopeToken(projectID, castID, p.Revision, mediaRefs)
 		}
 		episodes, err := tx.DramaEpisodes(projectID)
 		if err != nil {

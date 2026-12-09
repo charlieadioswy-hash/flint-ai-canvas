@@ -190,6 +190,14 @@ func DramaEpisodeDefaultTitle(number int) string {
 	return fmt.Sprintf("第 %d 集", number)
 }
 
+// DramaShotReferenceSlot describes an ordered source in a shot's media config.
+type DramaShotReferenceSlot struct {
+	AssetID            string `json:"assetId,omitempty"`
+	ResourceID         string `json:"resourceId,omitempty"`
+	Name               string `json:"name"`
+	PreviousResourceID string `json:"previousResourceId,omitempty"`
+}
+
 // DramaShot 保存镜头脚本，作为剧情段视频提示词的素材。
 type DramaShot struct {
 	ID        string `json:"id" gorm:"primaryKey;size:36"`

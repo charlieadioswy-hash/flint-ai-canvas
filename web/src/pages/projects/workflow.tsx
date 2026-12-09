@@ -40,7 +40,7 @@ import { QueueBar } from "./studio/queue-bar";
 import { dramaStudioPath, isAdvancedDramaStudio } from "./studio/studio-route";
 import { WorkflowAssets } from "./workflow-assets";
 import { WorkflowProduction } from "./workflow-production";
-import { useWorkflowJobNavigation, useWorkflowShotVideoGate, workflowJobShotMedia } from "./workflow-job-navigation";
+import { useWorkflowJobNavigation, workflowJobShotMedia } from "./workflow-job-navigation";
 import { WorkflowConfiguration, type WorkflowConfigurationHandle } from "./workflow-configuration";
 import { WorkflowImpact } from "./workflow-impact";
 import { WorkflowSourceReview } from "./workflow-source";
@@ -83,8 +83,7 @@ function DramaWorkflowSession({ projectId, deletedEpisodeIds, onEpisodeDeleted }
     const catalog = useDramaModelCatalog();
     const jobsActive = Boolean(summary && (summary.jobCounts.queued || 0) + (summary.jobCounts.running || 0));
     const castQuery = useDramaCast(projectId, jobsActive, summary?.production.revision);
-    const canOpenVideo = useWorkflowShotVideoGate(castQuery);
-    const navigateToJob = useWorkflowJobNavigation(projectId, canOpenVideo);
+    const navigateToJob = useWorkflowJobNavigation(projectId);
     const [settingsDraft, setSettingsDraft] = useState<SettingsDraft | null>(null);
     const [configurationSyncError, setConfigurationSyncError] = useState("");
     const failedConfiguration = useRef("");

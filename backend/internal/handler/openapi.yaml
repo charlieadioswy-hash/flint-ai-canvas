@@ -7879,7 +7879,25 @@ components:
         resolution: { type: string }
         seconds: { type: integer }
         generateAudio: { type: boolean }
-        referenceResourceIds: { type: array, items: { type: string } }
+        referenceResourceIds:
+          type: array
+          items: { type: string }
+          description: "普通参考图片资源 ID。按槽位解析的配置以此数组返回已就绪图片，历史配置可保留原绑定。槽位图片是否就绪以该槽位的 resourceId 为准。"
+        referenceSlots:
+          type: array
+          maxItems: 20
+          description: "按选择顺序记录参考图。缺图的主体槽位仍计入选择数量，可以保存并按名称展示。草稿报价、预检与执行要求实际使用的参考图就绪。文生视频保留槽位，提示词实际引用时才按引用校验，始终只发送文字。"
+          items:
+            type: object
+            required: [name]
+            properties:
+              assetId: { type: string, description: "当前作品的主体 ID。视频中的主体槽位跟随主体当前采用图。" }
+              resourceId: { type: string, description: "当前用户的就绪图片资源 ID。缺图时省略。" }
+              previousResourceId: { type: string, description: "仅用于对应原有选择及提示词引用。" }
+              name: { type: string, description: "参考图槽位的显示名称。" }
+        customReferenceSelection:
+          type: boolean
+          description: "参考生视频或文生视频为 true 时保留明确选择的槽位及顺序，包括缺图槽位。为 false 时按镜头关联与参考数量上限自动选择。"
         referenceNames:
           type: object
           maxProperties: 22

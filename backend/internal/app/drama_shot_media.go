@@ -20,23 +20,24 @@ import (
 )
 
 type DramaShotMediaConfig struct {
-	Model                    DramaModelChoice  `json:"model"`
-	Prompt                   string            `json:"prompt"`
-	PromptSourceHash         *string           `json:"promptSourceHash,omitempty"`
-	CameraIntent             string            `json:"cameraIntent,omitempty"`
-	Operation                string            `json:"operation"`
-	AspectRatio              string            `json:"aspectRatio"`
-	Resolution               string            `json:"resolution"`
-	Seconds                  int               `json:"seconds,omitempty"`
-	GenerateAudio            bool              `json:"generateAudio"`
-	ReferenceResourceIDs     []string          `json:"referenceResourceIds"`
-	ReferenceNames           map[string]string `json:"referenceNames,omitempty"`
-	ReferenceSubjects        map[string]string `json:"referenceSubjects,omitempty"`
-	CustomReferenceSelection *bool             `json:"customReferenceSelection,omitempty"`
-	FirstFrameResourceID     string            `json:"firstFrameResourceId,omitempty"`
-	LastFrameResourceID      string            `json:"lastFrameResourceId,omitempty"`
-	AudioVoice               string            `json:"audioVoice,omitempty"`
-	AudioInstructions        string            `json:"audioInstructions,omitempty"`
+	Model                    DramaModelChoice         `json:"model"`
+	Prompt                   string                   `json:"prompt"`
+	PromptSourceHash         *string                  `json:"promptSourceHash,omitempty"`
+	CameraIntent             string                   `json:"cameraIntent,omitempty"`
+	Operation                string                   `json:"operation"`
+	AspectRatio              string                   `json:"aspectRatio"`
+	Resolution               string                   `json:"resolution"`
+	Seconds                  int                      `json:"seconds,omitempty"`
+	GenerateAudio            bool                     `json:"generateAudio"`
+	ReferenceResourceIDs     []string                 `json:"referenceResourceIds"`
+	ReferenceSlots           []DramaShotReferenceSlot `json:"referenceSlots,omitempty"`
+	ReferenceNames           map[string]string        `json:"referenceNames,omitempty"`
+	ReferenceSubjects        map[string]string        `json:"referenceSubjects,omitempty"`
+	CustomReferenceSelection *bool                    `json:"customReferenceSelection,omitempty"`
+	FirstFrameResourceID     string                   `json:"firstFrameResourceId,omitempty"`
+	LastFrameResourceID      string                   `json:"lastFrameResourceId,omitempty"`
+	AudioVoice               string                   `json:"audioVoice,omitempty"`
+	AudioInstructions        string                   `json:"audioInstructions,omitempty"`
 	visualDirection          string
 }
 
@@ -255,9 +256,48 @@ func (s *Service) defaultDramaShotVideoAudio(userID string, config DramaShotMedi
 }
 
 func (s *Service) readDramaShotMediaConfig(repo *repository.Repository, shot model.DramaShot, p model.DramaProduction, kind string, config DramaShotMediaConfig) (DramaShotMediaConfig, error) {
-	config, _, err := s.resolveDramaShotMediaReferences(repo, p.UserID, shot, p, kind, config)
+	config, issue, err := s.resolveDramaShotMediaReferences(repo, p.UserID, shot, p, kind, config)
 	if err != nil {
 		return config, err
+	}
+	if config.ReferenceSlots == nil && len(config.ReferenceResourceIDs) > 0 && dramaShotSupportsReferenceSlots(kind, config.Operation) {
+		dynamicSubjects := dramaShotUsesVideoReferences(kind, config.Operation)
+		for _, id := range config.ReferenceResourceIDs {
+			if issue != "" {
+				break
+			}
+			if dynamicSubjects && config.ReferenceSubjects[id] != "" {
+				continue // The legacy subject resolver already checked the adopted image.
+			}
+			ready, err := dramaShotReferenceImageReady(repo, p.UserID, id)
+			if err != nil {
+				return config, err
+			}
+			if !ready {
+				issue = "已有参考图片不可用"
+			}
+		}
+		if issue != "" {
+			legacy := config
+			for _, id := range config.ReferenceResourceIDs {
+				slot := DramaShotReferenceSlot{ResourceID: id, Name: config.ReferenceNames[id]}
+				if dynamicSubjects {
+					slot.AssetID = config.ReferenceSubjects[id]
+				}
+				legacy.ReferenceSlots = append(legacy.ReferenceSlots, slot)
+			}
+			resolved, _, err := resolveDramaShotReferenceSlots(repo, p.UserID, shot.ProjectID, legacy)
+			if err != nil {
+				return config, err
+			}
+			// Retain legacy resource keys for saved display bindings and prompt tokens.
+			for i, slot := range resolved.ReferenceSlots {
+				if oldID := legacy.ReferenceSlots[i].ResourceID; slot.ResourceID != "" && oldID != slot.ResourceID {
+					resolved.ReferenceSlots[i].PreviousResourceID = oldID
+				}
+			}
+			config.ReferenceSlots = resolved.ReferenceSlots
+		}
 	}
 	return s.enrichDramaShotMediaPrompt(repo, shot, p, kind, config)
 }
@@ -364,16 +404,6 @@ func inheritDramaShotCustomReferenceSelection(config, existing DramaShotMediaCon
 }
 
 func (s *Service) defaultDramaShotVideoReferences(repo *repository.Repository, shot model.DramaShot, p model.DramaProduction, settings DramaSettings, video *VideoCapabilityConfig, config DramaShotMediaConfig) (DramaShotMediaConfig, error) {
-	validImage := func(id string) (bool, error) {
-		resource, err := repo.ResourceForUser(p.UserID, id)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return false, nil
-		}
-		if err != nil {
-			return false, err
-		}
-		return resource.Status == model.ResourceStatusReady && resource.Kind == "image" && strings.HasPrefix(resource.MimeType, "image/"), nil
-	}
 	switch config.Operation {
 	case "reference_to_video", "text_to_video":
 		casts, err := repo.DramaCasts(shot.ProjectID)
@@ -393,28 +423,31 @@ func (s *Service) defaultDramaShotVideoReferences(repo *repository.Repository, s
 		}
 		seen := map[string]bool{}
 		for _, castID := range dramaSegmentImageCastIDs([]model.DramaShot{shot}, castByID, "") {
-			if len(config.ReferenceResourceIDs) >= limit {
+			if len(config.ReferenceSlots) >= limit {
 				break
 			}
 			cast := castByID[castID]
 			id := cast.ImageResourceID
-			// Image status also tracks regeneration; the adopted resource stays
-			// usable while a replacement is queued, running or has failed.
-			if id == "" || seen[id] {
+			if seen[id] {
 				continue
 			}
-			valid, err := validImage(id)
+			// Image status also tracks regeneration; the adopted resource stays
+			// usable while a replacement is queued, running or has failed.
+			valid, err := dramaShotReferenceImageReady(repo, p.UserID, id)
 			if err != nil {
 				return config, err
 			}
+			slot := DramaShotReferenceSlot{AssetID: castID, Name: dramaShotReferenceSlotName(cast)}
 			if valid {
 				seen[id] = true
+				slot.ResourceID = id
 				config.ReferenceResourceIDs = append(config.ReferenceResourceIDs, id)
 				if config.ReferenceSubjects == nil {
 					config.ReferenceSubjects = map[string]string{}
 				}
 				config.ReferenceSubjects[id] = cast.ID
 			}
+			config.ReferenceSlots = append(config.ReferenceSlots, slot)
 		}
 	case "image_to_video":
 		image, err := repo.DramaShotMedia(shot.ProjectID, shot.ID, "image")
@@ -427,7 +460,7 @@ func (s *Service) defaultDramaShotVideoReferences(repo *repository.Repository, s
 		if image.ResourceID == "" || image.Status == "stale" || image.ScriptHash != "" && image.ScriptHash != dramaShotScriptHash(shot) {
 			return config, nil
 		}
-		valid, err := validImage(image.ResourceID)
+		valid, err := dramaShotReferenceImageReady(repo, p.UserID, image.ResourceID)
 		if err != nil {
 			return config, err
 		}
@@ -466,8 +499,12 @@ func (s *Service) SaveDramaShotMedia(userID, projectID, shotID, kind string, req
 			return repository.ErrDramaShotMediaChanged
 		}
 		config := inheritDramaShotCustomReferenceSelection(req.Config, existing)
+		if err := validateDramaShotReferenceSlotInput(kind, config); err != nil {
+			return err
+		}
 		retainDisplayReferences := retainsDramaShotTextReferences(kind, config, existing)
-		if !retainDisplayReferences {
+		automaticReferences := dramaShotUsesVideoReferences(kind, config.Operation) && config.CustomReferenceSelection != nil && !*config.CustomReferenceSelection
+		if !retainDisplayReferences && !automaticReferences {
 			if err := lockDramaShotReferenceSubjects(repo, projectID, kind, config); err != nil {
 				return err
 			}
@@ -545,10 +582,25 @@ func dramaShotTextWithoutImageMentions(kind string, config DramaShotMediaConfig)
 	return !dramaShotImageToken.MatchString(prompt) && len(production.UnknownReferenceTokens(prompt, 0)) == 0
 }
 
-// Only already-saved, unchanged image associations may bypass availability checks
-// when the text prompt does not depend on them.
+// Previously saved display slots may outlive their pictures. The text prompt is
+// still checked against the actual images used to resolve its image mentions.
 func retainsDramaShotTextReferences(kind string, config, existing DramaShotMediaConfig) bool {
-	if !dramaShotTextWithoutImageMentions(kind, config) || len(config.ReferenceResourceIDs) == 0 {
+	if kind != "video" || config.Operation != "text_to_video" || config.FirstFrameResourceID != "" || config.LastFrameResourceID != "" {
+		return false
+	}
+	if len(config.ReferenceSlots) > 0 && len(existing.ReferenceSlots) > 0 {
+		stored := make(map[string]bool, len(existing.ReferenceSlots))
+		for _, slot := range existing.ReferenceSlots {
+			stored[dramaShotReferenceSlotKey(slot)] = true
+		}
+		for _, slot := range config.ReferenceSlots {
+			if !stored[dramaShotReferenceSlotKey(slot)] {
+				return false
+			}
+		}
+		return true
+	}
+	if len(config.ReferenceResourceIDs) == 0 || !dramaShotTextWithoutImageMentions(kind, config) {
 		return false
 	}
 	stored := make(map[string]string, len(existing.ReferenceResourceIDs))
@@ -753,6 +805,9 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	if draft != nil {
 		config = inheritDramaShotCustomReferenceSelection(*draft, existing)
 		plan.view.Config = config
+		if err := validateDramaShotReferenceSlotInput(kind, config); err != nil {
+			return plan, err
+		}
 	}
 	if row.ID == "" && draft == nil {
 		return blocked("请先保存本镜头的生成配置")
@@ -790,6 +845,9 @@ func (s *Service) prepareDramaShotMediaDraft(repo *repository.Repository, userID
 	plan.view.Config = config
 	if err != nil {
 		return blocked(err.Error())
+	}
+	if missing := dramaShotMissingReferenceNames(kind, config); len(missing) > 0 {
+		return blocked("以下参考图未就绪：" + strings.Join(missing, "、") + "。请先采用参考图或移除引用")
 	}
 	// 切换模式或清空参考图时允许先保存草稿，缺图只阻止生成准入。
 	if kind == "image" && config.Operation == "image_to_image" && len(config.ReferenceResourceIDs) == 0 {

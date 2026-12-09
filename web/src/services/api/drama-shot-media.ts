@@ -4,6 +4,13 @@ import type { GenerationTask } from "./task-center";
 
 export type DramaShotMediaKind = "image" | "video" | "audio";
 
+export type DramaShotReferenceSlot = {
+    assetId?: string;
+    resourceId?: string;
+    previousResourceId?: string;
+    name: string;
+};
+
 export type DramaShotMediaConfig = {
     model: DramaModelChoice;
     prompt: string;
@@ -15,6 +22,7 @@ export type DramaShotMediaConfig = {
     seconds?: number;
     generateAudio: boolean;
     customReferenceSelection?: boolean;
+    referenceSlots?: DramaShotReferenceSlot[];
     referenceResourceIds: string[];
     referenceNames?: Record<string, string>;
     referenceSubjects?: Record<string, string>;

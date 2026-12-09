@@ -124,6 +124,10 @@
     height: 22px;
 }
 
+.shot-reference-card.is-missing .shot-reference-image {
+    grid-template-rows: auto auto;
+}
+
 .shot-reference-name {
     display: block;
     align-self: center;
@@ -183,7 +187,8 @@
 }
 
 .shot-reference-card:hover .shot-reference-tools,
-.shot-reference-card:focus-within .shot-reference-tools {
+.shot-reference-card:focus-within .shot-reference-tools,
+.shot-reference-card.is-missing .shot-reference-tools {
     opacity: 1;
     pointer-events: auto;
 }

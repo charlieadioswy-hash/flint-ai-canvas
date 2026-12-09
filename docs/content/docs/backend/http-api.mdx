@@ -1569,9 +1569,9 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 | `POST /dramas/:id/episodes/:episodeId/segments/:index/reprocess` | 重新处理已生成、但结果回写（如抽尾帧）失败的段视频：只重放最近一次已成功的生成任务结果，不重新调用模型、不重复扣费，返回 `{ reprocessing: true }`。段视频不是 failed、没有已入库视频或最近一次作业不可重放时返回 400。段视图的 `videoReprocessable` 为 true 时可调用 |
 | `POST /dramas/:id/shots/:shotId/insert` · `DELETE /dramas/:id/shots/:shotId` | `{ position: "before" \| "after" }` 在镜头前后插入空镜头（沿用场景与出场角色、归入同一剧情段，不受视频模型单次时长上限限制）/ 删除镜头（剧情段唯一的镜头不能删，剧情切段模式下删除后本剧情段不得短于 10 秒）；本段提示词与视频标记过期 |
 | `PATCH /dramas/:id/shots/:shotId` | 修改镜头脚本：说话人、台词（≤ 500 字）、动作、景别、运镜、起幅画面、运动描述、转场、时长（1–60 秒，不受剧情段总时长模型上限限制，剧情切段模式下调整后本剧情段不得短于 10 秒）；所在段的提示词改写被清空、视频标记过期；已写好的提示词标记过期，尚未写完的退回待撰写并自动按新镜头重写 |
-| `GET /dramas/:id/shots/:shotId/media/:kind` | 读取真实短剧镜头的独立图片、视频或音频，`kind=image/video/audio`；返回配置、媒体 Revision、当前采用、真实任务状态和 `shot_image/shot_video/shot_audio` 历史版本。未保存视频配置时按作品模式建立默认值：参考/智能导演保持参考生视频并读取实际就绪主体图，宫格/故事板保持图生视频并读取本镜有效采用图作为首帧；缺图要求补齐，不降级文生视频，也不覆盖已保存配置。查询可补写已成功任务的真实资源，不创建生成任务 |
+| `GET /dramas/:id/shots/:shotId/media/:kind` | 读取真实短剧镜头的独立图片、视频或音频，`kind=image/video/audio`；返回配置、媒体 Revision、当前采用、真实任务状态和 `shot_image/shot_video/shot_audio` 历史版本。未保存视频配置时按作品模式建立默认值：参考/智能导演保持参考生视频并返回已选主体的参考图槽位，包含缺图主体；宫格/故事板保持图生视频并读取本镜有效采用图作为首帧。缺图时仍可读取及编辑配置，保留所选生成模式。查询可补写已成功任务的真实资源，不创建生成任务 |
 | `GET /dramas/:id/episodes/:episodeId/shot-video-summaries?segmentIndex=0` | 按镜头顺序读取本段分镜的 `{shotId, resourceId?, imageResourceId?, pending}`。两个资源 ID 分别为当前采用的视频和图片，`pending` 表示绑定的图片或视频任务正在排队或运行。不读取版本历史或配置；可补写当前绑定的成功结果，不创建任务。空段返回空列表 |
-| `PUT /dramas/:id/shots/:shotId/media/:kind` | `{expectedRevision,config:{model,prompt,operation,aspectRatio,resolution,seconds?,generateAudio,referenceResourceIds,referenceNames?,referenceSubjects?,firstFrameResourceId?,lastFrameResourceId?,audioVoice?,audioInstructions?}}`；保存独立配置，不生成、不扣费。所有参考图和首尾帧须为当前用户的就绪图片，主体映射须属于当前作品；运行中拒绝改配置，媒体版本冲突返回 409 |
+| `PUT /dramas/:id/shots/:shotId/media/:kind` | `{expectedRevision,config:{model,prompt,operation,aspectRatio,resolution,seconds?,generateAudio,referenceResourceIds,referenceSlots?,customReferenceSelection?,referenceNames?,referenceSubjects?,firstFrameResourceId?,lastFrameResourceId?,audioVoice?,audioInstructions?}}`；保存独立配置，不生成、不扣费。可保存当前作品中缺少采用图的主体槽位；已绑定的普通图片和首尾帧须为当前用户的就绪图片，关联主体须属于当前作品。运行中拒绝改配置，媒体版本冲突返回 409 |
 | `POST /dramas/:id/shots/:shotId/media/:kind/quote` | `{expectedRevision,config}`；仅支持 `image/video`，只读核对未保存配置和当前版本，不保存、不生成、不扣费。返回与预检相同的报价字段及 `scopeHash`，不提供执行 Token。前端随草稿自动报价，点击才保存并重新预检；费用或范围变化时先展示新报价，不自动按新价提交 |
 | `POST /dramas/:id/shots/:shotId/media/:kind/preflight` | `{expectedRevision?}`；核对镜头、流程阶段、模型能力、参考图、首尾帧协议和预算，返回 `{ready,reason,revision,baseRevision,priced,amountMicrocredits,estimated,confirmationToken,scopeHash,config}`。仅支持已验证首尾帧语义的协议，不自动补图 |
 | `POST /dramas/:id/shots/:shotId/media/:kind/execute` | `{expectedRevision,baseRevision,confirmationToken,clientOperationId}`；重新核对报价与镜头后，事务内创建真实 Task、账务预留及绑定 Task 的版本。相同提交标识和参数重放同一 Task；同标识异参、配置或报价变化返回 409。通用任务重试不能绕过重新预检 |
@@ -1581,7 +1581,11 @@ install 的 Base URL、协议、能力和成本全部从服务端快照读取，
 
 镜头图片与参考生视频使用“参考内容”卡片，可本地上传、选择主体当前图、造型、历史版本或独立视图；首尾帧模式（`image_to_video`）只显示首帧、尾帧及交换操作。切换模式移除不兼容的引用绑定，不删除资源。换图、裁剪与移除只修改当前镜头的配置，裁剪会上传一个新图片资源，不修改主体原图或全局采用版本；配置变更自动保存。切换模式后尚未选图、或删除最后一张图片的中间配置也可保存，报价与生成前仍要求补齐该模式需要的图片。可选 `referenceNames` 为资源 ID 到显示名称的映射，仅保留当前绑定的参考图及首尾帧，最多 22 项，每名最多 120 个 Unicode 字符；音频配置清空此字段。名称不传给生成模型，也不影响计费金额。
 
-`referenceSubjects` 保存实际绑定图片到本作品主体的明确映射，选择主体当前图、造型、历史图或独立视图时写入，裁剪继承原图主体；上传或素材库替换不继承被替换图片的身份。移除后只保留仍绑定的映射，音频配置清空。没有明确映射时仍可按主体当前采用图推断，历史图不要求继续作为当前采用图。
+`referenceSlots` 是可选的有序数组，每项为 `{ assetId?, resourceId?, previousResourceId?, name }`。主体槽位在缺图时保留名称与 `assetId`，省略 `resourceId`，仍计入参考图选择数量。`previousResourceId` 用于对应原选择与提示词中的图片引用。参考生视频和文生视频的主体槽位跟随当前采用图。设置 `customReferenceSelection: true` 时保存手选的槽位及顺序，包括缺图槽位。设为 `false` 时按本镜关联和参考数量上限自动选择。按槽位解析的配置以 `referenceResourceIds` 返回已就绪的图片，历史配置可保留原绑定。槽位图片是否就绪以该槽位的 `resourceId` 为准。
+
+草稿报价、预检和执行均要求本次实际使用的参考图全部就绪。文生视频可以保留参考图槽位，只有提示词实际使用的图片引用参与校验，生成时将图片引用转换成文字并只发送文字。
+
+`referenceSubjects` 保存实际绑定图片到本作品主体的明确映射，选择主体当前图、造型、历史图或独立视图时写入，裁剪继承原图主体；上传或素材库替换不继承被替换图片的身份。移除后只保留仍绑定的映射，音频配置清空。没有明确映射时仍可按主体当前采用图推断。单镜图片配置按已绑定的具体图片使用参考图，历史图无需继续作为当前采用图。
 
 独立镜头音频使用平台 TTS 模型，`operation=audio`、`prompt` 为最多 1000 字的朗读文本、`audioVoice` 为真实模型音色，`audioInstructions` 为最多 4000 字的演绎要求；请求固定 MP3、1 倍速，拒绝图片、首尾帧与视频规格。真实音频产物按实际 MIME 保存和下载；完成后状态为 `awaiting_adoption`，先试听再显式采用，不自动覆盖已采用音频或角色声音。资产包只导出所选集内已采用的独立音频，镜头清单的 `audio` 为文件路径，`audioText` 为该版本实际朗读文本；不会混入成片或剪映时间线。
 

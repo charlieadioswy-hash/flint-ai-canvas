@@ -297,6 +297,13 @@ mock.module("@/pages/projects/drama-shared", () => ({
     useResourceMediaUrl: (id: string) => (id ? `https://test.invalid/${id}` : ""),
 }));
 mock.module("@/pages/projects/workflow-shot-audio", () => ({ WorkflowShotAudioEditor: () => <p>独立镜头音频编辑器</p> }));
+
+function missingVideoReferenceReason(config: DramaShotMediaConfig) {
+    if (config.operation !== "reference_to_video") return "";
+    const missing = config.referenceSlots?.filter((slot) => !slot.resourceId).map((slot) => slot.name);
+    return missing?.length ? `以下参考图未就绪：${missing.join("、")}。请先采用参考图或移除引用` : "";
+}
+
 mock.module("@/services/api/drama-shot-media", () => ({
     getDramaShotVideoSummaries: async (projectId: string, episodeId: string, segmentIndex: number) => {
         videoSummaryReads.push({ projectId, episodeId, segmentIndex });
@@ -333,14 +340,16 @@ mock.module("@/services/api/drama-shot-media", () => ({
         const amountMicrocredits = nextPreflightAmount ?? quoteAmount;
         quoteAmount = amountMicrocredits;
         const config = structuredClone(preflightConfig?.(server[kind].config) ?? server[kind].config);
+        const reason = missingVideoReferenceReason(config);
         return {
             shotId,
             kind,
             revision: server[kind].revision,
             baseRevision: 9,
-            ready: true,
+            ready: !reason,
+            reason,
             amountMicrocredits,
-            priced: true,
+            priced: !reason,
             estimated: false,
             confirmationToken: "quoted",
             scopeHash: JSON.stringify(config),
@@ -354,15 +363,16 @@ mock.module("@/services/api/drama-shot-media", () => ({
         if (pending) await pending.promise;
         if (quoteFailure) throw new Error(quoteFailure);
         const config = structuredClone(quoteConfig?.(input.config) ?? input.config);
+        const reason = quoteBlocked || missingVideoReferenceReason(config);
         return {
             shotId,
             kind,
             revision: input.expectedRevision,
             baseRevision: 9,
-            ready: !quoteBlocked,
-            reason: quoteBlocked,
+            ready: !reason,
+            reason,
             amountMicrocredits: quoteAmount,
-            priced: true,
+            priced: !reason,
             estimated: false,
             confirmationToken: "",
             scopeHash: JSON.stringify(config),
@@ -414,7 +424,12 @@ function media(kind: DramaShotMediaKind): DramaShotMedia {
         },
     };
 }
-async function mount(page = false, configure?: () => void, initialKind?: DramaShotMediaKind, canOpenVideo?: (shot: DramaShot) => boolean, shotOverrides?: Partial<DramaShot>, expectInitialPrice = true) {
+async function mount(
+    page = false,
+    configure?: () => void,
+    initialKind?: DramaShotMediaKind,
+    { shot: shotOverrides, nextShot: nextShotOverrides, expectInitialPrice = true }: { shot?: Partial<DramaShot>; nextShot?: Partial<DramaShot>; expectInitialPrice?: boolean } = {},
+) {
     saves.length = checks.length = executions.length = adoptions.length = draftChecks.length = 0;
     uploads.length = downloads.length = blobReads.length = crops.length = deletions.length = 0;
     mediaReads.length = videoSummaryReads.length = playbackRefreshes.length = 0;
@@ -448,14 +463,12 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
     const root = createRoot(host);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
     let projectId = "project-a";
-    let videoGate = canOpenVideo;
     const render = () =>
         root.render(
             <QueryClientProvider client={client}>
                 <WorkflowShotMediaDialog
                     open
                     initialKind={initialKind}
-                    canOpenVideo={videoGate}
                     projectId={projectId}
                     shot={{ id: "real-shot", projectId, episodeId: "episode", position: 1, segmentIndex: 2, scene: "同一房间", durationMs: 5000, ...shotOverrides } as DramaShot}
                     presentation={page ? "page" : "dialog"}
@@ -464,7 +477,7 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
                         page
                             ? ([
                                   { id: "real-shot", projectId, episodeId: "episode", position: 1, segmentIndex: 2, scene: "同一房间" },
-                                  { id: "next-shot", projectId, episodeId: "episode", position: 2, segmentIndex: 2, scene: "另一场景" },
+                                  { id: "next-shot", projectId, episodeId: "episode", position: 2, segmentIndex: 2, scene: "另一场景", ...nextShotOverrides },
                                   { id: "other-segment-shot", projectId, episodeId: "episode", position: 3, segmentIndex: 3, scene: "同一房间" },
                                   { id: "other-episode-shot", projectId, episodeId: "other-episode", position: 4, segmentIndex: 2, scene: "同一房间" },
                               ] as DramaShot[])
@@ -491,9 +504,8 @@ async function mount(page = false, configure?: () => void, initialKind?: DramaSh
     return {
         host,
         client,
-        rerender: async (id: string, nextVideoGate = videoGate) => {
+        rerender: async (id: string) => {
             projectId = id;
-            videoGate = nextVideoGate;
             await act(async () => {
                 render();
                 await settle();
@@ -731,8 +743,7 @@ test("切换到参考生视频时改选兼容模型，适配原声并保留本�
             server.video.config.referenceSubjects = { "cast-current": "cast-one" };
         },
         "video",
-        undefined,
-        { castIdsJson: '["cast-one"]' },
+        { shot: { castIdsJson: '["cast-one"]' } },
     );
     const model = () => view.host.querySelector<HTMLSelectElement>('[aria-label="镜头视频模型"]')!;
     const audio = () => view.host.querySelector<HTMLInputElement>('.drama-shot-media-audio input[type="checkbox"]')!;
@@ -781,9 +792,7 @@ test("新镜头遇到模型目录错误时可重试，恢复后自动保存并�
             modelCatalogFails = true;
         },
         "video",
-        undefined,
-        undefined,
-        false,
+        { expectInitialPrice: false },
     );
     try {
         const catalogError = () => view.host.querySelector('[role="alert"]')?.textContent || "";
@@ -813,9 +822,7 @@ test("已有镜头缺少兼容模型时保留提示词编辑，选好模型后�
             server.video.config.operation = "reference_to_video";
         },
         "video",
-        undefined,
-        undefined,
-        false,
+        { expectInitialPrice: false },
     );
     try {
         expect(view.host.textContent).toContain("请选择支持当前视频模式的模型");
@@ -1135,63 +1142,119 @@ test("修改后切换类型先同步配置，不确认放弃也不触发生成",
     }
 });
 
-test("本镜视频入口未通过时保留图片标签，通过后可切换视频", async () => {
-    let allowed = false;
-    const canOpenVideo = mock((_shot: DramaShot) => allowed);
-    const view = await mount(true, undefined, "image", canOpenVideo);
-    try {
-        await click(view.host, "视频");
-        expect(canOpenVideo).toHaveBeenCalledWith(expect.objectContaining({ id: "real-shot" }));
-        expect(button(view.host, "图片").getAttribute("aria-pressed")).toBe("true");
-        expect(button(view.host, "视频").getAttribute("aria-pressed")).toBe("false");
+const keyReference = { assetId: "key", name: "钥匙" };
+const characterReference = { assetId: "cast-one", resourceId: "cast-current", name: "苏晚" };
+const sceneReference = { assetId: "living-room", resourceId: "scene-current", name: "客厅" };
 
-        allowed = true;
+test("从图片切换到缺图的文生视频，展示参考内容并允许生成", async () => {
+    const view = await mount(
+        true,
+        () => {
+            server.video.config.referenceSlots = [keyReference, characterReference];
+            server.video.config.referenceResourceIds = [characterReference.resourceId];
+        },
+        "image",
+        { shot: { propIdsJson: '["key"]' } },
+    );
+    try {
         await click(view.host, "视频");
         await waitPrice(view.host);
         expect(button(view.host, "视频").getAttribute("aria-pressed")).toBe("true");
+        expect(view.host.querySelector(".shot-reference-card.is-missing")?.textContent).toContain("缺少参考图钥匙");
+        expect(view.host.querySelector(".shot-reference-grid img")?.getAttribute("data-resource")).toBe(characterReference.resourceId);
+        await click(view.host, "生成视频 - 1积分");
+        expect(executions).toHaveLength(1);
+        await resolveExecution();
     } finally {
         await view.close();
     }
 });
 
-test("直接进入视频页可保存提示词，生成前和预检返回后检查最新关联资产", async () => {
-    const blocked = mock((_shot: DramaShot) => false);
-    const allowed = mock((_shot: DramaShot) => true);
-    const pending = deferred<void>();
-    const view = await mount(true, undefined, "video", blocked, { sceneCastId: "scene-without-image" });
+test("参考生视频缺图可保存提示词，移除缺图引用后按原序保留其他图片并可生成", async () => {
+    const legacyCharacterReference = { ...characterReference, previousResourceId: "old-character" };
+    const view = await mount(
+        true,
+        () => {
+            server.video.config.operation = "reference_to_video";
+            server.video.config.referenceSlots = [legacyCharacterReference, { ...keyReference, previousResourceId: characterReference.resourceId }, sceneReference];
+            server.video.config.referenceResourceIds = ["old-character", characterReference.resourceId, sceneReference.resourceId];
+            server.video.config.referenceSubjects = { "old-character": characterReference.assetId, [characterReference.resourceId]: keyReference.assetId, [sceneReference.resourceId]: sceneReference.assetId };
+            server.video.config.customReferenceSelection = true;
+        },
+        "video",
+        { shot: { propIdsJson: '["key"]' }, expectInitialPrice: false },
+    );
+    const names = () => [...view.host.querySelectorAll(".shot-reference-name")].map((element) => element.textContent);
     try {
         await prompt(view.host, "为新镜头保存提示词");
-        await waitPrice(view.host);
+        const reason = "以下参考图未就绪：钥匙。请先采用参考图或移除引用";
+        for (let attempt = 0; attempt < 80 && !view.host.textContent?.includes(reason); attempt++) await act(settle);
         expect(saves[0]).toMatchObject({ kind: "video", input: { config: { prompt: "为新镜头保存提示词" } } });
-        await click(view.host, "生成视频 - 1积分");
+        expect(view.host.textContent).toContain(reason);
+        expect(names()).toEqual(["苏晚", "钥匙", "客厅"]);
+        const generate = view.host.querySelector<HTMLButtonElement>(".drama-shot-media-generate")!;
+        expect(generate.disabled).toBe(true);
+        await act(async () => generate.click());
         expect(checks).toHaveLength(0);
         expect(executions).toHaveLength(0);
-        expect(blocked).toHaveBeenCalledWith(expect.objectContaining({ id: "real-shot", sceneCastId: "scene-without-image" }));
 
-        await view.rerender("project-a", allowed);
-        nextPreflight = pending;
-        await click(view.host, "生成视频 - 1积分");
-        expect(checks).toHaveLength(1);
-        blocked.mockClear();
-        await view.rerender("project-a", blocked);
-        await act(async () => {
-            pending.resolve();
-            await settle();
-        });
-        expect(blocked).toHaveBeenCalledTimes(1);
-        expect(executions).toHaveLength(0);
-
-        await view.rerender("project-a", allowed);
+        await clickLabel(view.host, "移除钥匙引用");
+        await waitPrice(view.host);
+        expect(names()).toEqual(["苏晚", "客厅"]);
+        expect(server.video.config.referenceSlots).toEqual([legacyCharacterReference, sceneReference]);
+        expect(server.video.config.referenceResourceIds).toEqual([characterReference.resourceId, sceneReference.resourceId]);
+        expect(server.video.config.referenceSubjects).toEqual({ [characterReference.resourceId]: characterReference.assetId, [sceneReference.resourceId]: sceneReference.assetId });
+        expect(deletions).toHaveLength(0);
         await click(view.host, "生成视频 - 1积分");
         expect(executions).toHaveLength(1);
-        await rejectExecution(new Error("连接中断"));
-        await view.rerender("project-a", blocked);
-        await click(view.host, "核对提交结果");
-        expect(executions).toHaveLength(2);
-        expect(executions[1].input).toEqual(executions[0].input);
         await resolveExecution();
     } finally {
-        pending.resolve();
+        await view.close();
+    }
+});
+
+test("参考生视频报价就绪后引用失效，预检更新缺图状态并阻止提交", async () => {
+    const view = await mount(
+        true,
+        () => {
+            server.video.config.operation = "reference_to_video";
+            server.video.config.referenceSlots = [{ ...keyReference, resourceId: "key-current" }, characterReference];
+            server.video.config.referenceResourceIds = ["key-current", characterReference.resourceId];
+        },
+        "video",
+    );
+    try {
+        preflightConfig = (config) => ({ ...config, referenceSlots: [{ ...keyReference, previousResourceId: "key-current" }, characterReference], referenceResourceIds: [characterReference.resourceId] });
+        await click(view.host, "生成视频 - 1积分");
+        expect(checks).toHaveLength(1);
+        expect(executions).toHaveLength(0);
+        expect(view.host.querySelector(".shot-reference-card.is-missing")?.textContent).toContain("缺少参考图钥匙");
+        expect(view.host.textContent).toContain("以下参考图未就绪：钥匙");
+        expect(view.host.querySelector<HTMLButtonElement>(".drama-shot-media-generate")?.disabled).toBe(true);
+    } finally {
+        await view.close();
+    }
+});
+
+test("生图参考在同版本刷新后保留缺图卡位并更新生成状态", async () => {
+    const missingSlot = { name: "客厅布局", previousResourceId: "removed-layout" };
+    const view = await mount(false, () => {
+        server.image.config.operation = "image_to_image";
+        server.image.config.referenceResourceIds = [missingSlot.previousResourceId];
+    });
+    try {
+        expect(view.host.querySelector('img[data-resource="removed-layout"]')).toBeTruthy();
+        quoteBlocked = "参考图「客厅布局」不存在、未就绪或不属于当前账号";
+        server.image.config = { ...server.image.config, referenceSlots: [missingSlot] };
+        await act(async () => {
+            await view.client.refetchQueries({ queryKey: ["drama-shot-media", "user-a", "project-a", "real-shot", "image"], exact: true });
+            await settle();
+        });
+        expect(view.host.querySelector('img[data-resource="removed-layout"]')).toBeNull();
+        expect(view.host.querySelector(".shot-reference-card.is-missing")?.textContent).toContain("缺少参考图客厅布局");
+        expect(view.host.querySelector<HTMLButtonElement>(".drama-shot-media-generate")?.disabled).toBe(true);
+        expect(saves).toHaveLength(0);
+    } finally {
         await view.close();
     }
 });
@@ -1631,8 +1694,7 @@ test("单镜视频在资产换图后刷新参考图和报价，保留引用顺�
             };
         },
         "video",
-        undefined,
-        { castIdsJson: '["cast-one"]', lookCastIdsJson: '["night-look"]', sceneCastId: "living-room", propIdsJson: '["key"]' },
+        { shot: { castIdsJson: '["cast-one"]', lookCastIdsJson: '["night-look"]', sceneCastId: "living-room", propIdsJson: '["key"]' } },
     );
     try {
         const referencePanel = view.host.querySelector('[aria-label="参考内容"]');
@@ -1651,6 +1713,7 @@ test("单镜视频在资产换图后刷新参考图和报价，保留引用顺�
         });
         expect(executions).toHaveLength(0);
 
+        await clickLabel(view.host, "裁剪参考图 1");
         casts = casts.map((item) => (item.id === "night-look" ? { ...item, imageResourceId: "cast-newest" } : item));
         server.video.config = {
             ...server.video.config,
@@ -1663,10 +1726,14 @@ test("单镜视频在资产换图后刷新参考图和报价，保留引用顺�
             await settle();
         });
         for (let i = 0; i < 50 && !view.host.querySelector('[aria-label="参考内容"] img[data-resource="cast-newest"]'); i++) await act(settle);
-        await waitPrice(view.host);
         expect(view.host.querySelector('[aria-label="参考内容"] img[data-resource="cast-night"]')).toBeNull();
         expect(view.host.querySelector('[aria-label="参考内容"] img[data-resource="cast-newest"]')).toBeTruthy();
         expect(view.host.querySelector<HTMLTextAreaElement>('[aria-label="镜头媒体提示词"]')?.value).toBe("@[shot-image:cast-newest] 开门");
+        await click(view.host, "应用裁剪");
+        expect(view.host.textContent).toContain("这项参考内容已变化，请重新选择");
+        expect(uploads).toHaveLength(0);
+        await click(view.host, "取消裁剪");
+        await waitPrice(view.host);
         expect(draftChecks.at(-1)?.config.referenceResourceIds).toEqual(["cast-newest", "key-current", "room-current"]);
         expect(saves).toHaveLength(1);
         await click(view.host, "主体");
@@ -1686,8 +1753,7 @@ test("已保存的手动空参考内容保留实际选择与具体视频规格",
             server.video.config.customReferenceSelection = true;
         },
         "video",
-        undefined,
-        { castIdsJson: '["cast-one"]' },
+        { shot: { castIdsJson: '["cast-one"]' } },
     );
     try {
         const panel = view.host.querySelector('[aria-label="参考内容"]');
@@ -1716,18 +1782,19 @@ test("文生视频打开时补入后来采用的镜头资产图片", async () =>
         () => {
             casts = [cast({ imageResourceId: "", imageStatus: "idle" })];
             server.video.config.customReferenceSelection = false;
+            server.video.config.referenceSlots = [{ assetId: "cast-one", name: "苏晚" }];
         },
         "video",
-        undefined,
-        { castIdsJson: '["cast-one"]' },
+        { shot: { castIdsJson: '["cast-one"]' } },
     );
     try {
         const panel = view.host.querySelector('[aria-label="参考内容"]');
         expect(panel?.querySelector('img[data-resource="cast-current"]')).toBeNull();
+        expect(panel?.querySelector(".is-missing")?.textContent).toContain("缺少参考图苏晚");
         expect(draftChecks.at(-1)?.config.referenceResourceIds).toEqual([]);
 
         casts = [cast()];
-        server.video.config = { ...server.video.config, referenceResourceIds: ["cast-current"], referenceSubjects: { "cast-current": "cast-one" } };
+        server.video.config = { ...server.video.config, referenceSlots: [characterReference], referenceResourceIds: ["cast-current"], referenceSubjects: { "cast-current": "cast-one" } };
         await act(async () => {
             await view.client.invalidateQueries({ queryKey: ["drama-shot-reference-cast"] });
             await settle();
@@ -1736,6 +1803,7 @@ test("文生视频打开时补入后来采用的镜头资产图片", async () =>
         for (let attempt = 0; attempt < 50 && !panel?.querySelector('img[data-resource="cast-current"]'); attempt++) await act(settle);
         await waitPrice(view.host);
         expect(panel?.querySelector('img[data-resource="cast-current"]')).toBeTruthy();
+        expect(panel?.querySelector(".is-missing")).toBeNull();
         expect(button(view.host, "文生视频").getAttribute("aria-pressed")).toBe("true");
         expect(draftChecks.at(-1)?.config.referenceResourceIds).toEqual(["cast-current"]);
         expect(saves).toHaveLength(0);
@@ -1756,8 +1824,7 @@ test("文生视频可在已带入的镜头参考图上手动添加和移除图�
             server.video.config.referenceSubjects = { "cast-current": "cast-one" };
         },
         "video",
-        undefined,
-        { castIdsJson: '["cast-one"]' },
+        { shot: { castIdsJson: '["cast-one"]' } },
     );
     try {
         const panel = view.host.querySelector('[aria-label="参考内容"]');
@@ -1806,8 +1873,7 @@ test("运镜独立于自动提示词保存，重开后显示选择", async () =>
             server.video.config.promptSourceHash = promptSourceHash;
         },
         "video",
-        undefined,
-        shot,
+        { shot },
     );
     let savedConfig: DramaShotMediaConfig | undefined;
     try {
@@ -1836,8 +1902,7 @@ test("运镜独立于自动提示词保存，重开后显示选择", async () =>
             server.video.config = savedConfig!;
         },
         "video",
-        undefined,
-        shot,
+        { shot },
     );
     try {
         expect(reopened.host.querySelector<HTMLSelectElement>(cameraSelector)?.value).toBe("拉镜头");
@@ -1856,8 +1921,7 @@ test("旧版提示词中的运镜仍可显示，改选后只移除旧的运镜�
             server.video.config.promptSourceHash = "";
         },
         "video",
-        undefined,
-        { camera: "跟" },
+        { shot: { camera: "跟" } },
     );
     try {
         const camera = view.host.querySelector<HTMLSelectElement>('select[aria-label="镜头运镜意图"]')!;
@@ -1988,17 +2052,9 @@ test("镜头页面只展示当前真实段镜头，切镜头先同步配置且�
     }
 });
 
-test("视频页检查目标镜头并在未通过时保持当前镜头", async () => {
-    let allowed = false;
-    const canOpenVideo = mock((_shot: DramaShot) => allowed);
-    const view = await mount(true, undefined, "video", canOpenVideo);
+test("视频页可切换到含有缺图道具的同段镜头", async () => {
+    const view = await mount(true, () => (casts = [cast({ id: "key", kind: "prop", name: "钥匙", imageResourceId: "" })]), "video", { nextShot: { propIdsJson: '["key"]' } });
     try {
-        await clickLabel(view.host, "切换分镜 3");
-        expect(canOpenVideo).toHaveBeenCalledWith(expect.objectContaining({ id: "next-shot" }));
-        expect(selectedShots).toHaveLength(0);
-        expect(button(view.host, "视频").getAttribute("aria-pressed")).toBe("true");
-
-        allowed = true;
         await clickLabel(view.host, "切换分镜 3");
         expect(selectedShots).toEqual([{ id: "next-shot", kind: "video" }]);
     } finally {

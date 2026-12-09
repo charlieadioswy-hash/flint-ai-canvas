@@ -68,7 +68,7 @@ func TestDramaShotMediaDefaultsUseSelectedLookAndOwnedReadyReferences(t *testing
 				t.Fatal(err)
 			}
 			view, err = s.DramaShotMedia("user", "drama-project", "real-shot", "video")
-			if err != nil || !slices.Equal(view.Config.ReferenceResourceIDs, []string{"ref-two", "prop-image"}) {
+			if err != nil || !slices.Equal(view.Config.ReferenceResourceIDs, []string{"ref-two"}) || len(view.Config.ReferenceSlots) != 2 || view.Config.ReferenceSlots[1].AssetID != "foreign" {
 				t.Fatalf("project limit = %+v, %v", view.Config, err)
 			}
 			capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
@@ -403,6 +403,7 @@ func TestDramaShotMediaDefaultsKeepSavedEmptyReferenceSelection(t *testing.T) {
 		t.Fatalf("unexpected initial references: %+v, %v", view.Config, err)
 	}
 	view.Config.ReferenceResourceIDs = []string{}
+	view.Config.ReferenceSlots = []DramaShotReferenceSlot{}
 	custom := true
 	view.Config.CustomReferenceSelection = &custom
 	if _, err := s.SaveDramaShotMedia("user", "drama-project", "real-shot", "video", DramaShotMediaSaveRequest{ExpectedRevision: &view.Revision, Config: view.Config}); err != nil {
@@ -508,7 +509,7 @@ func TestDramaShotMediaCompletionKeepsResultAfterAutomaticReferenceChanges(t *te
 					t.Fatal(err)
 				}
 			}
-			if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("cast_ids_json", `["earlier","later"]`).Error; err != nil {
+			if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("cast_ids_json", `["later"]`).Error; err != nil {
 				t.Fatal(err)
 			}
 			manual, custom := "", false
@@ -525,6 +526,11 @@ func TestDramaShotMediaCompletionKeepsResultAfterAutomaticReferenceChanges(t *te
 			}
 			if test.updatedCast != "" {
 				if _, err := s.SetDramaCastImage(user, saved.ProjectID, test.updatedCast, SetDramaCastImageRequest{ResourceID: "ref-two", Source: "upload"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if test.updatedCast == "earlier" {
+				if err := db.Model(&model.DramaShot{}).Where("id = ?", saved.ShotID).Update("cast_ids_json", `["earlier","later"]`).Error; err != nil {
 					t.Fatal(err)
 				}
 			}

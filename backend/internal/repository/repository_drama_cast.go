@@ -83,20 +83,11 @@ func (r *Repository) DramaCastDeleteReferences(userID, projectID string, castIDs
 		return refs, err
 	}
 	for _, row := range media {
-		var config struct {
-			ReferenceSubjects map[string]string `json:"referenceSubjects"`
-		}
+		var config dramaShotMediaSubjectBindings
 		if err := json.Unmarshal([]byte(row.ConfigJSON), &config); err != nil {
 			return refs, err
 		}
-		referenced := false
-		for _, castID := range config.ReferenceSubjects {
-			if ids[castID] {
-				referenced = true
-				break
-			}
-		}
-		if !referenced {
+		if config.forAssets(ids).empty() {
 			continue
 		}
 		if row.TaskID != "" {
@@ -191,13 +182,41 @@ func removeDramaCastIDs(raw string, removed map[string]bool) (string, bool) {
 
 func (r *Repository) dramaShotMediaWithSubjects(projectID string) ([]model.DramaShotMedia, error) {
 	var media []model.DramaShotMedia
-	err := r.db.Select("id", "shot_id", "status", "task_id", "config_json").Where("project_id = ? AND config_json LIKE ?", projectID, "%\"referenceSubjects\"%").Find(&media).Error
+	err := r.db.Select("id", "shot_id", "status", "task_id", "config_json").
+		Where("project_id = ? AND (config_json LIKE ? OR config_json LIKE ?)", projectID, "%\"referenceSubjects\"%", "%\"referenceSlots\"%").Find(&media).Error
 	return media, err
+}
+
+type dramaShotMediaSubjectBindings struct {
+	ReferenceSubjects map[string]string              `json:"referenceSubjects,omitempty"`
+	ReferenceSlots    []model.DramaShotReferenceSlot `json:"referenceSlots,omitempty"`
+}
+
+func (b dramaShotMediaSubjectBindings) empty() bool {
+	return len(b.ReferenceSubjects) == 0 && len(b.ReferenceSlots) == 0
+}
+
+func (b dramaShotMediaSubjectBindings) forAssets(ids map[string]bool) dramaShotMediaSubjectBindings {
+	var matched dramaShotMediaSubjectBindings
+	for resourceID, castID := range b.ReferenceSubjects {
+		if ids[castID] {
+			if matched.ReferenceSubjects == nil {
+				matched.ReferenceSubjects = map[string]string{}
+			}
+			matched.ReferenceSubjects[resourceID] = castID
+		}
+	}
+	for _, slot := range b.ReferenceSlots {
+		if ids[slot.AssetID] {
+			matched.ReferenceSlots = append(matched.ReferenceSlots, slot)
+		}
+	}
+	return matched
 }
 
 type DramaCastMediaReferences struct {
 	Shots    map[string]bool
-	Bindings map[string]map[string]string
+	Bindings map[string]dramaShotMediaSubjectBindings
 }
 
 func (r *Repository) DramaCastMediaReferences(projectID string, subjectIDs map[string]bool) (DramaCastMediaReferences, error) {
@@ -205,22 +224,15 @@ func (r *Repository) DramaCastMediaReferences(projectID string, subjectIDs map[s
 	if err != nil {
 		return DramaCastMediaReferences{}, err
 	}
-	refs := DramaCastMediaReferences{Shots: map[string]bool{}, Bindings: map[string]map[string]string{}}
+	refs := DramaCastMediaReferences{Shots: map[string]bool{}, Bindings: map[string]dramaShotMediaSubjectBindings{}}
 	for _, row := range media {
-		var config struct {
-			ReferenceSubjects map[string]string `json:"referenceSubjects"`
-		}
+		var config dramaShotMediaSubjectBindings
 		if err := json.Unmarshal([]byte(row.ConfigJSON), &config); err != nil {
 			return DramaCastMediaReferences{}, err
 		}
-		for resourceID, castID := range config.ReferenceSubjects {
-			if subjectIDs[castID] {
-				refs.Shots[row.ShotID] = true
-				if refs.Bindings[row.ID] == nil {
-					refs.Bindings[row.ID] = map[string]string{}
-				}
-				refs.Bindings[row.ID][resourceID] = castID
-			}
+		if bindings := config.forAssets(subjectIDs); !bindings.empty() {
+			refs.Shots[row.ShotID] = true
+			refs.Bindings[row.ID] = bindings
 		}
 	}
 	return refs, nil
@@ -232,30 +244,45 @@ func (r *Repository) detachDramaShotMediaSubjects(projectID string, removed map[
 		return err
 	}
 	for _, row := range media {
+		var bindings dramaShotMediaSubjectBindings
+		if err := json.Unmarshal([]byte(row.ConfigJSON), &bindings); err != nil {
+			return err
+		}
+		matched := bindings.forAssets(removed)
+		if matched.empty() {
+			continue
+		}
 		var config map[string]json.RawMessage
 		if err := json.Unmarshal([]byte(row.ConfigJSON), &config); err != nil {
 			return err
 		}
-		if len(config["referenceSubjects"]) == 0 {
-			continue
-		}
-		var subjects map[string]string
-		if err := json.Unmarshal(config["referenceSubjects"], &subjects); err != nil {
-			return err
-		}
-		before := len(subjects)
-		for resourceID, castID := range subjects {
-			if removed[castID] {
-				delete(subjects, resourceID)
+		if len(matched.ReferenceSubjects) > 0 {
+			for resourceID := range matched.ReferenceSubjects {
+				delete(bindings.ReferenceSubjects, resourceID)
+			}
+			if len(bindings.ReferenceSubjects) == 0 {
+				delete(config, "referenceSubjects")
+			} else {
+				config["referenceSubjects"], _ = json.Marshal(bindings.ReferenceSubjects)
 			}
 		}
-		if len(subjects) == before {
-			continue
-		}
-		if len(subjects) == 0 {
-			delete(config, "referenceSubjects")
-		} else {
-			config["referenceSubjects"], _ = json.Marshal(subjects)
+		if len(matched.ReferenceSlots) > 0 {
+			kept := bindings.ReferenceSlots[:0]
+			for _, slot := range bindings.ReferenceSlots {
+				if removed[slot.AssetID] {
+					if slot.ResourceID == "" {
+						continue
+					}
+					// Preserve the pinned image as an independent reference.
+					slot.AssetID, slot.PreviousResourceID = "", ""
+				}
+				kept = append(kept, slot)
+			}
+			if len(kept) == 0 {
+				delete(config, "referenceSlots")
+			} else {
+				config["referenceSlots"], _ = json.Marshal(kept)
+			}
 		}
 		encoded, err := json.Marshal(config)
 		if err != nil {

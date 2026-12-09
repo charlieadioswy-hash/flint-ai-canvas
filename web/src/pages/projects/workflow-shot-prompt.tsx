@@ -14,7 +14,9 @@ import { shotImageMentionIds, shotImageMentionToken } from "./workflow-shot-refe
 const KIND_LABEL = { character: "角色", scene: "场景", prop: "道具" };
 const castLabel = (cast: DramaCast) => `${cast.name}${cast.lookName ? ` · ${cast.lookName}` : ""}`;
 
-function buildShotImagePromptReferences(casts: DramaCast[], config: DramaShotMediaConfig): CanvasResourceReference[] {
+type PromptImage = { id: string; subjectId?: string; name?: string };
+
+function buildShotImagePromptReferences(casts: DramaCast[], images: PromptImage[], prompt: string): CanvasResourceReference[] {
     const castsById = new Map(casts.map((cast) => [cast.id, cast]));
     const castByImage = new Map<string, DramaCast | undefined>();
     for (const cast of casts) {
@@ -22,8 +24,7 @@ function buildShotImagePromptReferences(casts: DramaCast[], config: DramaShotMed
         if (id) castByImage.set(id, castByImage.has(id) ? undefined : cast);
     }
     const inlineLabelCounts = new Map<string, number>();
-    const promptImages = config.referenceResourceIds.map((id, index) => {
-        const subjectId = config.referenceSubjects?.[id];
+    const promptImages = images.map(({ id, subjectId, name }, index) => {
         const cast = subjectId ? castsById.get(subjectId) : castByImage.get(id);
         const label = `参考图${index + 1}`;
         const inlineLabel = cast ? castLabel(cast) : undefined;
@@ -36,7 +37,7 @@ function buildShotImagePromptReferences(casts: DramaCast[], config: DramaShotMed
             nodeId: "",
             kind: "image",
             label,
-            title: config.referenceNames?.[id] || cast?.name || label,
+            title: name || cast?.name || label,
             inlineLabel,
             storageKey: `resource:${id}`,
             mentionToken: shotImageMentionToken(id),
@@ -46,16 +47,16 @@ function buildShotImagePromptReferences(casts: DramaCast[], config: DramaShotMed
         return { id, names, reference, aliases, contextualAliases };
     });
     const byId = new Map(promptImages.map((image) => [image.id, image]));
-    for (const match of config.prompt.matchAll(/@\[shot-image:([^\]\s]+)\]|@?参考图[ \t]*(\d+)/g)) {
+    for (const match of prompt.matchAll(/@\[shot-image:([^\]\s]+)\]|@?参考图[ \t]*(\d+)/g)) {
         const image = match[1] ? byId.get(match[1]) : promptImages[Number(match[2]) - 1];
         if (!image?.names.length) continue;
         const token = match[0];
         if (match[2]) image.aliases.add(token);
         // Keep the name and punctuation editable. The image slot supplies the single named chip.
-        const before = config.prompt.slice(0, match.index);
+        const before = prompt.slice(0, match.index);
         const opener = before.match(/[ \t]*([（(])[ \t]*$/);
         if (!opener) continue;
-        const closer = config.prompt.slice(match.index + token.length).match(/^[ \t]*([）)])/);
+        const closer = prompt.slice(match.index + token.length).match(/^[ \t]*([）)])/);
         if (!closer || (opener[1] === "（" ? "）" : ")") !== closer[1]) continue;
         const text = before.slice(0, -opener[0].length);
         const name = image.names.find((candidate) => text.endsWith(candidate));
@@ -77,14 +78,20 @@ function buildShotImagePromptReferences(casts: DramaCast[], config: DramaShotMed
 /** 资产身份来自镜头关联；图片编号仅来自本次实际绑定，不为缺图资产分配图片编号。 */
 export function buildShotPromptReferences(shot: DramaShot, casts: DramaCast[], config: DramaShotMediaConfig, kind: "image" | "video"): CanvasResourceReference[] {
     const frameMode = kind === "video" && config.operation === "image_to_video";
-    const images = frameMode ? [config.firstFrameResourceId, config.lastFrameResourceId].filter(Boolean) : config.referenceResourceIds;
-    const attached = new Set(images);
+    const imageInfo = (id: string): PromptImage => ({ id, subjectId: config.referenceSubjects?.[id], name: config.referenceNames?.[id] });
+    const images = frameMode
+        ? [config.firstFrameResourceId, config.lastFrameResourceId].flatMap((id) => (id ? [imageInfo(id)] : []))
+        : (config.referenceSlots?.flatMap(({ resourceId, assetId, previousResourceId, name }) => {
+              if (!resourceId) return [];
+              const image = imageInfo(resourceId);
+              return [{ ...image, subjectId: assetId || image.subjectId, name: config.referenceNames?.[previousResourceId || resourceId] || name || image.name }];
+          }) ?? config.referenceResourceIds.map(imageInfo));
+    const attached = new Set(images.map((image) => image.id));
     const subjectImages = new Map<string, string>();
-    for (const id of images) {
-        const castId = id && config.referenceSubjects?.[id];
-        if (castId && !subjectImages.has(castId)) subjectImages.set(castId, id);
+    for (const { id, subjectId } of images) {
+        if (subjectId && !subjectImages.has(subjectId)) subjectImages.set(subjectId, id);
     }
-    const ids = new Set([shot.sceneCastId, ...parseList(shot.castIdsJson), ...parseList(shot.lookCastIdsJson), ...parseList(shot.propIdsJson)]);
+    const ids = new Set([shot.sceneCastId, ...parseList(shot.castIdsJson), ...parseList(shot.lookCastIdsJson), ...parseList(shot.propIdsJson), ...(frameMode ? [] : (config.referenceSlots?.map((slot) => slot.assetId) ?? []))]);
     const linked = casts.filter((cast) => ids.has(cast.id) || subjectImages.has(cast.id) || (cast.imageResourceId && attached.has(cast.imageResourceId)));
     const lookParents = new Set(linked.filter((cast) => cast.parentId && (ids.has(cast.id) || subjectImages.has(cast.id))).map((cast) => cast.parentId));
     const subjects = linked.filter((cast) => !lookParents.has(cast.id));
@@ -137,9 +144,9 @@ export function buildShotPromptReferences(shot: DramaShot, casts: DramaCast[], c
                   mentionToken: frame.label,
                   active: true,
               }))
-        : buildShotImagePromptReferences(casts, config);
+        : buildShotImagePromptReferences(casts, images, config.prompt);
     const missingImages: CanvasResourceReference[] = shotImageMentionIds(config.prompt)
-        .filter((id) => frameMode || !config.referenceResourceIds.includes(id))
+        .filter((id) => frameMode || !attached.has(id))
         .map((id) => ({
             id: `shot-ref:${id}`,
             nodeId: "",

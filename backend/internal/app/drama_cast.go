@@ -129,8 +129,8 @@ func newDramaCastFromRequest(projectID string, req CreateDramaCastRequest) (mode
 	return cast, nil
 }
 
-func dramaCastDeleteScopeToken(projectID, castID string, revision int64, bindings map[string]map[string]string) string {
-	return dramaCastViewDigest([]any{projectID, castID, revision, bindings})
+func dramaCastDeleteScopeToken(projectID, castID string, revision int64, mediaRefs repository.DramaCastMediaReferences) string {
+	return dramaCastViewDigest([]any{projectID, castID, revision, mediaRefs.Bindings})
 }
 
 func (s *Service) DeleteDramaCast(userID, projectID, castID string, req DeleteDramaCastRequest) error {
@@ -180,7 +180,7 @@ func (s *Service) DeleteDramaCast(userID, projectID, castID string, req DeleteDr
 		if err != nil {
 			return err
 		}
-		if req.DeleteScopeToken != dramaCastDeleteScopeToken(project.ID, castID, current.Revision, mediaRefs.Bindings) {
+		if req.DeleteScopeToken != dramaCastDeleteScopeToken(project.ID, castID, current.Revision, mediaRefs) {
 			conflict := NewAppError(http.StatusConflict, "资产的关联范围已更新，请重新核对后确认删除")
 			conflict.Reason = kernel.ReasonDramaCastDeleteScopeChanged
 			return conflict

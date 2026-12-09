@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
@@ -17,19 +18,69 @@ import (
 
 var dramaShotImageToken = regexp.MustCompile(`@\[shot-image:([^\]\r\n]+)\]`)
 
+type DramaShotReferenceSlot = model.DramaShotReferenceSlot
+
 func dramaShotUsesVideoReferences(kind, operation string) bool {
 	return kind == "video" && (operation == "reference_to_video" || operation == "text_to_video")
 }
 
+func dramaShotSupportsReferenceSlots(kind, operation string) bool {
+	return dramaShotUsesVideoReferences(kind, operation) || kind == "image" && operation == "image_to_image" || kind == "video" && operation == "image_to_video"
+}
+
+func validateDramaShotReferenceSlotInput(kind string, config DramaShotMediaConfig) error {
+	dynamicSubjects := dramaShotUsesVideoReferences(kind, config.Operation)
+	if config.ReferenceSlots == nil || !dramaShotSupportsReferenceSlots(kind, config.Operation) ||
+		dynamicSubjects && config.CustomReferenceSelection != nil && !*config.CustomReferenceSelection {
+		return nil
+	}
+	if len(config.ReferenceSlots) > dramaMaxReferenceLimit {
+		return BadAuthRequest("参考图最多 20 张")
+	}
+	// A legacy resource can still name its old slot when another slot has
+	// since adopted that image. Each binding must match one of those slots.
+	subjects := make(map[string][]string, len(config.ReferenceSlots))
+	for _, slot := range config.ReferenceSlots {
+		assetID := strings.TrimSpace(slot.AssetID)
+		for _, id := range []string{slot.ResourceID, slot.PreviousResourceID} {
+			if id = strings.TrimSpace(id); id != "" {
+				subjects[id] = append(subjects[id], assetID)
+			}
+		}
+	}
+	for _, id := range config.ReferenceResourceIDs {
+		if id = strings.TrimSpace(id); id != "" {
+			if _, exists := subjects[id]; !exists {
+				return BadAuthRequest("参考图选择与槽位不一致，请重新选择")
+			}
+		}
+	}
+	for id, assetID := range config.ReferenceSubjects {
+		boundSubjects := subjects[strings.TrimSpace(id)]
+		if len(boundSubjects) == 0 || slices.Contains(boundSubjects, strings.TrimSpace(assetID)) || !dynamicSubjects && slices.Contains(boundSubjects, "") {
+			continue
+		}
+		return BadAuthRequest("参考图关联的主体与槽位不一致，请重新选择")
+	}
+	return nil
+}
+
 func (s *Service) resolveDramaShotMediaReferences(repo *repository.Repository, userID string, shot model.DramaShot, p model.DramaProduction, kind string, config DramaShotMediaConfig) (DramaShotMediaConfig, string, error) {
 	if !dramaShotUsesVideoReferences(kind, config.Operation) {
+		if config.ReferenceSlots != nil && dramaShotSupportsReferenceSlots(kind, config.Operation) {
+			return resolveDramaShotReferenceSlots(repo, userID, shot.ProjectID, config)
+		}
+		config.ReferenceSlots = nil
 		return config, "", nil
 	}
 	if config.CustomReferenceSelection == nil {
-		custom := len(config.ReferenceResourceIDs) > 0
+		custom := len(config.ReferenceResourceIDs) > 0 || len(config.ReferenceSlots) > 0
 		config.CustomReferenceSelection = &custom
 	}
 	if *config.CustomReferenceSelection {
+		if config.ReferenceSlots != nil {
+			return resolveDramaShotReferenceSlots(repo, userID, shot.ProjectID, config)
+		}
 		return resolveDramaShotReferenceImages(repo, userID, shot.ProjectID, kind, config)
 	}
 	episode, err := repo.DramaEpisode(shot.ProjectID, shot.EpisodeID)
@@ -40,18 +91,27 @@ func (s *Service) resolveDramaShotMediaReferences(repo *repository.Repository, u
 	profile, _ := s.dramaVideoProfileFor(repo, config.Model)
 	previous := config
 	config.ReferenceResourceIDs, config.ReferenceNames, config.ReferenceSubjects = []string{}, nil, nil
+	config.ReferenceSlots = nil
 	config, err = s.defaultDramaShotVideoReferences(repo, shot, p, settings, profile.video, config)
 	if err != nil {
 		return config, "", err
 	}
-	bySubject := make(map[string]string, len(config.ReferenceSubjects))
-	for id, subject := range config.ReferenceSubjects {
-		bySubject[subject] = id
+	previousBySubject := make(map[string]string, len(previous.ReferenceSubjects)+len(previous.ReferenceSlots))
+	for oldID, subject := range previous.ReferenceSubjects {
+		previousBySubject[subject] = oldID
+	}
+	for _, slot := range previous.ReferenceSlots {
+		if oldID := firstNonEmpty(slot.ResourceID, slot.PreviousResourceID); oldID != "" {
+			previousBySubject[slot.AssetID] = oldID
+		}
 	}
 	remapped := map[string]string{}
-	for oldID, subject := range previous.ReferenceSubjects {
-		if id := bySubject[subject]; id != "" && id != oldID {
-			remapped[oldID] = id
+	for i, slot := range config.ReferenceSlots {
+		oldID := previousBySubject[slot.AssetID]
+		if slot.ResourceID == "" {
+			config.ReferenceSlots[i].PreviousResourceID = oldID
+		} else if oldID != "" && oldID != slot.ResourceID {
+			remapped[oldID] = slot.ResourceID
 		}
 	}
 	var previousIDs []string
@@ -59,6 +119,144 @@ func (s *Service) resolveDramaShotMediaReferences(repo *repository.Repository, u
 		previousIDs = previous.ReferenceResourceIDs
 	}
 	return remapDramaShotReferencePrompt(config, remapped, previousIDs), "", nil
+}
+
+func dramaShotReferenceImageReady(repo *repository.Repository, userID, id string) (bool, error) {
+	if id == "" {
+		return false, nil
+	}
+	resource, err := repo.ResourceForUser(userID, id)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return resource.Status == model.ResourceStatusReady && resource.Kind == "image" && strings.HasPrefix(resource.MimeType, "image/"), nil
+}
+
+func dramaShotReferenceSlotName(cast model.DramaCast) string {
+	name := firstNonEmpty(cast.Name, "未命名资产")
+	if cast.LookName != "" {
+		name += "·" + cast.LookName
+	}
+	return name
+}
+
+func dramaShotReferenceSlotKey(slot DramaShotReferenceSlot) string {
+	if assetID := strings.TrimSpace(slot.AssetID); assetID != "" {
+		return "asset:" + assetID
+	}
+	return "resource:" + strings.TrimSpace(firstNonEmpty(slot.ResourceID, slot.PreviousResourceID))
+}
+
+func dramaShotMissingReferenceNames(kind string, config DramaShotMediaConfig) []string {
+	if dramaShotTextWithoutImageMentions(kind, config) {
+		return nil
+	}
+	textVideo := kind == "video" && config.Operation == "text_to_video"
+	missing := []string{}
+	for _, slot := range config.ReferenceSlots {
+		if slot.ResourceID != "" {
+			continue
+		}
+		if !textVideo || slot.PreviousResourceID != "" && strings.Contains(config.Prompt, "@[shot-image:"+slot.PreviousResourceID+"]") {
+			missing = append(missing, slot.Name)
+		}
+	}
+	return missing
+}
+
+func resolveDramaShotReferenceSlots(repo *repository.Repository, userID, projectID string, config DramaShotMediaConfig) (DramaShotMediaConfig, string, error) {
+	previousIDs, previousNames, previousSubjects := config.ReferenceResourceIDs, config.ReferenceNames, config.ReferenceSubjects
+	config.ReferenceSlots = slices.Clone(config.ReferenceSlots)
+	config.ReferenceResourceIDs, config.ReferenceNames, config.ReferenceSubjects = []string{}, map[string]string{}, map[string]string{}
+	for _, frameID := range []string{config.FirstFrameResourceID, config.LastFrameResourceID} {
+		if name := previousNames[frameID]; frameID != "" && name != "" {
+			config.ReferenceNames[frameID] = name
+		}
+		if subject := previousSubjects[frameID]; frameID != "" && subject != "" {
+			config.ReferenceSubjects[frameID] = subject
+		}
+	}
+	seenAssets, seenResources := map[string]bool{}, map[string]bool{}
+	remapped := map[string]string{}
+	var issue string
+	dynamicSubjects := dramaShotUsesVideoReferences("video", config.Operation)
+	for index, slot := range config.ReferenceSlots {
+		slot.AssetID, slot.Name = strings.TrimSpace(slot.AssetID), strings.TrimSpace(slot.Name)
+		oldID := strings.TrimSpace(firstNonEmpty(slot.PreviousResourceID, slot.ResourceID))
+		currentID := strings.TrimSpace(firstNonEmpty(slot.ResourceID, oldID))
+		if slot.AssetID != "" {
+			if dynamicSubjects && seenAssets[slot.AssetID] {
+				return config, "同一主体只能选择一次", nil
+			}
+			seenAssets[slot.AssetID] = true
+			cast, err := repo.DramaCast(projectID, slot.AssetID)
+			switch {
+			case errors.Is(err, gorm.ErrRecordNotFound):
+				slot.Name = firstNonEmpty(slot.Name, "已移除的主体")
+				currentID = ""
+				issue = firstNonEmpty(issue, "参考图片关联的主体不存在或不属于当前作品")
+			case err != nil:
+				return config, "", err
+			default:
+				slot.Name = dramaShotReferenceSlotName(*cast)
+				if dynamicSubjects {
+					currentID = cast.ImageResourceID
+				}
+			}
+		} else {
+			if currentID == "" {
+				return config, "请选择参考图片或关联的主体", nil
+			}
+			slot.Name = firstNonEmpty(slot.Name, previousNames[oldID], "补充图片")
+			if utf8.RuneCountInString(slot.Name) > 120 {
+				return config, "参考图片名称不超过 120 字", nil
+			}
+		}
+		ready, err := dramaShotReferenceImageReady(repo, userID, currentID)
+		if err != nil {
+			return config, "", err
+		}
+		if !ready {
+			slot.ResourceID, slot.PreviousResourceID = "", oldID
+			config.ReferenceSlots[index] = slot
+			if slot.AssetID == "" {
+				issue = firstNonEmpty(issue, "参考图「"+slot.Name+"」不存在、未就绪或不属于当前账号")
+			}
+			continue
+		}
+		if seenResources[currentID] {
+			slot.ResourceID, slot.PreviousResourceID = "", oldID
+			config.ReferenceSlots[index] = slot
+			issue = firstNonEmpty(issue, "多张参考图当前指向同一张主体图片，请移除重复引用后再生成")
+			continue
+		}
+		slot.ResourceID, slot.PreviousResourceID = currentID, ""
+		config.ReferenceSlots[index] = slot
+		seenResources[currentID] = true
+		config.ReferenceResourceIDs = append(config.ReferenceResourceIDs, currentID)
+		if slot.AssetID != "" {
+			config.ReferenceSubjects[currentID] = slot.AssetID
+		} else if subject := previousSubjects[oldID]; subject != "" {
+			config.ReferenceSubjects[currentID] = subject
+		}
+		name := previousNames[oldID]
+		if slot.AssetID == "" {
+			name = slot.Name
+		}
+		if name != "" && name != "补充图片" {
+			config.ReferenceNames[currentID] = name
+		}
+		if oldID != "" && oldID != currentID {
+			remapped[oldID] = currentID
+		}
+	}
+	if slices.Equal(previousIDs, config.ReferenceResourceIDs) {
+		previousIDs = nil
+	}
+	return remapDramaShotReferencePrompt(config, remapped, previousIDs), issue, nil
 }
 
 // Subject references follow the adopted asset across both video modes.
@@ -155,12 +353,19 @@ func remapDramaShotReferencePrompt(config DramaShotMediaConfig, remapped map[str
 }
 
 func lockDramaShotReferenceSubjects(repo *repository.Repository, projectID, kind string, config DramaShotMediaConfig) error {
-	if !dramaShotUsesVideoReferences(kind, config.Operation) {
-		return nil
-	}
 	castIDs := []string{}
-	for _, resourceID := range config.ReferenceResourceIDs {
-		if castID := strings.TrimSpace(config.ReferenceSubjects[strings.TrimSpace(resourceID)]); castID != "" {
+	if len(config.ReferenceSlots) > 0 {
+		for _, slot := range config.ReferenceSlots {
+			if castID := strings.TrimSpace(slot.AssetID); castID != "" {
+				castIDs = append(castIDs, castID)
+			}
+		}
+	} else if dramaShotUsesVideoReferences(kind, config.Operation) {
+		for _, resourceID := range config.ReferenceResourceIDs {
+			castID := strings.TrimSpace(config.ReferenceSubjects[strings.TrimSpace(resourceID)])
+			if castID == "" {
+				continue
+			}
 			castIDs = append(castIDs, castID)
 		}
 	}

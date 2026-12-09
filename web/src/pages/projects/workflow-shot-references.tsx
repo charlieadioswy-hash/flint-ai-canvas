@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Input, Tooltip } from "antd";
-import { ArrowLeft, ArrowLeftRight, Crop, Download, ImagePlus, LoaderCircle, Plus, Replace, X } from "lucide-react";
+import { ArrowLeft, ArrowLeftRight, Crop, Download, ImageOff, ImagePlus, LoaderCircle, Plus, Replace, X } from "lucide-react";
 
 import { AssetLibraryPickerModal } from "@/components/assets/asset-library-picker-modal";
 import { savedDramaPickerImage } from "./studio/drama-picker-image";
@@ -11,7 +11,7 @@ import { cropDataUrl } from "@/lib/canvas/canvas-image-data";
 import { dataUrlToFile } from "@/lib/image-utils";
 import { listDramaCast, listDramaTakes, type DramaCast, type DramaShot } from "@/services/api/drama";
 import { listDramaCastViews } from "@/services/api/drama-cast-views";
-import type { DramaShotMediaConfig } from "@/services/api/drama-shot-media";
+import type { DramaShotMediaConfig, DramaShotReferenceSlot } from "@/services/api/drama-shot-media";
 import { getResource, resourceIdFromStorageKey, uploadResourceFile } from "@/services/api/resources";
 import { downloadBrowserMedia } from "@/services/browser-download";
 import { getCachedResourceBlob } from "@/services/resource-blob-cache";
@@ -21,7 +21,7 @@ import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { WorkflowShotImagePreview } from "./workflow-shot-image-preview";
 import "./workflow-shot-references.css";
 
-type Target = { role: "reference" | "first" | "last"; replaceId?: string };
+type Target = { role: "reference"; slotKey?: string; resourceId?: string } | { role: "first" | "last" };
 type PickedImage = { id: string; name: string; castId?: string };
 type Props = {
     projectId: string;
@@ -41,9 +41,37 @@ function imageName(cast: DramaCast) {
     return `${assetName(cast)} · 当前参考图`;
 }
 
+function referenceSlots(config: DramaShotMediaConfig, kind: Props["kind"]): DramaShotReferenceSlot[] {
+    return config.referenceSlots ?? config.referenceResourceIds.map((resourceId) => ({ assetId: kind === "video" ? config.referenceSubjects?.[resourceId] : undefined, resourceId, name: config.referenceNames?.[resourceId] || "" }));
+}
+
+function referenceSlotKey(slot: DramaShotReferenceSlot, kind: Props["kind"]) {
+    return kind === "video" && slot.assetId ? `asset:${slot.assetId}` : `image:${slot.resourceId || slot.previousResourceId || slot.assetId}`;
+}
+
+function replacementIndex(slots: DramaShotReferenceSlot[], target: Target, kind: Props["kind"]) {
+    if (target.role !== "reference" || !target.slotKey) return -1;
+    const index = slots.findIndex((slot) => referenceSlotKey(slot, kind) === target.slotKey);
+    if (index === -1 || slots[index].resourceId !== target.resourceId) throw new Error("这项参考内容已变化，请重新选择");
+    return index;
+}
+
+function withReferenceSlots(kind: Props["kind"], config: DramaShotMediaConfig, slots: DramaShotReferenceSlot[]): Partial<DramaShotMediaConfig> {
+    return {
+        referenceResourceIds: slots.flatMap((slot) => (slot.resourceId ? [slot.resourceId] : [])),
+        ...(kind === "video"
+            ? {
+                  customReferenceSelection: true,
+                  referenceSubjects: Object.fromEntries(slots.flatMap(({ resourceId, assetId }) => (resourceId && assetId ? [[resourceId, assetId]] : []))),
+              }
+            : {}),
+        ...(kind === "video" || config.referenceSlots !== undefined ? { referenceSlots: slots } : {}),
+    };
+}
+
 function withReferenceSubjects(current: DramaShotMediaConfig, patch: Partial<DramaShotMediaConfig>, image?: PickedImage): Partial<DramaShotMediaConfig> {
     const next = { ...current, ...patch };
-    const subjects = { ...current.referenceSubjects };
+    const subjects = { ...next.referenceSubjects };
     if (image) {
         if (image.castId) subjects[image.id] = image.castId;
         else delete subjects[image.id];
@@ -72,16 +100,16 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
     const textVideoMode = kind === "video" && config.operation === "text_to_video";
     const disabledActions = disabled || Boolean(working);
     const castRows = casts.data?.cast || [];
+    const slots = referenceSlots(config, kind);
     const shotSubjectIds = new Set([shot.sceneCastId, ...parseList(shot.castIdsJson), ...parseList(shot.lookCastIdsJson), ...parseList(shot.propIdsJson)]);
     const automaticImages = kind === "video" && !frameMode && !config.customReferenceSelection && casts.data ? JSON.stringify(castRows.filter((cast) => shotSubjectIds.has(cast.id)).map((cast) => [cast.id, cast.imageResourceId])) : undefined;
     const previousAutomaticImages = useRef<string | undefined>(undefined);
     const changedReferences =
         kind === "video" && !frameMode
-            ? config.referenceResourceIds
-                  .flatMap((id) => {
-                      const castId = config.referenceSubjects?.[id];
-                      const adopted = castId && castRows.find((cast) => cast.id === castId)?.imageResourceId;
-                      return adopted && adopted !== id ? [id, adopted] : [];
+            ? slots
+                  .flatMap(({ assetId, resourceId }) => {
+                      const cast = assetId && castRows.find((item) => item.id === assetId);
+                      return cast && (cast.imageResourceId || "") !== (resourceId || "") ? [assetId, resourceId, cast.imageResourceId] : [];
                   })
                   .join("\n")
             : "";
@@ -106,10 +134,6 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
         [crop],
     );
 
-    const nameOf = (id: string, index = 0) => {
-        const subject = castRows.find((cast) => cast.id === config.referenceSubjects?.[id]) || castRows.find((cast) => cast.imageResourceId === id);
-        return config.referenceNames?.[id] || (subject ? (subject.imageResourceId === id ? imageName(subject) : assetName(subject)) : `参考图片 ${index + 1}`);
-    };
     const apply = (target: Target, image: PickedImage) => {
         const current = latest.current.config;
         const referenceNames = {
@@ -119,26 +143,29 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
                 .join(""),
         };
         if (target.role === "reference") {
-            const ids = current.referenceResourceIds;
-            if (target.replaceId && !ids.includes(target.replaceId)) throw new Error("这张参考图已变化，请重新选择");
-            if (image.id !== target.replaceId && ids.includes(image.id)) throw new Error("已添加这张参考图");
-            const next = target.replaceId ? ids.map((id) => (id === target.replaceId ? image.id : id)) : [...ids, image.id];
+            const currentSlots = referenceSlots(current, kind);
+            const replacement = { assetId: image.castId, resourceId: image.id, name: referenceNames[image.id] };
+            const replaceIndex = replacementIndex(currentSlots, target, kind);
+            if (currentSlots.some((slot, index) => index !== replaceIndex && (slot.resourceId === image.id || (kind === "video" && image.castId && slot.assetId === image.castId)))) throw new Error("已添加这张参考图");
+            const next = replaceIndex === -1 ? [...currentSlots, replacement] : currentSlots.map((slot, index) => (index === replaceIndex ? replacement : slot));
             if (next.length > 20) throw new Error("参考图片最多 20 张");
             latest.current.onChange(
                 withReferenceSubjects(
                     current,
                     {
-                        referenceResourceIds: next,
+                        ...withReferenceSlots(kind, current, next),
                         referenceNames,
                         firstFrameResourceId: "",
                         lastFrameResourceId: "",
-                        ...(kind === "image" ? { operation: "image_to_image" } : { customReferenceSelection: true }),
+                        ...(kind === "image" ? { operation: "image_to_image" } : {}),
                     },
                     image,
                 ),
             );
         } else {
-            latest.current.onChange(withReferenceSubjects(current, { [target.role === "first" ? "firstFrameResourceId" : "lastFrameResourceId"]: image.id, referenceNames, referenceResourceIds: [], operation: "image_to_video" }, image));
+            latest.current.onChange(
+                withReferenceSubjects(current, { [target.role === "first" ? "firstFrameResourceId" : "lastFrameResourceId"]: image.id, referenceNames, referenceResourceIds: [], referenceSlots: undefined, operation: "image_to_video" }, image),
+            );
         }
         setError("");
     };
@@ -190,6 +217,7 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
         if (!crop) return;
         const current = crop;
         void run("正在应用裁剪…", async (ticket) => {
+            replacementIndex(referenceSlots(latest.current.config, kind), current.target, kind);
             const dataUrl = await cropDataUrl(current.url, selection);
             if (!scope.isCurrent(ticket)) return;
             const name = `${current.image.name} · 裁剪`;
@@ -205,24 +233,24 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
     const remove = (target: Target) => {
         const current = latest.current.config;
         if (target.role === "reference") {
-            onChange(
-                withReferenceSubjects(current, {
-                    referenceResourceIds: current.referenceResourceIds.filter((id) => id !== target.replaceId),
-                    ...(kind === "video" ? { customReferenceSelection: true } : {}),
-                }),
-            );
+            const remaining = referenceSlots(current, kind).filter((slot) => referenceSlotKey(slot, kind) !== target.slotKey);
+            onChange(withReferenceSubjects(current, withReferenceSlots(kind, current, remaining)));
         } else onChange(withReferenceSubjects(current, { [target.role === "first" ? "firstFrameResourceId" : "lastFrameResourceId"]: "" }));
     };
-    const card = (target: Target, id: string, label: string, index = 0) => {
-        const name = id ? nameOf(id, index) : label;
-        const cast = casts.data?.cast.find((item) => item.id === config.referenceSubjects?.[id]) || casts.data?.cast.find((item) => item.imageResourceId === id);
+    const card = (target: Target, id: string, label: string, slot?: DramaShotReferenceSlot) => {
+        const missing = Boolean(slot && !id);
+        const subjectId = slot?.assetId || config.referenceSubjects?.[id];
+        const cast = subjectId ? castRows.find((item) => item.id === subjectId) : id ? castRows.find((item) => item.imageResourceId === id) : undefined;
+        const namedResourceId = slot?.previousResourceId || id;
+        const subjectName = cast && (cast.imageResourceId === id ? imageName(cast) : assetName(cast));
+        const name = (id && (config.referenceNames?.[namedResourceId] || subjectName)) || slot?.name || (target.role === "reference" ? label.replace("参考图 ", "参考图片 ") : label);
         return (
-            <div className={`shot-reference-card ${target.role !== "reference" ? "is-frame" : ""}`} key={target.role === "reference" ? id : target.role}>
-                <Tooltip title={id ? "预览图片" : `添加${label}`} placement="top">
+            <div className={`shot-reference-card ${target.role !== "reference" ? "is-frame" : ""}${missing ? " is-missing" : ""}`} key={target.role === "reference" ? target.slotKey : target.role}>
+                <Tooltip title={id ? "预览图片" : missing ? `为${name}选择参考图` : `添加${label}`} placement="top">
                     <button
                         type="button"
                         className="shot-reference-image"
-                        aria-label={id ? `预览${target.role === "reference" ? name : label}` : `选择${label.replace("图", "")}`}
+                        aria-label={id ? `预览${target.role === "reference" ? name : label}` : missing ? `${name}缺图，选择参考图` : `选择${label.replace("图", "")}`}
                         disabled={!id && disabledActions}
                         onClick={() => {
                             setError("");
@@ -230,7 +258,16 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
                             else setPicker({ target, cast });
                         }}
                     >
-                        {id ? <MediaThumb resourceId={id} alt={name} /> : <Plus aria-hidden />}
+                        {id ? (
+                            <MediaThumb resourceId={id} alt={name} />
+                        ) : missing ? (
+                            <>
+                                <ImageOff aria-hidden />
+                                <span>缺少参考图</span>
+                            </>
+                        ) : (
+                            <Plus aria-hidden />
+                        )}
                     </button>
                 </Tooltip>
                 {id ? (
@@ -279,6 +316,14 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
                             </button>
                         </Tooltip>
                     </div>
+                ) : missing ? (
+                    <div className="shot-reference-tools">
+                        <Tooltip title="移除引用" placement="top">
+                            <button type="button" aria-label={`移除${name}引用`} disabled={disabledActions} onClick={() => remove(target)}>
+                                <X aria-hidden />
+                            </button>
+                        </Tooltip>
+                    </div>
                 ) : null}
                 <span className="shot-reference-name" title={name}>
                     {target.role === "reference" ? name : label}
@@ -286,6 +331,7 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
             </div>
         );
     };
+    let readyOrdinal = 0;
     return (
         <>
             <section className="shot-reference-panel" aria-label={frameMode ? "首尾帧图片" : "参考内容"}>
@@ -293,13 +339,13 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
                     <strong>{frameMode ? "首尾帧" : "参考内容"}</strong>
                     {!frameMode ? (
                         <div className="shot-reference-add-actions">
-                            <button type="button" disabled={disabledActions || config.referenceResourceIds.length >= 20} onClick={() => upload({ role: "reference" })}>
+                            <button type="button" disabled={disabledActions || slots.length >= 20} onClick={() => upload({ role: "reference" })}>
                                 <Plus aria-hidden />
                                 本地上传
                             </button>
                             <button
                                 type="button"
-                                disabled={disabledActions || config.referenceResourceIds.length >= 20}
+                                disabled={disabledActions || slots.length >= 20}
                                 onClick={() => {
                                     setError("");
                                     setPicker({ target: { role: "reference" } });
@@ -330,8 +376,8 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
                     </div>
                 ) : (
                     <div className="shot-reference-grid">
-                        {config.referenceResourceIds.map((id, index) => card({ role: "reference", replaceId: id }, id, `参考图 ${index + 1}`, index))}
-                        {!config.referenceResourceIds.length ? (
+                        {slots.map((slot) => card({ role: "reference", slotKey: referenceSlotKey(slot, kind), resourceId: slot.resourceId }, slot.resourceId || "", slot.resourceId ? `参考图 ${++readyOrdinal}` : "参考图", slot))}
+                        {!slots.length ? (
                             <button type="button" className="shot-reference-empty" disabled={disabledActions} onClick={() => setPicker({ target: { role: "reference" } })}>
                                 <ImagePlus aria-hidden />
                                 <span>添加参考内容</span>

@@ -22,7 +22,7 @@ import { WorkflowBatch } from "./workflow-batch";
 import { WorkflowStoryboardPage } from "./workflow-storyboard-page";
 import { WorkflowStoryboardDraft } from "./workflow-storyboard-draft";
 import { WorkflowShotMediaDialog } from "./workflow-shot-media-dialog";
-import { keepWorkflowQuery, useWorkflowJobNavigation, useWorkflowShotVideoGate, workflowPath } from "./workflow-job-navigation";
+import { keepWorkflowQuery, useWorkflowJobNavigation, workflowPath } from "./workflow-job-navigation";
 import { episodeAssetsPending, episodeCanPreview, isWorkflowStepAllowed } from "./workflow-state";
 import "./drama.css";
 import "./simple-studio.css";
@@ -112,8 +112,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
     useEffect(() => setSelection({ owner: selectionOwner, ids: new Set() }), [selectionOwner]);
     const jobsActive = Boolean((summary.jobCounts.queued || 0) + (summary.jobCounts.running || 0));
     const castQuery = useDramaCast(projectId, jobsActive, summary.production.revision);
-    const canOpenVideo = useWorkflowShotVideoGate(castQuery);
-    const navigateToJob = useWorkflowJobNavigation(projectId, canOpenVideo);
+    const navigateToJob = useWorkflowJobNavigation(projectId);
     const refresh = useCallback(async () => {
         await queryClient.invalidateQueries({ queryKey: dramaKeys.episodes(projectId) });
         void invalidate();
@@ -354,7 +353,6 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                         segmentLabel={`第 ${mediaShot.segmentIndex + 1} 段`}
                         initialKind={search.get("media") === "video" ? "video" : search.get("media") === "audio" ? "audio" : "image"}
                         onKindChange={(kind) => replaceQuery(mediaShot.episodeId, (next) => next.set("media", kind), true, true)}
-                        canOpenVideo={canOpenVideo}
                         onSelectShot={(shot, kind) => openShot(shot.episodeId, shot.id, kind, true)}
                         onClose={() => openShot(mediaShot.episodeId, undefined, undefined, true)}
                         onChanged={() => void refresh()}
@@ -544,9 +542,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, on
                                                   onChanged={refresh}
                                                   navigationVersion={navigation.current.version}
                                                   shotEditingUnavailable={Boolean(query?.isError)}
-                                                  onOpenShot={(shot, kind) => {
-                                                      if (kind !== "video" || canOpenVideo(shot)) openShot(episode.id, shot.id, kind);
-                                                  }}
+                                                  onOpenShot={(shot, kind) => openShot(episode.id, shot.id, kind)}
                                                   onEditShot={(shot) => openShot(episode.id, shot.id, "video")}
                                                   onOpenCast={(id) => setCastSelection({ owner: castSelectionOwner, episodeId: episode.id, id })}
                                                   segmentIndex={episode.id === activeEpisodeId ? segmentIndex : undefined}

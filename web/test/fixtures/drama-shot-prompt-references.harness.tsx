@@ -75,6 +75,26 @@ function mediaConfig(overrides: Partial<DramaShotMediaConfig> = {}): DramaShotMe
     return { model: { channelId: "", modelKey: "" }, prompt: "", operation: "text_to_image", aspectRatio: "9:16", resolution: "720p", generateAudio: false, referenceResourceIds: [], ...overrides };
 }
 
+test("旧稿的提示词引用菜单按就绪卡位编号，不提供已缺失的原图", () => {
+    const references = buildShotPromptReferences(
+        shot(),
+        [cast({ imageResourceId: "new-hero" }), cast({ id: "key", kind: "prop", name: "钥匙" })],
+        mediaConfig({
+            operation: "reference_to_video",
+            prompt: "@[shot-image:old-key]留在桌上。",
+            referenceResourceIds: ["old-key", "old-hero"],
+            referenceSubjects: { "old-key": "key", "old-hero": "hero" },
+            referenceSlots: [
+                { assetId: "key", previousResourceId: "old-key", name: "钥匙" },
+                { assetId: "hero", previousResourceId: "old-hero", resourceId: "new-hero", name: "林晚" },
+            ],
+        }),
+        "video",
+    );
+    expect(references.filter((item) => item.id.startsWith("shot-ref:") && !item.mentionMenuHidden).map((item) => [item.label, item.storageKey])).toEqual([["参考图1", "resource:new-hero"]]);
+    expect(references).toContainEqual(expect.objectContaining({ id: "shot-ref:old-key", mentionMenuHidden: true }));
+});
+
 test("中文姓名紧接动作时识别引用并完整保留正文", () => {
     const prompt = "林晚推开门走进长廊，抬头看向窗外。";
     const parts = splitMentionText(prompt, [reference()]);

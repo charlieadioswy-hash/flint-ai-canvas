@@ -1212,36 +1212,29 @@ test("全镜头采用结果就绪时预览采用镜头计数，不再按缺失�
     }
 });
 
-test("分镜卡片进入视频前检查当前镜头的造型、场景和道具图片", async () => {
+test("镜头缺少场景和道具图片时仍可从分镜卡片和任务队列打开视频编辑器", async () => {
     const readyDetail = details.get(ready.id)!;
     const look = { ...subject, id: "work-look", parentId: subject.id, lookName: "工作装", imageResourceId: "look-image" };
     const scene = { ...subject, id: "street", kind: "scene", name: "街口" } as DramaCast;
     const prop = { ...subject, id: "key", kind: "prop", name: "钥匙" } as DramaCast;
-    casts = [subject, look, scene, prop, { ...subject, id: "unrelated", name: "其他角色" }];
+    casts = [subject, look, scene, prop];
     details.set(ready.id, {
         ...readyDetail,
         shots: readyDetail.shots.map((item) => ({ ...item, castIdsJson: '["cast-1"]', lookCastIdsJson: '["work-look"]', propIdsJson: '["key"]', sceneCastId: "street" })),
     });
-    const path = "/projects/project/guide?step=story&episode=ep-ready";
-    const data = summary("completed", [ready]);
-    const view = await renderProduction("story", data, path);
+    const view = await renderProduction("story", summary("completed", [ready]), "/projects/project/guide?step=story&episode=ep-ready");
+    const media = () => view.host.querySelector("[data-media-shot='shot-segment-1']")?.getAttribute("data-media-kind");
     try {
         await click(view.host, "编辑分镜 1 的媒体");
-        expect(calls.warnings).toEqual(["请先生成这些资产的图片：钥匙、街口"]);
-        expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toBe(path);
-        expect(view.host.querySelector("[data-media-shot]")).toBeNull();
+        expect(media()).toBe("video");
+        await click(view.host, "媒体确认返回");
+        expect(media()).toBeUndefined();
+
+        await click(view.host, "定位单镜视频");
+        await waitFor(() => media() === "video");
+        expect(calls.warnings).toHaveLength(0);
     } finally {
         await view.dispose();
-    }
-    casts = [subject, look, { ...scene, imageResourceId: "street-image" }, { ...prop, imageResourceId: "key-image" }];
-    const readyView = await renderProduction("story", data, path);
-    try {
-        await click(readyView.host, "编辑分镜 1 的媒体");
-        await waitFor(() => Boolean(readyView.host.querySelector("[data-media-shot]")));
-        expect(readyView.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("media=video");
-        expect(calls.warnings).toHaveLength(1);
-    } finally {
-        await readyView.dispose();
     }
 });
 

@@ -62,7 +62,7 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 		if _, err := repo.DramaProductionForUpdate(projectID); err != nil {
 			return err
 		}
-		if !dramaShotTextWithoutImageMentions(kind, plan.view.Config) {
+		if kind != "video" || plan.view.Config.Operation != "text_to_video" {
 			if err := lockDramaShotReferenceSubjects(repo, projectID, kind, plan.view.Config); err != nil {
 				return err
 			}

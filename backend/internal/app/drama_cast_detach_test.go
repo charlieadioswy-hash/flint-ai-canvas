@@ -16,7 +16,7 @@ func TestDramaCastDeleteDetachesReferencesAndPreservesPromptIdentity(t *testing.
 	look := model.DramaCast{ID: "look", ProjectID: projectID, Kind: "character", ParentID: f.cast.ID, Name: "原角色", LookName: "雨衣", ImageResourceID: "historic-look"}
 	prop := model.DramaCast{ID: "prop", ProjectID: projectID, Kind: "prop", Name: "雨伞"}
 	mediaOnlyShot := model.DramaShot{ID: "media-only-shot", ProjectID: projectID, EpisodeID: episodeID, Position: 1}
-	media := model.DramaShotMedia{ID: "image-slot", ProjectID: projectID, EpisodeID: episodeID, ShotID: mediaOnlyShot.ID, Kind: "image", ConfigJSON: `{"prompt":"@［镜头主体］","referenceResourceIds":["historic-look"],"referenceSubjects":{"historic-look":"look"}}`}
+	media := model.DramaShotMedia{ID: "image-slot", ProjectID: projectID, EpisodeID: episodeID, ShotID: mediaOnlyShot.ID, Kind: "image", ConfigJSON: `{"prompt":"@［镜头主体］","referenceResourceIds":["historic-look"],"referenceSubjects":{"historic-look":"look"},"referenceSlots":[{"assetId":"look","resourceId":"historic-look","name":"雨衣"}]}`}
 	for _, row := range []any{&look, &prop, &mediaOnlyShot, &media} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
@@ -72,6 +72,9 @@ func TestDramaCastDeleteDetachesReferencesAndPreservesPromptIdentity(t *testing.
 	if err != nil || json.Unmarshal([]byte(stored.ConfigJSON), &config) != nil || len(config.ReferenceSubjects) != 0 || len(config.ReferenceResourceIDs) != 1 || config.ReferenceResourceIDs[0] != look.ImageResourceID || config.Prompt != "@［镜头主体］" {
 		t.Fatalf("pinned image or script lost: %+v, %v", stored, err)
 	}
+	if len(config.ReferenceSlots) != 1 || config.ReferenceSlots[0] != (DramaShotReferenceSlot{ResourceID: look.ImageResourceID, Name: "雨衣"}) {
+		t.Fatalf("ready image should remain selected without the deleted asset: %+v", config.ReferenceSlots)
+	}
 	takes, err := svc.repo.DramaTakes(projectID, look.ID, "cast", 10)
 	if err != nil || len(takes) != 1 || takes[0].ResourceID != look.ImageResourceID {
 		t.Fatalf("deleted look image not kept in history: %+v, %v", takes, err)
@@ -118,6 +121,53 @@ func TestDramaCastDeleteRejectsNewShotMediaBindingAfterReview(t *testing.T) {
 	}
 	if err := f.svc.DeleteDramaCast("usr-drama", projectID, f.cast.ID, fresh); err != nil {
 		t.Fatalf("delete after review: %v", err)
+	}
+}
+
+func TestDramaCastDeleteReviewsAndDetachesMissingShotReference(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideStory)
+	projectID, castID := f.summary.Project.ID, f.cast.ID
+	request := reviewedDramaCastDeletion(t, f.svc, projectID, castID)
+	shot := model.DramaShot{ID: "shot-with-missing-reference", ProjectID: projectID, EpisodeID: f.shot.EpisodeID, Position: 1}
+	media := model.DramaShotMedia{
+		ID: "media-with-missing-reference", ProjectID: projectID, EpisodeID: shot.EpisodeID, ShotID: shot.ID, Kind: "video", Revision: 1,
+		ConfigJSON: `{"prompt":"保留镜头正文","referenceResourceIds":["pinned-image"],"referenceSlots":[{"assetId":"` + castID + `","name":"缺图道具"},{"resourceId":"pinned-image","name":"背景参考"}]}`,
+	}
+	for _, row := range []any{&shot, &media} {
+		if err := f.fake.db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	refs, err := f.svc.repo.DramaCastMediaReferences(projectID, map[string]bool{castID: true})
+	if err != nil || !refs.Shots[shot.ID] {
+		t.Fatalf("deletion impact omitted shot with named missing slot: %+v, %v", refs, err)
+	}
+	err = f.svc.DeleteDramaCast("usr-drama", projectID, castID, request)
+	var conflict *AppError
+	if !errors.As(err, &conflict) || conflict.Reason != "drama_cast_delete_scope_changed" {
+		t.Fatalf("deletion should require fresh review of missing reference: %v", err)
+	}
+	fresh := reviewedDramaCastDeletion(t, f.svc, projectID, castID)
+	task := model.Task{ID: "running-missing-slot-video", UserID: "usr-drama", ProjectID: projectID, Type: "canvas_video", Status: model.TaskStatusRunning}
+	if err := f.fake.db.Create(&task).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.fake.db.Model(&media).Update("task_id", task.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.DeleteDramaCast("usr-drama", projectID, castID, fresh); !isAppErrorStatus(err, 409) {
+		t.Fatalf("an active shot task must prevent detaching the missing slot: %v", err)
+	}
+	if err := f.fake.db.Model(&task).Update("status", model.TaskStatusSucceeded).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := f.svc.DeleteDramaCast("usr-drama", projectID, castID, fresh); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := f.svc.repo.DramaShotMedia(projectID, shot.ID, media.Kind)
+	var config DramaShotMediaConfig
+	if err != nil || stored.Revision != media.Revision+1 || json.Unmarshal([]byte(stored.ConfigJSON), &config) != nil || config.Prompt != "保留镜头正文" || len(config.ReferenceSlots) != 1 || config.ReferenceSlots[0].ResourceID != "pinned-image" {
+		t.Fatalf("only the deleted missing slot should be detached: %+v, %v", stored, err)
 	}
 }
 
