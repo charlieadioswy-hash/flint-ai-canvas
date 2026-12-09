@@ -68,9 +68,10 @@ type DramaShotMediaTakeView struct {
 
 type DramaShotMediaView struct {
 	model.DramaShotMedia
-	Config DramaShotMediaConfig     `json:"config"`
-	Takes  []DramaShotMediaTakeView `json:"takes"`
-	Error  string                   `json:"error,omitempty"`
+	Config     DramaShotMediaConfig     `json:"config"`
+	Takes      []DramaShotMediaTakeView `json:"takes"`
+	TotalTakes int                      `json:"totalTakes"`
+	Error      string                   `json:"error,omitempty"`
 }
 
 type DramaShotMediaPreflight struct {

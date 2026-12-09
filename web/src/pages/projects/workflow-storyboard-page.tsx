@@ -514,6 +514,7 @@ function StoryboardShotCard({
                 )}
                 <span className="drama-storyboard-shot-time">{(shot.durationMs / 1000).toFixed(1)}s</span>
             </button>
+            {video && state.tone !== "error" ? <span className="drama-storyboard-shot-versions">{video.totalTakes ?? video.takes.length} 个版本</span> : null}
             <div className="drama-storyboard-shot-content">
                 <header>
                     <h5 title={name}>{name}</h5>

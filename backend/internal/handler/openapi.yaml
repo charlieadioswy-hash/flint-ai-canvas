@@ -6218,6 +6218,45 @@ paths:
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/shots/{shotId}/media/{kind}:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+      - { in: path, name: shotId, required: true, schema: { type: string } }
+      - { in: path, name: kind, required: true, schema: { type: string, enum: [image, video, audio] } }
+    get:
+      tags: [dramas]
+      summary: 读取镜头媒体与版本记录
+      description: 返回指定镜头和媒体类型的当前配置、采用结果及最新 100 个版本。totalTakes 是同一范围的全部版本数，含排队、运行、成功、失败及取消的生成记录。
+      responses:
+        "200":
+          description: 成功信封，data 为镜头媒体详情
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [config, takes, totalTakes]
+                        properties:
+                          config: { $ref: "#/components/schemas/DramaShotMediaConfig" }
+                          totalTakes: { type: integer, minimum: 0 }
+                          takes:
+                            type: array
+                            maxItems: 100
+                            items:
+                              type: object
+                              required: [id, version, status, current]
+                              properties:
+                                id: { type: string }
+                                version: { type: integer, minimum: 1 }
+                                status: { type: string }
+                                current: { type: boolean }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
   /dramas/{id}/shots/{shotId}/media/{kind}/quote:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string } }

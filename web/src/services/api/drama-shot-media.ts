@@ -62,6 +62,7 @@ export type DramaShotMedia = {
     status: string;
     config: DramaShotMediaConfig;
     takes: DramaShotMediaTake[];
+    totalTakes?: number;
     error?: string;
 };
 

@@ -49,6 +49,41 @@ func shotMediaConfirmed(t *testing.T, s *Service, op string) DramaShotMediaActio
 	return DramaShotMediaActionRequest{ExpectedRevision: &preflight.Revision, BaseRevision: &preflight.BaseRevision, ConfirmationToken: preflight.ConfirmationToken, ClientOperationID: op}
 }
 
+func TestDramaShotMediaReturnsTotalBeyondHistoryWindow(t *testing.T) {
+	const user, project, shot = "user", "drama-project", "real-shot"
+	s, db, empty := shotMediaFixture(t)
+	if empty.TotalTakes != 0 || len(empty.Takes) != 0 {
+		t.Fatalf("a new shot should have zero video versions: %+v", empty)
+	}
+	takes := make([]model.DramaTake, 100)
+	for i := range takes {
+		takes[i] = model.DramaTake{ID: newID(), ProjectID: project, OwnerID: shot, Kind: "shot_video", Version: i + 1}
+	}
+	takes = append(takes,
+		model.DramaTake{ID: "other-image", ProjectID: project, OwnerID: shot, Kind: "shot_image", Version: 1},
+		model.DramaTake{ID: "other-shot", ProjectID: project, OwnerID: "other-shot", Kind: "shot_video", Version: 1},
+		model.DramaTake{ID: "other-project", ProjectID: "other-project", OwnerID: shot, Kind: "shot_video", Version: 1},
+	)
+	if err := db.Create(&takes).Error; err != nil {
+		t.Fatal(err)
+	}
+	task, err := s.ExecuteDramaShotMedia(user, project, shot, "video", shotMediaConfirmed(t, s, "submit-with-full-history"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Update("status", model.TaskStatusFailed).Error; err != nil {
+		t.Fatal(err)
+	}
+	view := mustShotMedia(t, s)
+	if view.TotalTakes != 101 || len(view.Takes) != 100 {
+		t.Fatalf("total versions = %d, listed = %d, want 101 and 100", view.TotalTakes, len(view.Takes))
+	}
+	latest := view.Takes[0]
+	if latest.Version != 101 || latest.Status != string(model.TaskStatusFailed) || latest.TaskID != task.ID || view.Takes[99].Version != 2 {
+		t.Fatalf("expected newest first, including the actual failed submission: first = %+v, last = %+v", latest, view.Takes[99])
+	}
+}
+
 func TestDramaShotMediaGeneratesOverlongShotBeforeGuideConfirmation(t *testing.T) {
 	s, db, saved := shotMediaFixture(t)
 	if err := s.repo.UpdateDramaProduction("drama-project", map[string]any{"guide_step": model.DramaGuideAssets, "stage": model.DramaStageProduce}); err != nil {

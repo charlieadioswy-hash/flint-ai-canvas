@@ -23,7 +23,7 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 	if err != nil {
 		return DramaShotMediaView{}, err
 	}
-	takes, err := s.repo.DramaTakes(projectID, shotID, "shot_"+kind, 100)
+	takes, total, err := s.repo.DramaTakesWithTotal(projectID, shotID, "shot_"+kind)
 	if err != nil {
 		return DramaShotMediaView{}, err
 	}
@@ -59,7 +59,7 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 		}
 		row, config = fresh, freshConfig
 	}
-	result := DramaShotMediaView{DramaShotMedia: row, Config: config, Takes: views}
+	result := DramaShotMediaView{DramaShotMedia: row, Config: config, Takes: views, TotalTakes: total}
 	for index := range result.Takes {
 		take := &result.Takes[index]
 		take.Current = take.ID == row.CurrentTakeID && take.ResourceID != "" && take.ResourceID == row.ResourceID

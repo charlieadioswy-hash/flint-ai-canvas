@@ -677,6 +677,7 @@ function ShotMediaEditor({
     const resolution = dramaVideoResolutionValue(model, savedResolution) || savedResolution;
     const videoTiers = isVideo ? dramaVideoResolutionTiers(model ? [model] : [], savedResolution) : [];
     const previewTake = current?.takes.find((take) => take.id === previewTakeId);
+    const listedTakeCount = current?.takes.length ?? 0;
     let generateLabel = generationLabel(isVideo ? "生成视频" : "生成图片", displayedPrice, pricing === draftKey);
     if (busy === "execute") generateLabel = quote?.uncertain ? "核对中…" : "提交中…";
     else if (quote?.uncertain) generateLabel = "核对提交结果";
@@ -918,7 +919,10 @@ function ShotMediaEditor({
                 <aside className="drama-shot-media-output" aria-label="镜头媒体结果与版本">
                     <header>
                         <strong>版本记录</strong>
-                        <span>{current?.takes.length || 0} 个版本</span>
+                        <span>
+                            {(current?.totalTakes ?? listedTakeCount) > listedTakeCount ? "最近 " : ""}
+                            {listedTakeCount} 个版本
+                        </span>
                     </header>
                     {current?.takes.length ? (
                         current.takes.map((take) => (

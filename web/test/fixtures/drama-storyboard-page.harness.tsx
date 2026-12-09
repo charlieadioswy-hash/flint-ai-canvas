@@ -3,6 +3,7 @@ import { Window } from "happy-dom";
 import { createElement, type ReactNode } from "react";
 import { create } from "zustand";
 import type { DramaEpisodeDetail, DramaEpisodeStyle, DramaGenerationConfigurationPatch, DramaModelChoice, DramaModelOption, DramaSettings, DramaShot, DramaSummary, UpdateDramaEpisodeStyleRequest } from "@/services/api/drama";
+import type { DramaShotMediaTake } from "@/services/api/drama-shot-media";
 
 const browser = new Window({ url: "http://localhost/projects/p?step=story" });
 // Exercise the actual page with the built-in methods available on older build targets.
@@ -226,14 +227,13 @@ mock.module("@/services/api/drama", () => ({
         return saved;
     },
 }));
-const mediaStates = new Map<string, Error | { status: string; resourceId?: string; config?: { prompt: string; promptSourceHash: string } }>();
-mock.module("@/services/api/drama-shot-media", () => ({
-    getDramaShotMedia: async (_projectId: string, shotId: string, kind: string) => {
-        const media = mediaStates.get(`${shotId}:${kind}`);
-        if (media instanceof Error) throw media;
-        return { id: "", status: "idle", shotId, kind, takes: [], ...media };
-    },
-}));
+const mediaStates = new Map<string, Error | { status: string; resourceId?: string; config?: { prompt: string; promptSourceHash: string }; totalTakes?: number; takes?: Pick<DramaShotMediaTake, "id" | "status" | "resourceId" | "current">[] }>();
+const readShotMedia = mock(async (_projectId: string, shotId: string, kind: string) => {
+    const media = mediaStates.get(`${shotId}:${kind}`);
+    if (media instanceof Error) throw media;
+    return { id: "", status: "idle", shotId, kind, takes: [], ...media };
+});
+mock.module("@/services/api/drama-shot-media", () => ({ getDramaShotMedia: readShotMedia }));
 const { WorkflowStoryboardPage } = await import("@/pages/projects/workflow-storyboard-page");
 const { WorkflowStoryboardDraft } = await import("@/pages/projects/workflow-storyboard-draft");
 const { WorkflowModeDialog } = await import("@/pages/projects/workflow-mode-dialog");
@@ -902,6 +902,70 @@ async function mountVideoFilter(status: string, data = detail) {
     return mount(videoFilterPage(status, data));
 }
 
+test("分镜卡片显示各镜头的视频版本数，并复用现有媒体读取", async () => {
+    mediaStates.set("s1:video", {
+        status: "ready",
+        resourceId: "video-1",
+        takes: [
+            { id: "first-video-current", status: "ready", resourceId: "video-1", current: true },
+            { id: "first-video-failed", status: "failed", resourceId: "", current: false },
+        ],
+    });
+    mediaStates.set("s2:video", { status: "ready", resourceId: "video-2", totalTakes: 1, takes: [{ id: "second-video-current", status: "ready", resourceId: "video-2", current: true }] });
+    mediaStates.set("s3:video", { status: "idle", totalTakes: 0 });
+    mediaStates.set("s3:image", { status: "ready", resourceId: "image-3", takes: [{ id: "third-image-current", status: "ready", resourceId: "image-3", current: true }] });
+    readShotMedia.mockClear();
+    const view = await mountVideoFilter("all", {
+        ...detail,
+        shots: shots.map((shot) => ({ ...shot, segmentIndex: 0 })),
+        segments: [{ ...detail.segments[0], shotIds: ["s1", "s2", "s3"] }],
+    });
+    try {
+        const cards = [...view.host.querySelectorAll(".drama-storyboard-shot")];
+        expect(cards.map((card) => card.querySelector(".drama-storyboard-shot-versions")?.textContent)).toEqual(["2 个版本", "1 个版本", "0 个版本"]);
+        expect(readShotMedia.mock.calls.map(([, shotId, kind]) => `${shotId}:${kind}`).sort()).toEqual(["s1:image", "s1:video", "s2:image", "s2:video", "s3:image", "s3:video"]);
+    } finally {
+        await view.close();
+        mediaStates.clear();
+    }
+});
+
+test("分镜角标显示历史总数，刷新失败时隐藏并可重试", async () => {
+    const videoWithHistory = (totalTakes: number) => ({
+        status: "ready",
+        resourceId: `video-${totalTakes}`,
+        totalTakes,
+        takes: Array.from({ length: 100 }, (_, offset) => ({
+            id: `take-${totalTakes - offset}`,
+            status: "ready",
+            resourceId: `video-${totalTakes - offset}`,
+            current: offset === 0,
+        })),
+    });
+    mediaStates.set("s1:video", videoWithHistory(101));
+    const view = await mountVideoFilter("all");
+    const counts = () => [...view.host.querySelectorAll(".drama-storyboard-shot")].map((card) => card.querySelector(".drama-storyboard-shot-versions")?.textContent);
+    try {
+        const queryKey = ["drama-shot-media", "user", "p", "s1", "video"];
+        expect(counts()).toEqual(["101 个版本", "0 个版本"]);
+        mediaStates.set("s1:video", new Error("刷新媒体时读取失败"));
+        await act(async () => {
+            await view.client.invalidateQueries({ queryKey, exact: true });
+            await settle();
+        });
+        expect(view.client.getQueryData<{ totalTakes: number }>(queryKey)?.totalTakes).toBe(101);
+        expect(counts()).toEqual([undefined, "0 个版本"]);
+
+        mediaStates.set("s1:video", videoWithHistory(102));
+        await click(view.host, "重试读取视频状态");
+        await act(settle);
+        expect(counts()).toEqual(["102 个版本", "0 个版本"]);
+    } finally {
+        await view.close();
+        mediaStates.clear();
+    }
+});
+
 test("就绪筛选只显示已有单镜视频的镜头，图片和旧段视频状态不参与筛选", async () => {
     for (const imageStatus of ["failed", "queued", "stale"]) {
         mediaStates.set("s1:image", { status: imageStatus, resourceId: "image-1" });
@@ -967,6 +1031,7 @@ test("状态读取失败不混入就绪或生成失败筛选，可原地重试�
         expect(view.host.textContent).toContain("重试读取视频状态");
         await view.render(videoFilterPage("all"));
         expect(cards().map((card) => card.getAttribute("data-tone"))).toEqual(["error", "ready"]);
+        expect(cards()[0].querySelector(".drama-storyboard-shot-versions")).toBeNull();
 
         await view.render(videoFilterPage("ready"));
         mediaStates.set("s1:video", { status: "ready", resourceId: "video-1" });
@@ -1007,7 +1072,7 @@ test("预览保留打开时的视频，即使镜头换版或被筛选隐藏", as
         const opened = player();
         expect(opened?.getAttribute("src")).toBe("/resources/old-video");
         await act(async () => {
-            view.client.setQueryData(["drama-shot-media", "user", shots[0].projectId, shots[0].id, "video"], { status: "ready", resourceId: "new-video" });
+            view.client.setQueryData(["drama-shot-media", "user", shots[0].projectId, shots[0].id, "video"], { status: "ready", resourceId: "new-video", takes: [] });
             await settle();
         });
         expect(view.host.querySelector(".drama-storyboard-shot-cover video")?.getAttribute("src")).toBe("/resources/new-video");

@@ -13,16 +13,22 @@ import (
 // 短剧与精修画布之间的数据：产物版本读取、外部视频采用，以及短剧持有的资源引用。
 // 作品花费（含画布精修）的汇总在 drama_billing.go 的 DramaBillingTotals。
 
+const dramaTakeMaxPageSize = 100
+
+func (r *Repository) dramaTakeQuery(projectID, ownerID, kind string) *gorm.DB {
+	return r.db.Model(&model.DramaTake{}).Where("project_id = ? AND owner_id = ? AND kind = ?", projectID, ownerID, kind)
+}
+
 // DramaTakes 返回某个产物最近的版本，新版本在前。
 func (r *Repository) DramaTakes(projectID string, ownerID string, kind string, limit int) ([]model.DramaTake, error) {
 	return r.DramaTakesBefore(projectID, ownerID, kind, "", limit)
 }
 
 func (r *Repository) DramaTakesBefore(projectID, ownerID, kind, beforeTakeID string, limit int) ([]model.DramaTake, error) {
-	if limit <= 0 || limit > 100 {
+	if limit <= 0 || limit > dramaTakeMaxPageSize {
 		limit = 50
 	}
-	query := r.db.Where("project_id = ? AND owner_id = ? AND kind = ?", projectID, ownerID, kind)
+	query := r.dramaTakeQuery(projectID, ownerID, kind)
 	if beforeTakeID != "" {
 		var cursor model.DramaTake
 		if err := query.Session(&gorm.Session{}).Select("id", "version").Where("id = ?", beforeTakeID).Take(&cursor).Error; err != nil {
@@ -33,6 +39,27 @@ func (r *Repository) DramaTakesBefore(projectID, ownerID, kind, beforeTakeID str
 	var takes []model.DramaTake
 	err := query.Order("version desc, id desc").Limit(limit).Find(&takes).Error
 	return takes, err
+}
+
+// DramaTakesWithTotal 在同一查询中读取版本窗口及其完整计数，避免并发新增时两者读到不同快照。
+func (r *Repository) DramaTakesWithTotal(projectID, ownerID, kind string) ([]model.DramaTake, int, error) {
+	var rows []struct {
+		model.DramaTake `gorm:"embedded"`
+		Total           int
+	}
+	err := r.dramaTakeQuery(projectID, ownerID, kind).
+		Select("drama_takes.*, COUNT(*) OVER () AS total").Order("version desc, id desc").Limit(dramaTakeMaxPageSize).Scan(&rows).Error
+	if err != nil {
+		return nil, 0, err
+	}
+	if len(rows) == 0 {
+		return nil, 0, nil
+	}
+	takes := make([]model.DramaTake, len(rows))
+	for i, row := range rows {
+		takes[i] = row.DramaTake
+	}
+	return takes, rows[0].Total, nil
 }
 
 func (r *Repository) LatestDramaResourceTake(projectID, ownerID, kind, resourceID string) (*model.DramaTake, error) {

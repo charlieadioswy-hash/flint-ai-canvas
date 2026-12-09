@@ -291,10 +291,9 @@
     inset: 0;
 }
 
-.drama-storyboard-shot-time {
+.drama-storyboard-shot-time,
+.drama-storyboard-shot-versions {
     position: absolute;
-    bottom: var(--space-2);
-    left: var(--space-2);
     display: inline-flex;
     align-items: center;
     padding: var(--space-1) var(--space-2);
@@ -302,6 +301,19 @@
     color: var(--foreground);
     background: var(--surface);
     font-size: var(--fs-micro);
+}
+
+.drama-storyboard-shot-time {
+    bottom: var(--space-2);
+    left: var(--space-2);
+}
+
+.drama-storyboard-shot-versions {
+    inset-block-start: var(--space-2);
+    inset-inline-end: var(--space-2);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    pointer-events: none;
 }
 
 .drama-storyboard-shot-content {

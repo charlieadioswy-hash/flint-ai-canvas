@@ -1080,6 +1080,39 @@ test("单镜视频首次刷新失败后同步真实任务版本，完成后恢�
     }
 });
 
+test("历史版本超出列表窗口时，编辑器标明当前展示的是最近版本", async () => {
+    const view = await mount(
+        true,
+        () => {
+            server.video = {
+                ...server.video,
+                totalTakes: 101,
+                takes: Array.from({ length: 100 }, (_, index) => ({
+                    id: `take-${index}`,
+                    projectId: "project-a",
+                    ownerId: "real-shot",
+                    kind: "shot_video",
+                    version: 101 - index,
+                    resourceId: "",
+                    taskId: "",
+                    prompt: "",
+                    durationMs: 0,
+                    createdAt: "",
+                    status: "failed",
+                    current: false,
+                })),
+            };
+        },
+        "video",
+    );
+    try {
+        expect(view.host.querySelector(".drama-shot-media-output > header")?.textContent).toContain("最近 100 个版本");
+        expect(view.host.querySelectorAll(".drama-shot-media-take")).toHaveLength(100);
+    } finally {
+        await view.close();
+    }
+});
+
 test("重做失败后可重新采用当前视频", async () => {
     const view = await mount(
         true,
