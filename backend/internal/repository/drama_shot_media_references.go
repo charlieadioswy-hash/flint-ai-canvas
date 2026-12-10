@@ -22,16 +22,28 @@ func (r *Repository) DramaShotMediaResourceReferences(userID string, resourceIDs
 	if err := r.db.Where("project_id IN (?)", projects).Find(&slots).Error; err != nil {
 		return nil, err
 	}
+	type inputResources struct {
+		ReferenceResourceIDs []string `json:"referenceResourceIds"`
+		FirstFrameResourceID string   `json:"firstFrameResourceId"`
+		LastFrameResourceID  string   `json:"lastFrameResourceId"`
+	}
 	for _, slot := range slots {
 		var config struct {
-			ReferenceResourceIDs []string `json:"referenceResourceIds"`
-			FirstFrameResourceID string   `json:"firstFrameResourceId"`
-			LastFrameResourceID  string   `json:"lastFrameResourceId"`
+			inputResources
+			GroupReferences map[string]inputResources `json:"groupReferences"`
 		}
 		if err := json.Unmarshal([]byte(slot.ConfigJSON), &config); err != nil {
 			return nil, err
 		}
-		ids := append(append([]string{}, config.ReferenceResourceIDs...), config.FirstFrameResourceID, config.LastFrameResourceID, slot.ResourceID)
+		ids := []string{slot.ResourceID}
+		add := func(input inputResources) {
+			ids = append(ids, input.ReferenceResourceIDs...)
+			ids = append(ids, input.FirstFrameResourceID, input.LastFrameResourceID)
+		}
+		add(config.inputResources)
+		for _, input := range config.GroupReferences {
+			add(input)
+		}
 		seen := map[string]bool{}
 		for _, id := range ids {
 			if id != "" && wanted[id] && !seen[id] {

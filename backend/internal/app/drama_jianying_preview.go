@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"slices"
 	"sort"
@@ -14,6 +15,7 @@ import (
 
 	"yingce/backend/internal/jianying"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/production"
 
 	"gorm.io/gorm"
 )
@@ -21,6 +23,7 @@ import (
 // 预检只读元数据和每份媒体的首字节，不生成 ZIP 或保存用户本机目录。
 type DramaJianyingSegmentPreview struct {
 	Index             int    `json:"index"`
+	TakeID            string `json:"takeId,omitempty"`
 	ShotNumber        int    `json:"shotNumber,omitempty"`
 	Title             string `json:"title"`
 	Included          bool   `json:"included"`
@@ -50,10 +53,11 @@ type dramaJianyingMedia struct {
 }
 
 type dramaJianyingVideo struct {
-	Item     DramaJianyingSegmentPreview
-	Resource *model.Resource
-	Shots    []model.DramaShot
-	CoverID  string
+	Item            DramaJianyingSegmentPreview
+	Resource        *model.Resource
+	Shots           []model.DramaShot
+	CoverID         string
+	CaptionsOmitted bool
 }
 
 type dramaJianyingPlan struct {
@@ -103,7 +107,7 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 		if err := validateDramaVideoTakeIDs(req.TakeIDs); err != nil {
 			return nil, err
 		}
-		videos, err = s.dramaJianyingSelectedVideos(userID, project.ID, episode.ID, req.TakeIDs, shots, byShots)
+		videos, err = s.dramaJianyingSelectedVideos(userID, project.ID, episode.ID, req.TakeIDs, shots, byShots, req.Captions)
 	} else {
 		segments, segmentsErr := s.repo.DramaSegments(episode.ID)
 		if segmentsErr != nil {
@@ -122,6 +126,7 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 		fingerprints = append(fingerprints, req.TakeIDs)
 	}
 	usesShots := slices.ContainsFunc(videos, func(video dramaJianyingVideo) bool { return video.Item.ShotNumber > 0 })
+	omittedCaptions := 0
 	for order, video := range videos {
 		item, resource := video.Item, video.Resource
 		if item.Reason == "" {
@@ -162,6 +167,9 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 		clip := jianying.Clip{FileName: fileName, Name: fileName, DurationUs: item.DurationMs * 1000, Width: resource.Width, Height: resource.Height}
 		plan.Media = append(plan.Media, dramaJianyingMedia{Resource: resource, Clip: clip})
 		if req.Captions {
+			if video.CaptionsOmitted {
+				omittedCaptions++
+			}
 			plan.Captions = append(plan.Captions, dramaSegmentCaptions(video.Shots, preview.DurationMs*1000, clip.DurationUs)...)
 		}
 		preview.DurationMs += item.DurationMs
@@ -197,7 +205,10 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	if preview.CaptionCount > 0 {
 		preview.Warnings = append(preview.Warnings, "台词字幕按分镜时长估算，不是语音识别；导入后请核对字幕时间")
 	}
-	payload, err := json.Marshal([]any{userID, project.ID, project.Name, episode.ID, episode.Number, root, width, height, req.Captions, fingerprints, plan.Captions})
+	if omittedCaptions > 0 {
+		preview.Warnings = append(preview.Warnings, fmt.Sprintf("%d 个所选版本无法核对生成时的台词或部分台词，已省略对应字幕，可在剪映中识别字幕", omittedCaptions))
+	}
+	payload, err := json.Marshal([]any{userID, project.ID, project.Name, episode.ID, episode.Number, root, width, height, req.Captions, fingerprints, plan.Captions, omittedCaptions})
 	if err != nil {
 		return nil, err
 	}
@@ -206,8 +217,8 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 	return plan, nil
 }
 
-func (s *Service) dramaJianyingSelectedVideos(userID, projectID, episodeID string, ids []string, shots []model.DramaShot, byShots map[int][]model.DramaShot) ([]dramaJianyingVideo, error) {
-	takes, err := selectedDramaVideoTakes(s.repo, userID, projectID, episodeID, ids)
+func (s *Service) dramaJianyingSelectedVideos(userID, projectID, episodeID string, ids []string, shots []model.DramaShot, byShots map[int][]model.DramaShot, captions bool) ([]dramaJianyingVideo, error) {
+	takes, err := selectedDramaVideoTakes(s.repo, userID, projectID, episodeID, ids, captions)
 	if err != nil {
 		return nil, err
 	}
@@ -218,17 +229,24 @@ func (s *Service) dramaJianyingSelectedVideos(userID, projectID, episodeID strin
 	videos := make([]dramaJianyingVideo, 0, len(takes))
 	for _, take := range takes {
 		row, video := take.Row, take.Video
-		item := DramaJianyingSegmentPreview{DurationMs: video.DurationMs, DurationEstimated: video.DurationEstimated}
-		var sourceShots []model.DramaShot
+		item := DramaJianyingSegmentPreview{Index: -1, TakeID: row.ID, DurationMs: video.DurationMs, DurationEstimated: video.DurationEstimated}
+		var captionShots []model.DramaShot
+		captionsOmitted := captions
 		switch {
 		case row.ShotID != "":
 			item.ShotNumber = shotNumbers[row.ShotID]
 			item.Title = "历史分镜"
+			var shot *model.DramaShot
 			if item.ShotNumber > 0 {
-				shot := shots[item.ShotNumber-1]
+				shot = &shots[item.ShotNumber-1]
 				item.Index = shot.SegmentIndex
 				item.Title = firstNonEmpty(shot.Name, shot.Scene, fmt.Sprintf("分镜 %d", item.ShotNumber))
-				sourceShots = []model.DramaShot{shot}
+			}
+			if captions {
+				if dialogue, verified := dramaVideoTakeShotCaption(row.TaskInputJSON, row.Prompt, shot); verified {
+					captionShots = []model.DramaShot{{Dialogue: dialogue}}
+					captionsOmitted = false
+				}
 			}
 		case row.GroupShotIDsJSON != "":
 			item.Title = "连续镜头组"
@@ -236,27 +254,74 @@ func (s *Service) dramaJianyingSelectedVideos(userID, projectID, episodeID strin
 			if err := json.Unmarshal([]byte(row.GroupShotIDsJSON), &shotIDs); err != nil {
 				return nil, err
 			}
+			var members []model.DramaShot
 			for _, id := range shotIDs {
 				number := shotNumbers[id]
 				if number == 0 {
-					// 有成员镜头已删除时，现有台词无法为这条历史组视频提供完整时间线。
-					sourceShots = nil
+					members = nil
 					break
 				}
-				sourceShots = append(sourceShots, shots[number-1])
+				members = append(members, shots[number-1])
 			}
-			if len(sourceShots) > 0 {
-				item.Index = sourceShots[0].SegmentIndex
-				item.Title = fmt.Sprintf("连续镜头组（镜头 %d–%d）", shotNumbers[sourceShots[0].ID], shotNumbers[sourceShots[len(sourceShots)-1].ID])
+			if len(members) > 0 {
+				item.Index = members[0].SegmentIndex
+				item.Title = fmt.Sprintf("连续镜头组（镜头 %d–%d）", shotNumbers[members[0].ID], shotNumbers[members[len(members)-1].ID])
 			}
-		default:
+			if captions {
+				captionShots, captionsOmitted = dramaVideoTakeGroupCaptions(row.TaskInputJSON, len(shotIDs))
+			}
+		case row.SegmentIndex != nil:
 			item.Index = *row.SegmentIndex
-			sourceShots = byShots[item.Index]
-			item.Title = dramaSegmentTitle(sourceShots, item.Index)
+			item.Title = dramaSegmentTitle(byShots[item.Index], item.Index)
+		default:
+			item.Title = "历史剧情段"
 		}
-		videos = append(videos, dramaJianyingVideo{Item: item, Resource: &video.Resource, Shots: sourceShots})
+		videos = append(videos, dramaJianyingVideo{Item: item, Resource: &video.Resource, Shots: captionShots, CaptionsOmitted: captionsOmitted})
 	}
 	return videos, nil
+}
+
+func dramaVideoTakeShotCaption(taskInputJSON, prompt string, shot *model.DramaShot) (string, bool) {
+	var input struct {
+		Metadata struct {
+			Source           string  `json:"source"`
+			ScriptHash       string  `json:"dramaShotScriptHash"`
+			VerifiedDialogue *string `json:"dramaShotVerifiedDialogue"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal([]byte(taskInputJSON), &input) != nil || input.Metadata.Source != "drama_shot_media" {
+		return "", false
+	}
+	if input.Metadata.VerifiedDialogue != nil {
+		return *input.Metadata.VerifiedDialogue, true
+	}
+	if shot != nil && input.Metadata.ScriptHash == dramaShotScriptHash(*shot) && production.ShotVideoPromptConfirmsDialogue(prompt, shot.Speaker, shot.Dialogue, false) {
+		return shot.Dialogue, true
+	}
+	return "", false
+}
+
+func dramaVideoTakeGroupCaptions(taskInputJSON string, count int) ([]model.DramaShot, bool) {
+	var input struct {
+		Metadata struct {
+			Source   string                  `json:"source"`
+			Captions []dramaShotGroupCaption `json:"dramaShotGroupCaptions"`
+		} `json:"metadata"`
+	}
+	if json.Unmarshal([]byte(taskInputJSON), &input) != nil || input.Metadata.Source != "drama_shot_media" || len(input.Metadata.Captions) != count {
+		return nil, true
+	}
+	shots := make([]model.DramaShot, count)
+	omitted := false
+	for i, caption := range input.Metadata.Captions {
+		shots[i].DurationMs = caption.DurationMs
+		if caption.Verified {
+			shots[i].Dialogue = caption.Dialogue
+		} else {
+			omitted = true
+		}
+	}
+	return shots, omitted
 }
 
 func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect string, shots []model.DramaShot, segments []model.DramaSegment, byShots map[int][]model.DramaShot) ([]dramaJianyingVideo, error) {
@@ -335,17 +400,39 @@ func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect strin
 }
 
 func (s *Service) dramaDraftResourceReadable(userID string, resource *model.Resource) bool {
+	readable, _ := s.probeDramaDraftResource(userID, resource)
+	return readable
+}
+
+func (s *Service) probeDramaDraftResource(userID string, resource *model.Resource) (bool, error) {
 	stream, err := s.OpenResourceRange(userID, resource.ID, "bytes=0-0")
 	if err != nil {
-		return false
+		if errors.Is(err, os.ErrNotExist) || errors.Is(err, gorm.ErrRecordNotFound) {
+			return false, nil
+		}
+		failure := classifyStorageError(err)
+		if failure.Code == "NoSuchKey" || failure.StatusCode == http.StatusNotFound && (failure.Code == "" || failure.Code == "NotFound") {
+			return false, nil
+		}
+		return false, err
 	}
 	defer stream.Body.Close()
+	if stream.StatusCode == http.StatusRequestedRangeNotSatisfiable {
+		// The first byte was requested, so this object cannot contain the saved video.
+		return false, nil
+	}
+	if stream.StatusCode < http.StatusOK || stream.StatusCode >= http.StatusMultipleChoices {
+		return false, fmt.Errorf("读取媒体返回 HTTP %d", stream.StatusCode)
+	}
 	if file, ok := stream.Body.(*os.File); ok {
 		info, err := file.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() != resource.Size {
-			return false
+		if err != nil {
+			return false, err
+		}
+		if !info.Mode().IsRegular() || info.Size() != resource.Size {
+			return false, nil
 		}
 	}
 	_, err = io.CopyN(io.Discard, stream.Body, 1)
-	return err == nil
+	return err == nil, err
 }

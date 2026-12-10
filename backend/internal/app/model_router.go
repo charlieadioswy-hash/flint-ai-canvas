@@ -218,7 +218,7 @@ func (s *Service) ResolveLogicalModel(access *userGroupAccess, logicalModelID st
 	if err != nil {
 		return nil, err
 	}
-	return routedLogicalModel(cached, weightedRouteForKey(eligible, intent.audioRouteKey), intent)
+	return routedLogicalModel(cached, weightedRouteForKey(eligible, intent.routeKey), intent)
 }
 
 func routedLogicalModel(cached cachedLogicalModel, selected cachedLogicalRoute, intent ModelRequestIntent) (*RoutedModel, error) {
@@ -269,7 +269,15 @@ func (s *Service) eligibleLogicalRoutes(access *userGroupAccess, routes []cached
 		if match := MatchCapability(route.CapabilitySpec, intent); !match.Matched {
 			continue
 		}
-		if requirePriceTier && channelModelPriceTierForIntent(route.ChannelModel, intent, route.CapabilitySpec) == nil {
+		upstreamModel := ""
+		if requirePriceTier {
+			tier := channelModelPriceTierForIntent(route.ChannelModel, intent, route.CapabilitySpec)
+			if tier == nil {
+				continue
+			}
+			upstreamModel = tier.ProviderModelKey
+		}
+		if video := route.CapabilitySpec.video; intent.videoTailFrame && video != nil && !video.acceptsTailFrame(intent.Operation, upstreamModel, intent.Inputs["image"]) {
 			continue
 		}
 		if err := s.validateLoRAIntentForRoute(route.ChannelModel, intent); err != nil {

@@ -265,6 +265,7 @@ mock.module("@/pages/projects/studio/queue-bar", () => ({
             ),
             createElement("button", { type: "button", onClick: () => onJump({ id: "shot-media:video", episodeId: "ep-ready", shotId: "shot-segment-1", kind: "shot_video" }) }, "定位单镜视频"),
             createElement("button", { type: "button", onClick: () => onJump({ id: "shot-media:group", episodeId: "ep-ready", shotIds: ["shot-segment-1", "shot-segment-2"], kind: "shot_video" }) }, "定位多镜头视频"),
+            createElement("button", { type: "button", onClick: () => onJump({ id: "export-job", episodeId: "ep-ready", kind: "video_export" }) }, "定位所选片段合成"),
         ),
 }));
 mock.module("@/pages/projects/simple-studio-segment-editor", () => ({
@@ -1133,6 +1134,8 @@ test("从队列打开多镜头视频时只带入本组镜头，关闭后返回�
         await click(view.host, "多镜头返回分镜");
         expect(view.host.querySelector("[data-multi-shot]")).toBeNull();
         expect(view.host.querySelector("[aria-label='第 1 段分镜']")).toBeTruthy();
+        await click(view.host, "定位所选片段合成");
+        expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("step=preview");
     } finally {
         await view.dispose();
     }

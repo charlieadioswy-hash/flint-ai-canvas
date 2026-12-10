@@ -5991,9 +5991,10 @@ paths:
                             type: array
                             items:
                               type: object
-                              required: [id, kind, shotIds, version, status, current, createdAt]
+                              required: [id, ownerId, kind, shotIds, version, status, current, createdAt]
                               properties:
                                 id: { type: string }
+                                ownerId: { type: string, description: 镜头 ID、连续镜头组 ID 或剧情段 ID }
                                 resourceId: { type: string }
                                 taskId: { type: string }
                                 kind: { type: string, enum: [shot, group, segment] }
@@ -6007,6 +6008,58 @@ paths:
                                 createdAt: { type: string, format: date-time }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/episodes/{episodeId}/video-exports:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+      - { in: path, name: episodeId, required: true, schema: { type: string } }
+    get:
+      tags: [dramas]
+      summary: 查询本集所选视频版本的独立导出历史
+      parameters:
+        - { in: query, name: jobId, schema: { type: string }, description: 同一集的独立导出作业 ID，超出历史窗口时仍附在列表中 }
+      responses:
+        "200":
+          description: 进行中的导出、最近 20 个已结束的导出，以及窗口之外最近一个产物记录可用的导出（当窗口内无可用产物时）
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data:
+                        type: object
+                        required: [exports]
+                        properties:
+                          exports:
+                            type: array
+                            items: { $ref: "#/components/schemas/DramaVideoExportReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/episodes/{episodeId}/video-exports/recent:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+      - { in: path, name: episodeId, required: true, schema: { type: string } }
+    get:
+      tags: [dramas]
+      summary: 查询本集可读取的独立导出
+      description: 按合成历史回查可读取的 MP4，允许下载原画幅，无需提交剧集版本。提供 jobId 时仅查询该作业。
+      parameters:
+        - { in: query, name: jobId, schema: { type: string }, description: 指定本集导出作业 ID }
+      responses:
+        "200":
+          description: 最近一次可读取的独立导出或指定作业的可读取产物
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - { $ref: "#/components/schemas/Envelope" }
+                  - type: object
+                    properties:
+                      data: { $ref: "#/components/schemas/DramaVideoExportReceipt" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /dramas/{id}/episodes/{episodeId}/render:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string } }
@@ -6014,7 +6067,7 @@ paths:
     post:
       tags: [dramas]
       summary: 合成本集成片或按指定的视频版本合成独立视频
-      description: 省略 takeIds 时按当前采用的逐镜视频、剧情段视频或两者混合的完整时间线合成。本集段视频任务进行中返回 409，运行中的引导还需等待会改动当前分镜或提示词的文字任务。指定 takeIds 时按提交顺序合成独立视频，通过 jobId 在作业详情中读取结果，本集继续使用已采用的成片。两种方式均支持暂停中的作品，受任务数和存储配额限制。同一合成作业正在进行时返回 jobs=0。
+      description: 省略 takeIds 时按当前采用的逐镜视频、剧情段视频或两者混合的完整时间线合成。本集段视频任务进行中返回 409，运行中的引导还需等待会改动当前分镜或提示词的文字任务。指定 takeIds 时按提交顺序合成独立视频，返回导出状态和作业 ID。版本和画幅一致时可复用进行中的作业或可读取的已完成产物，返回 jobs=0。两种方式均支持暂停中的作品，受任务数和存储配额限制。
       requestBody:
         required: true
         content:
@@ -6041,10 +6094,12 @@ paths:
                         properties:
                           jobs: { type: integer, enum: [0, 1] }
                           jobId: { type: string, description: 指定 takeIds 时返回对应的合成作业 ID }
+                          export: { $ref: "#/components/schemas/DramaVideoExportReceipt" }
         "400": { $ref: "#/components/responses/Error" }
         "401": { $ref: "#/components/responses/Error" }
         "404": { $ref: "#/components/responses/Error" }
         "409": { $ref: "#/components/responses/Error" }
+        "502": { $ref: "#/components/responses/Error" }
   /dramas/{id}/episodes/{episodeId}/jianying-draft/preview:
     parameters:
       - { in: path, name: id, required: true, schema: { type: string } }
@@ -6062,7 +6117,7 @@ paths:
               required: [draftRoot, captions]
               properties:
                 draftRoot: { type: string, maxLength: 400, description: Windows/macOS 本机绝对草稿目录；支持共享目录下的子文件夹 }
-                captions: { type: boolean, description: 是否按分镜估时附带字幕轨与 SRT }
+                captions: { type: boolean, description: 是否按分镜估时附带字幕轨与 SRT。无法核对台词的历史版本在 warnings 提示省略字幕。 }
                 takeIds: { type: array, minItems: 1, maxItems: 200, uniqueItems: true, items: { type: string, maxLength: 36 }, description: 按导出顺序提交本集的视频版本，所选版本均须可读取 }
       responses:
         "200":
@@ -6093,7 +6148,8 @@ paths:
                         items:
                           type: object
                           properties:
-                            index: { type: integer, description: 从 0 开始的剧情段序号 }
+                            index: { type: integer, minimum: -1, description: 从 0 开始的剧情段序号。历史视频无法对应当前剧情段时为 -1。 }
+                            takeId: { type: string, description: 按指定版本导出时对应的视频版本 ID }
                             shotNumber: { type: integer, minimum: 1, description: 逐镜视频在本集的镜号。段视频省略此字段。 }
                             title: { type: string }
                             included: { type: boolean }
@@ -6343,6 +6399,32 @@ paths:
               required: [expectedRevision, prompt]
               properties:
                 expectedRevision: { type: integer, minimum: 0 }
+                prompt: { type: string, maxLength: 50000 }
+      responses:
+        "200": { $ref: "#/components/responses/Envelope" }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+        "404": { $ref: "#/components/responses/Error" }
+        "409": { $ref: "#/components/responses/Error" }
+  /dramas/{id}/shots/{shotId}/media/video/group-references:
+    parameters:
+      - { in: path, name: id, required: true, schema: { type: string } }
+      - { in: path, name: shotId, required: true, schema: { type: string } }
+    patch:
+      tags: [dramas]
+      summary: 保存本镜用于多镜头视频的参考内容
+      description: 按单镜媒体修订号校验并保存。外层 prompt 修改共享的单镜提示词，references.prompt 只修改参考生视频的多镜头提示词。
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [expectedRevision, mode, references]
+              properties:
+                expectedRevision: { type: integer, minimum: 0 }
+                mode: { type: string, enum: [image_to_video, reference_to_video] }
+                references: { $ref: "#/components/schemas/DramaShotGroupReferences" }
                 prompt: { type: string, maxLength: 50000 }
       responses:
         "200": { $ref: "#/components/responses/Envelope" }
@@ -8121,6 +8203,16 @@ components:
         counts: { type: object, additionalProperties: { type: integer } }
         warnings: { type: array, items: { type: string } }
         dispatchPending: { type: boolean }
+    DramaVideoExportReceipt:
+      type: object
+      required: [jobId, takeIds, status, matchesCurrentAspect]
+      properties:
+        jobId: { type: string }
+        takeIds: { type: array, items: { type: string }, description: 按合成顺序排列的视频版本 ID }
+        status: { type: string, enum: [queued, running, succeeded, failed, canceled] }
+        matchesCurrentAspect: { type: boolean, description: 提交时的目标画幅是否与当前集一致 }
+        resourceId: { type: string, description: 符合提交时目标画幅的已完成成片资源 ID }
+        error: { type: string, description: 导出作业或产物不可用的原因 }
     DramaShotMediaConfig:
       type: object
       properties:
@@ -8164,8 +8256,25 @@ components:
           description: "本次绑定的图片资源ID到本作品主体ID的映射；用于历史图、独立视图或裁剪图的身份关联，资源与主体均校验归属，音频清空。"
         firstFrameResourceId: { type: string }
         lastFrameResourceId: { type: string }
+        groupReferences:
+          type: object
+          readOnly: true
+          properties:
+            image_to_video: { $ref: "#/components/schemas/DramaShotGroupReferences" }
+            reference_to_video: { $ref: "#/components/schemas/DramaShotGroupReferences" }
         audioVoice: { type: string }
         audioInstructions: { type: string }
+    DramaShotGroupReferences:
+      type: object
+      properties:
+        referenceResourceIds: { $ref: "#/components/schemas/DramaShotMediaConfig/properties/referenceResourceIds" }
+        referenceSlots: { $ref: "#/components/schemas/DramaShotMediaConfig/properties/referenceSlots" }
+        referenceNames: { $ref: "#/components/schemas/DramaShotMediaConfig/properties/referenceNames" }
+        referenceSubjects: { $ref: "#/components/schemas/DramaShotMediaConfig/properties/referenceSubjects" }
+        customReferenceSelection: { type: boolean, readOnly: true }
+        firstFrameResourceId: { type: string, description: 省略则保留此角色的覆盖设置，空串清除本次首帧 }
+        lastFrameResourceId: { type: string, description: 省略则保留此角色的覆盖设置，空串清除本次尾帧 }
+        prompt: { type: string, maxLength: 50000, description: 仅在参考生视频模式可用。省略时保留已保存的多镜头提示词，无独立提示词时复用单镜提示词。空字符串保存为空。 }
     DramaShotMediaSaveRequest:
       type: object
       required: [expectedRevision, config]

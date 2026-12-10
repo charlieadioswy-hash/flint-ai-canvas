@@ -232,6 +232,40 @@ func TestPurgeAssetRetainsNewDramaReferenceAndSharedObject(t *testing.T) {
 	}
 }
 
+func TestPurgeAssetRetainsDramaShotGroupAttachments(t *testing.T) {
+	const userID = "user-1"
+	svc, db, _ := newResourceDeletionTestService(t)
+	asset := model.Asset{ID: "asset-target", UserID: userID, PayloadJSON: `{"metadata":{"referenceResourceIds":["group-ref","group-first","group-last","unused"]}}`}
+	production := model.DramaProduction{ProjectID: "project", UserID: userID}
+	media := model.DramaShotMedia{
+		ID: "shot-video", ProjectID: production.ProjectID, ShotID: "shot", Kind: "video",
+		ConfigJSON: `{"groupReferences":{"image_to_video":{"firstFrameResourceId":"group-first","lastFrameResourceId":"group-last"},"reference_to_video":{"referenceResourceIds":["group-ref"]}}}`,
+	}
+	ids := []string{"group-ref", "group-first", "group-last", "unused"}
+	for _, id := range ids {
+		resource := model.Resource{ID: id, UserID: userID, Kind: "image", MimeType: "image/png", Provider: "local", ObjectKey: id + ".png", Status: model.ResourceStatusReady}
+		if err := db.Create(&resource).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []any{&asset, &production, &media} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.PurgeUserAsset(userID, asset.ID); err != nil {
+		t.Fatal(err)
+	}
+	resources, err := svc.repo.ResourcesForUserIDs(userID, ids)
+	if err != nil || len(resources) != 3 {
+		t.Fatalf("group images should survive a library purge: %+v, %v", resources, err)
+	}
+	var jobs []model.ResourceDeletionJob
+	if err := db.Find(&jobs).Error; err != nil || len(jobs) != 1 || jobs[0].ResourceID != "unused" {
+		t.Fatalf("only the unreferenced image should be enqueued for deletion: %+v, %v", jobs, err)
+	}
+}
+
 func TestPurgeAssetRetainsPlaybackObjectsReferencedByDrama(t *testing.T) {
 	const userID = "user-1"
 	for _, referenceTiming := range []string{"before-planning", "after-planning"} {

@@ -517,7 +517,7 @@ export type DramaEpisode = {
 export type DramaJob = {
     replaceableByCompose?: boolean;
     id: string;
-    kind: "bible" | "plan" | "cast_image" | "cast_extract" | "script" | "segment_prompt" | "segment_video" | "storyboard_image" | "render" | "compose" | "shot_image" | "shot_video" | "shot_audio";
+    kind: "bible" | "plan" | "cast_image" | "cast_extract" | "script" | "segment_prompt" | "segment_video" | "storyboard_image" | "render" | "compose" | "video_export" | "shot_image" | "shot_video" | "shot_audio";
     status: "queued" | "running" | "succeeded" | "failed" | "canceled";
     label: string;
     error?: string;
@@ -931,11 +931,12 @@ export function pauseDrama(projectId: string) {
 }
 
 export function renderDramaEpisode(projectId: string, episodeId: string, input: { expectedRevision: number; takeIds?: string[] }) {
-    return http.post<{ jobs: number; jobId?: string }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/render`, input);
+    return http.post<{ jobs: number; jobId?: string; export?: DramaEpisodeVideoExport }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/render`, input);
 }
 
 export type DramaEpisodeVideoTake = {
     id: string;
+    ownerId: string;
     resourceId?: string;
     taskId?: string;
     kind: "shot" | "segment" | "group";
@@ -951,6 +952,23 @@ export type DramaEpisodeVideoTake = {
 
 export function listDramaEpisodeVideoTakes(projectId: string, episodeId: string, beforeTakeId?: string, signal?: AbortSignal) {
     return http.get<{ takes: DramaEpisodeVideoTake[]; nextBeforeTakeId?: string }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/video-takes`, { params: { beforeTakeId }, signal });
+}
+
+export type DramaEpisodeVideoExport = {
+    jobId: string;
+    takeIds: string[];
+    status: DramaJob["status"];
+    matchesCurrentAspect: boolean;
+    resourceId?: string;
+    error?: string;
+};
+
+export function listDramaEpisodeVideoExports(projectId: string, episodeId: string, jobId?: string, signal?: AbortSignal) {
+    return http.get<{ exports: DramaEpisodeVideoExport[] }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/video-exports`, { params: compactApiParams({ jobId }), signal });
+}
+
+export function getRecentDramaEpisodeVideoExport(projectId: string, episodeId: string, jobId?: string) {
+    return http.get<DramaEpisodeVideoExport & { resourceId: string }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/video-exports/recent`, { params: compactApiParams({ jobId }) });
 }
 
 export function retryFailedDrama(projectId: string, episodeId?: undefined): Promise<{ segments: number; casts: number }>;

@@ -553,7 +553,7 @@ func (r *dramaRun) failJob(job *model.DramaJob, reason string) error {
 			if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 				return err
 			}
-			if job.Kind == model.DramaJobCompose && (len(payload.TakeIDs) > 0 || payload.Incomplete || episode.Stage != model.DramaEpisodeRender) {
+			if job.Kind == model.DramaJobCompose && (payload.Incomplete || episode.Stage != model.DramaEpisodeRender) {
 				return nil
 			}
 			_, err = r.s.repo.UpdateDramaEpisodeIfRevision(episode.ID, payload.Revision, map[string]any{"error": truncateRunes(reason, 300)})
@@ -931,7 +931,7 @@ func (r *dramaRun) queuedJobsForGuide() ([]model.DramaJob, error) {
 		}
 		var blocked []string
 		for _, job := range queued {
-			if job.Kind == model.DramaJobCompose {
+			if job.Kind == model.DramaJobCompose || job.Kind == model.DramaJobVideoExport {
 				allowed = append(allowed, job)
 				continue
 			}
@@ -979,7 +979,7 @@ func (r *dramaRun) dispatchJobs(queued []model.DramaJob) error {
 	// 本轮新提交任务的冻结额逐项累加；同时把流水线实收回写到 spent_microcredits 缓存。
 	var committed int64
 	budgeted := r.production.BudgetMicrocredits > 0 && slices.ContainsFunc(queued, func(job model.DramaJob) bool {
-		return job.Kind != model.DramaJobCompose && job.Kind != model.DramaJobRender
+		return dramaDispatchPool(job.Kind) != dramaPoolRender
 	})
 	if budgeted {
 		totals, err := r.s.dramaBillingTotals(r.production)
@@ -999,7 +999,7 @@ func (r *dramaRun) dispatchJobs(queued []model.DramaJob) error {
 		if r.running[pool] >= r.settings.Concurrency {
 			continue
 		}
-		if budgeted && committed >= r.production.BudgetMicrocredits && job.Kind != model.DramaJobRender && job.Kind != model.DramaJobCompose {
+		if budgeted && committed >= r.production.BudgetMicrocredits && pool != dramaPoolRender {
 			if scope == nil {
 				_ = r.pauseForBudget()
 				continue
@@ -1126,7 +1126,7 @@ func (r *dramaRun) applyJob(job *model.DramaJob, task *model.Task) error {
 		return r.applyCastExtract(job, task)
 	case model.DramaJobSegmentVideo:
 		return r.applySegmentVideo(job, task)
-	case model.DramaJobRender, model.DramaJobCompose:
+	case model.DramaJobRender, model.DramaJobCompose, model.DramaJobVideoExport:
 		return r.applyRender(job, task)
 	case model.DramaJobSegmentPrompt:
 		return r.applySegmentPrompt(job, task)
@@ -1871,7 +1871,9 @@ func (r *dramaRun) applyScriptShotsWithDraft(episode *model.DramaEpisode, script
 				return dramaGuideConflict(dramaStoryboardStaleMessage)
 			}
 			fields["storyboard_applied_id"] = stored.ID
-			if err := tx.CancelQueuedDramaJobs(r.project.ID, func(db *gorm.DB) *gorm.DB { return db.Where("episode_id = ?", episode.ID) }); err != nil {
+			if err := tx.CancelQueuedDramaJobs(r.project.ID, func(db *gorm.DB) *gorm.DB {
+				return db.Where("episode_id = ? AND kind <> ?", episode.ID, model.DramaJobVideoExport)
+			}); err != nil {
 				return err
 			}
 		}
@@ -2106,13 +2108,13 @@ func (r *dramaRun) applyRender(job *model.DramaJob, task *model.Task) error {
 	if err := json.Unmarshal([]byte(task.ResultJSON), &result); err != nil || result.ResourceID == "" {
 		return errors.New("成片渲染没有返回视频")
 	}
+	// 所选版本生成独立导出，任务保留产物，本集仍使用当前采用的成片。
+	if job.Kind == model.DramaJobVideoExport {
+		return nil
+	}
 	var payload dramaRenderRevision
 	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 		return err
-	}
-	// 所选版本生成独立导出，任务保留产物，本集仍使用当前采用的成片。
-	if len(payload.TakeIDs) > 0 {
-		return nil
 	}
 	episode, err := r.s.repo.DramaEpisode(r.project.ID, job.EpisodeID)
 	if err != nil {
@@ -2183,7 +2185,7 @@ func (r *dramaRun) submit(job *model.DramaJob) (*model.Task, bool, error) {
 		return r.submitCastExtract(job)
 	case model.DramaJobSegmentVideo:
 		return r.submitSegmentVideo(job)
-	case model.DramaJobRender, model.DramaJobCompose:
+	case model.DramaJobRender, model.DramaJobCompose, model.DramaJobVideoExport:
 		return r.submitRender(job)
 	case model.DramaJobSegmentPrompt:
 		return r.submitSegmentPrompt(job)
@@ -2860,14 +2862,17 @@ func (r *dramaRun) submitRender(job *model.DramaJob) (*model.Task, bool, error) 
 	if err != nil {
 		return nil, false, err
 	}
+	if job.Kind == model.DramaJobVideoExport {
+		var payload dramaVideoExportPayload
+		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+			return nil, false, err
+		}
+		return r.s.createDramaRenderTask(r.project, payload.Timeline, job)
+	}
 	if job.Kind == model.DramaJobCompose {
 		var payload dramaComposePayload
 		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 			return nil, false, err
-		}
-		// 导出用提交时的版本和时间线，后续改稿或改画幅不会改变此导出。
-		if len(payload.TakeIDs) > 0 {
-			return r.s.createDramaRenderTask(r.project, payload.Timeline, job)
 		}
 		if episode.Revision != payload.Revision || !r.dramaCompositionAspectMatches(*episode, payload.Timeline) {
 			return nil, true, nil
@@ -2966,7 +2971,7 @@ func (s *Service) persistDramaTask(job *model.DramaJob, task *model.Task, order 
 		if (job.Kind == model.DramaJobSegmentPrompt || job.Kind == model.DramaJobScript) && job.Status == model.DramaJobRunning && current.Status != model.DramaStatusRunning {
 			return errDramaContinuationPaused
 		}
-		if job.Kind != model.DramaJobCompose {
+		if job.Kind != model.DramaJobCompose && job.Kind != model.DramaJobVideoExport {
 			allowed, err := dramaGuideAllowsScopedJob(repo, current, *job)
 			if err != nil {
 				return err

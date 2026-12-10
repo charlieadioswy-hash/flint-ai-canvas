@@ -38,6 +38,7 @@ type CapabilitySpec struct {
 	Options              map[string]OptionConstraint `json:"options,omitempty"`
 	ImageSize            *CapabilityImageSize        `json:"imageSize,omitempty"`
 	AudioOptionsExplicit bool                        `json:"audioOptionsExplicit,omitempty"`
+	video                *VideoCapabilityConfig
 }
 
 type InputConstraint struct {
@@ -60,7 +61,8 @@ type ModelRequestIntent struct {
 	ProviderOptions     map[string]map[string]any `json:"providerOptions,omitempty"`
 	styleProfileJSON    string
 	audioBillingSeconds int64
-	audioRouteKey       string
+	routeKey            string
+	videoTailFrame      bool
 	// ReferenceVideoDurationsMs 仅用于报价：按顺序给出参考视频时长，长度须等于 inputs.video。
 	// 真实任务不读取它，按秒计费的参考视频时长始终由后端实测。
 	ReferenceVideoDurationsMs []int64 `json:"referenceVideoDurationsMs,omitempty"`
@@ -79,8 +81,14 @@ func ModelRequestIntentFromTaskInput(input map[string]any, taskType string, oper
 	}
 	if metadata, ok := input["metadata"].(map[string]any); ok {
 		intent.styleProfileJSON = metadataString(metadata, "styleProfileJson")
-		if source := metadataString(metadata, "source"); capability == "audio" && (source == "drama_shot_media" || source == "drama_cast_assistance") {
-			intent.audioRouteKey = stringValue(input["prompt"])
+		intent.videoTailFrame = capability == "video" && metadataString(metadata, "videoEndFrameNodeId") != ""
+		source := metadataString(metadata, "source")
+		if capability == "audio" && (source == "drama_shot_media" || source == "drama_cast_assistance") {
+			intent.routeKey = stringValue(input["prompt"])
+		}
+		if capability == "video" && source == "drama_shot_media" {
+			// Keep a shot or group on the same weighted route across quote, admission and confirmation.
+			intent.routeKey = metadataString(metadata, "domainProjectId") + "/" + metadataString(metadata, "dramaShotId")
 		}
 		if namespaces, ok := metadata["providerOptions"].(map[string]any); ok {
 			if options, ok := namespaces["liblib-image"].(map[string]any); ok {

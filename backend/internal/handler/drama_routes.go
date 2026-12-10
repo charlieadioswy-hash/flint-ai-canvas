@@ -351,6 +351,12 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 	r.GET("/dramas/:id/episodes/:episodeId/video-takes", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
 		return svc.DramaEpisodeVideoTakes(userID, c.Param("id"), c.Param("episodeId"), c.Query("beforeTakeId"))
 	}))
+	r.GET("/dramas/:id/episodes/:episodeId/video-exports", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
+		return svc.DramaEpisodeVideoExports(userID, c.Param("id"), c.Param("episodeId"), c.Query("jobId"))
+	}))
+	r.GET("/dramas/:id/episodes/:episodeId/video-exports/recent", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
+		return svc.RecentDramaEpisodeVideoExport(userID, c.Param("id"), c.Param("episodeId"), c.Query("jobId"))
+	}))
 	r.POST("/dramas/:id/episodes/:episodeId/render", dramaRoute(svc, 16<<10, func(c *gin.Context, userID string) (any, error) {
 		var req service.RenderDramaEpisodeRequest
 		if err := bindDramaJSON(c, &req); err != nil {

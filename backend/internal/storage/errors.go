@@ -16,26 +16,26 @@ import (
 	"github.com/tencentyun/cos-go-sdk-v5"
 )
 
-// HTTPStatusError 是自签请求（阿里云 OSS）的非 2xx 响应。Error() 保持原有文案，
-// 同时保留状态码和存储错误码，供重试判断和日志使用。
+// HTTPStatusError 保留自签请求的状态码和存储错误码，供重试判断和日志使用。
 type HTTPStatusError struct {
 	Provider   string
 	StatusCode int
 	Code       string
 	Status     string
 	Detail     string
+	message    string
 }
 
 func (e *HTTPStatusError) Error() string {
-	return fmt.Sprintf("OSS 上传失败：%s %s", e.Status, e.Detail)
+	return fmt.Sprintf("%s：%s %s", e.message, e.Status, e.Detail)
 }
 
-func newHTTPStatusError(provider string, response *http.Response, detail []byte) *HTTPStatusError {
+func newHTTPStatusError(provider, message string, response *http.Response, detail []byte) *HTTPStatusError {
 	var body struct {
 		Code string `xml:"Code"`
 	}
 	_ = xml.Unmarshal(detail, &body)
-	return &HTTPStatusError{Provider: provider, StatusCode: response.StatusCode, Code: strings.TrimSpace(body.Code), Status: response.Status, Detail: strings.TrimSpace(string(detail))}
+	return &HTTPStatusError{Provider: provider, StatusCode: response.StatusCode, Code: strings.TrimSpace(body.Code), Status: response.Status, Detail: strings.TrimSpace(string(detail)), message: message}
 }
 
 // Failure 是对象存储写入失败的机器可读摘要。Code 只含存储服务返回的错误码或固定
@@ -70,7 +70,7 @@ func sanitizeCode(code string) string {
 	return code
 }
 
-// ClassifyError 识别各家存储 SDK 的写入错误。aws-sdk-go v1 的 awserr 不实现
+// ClassifyError 识别各家存储 SDK 的错误。aws-sdk-go v1 的 awserr 不实现
 // Unwrap，所以网络层原因要通过 OrigErr 逐层取出。
 func ClassifyError(err error) Failure {
 	if err == nil {

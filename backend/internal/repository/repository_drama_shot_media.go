@@ -81,11 +81,20 @@ func (r *Repository) DramaSegmentShotMediaRows(userID, projectID, episodeID stri
 }
 
 func (r *Repository) SaveDramaShotMediaConfig(row *model.DramaShotMedia, expected int64) error {
+	return r.saveDramaShotMediaConfiguration(row, expected, map[string]any{"task_id": "", "pending_take_id": "", "status": row.Status, "script_hash": row.ScriptHash})
+}
+
+func (r *Repository) SaveDramaShotMediaGroupReferences(row *model.DramaShotMedia, expected int64) error {
+	return r.saveDramaShotMediaConfiguration(row, expected, map[string]any{})
+}
+
+func (r *Repository) saveDramaShotMediaConfiguration(row *model.DramaShotMedia, expected int64, updates map[string]any) error {
 	if expected == 0 {
 		return r.db.Create(row).Error
 	}
+	updates["config_json"], updates["revision"], updates["updated_at"] = row.ConfigJSON, row.Revision, row.UpdatedAt
 	result := r.db.Model(&model.DramaShotMedia{}).Where("id = ? AND project_id = ? AND revision = ?", row.ID, row.ProjectID, expected).
-		Updates(map[string]any{"config_json": row.ConfigJSON, "revision": row.Revision, "task_id": "", "pending_take_id": "", "status": row.Status, "script_hash": row.ScriptHash, "updated_at": row.UpdatedAt})
+		Updates(updates)
 	if result.Error != nil {
 		return result.Error
 	}

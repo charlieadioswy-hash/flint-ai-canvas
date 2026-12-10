@@ -29,6 +29,7 @@ type Props = {
     shot: DramaShot;
     kind: "image" | "video";
     config: DramaShotMediaConfig;
+    frameRole?: "first" | "last";
     disabled: boolean;
     onChange: (patch: Partial<DramaShotMediaConfig>) => void;
     onBusyChange: (busy: boolean) => void;
@@ -81,7 +82,7 @@ function withReferenceSubjects(current: DramaShotMediaConfig, patch: Partial<Dra
 }
 
 /** 当前镜头的图片绑定；裁剪、换图均不修改项目主体的原图或采用版本。 */
-export function WorkflowShotReferences({ projectId, userId, shot, kind, config, disabled, onChange, onBusyChange, onRefreshReferences }: Props) {
+export function WorkflowShotReferences({ projectId, userId, shot, kind, config, frameRole, disabled, onChange, onBusyChange, onRefreshReferences }: Props) {
     const scope = useDramaOperationScope(projectId);
     const latest = useRef({ config, onChange });
     latest.current = { config, onChange };
@@ -336,7 +337,7 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
         <>
             <section className="shot-reference-panel" aria-label={frameMode ? "首尾帧图片" : "参考内容"}>
                 <header className="shot-reference-header">
-                    <strong>{frameMode ? "首尾帧" : "参考内容"}</strong>
+                    <strong>{frameMode ? (frameRole === "first" ? "首帧" : frameRole === "last" ? "尾帧" : "首尾帧") : "参考内容"}</strong>
                     {!frameMode ? (
                         <div className="shot-reference-add-actions">
                             <button type="button" disabled={disabledActions || slots.length >= 20} onClick={() => upload({ role: "reference" })}>
@@ -359,20 +360,22 @@ export function WorkflowShotReferences({ projectId, userId, shot, kind, config, 
                 </header>
                 {textVideoMode ? <p className="shot-reference-hint">切换到参考生视频后使用这些图片。</p> : null}
                 {frameMode ? (
-                    <div className="shot-reference-frames">
-                        {card({ role: "first" }, config.firstFrameResourceId || "", "首帧图")}
-                        <Tooltip title="交换首尾帧" placement="top">
-                            <button
-                                type="button"
-                                className="shot-reference-swap"
-                                aria-label="交换首尾帧"
-                                disabled={disabledActions || (!config.firstFrameResourceId && !config.lastFrameResourceId)}
-                                onClick={() => onChange({ firstFrameResourceId: config.lastFrameResourceId || "", lastFrameResourceId: config.firstFrameResourceId || "" })}
-                            >
-                                <ArrowLeftRight aria-hidden />
-                            </button>
-                        </Tooltip>
-                        {card({ role: "last" }, config.lastFrameResourceId || "", "尾帧图")}
+                    <div className={frameRole ? "shot-reference-grid" : "shot-reference-frames"}>
+                        {frameRole !== "last" ? card({ role: "first" }, config.firstFrameResourceId || "", "首帧图") : null}
+                        {!frameRole ? (
+                            <Tooltip title="交换首尾帧" placement="top">
+                                <button
+                                    type="button"
+                                    className="shot-reference-swap"
+                                    aria-label="交换首尾帧"
+                                    disabled={disabledActions || (!config.firstFrameResourceId && !config.lastFrameResourceId)}
+                                    onClick={() => onChange({ firstFrameResourceId: config.lastFrameResourceId || "", lastFrameResourceId: config.firstFrameResourceId || "" })}
+                                >
+                                    <ArrowLeftRight aria-hidden />
+                                </button>
+                            </Tooltip>
+                        ) : null}
+                        {frameRole !== "first" ? card({ role: "last" }, config.lastFrameResourceId || "", "尾帧图") : null}
                     </div>
                 ) : (
                     <div className="shot-reference-grid">

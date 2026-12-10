@@ -34,6 +34,15 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 		}
 		row, config = fresh, freshConfig
 	}
+	if references, ok := config.GroupReferences["reference_to_video"]; ok {
+		// Expose the current adopted images without changing the stored identity used to rebase the group prompt.
+		candidate := references.applyTo(DramaShotMediaConfig{Operation: "reference_to_video"})
+		resolved, _, err := s.resolveDramaShotMediaReferences(s.repo, userID, *shot, *p, "video", candidate)
+		if err != nil {
+			return DramaShotMediaView{}, err
+		}
+		config.GroupReferences["reference_to_video"] = references.withResolvedConfig(resolved)
+	}
 	return dramaShotMediaView(row, config, views, total, dramaShotScriptHash(*shot)), nil
 }
 

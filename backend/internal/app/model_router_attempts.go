@@ -306,6 +306,11 @@ func (s *Service) switchTaskToNextRoute(task *model.Task, attempts []model.Route
 	if err := s.validateTaskCapability(nextInput, task.Prompt); err != nil {
 		return nil, err
 	}
+	if metadata, ok := nextInput["metadata"].(map[string]any); nextInput["mode"] == "video" && ok && metadataString(metadata, "source") == "drama_shot_media" {
+		if err := s.validateDramaShotMediaFrameProtocol(nextInput); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.protectTaskSecrets(nextInput); err != nil {
 		return nil, err
 	}

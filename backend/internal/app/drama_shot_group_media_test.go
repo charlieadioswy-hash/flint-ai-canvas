@@ -5,15 +5,20 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/production"
 )
 
 func TestDramaShotGroupMediaRebasesOrderedReferencesAndSeparatesHistory(t *testing.T) {
 	const user, project, episode = "user", "drama-project", "episode"
 	s, db, first := shotMediaFixture(t)
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", "real-shot").Update("dialogue", "本句不在送审稿中。").Error; err != nil {
+		t.Fatal(err)
+	}
 	if err := db.Create(&[]model.DramaShot{
-		{ID: "shot-b", ProjectID: project, EpisodeID: episode, Position: 2, SegmentIndex: 1, DurationMs: 3500},
+		{ID: "shot-b", ProjectID: project, EpisodeID: episode, Position: 2, SegmentIndex: 1, DurationMs: 3500, Dialogue: "开门。"},
 		{ID: "shot-c", ProjectID: project, EpisodeID: episode, Position: 3, SegmentIndex: 1, DurationMs: 5000},
 		{ID: "outside-episode", ProjectID: project, EpisodeID: "elsewhere", Position: 3, DurationMs: 5000},
 	}).Error; err != nil {
@@ -25,7 +30,7 @@ func TestDramaShotGroupMediaRebasesOrderedReferencesAndSeparatesHistory(t *testi
 		revision   int64
 	}{
 		{"real-shot", "参考图2在门外停下。", []string{"ref-one", "ref-two"}, first.Revision},
-		{"shot-b", "参考图1说：开门。参考图2回头。", []string{"ref-two", "ref-one"}, 0},
+		{"shot-b", "参考图1（压低声音）：“开门。”\n参考图2回头。", []string{"ref-two", "ref-one"}, 0},
 	} {
 		config := first.Config
 		config.Prompt, config.Operation = draft.prompt, "reference_to_video"
@@ -61,7 +66,7 @@ func TestDramaShotGroupMediaRebasesOrderedReferencesAndSeparatesHistory(t *testi
 		t.Fatalf("group quote = %+v, %v", quote, err)
 	}
 	firstLine := "参考图2在门外停下。"
-	secondLine := "参考图2说：开门。参考图1回头。"
+	secondLine := "参考图2（压低声音）：“开门。”\n参考图1回头。"
 	prompt := quote.Config.Prompt
 	if !slices.Equal(quote.Config.ReferenceResourceIDs, []string{"ref-one", "ref-two"}) || !strings.Contains(prompt, firstLine) || strings.Index(prompt, firstLine) >= strings.Index(prompt, secondLine) {
 		t.Fatalf("wrong references or prompt order: %v, %s", quote.Config.ReferenceResourceIDs, prompt)
@@ -127,6 +132,21 @@ func TestDramaShotGroupMediaRebasesOrderedReferencesAndSeparatesHistory(t *testi
 	lastPage, err := s.DramaShotGroupMedia(user, project, episode, selection, firstPage.NextBeforeTakeID)
 	if err != nil || len(lastPage.Takes) != 3 || lastPage.TotalTakes != 103 || lastPage.NextBeforeTakeID != "" || lastPage.Takes[0].Version != 3 || lastPage.Takes[2].Version != 1 {
 		t.Fatalf("group last history window = %+v, %v", lastPage.Takes, err)
+	}
+	if err := db.Model(&model.DramaShot{}).Where("id = ?", "shot-b").Updates(map[string]any{"dialogue": "关门。", "duration_ms": 5000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	shots, err := s.repo.DramaShots(episode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	videos, err := s.dramaJianyingSelectedVideos(user, project, episode, []string{same.CurrentTakeID}, shots, dramaShotsBySegment(shots), true)
+	if err != nil || len(videos) != 1 {
+		t.Fatalf("select historical group = %+v, %v", videos, err)
+	}
+	subtitles := dramaSegmentCaptions(videos[0].Shots, 0, 5000000)
+	if !videos[0].CaptionsOmitted || len(subtitles) != 1 || subtitles[0].Text != "开门。" || subtitles[0].StartUs != 2941176 {
+		t.Fatalf("historical subtitles should use submitted dialogue, order and duration: %+v", subtitles)
 	}
 }
 
@@ -255,5 +275,265 @@ func TestDramaShotGroupMediaResolvesLegacyReferenceNamesInOtherVideoModes(t *tes
 				t.Fatalf("expected explicit and inferred subjects in the prompt without ordinary image attachments: %+v, %v", quote, err)
 			}
 		})
+	}
+}
+
+func TestDramaShotGroupMediaSingleFrameModelDoesNotInferTail(t *testing.T) {
+	const user, project, episode = "user", "drama-project", "episode"
+	s, db, first := shotMediaFixture(t)
+	const provider = model.ChannelInterfaceXAIVideo
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Updates(map[string]any{"protocol": provider, "capability_config_json": mustEncodeModelCapabilityConfig(t, DefaultModelCapabilityConfigForModel(string(provider), "seedance-test"))}).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&model.DramaShot{ID: "shot-b", ProjectID: project, EpisodeID: episode, Position: 2, VideoPrompt: "走到门边", DurationMs: 5000},
+		&model.DramaShotMedia{ID: "ending-shot-image", ProjectID: project, EpisodeID: episode, ShotID: "shot-b", Kind: "image", ResourceID: "ref-two", Status: model.DramaMediaReady},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := first.Config
+	quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, "shot-b"}, Config: &config})
+	if err != nil || !quote.Ready || quote.Config.FirstFrameResourceID != "ref-one" || quote.Config.LastFrameResourceID != "" {
+		t.Fatalf("single-frame provider should quote without the inferred tail: %+v, %v", quote, err)
+	}
+	empty, tail, revision := "", "ref-two", int64(0)
+	for _, item := range []struct {
+		shotID string
+		at     *int64
+		refs   DramaShotGroupReferences
+	}{
+		{first.ShotID, &first.Revision, DramaShotGroupReferences{FirstFrameResourceID: &empty}},
+		{"shot-b", &revision, DramaShotGroupReferences{LastFrameResourceID: &tail}},
+	} {
+		if _, err := s.SaveDramaShotGroupReferences(user, project, item.shotID, DramaShotGroupReferencesRequest{ExpectedRevision: item.at, Mode: "image_to_video", References: &item.refs}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quote, err = s.QuoteDramaShotGroupMedia(user, project, episode, DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, "shot-b"}, Config: &config})
+	if err != nil || quote.Ready || quote.Config.FirstFrameResourceID != "" || !strings.Contains(quote.Reason, "尾帧") {
+		t.Fatalf("a tail alone must not be treated as a starting image: %+v, %v", quote, err)
+	}
+}
+
+func TestDramaShotGroupMediaPreservesBoundaryFrameSubjects(t *testing.T) {
+	const user, project, episode, last = "user", "drama-project", "episode", "shot-b"
+	s, db, first := shotMediaFixture(t)
+	for _, row := range []any{
+		&model.DramaShot{ID: last, ProjectID: project, EpisodeID: episode, Position: 2, VideoPrompt: "走到门边", DurationMs: 5000},
+		&model.DramaCast{ID: "actor", ProjectID: project, Kind: "character", Name: "林禾"},
+		&model.DramaCast{ID: "door", ProjectID: project, Kind: "scene", Name: "老宅门口"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	config := first.Config
+	config.ReferenceNames = map[string]string{"ref-one": "开场站位"}
+	config.ReferenceSubjects = map[string]string{"ref-one": "actor"}
+	if _, err := s.SaveDramaShotMedia(user, project, first.ShotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: &first.Revision, Config: config}); err != nil {
+		t.Fatal(err)
+	}
+	tail, revision := "ref-two", int64(0)
+	refs := DramaShotGroupReferences{
+		LastFrameResourceID: &tail,
+		ReferenceNames:      map[string]string{tail: "收尾构图"},
+		ReferenceSubjects:   map[string]string{tail: "door"},
+	}
+	if _, err := s.SaveDramaShotGroupReferences(user, project, last, DramaShotGroupReferencesRequest{ExpectedRevision: &revision, Mode: "image_to_video", References: &refs}); err != nil {
+		t.Fatal(err)
+	}
+	quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, last}, Config: &config})
+	if err != nil || !quote.Ready || quote.Config.ReferenceSubjects["ref-one"] != "actor" || quote.Config.ReferenceSubjects[tail] != "door" ||
+		quote.Config.ReferenceNames["ref-one"] != "开场站位" || quote.Config.ReferenceNames[tail] != "收尾构图" ||
+		!strings.Contains(quote.Config.Prompt, "首帧对应林禾") || !strings.Contains(quote.Config.Prompt, "尾帧对应老宅门口") {
+		t.Fatalf("combined frames should preserve names and their assigned assets: %+v, %v", quote, err)
+	}
+}
+
+func TestDramaShotGroupMediaRoutesFramesToCompatibleLogicalChannel(t *testing.T) {
+	const user, project, episode, last = "user", "drama-project", "episode", "shot-b"
+	s, db, first := shotMediaFixture(t)
+	xai := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceXAIVideo), "grok-imagine-video")
+	for _, row := range []any{
+		&model.DramaShot{ID: last, ProjectID: project, EpisodeID: episode, Position: 2, VideoPrompt: "走到门边", DurationMs: 5000},
+		&model.DramaShotMedia{ID: "ending-shot-image", ProjectID: project, EpisodeID: episode, ShotID: last, Kind: "image", ResourceID: "ref-two", Status: model.DramaMediaReady},
+		&model.ChannelModel{ID: "video-xai-cm", ChannelID: "channel", ModelKey: "grok-imagine-video", Capability: "video", Protocol: model.ChannelInterfaceXAIVideo, Enabled: true, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, xai)},
+		&model.ChannelModelPriceTier{ID: "video-xai-tier", ChannelModelID: "video-xai-cm", SelectorKey: "{}", SelectorJSON: "{}", BillingMode: "per_second", UnitPriceMicrocredits: 2, PriceConfigured: true, Enabled: true},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	ark := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+	contract, err := CapabilitySpecFromModelCapabilityConfig(ark, "video")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
+	if _, err := s.UpdateFeatureAvailability(admin, FeatureAvailability{ShortDramaEnabled: true, TaskCenterEnabled: true, CreditsEnabled: true, FrontendModelsEnabled: true}); err != nil {
+		t.Fatal(err)
+	}
+	logical, err := s.SaveAdminLogicalModel(admin, "", LogicalModelRequest{
+		Code: "logical-video-frames", Name: "Video frames", Capability: "video", Enabled: true,
+		CapabilitySpec: contract, DefaultOptions: map[string]any{"size": "9:16", "vquality": "720p", "videoSeconds": 5, "videoGenerateAudio": false},
+		PricePolicy: "channel",
+		Routes: []LogicalRouteRequest{
+			{ChannelModelID: "video-xai-cm", Enabled: true, Weight: 1, Priority: 2},
+			{ChannelModelID: "video-cm", Enabled: true, Weight: 1, Priority: 1},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config := first.Config
+	config.Model = DramaModelChoice{LogicalModelID: logical.ID}
+	profile, err := s.dramaVideoProfileFor(s.repo, config.Model)
+	if err != nil || profile.video == nil || profile.video.providerID != string(model.ChannelInterfaceXAIVideo) {
+		t.Fatalf("generic capability profile should use the higher priority xAI route: %+v, %v", profile.video, err)
+	}
+	req := DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, last}, Config: &config}
+	checkQuote := func(wantTail string, wantPrice int64) {
+		t.Helper()
+		quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, req)
+		if err != nil || !quote.Ready || !quote.Priced || quote.Config.FirstFrameResourceID != "ref-one" || quote.Config.LastFrameResourceID != wantTail || quote.AmountMicrocredits != wantPrice {
+			t.Fatalf("logical group quote: %+v, %v", quote, err)
+		}
+	}
+	checkQuote("ref-two", 5)
+	tail, revision := "ref-two", int64(0)
+	view, err := s.SaveDramaShotGroupReferences(user, project, last, DramaShotGroupReferencesRequest{ExpectedRevision: &revision, Mode: "image_to_video", References: &DramaShotGroupReferences{LastFrameResourceID: &tail}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkQuote("ref-two", 5)
+	tail = ""
+	if _, err := s.SaveDramaShotGroupReferences(user, project, last, DramaShotGroupReferencesRequest{ExpectedRevision: &view.Revision, Mode: "image_to_video", References: &DramaShotGroupReferences{LastFrameResourceID: &tail}}); err != nil {
+		t.Fatal(err)
+	}
+	checkQuote("", 10)
+}
+
+func TestDramaShotGroupMediaUsesAlternateReferenceRoles(t *testing.T) {
+	const user, project, episode, last = "user", "drama-project", "episode", "shot-b"
+	s, db, first := shotMediaFixture(t)
+	for _, row := range []any{
+		&model.DramaShot{ID: last, ProjectID: project, EpisodeID: episode, Position: 2, VideoPrompt: "走到门边", DurationMs: 5000},
+		&model.DramaShotMedia{ID: "ending-shot-image", ProjectID: project, EpisodeID: episode, ShotID: last, Kind: "image", ResourceID: "ref-two", Status: model.DramaMediaReady},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	custom := true
+	config := first.Config
+	config.GroupReferences = map[string]DramaShotGroupReferences{"reference_to_video": {ReferenceResourceIDs: []string{"ref-two"}, CustomReferenceSelection: &custom}}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.DramaShotMedia{}).Where("id = ?", first.ID).Update("config_json", string(raw)).Error; err != nil {
+		t.Fatal(err)
+	}
+	group := DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, last}, Config: &config}
+	config.Operation = "reference_to_video"
+	quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, group)
+	if err != nil || !quote.Ready || !slices.Equal(quote.Config.ReferenceResourceIDs, []string{"ref-two"}) || quote.Config.FirstFrameResourceID != "" {
+		t.Fatalf("group ignored its alternate reference images: %+v, %v", quote, err)
+	}
+	if current := mustShotMedia(t, s).Config; current.Operation != "image_to_video" || current.FirstFrameResourceID != "ref-one" || len(current.ReferenceResourceIDs) > 0 {
+		t.Fatalf("alternate roles changed the single-shot settings: %+v", current)
+	}
+	if err := db.Create(&model.DramaShotMedia{
+		ID: "last-video", ProjectID: project, EpisodeID: episode, ShotID: last, Kind: "video", Revision: 1,
+		ConfigJSON: `{"operation":"image_to_video","groupReferences":{"image_to_video":{"lastFrameResourceId":""}}}`,
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	config.Operation = "image_to_video"
+	quote, err = s.QuoteDramaShotGroupMedia(user, project, episode, group)
+	if err != nil || !quote.Ready || quote.Config.FirstFrameResourceID != "ref-one" || quote.Config.LastFrameResourceID != "" {
+		t.Fatalf("cleared group tail must override the adopted storyboard image: %+v, %v", quote, err)
+	}
+	if err := db.Model(&model.DramaShotMedia{}).Where("id = ?", "last-video").Update("config_json", `{"operation":"image_to_video","groupReferences":{"image_to_video":{"firstFrameResourceId":"ref-one"}}}`).Error; err != nil {
+		t.Fatal(err)
+	}
+	quote, err = s.QuoteDramaShotGroupMedia(user, project, episode, group)
+	if err != nil || !quote.Ready || quote.Config.LastFrameResourceID != "ref-two" {
+		t.Fatalf("changing a shot's first frame must leave its implicit tail available: %+v, %v", quote, err)
+	}
+}
+
+func TestDramaShotGroupMediaUsesNamesForRemovedSingleShotReferences(t *testing.T) {
+	const user, project, episode, last = "user", "drama-project", "episode", "shot-b"
+	s, db, first := shotMediaFixture(t)
+	if err := db.Create(&model.DramaShot{ID: last, ProjectID: project, EpisodeID: episode, Position: 2, VideoPrompt: "门口的灯亮了。", DurationMs: 5000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	custom, manual := true, ""
+	config := first.Config
+	config.Operation, config.FirstFrameResourceID = "reference_to_video", ""
+	config.ReferenceResourceIDs = []string{"ref-one"}
+	config.ReferenceNames = map[string]string{"ref-one": "旧钥匙"}
+	config.Prompt, config.PromptSourceHash = "拿出@[shot-image:ref-one]。", &manual
+	config.GroupReferences = map[string]DramaShotGroupReferences{"reference_to_video": {ReferenceResourceIDs: []string{"ref-two"}, CustomReferenceSelection: &custom}}
+	save := func() {
+		t.Helper()
+		raw, err := json.Marshal(config)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Model(&model.DramaShotMedia{}).Where("id = ?", first.ID).Update("config_json", string(raw)).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	group := DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, last}, Config: &config}
+	quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, group)
+	if err != nil || !quote.Ready || !strings.Contains(quote.Config.Prompt, "拿出旧钥匙。") || !slices.Equal(quote.Config.ReferenceResourceIDs, []string{"ref-two"}) {
+		t.Fatalf("the group must use its own attachments while preserving the shot's prose: %+v, %v", quote, err)
+	}
+	if current := mustShotMedia(t, s).Config; current.Prompt != config.Prompt || !slices.Equal(current.ReferenceResourceIDs, config.ReferenceResourceIDs) {
+		t.Fatalf("the group changed the single-shot prompt or attachments: %+v", current)
+	}
+	config.Prompt += "看向@[shot-image:unrelated]。"
+	save()
+	quote, err = s.QuoteDramaShotGroupMedia(user, project, episode, group)
+	if err != nil || quote.Ready || !strings.Contains(quote.Reason, "以下镜头参考图未就绪或未附带") {
+		t.Fatalf("an unrelated image token must still block the quote: %+v, %v", quote, err)
+	}
+}
+
+func TestDramaShotGroupMediaReservesPromptBudgetForShotBodies(t *testing.T) {
+	const user, project, episode = "user", "drama-project", "episode"
+	s, db, first := shotMediaFixture(t)
+	const promptLimit = 2000
+	capability := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "seedance-test")
+	capability.Video.References.PromptMaxChars = promptLimit
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "video-cm").Update("capability_config_json", mustEncodeModelCapabilityConfig(t, capability)).Error; err != nil {
+		t.Fatal(err)
+	}
+	p, err := s.repo.DramaProduction(project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := typedPromptSettings(parseDramaSettings(p.SettingsJSON), "comic")
+	settings.StylePrompt = "淡墨轮廓" + strings.Repeat("水", production.MaxStylePromptRunes-4)
+	if err := db.Model(p).Update("settings_json", encodeDramaSettings(settings)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.DramaShot{ID: "shot-b", ProjectID: project, EpisodeID: episode, Position: 2, VideoPrompt: "门口的灯亮了。", DurationMs: 5000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	config := first.Config
+	config.Operation = "text_to_video"
+	quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, "shot-b"}, Config: &config})
+	if err != nil || !quote.Ready || utf8.RuneCountInString(quote.Config.Prompt) > promptLimit {
+		t.Fatalf("valid long style prevented a group quote: %+v, %v", quote, err)
+	}
+	prompt := quote.Config.Prompt
+	if !strings.HasPrefix(prompt, dramaVisualDirectionStart) || !strings.Contains(prompt, "淡墨轮廓") || !strings.Contains(prompt, "人物推门走出房间") || !strings.Contains(prompt, "门口的灯亮了。") {
+		t.Fatalf("group prompt omitted style or shot bodies: %s", prompt)
 	}
 }

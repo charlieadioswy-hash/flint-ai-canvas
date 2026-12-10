@@ -249,7 +249,9 @@ func resetDramaEpisodeStoryboard(tx *repository.Repository, episode *model.Drama
 	if episode.FinalResourceID != "" {
 		fields["final_stale"] = true
 	}
-	if err := tx.CancelQueuedDramaJobs(episode.ProjectID, func(db *gorm.DB) *gorm.DB { return db.Where("episode_id = ?", episode.ID) }); err != nil {
+	if err := tx.CancelQueuedDramaJobs(episode.ProjectID, func(db *gorm.DB) *gorm.DB {
+		return db.Where("episode_id = ? AND kind <> ?", episode.ID, model.DramaJobVideoExport)
+	}); err != nil {
 		return err
 	}
 	applied, err := tx.ApplyDramaScript(episode.ID, nil, fields, nil)

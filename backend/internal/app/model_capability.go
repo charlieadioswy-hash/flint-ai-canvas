@@ -105,6 +105,7 @@ type VideoCapabilityConfig struct {
 	providerID        string
 	providerModel     string
 	referenceContract *protocolcontract.VideoReferenceContract
+	providerModes     protocolcontract.VideoModelModes
 	References        VideoReferenceConfig                       `json:"references"`
 	Duration          VideoDurationConfig                        `json:"duration"`
 	DurationSupported *bool                                      `json:"durationSupported,omitempty"`
@@ -132,6 +133,26 @@ func (video *VideoCapabilityConfig) maxImagesFor(operation string) int {
 		return min(capacity, limit)
 	}
 	return capacity
+}
+
+func (video *VideoCapabilityConfig) acceptsTailFrame(operation, upstreamModel string, images int) bool {
+	switch model.ChannelInterfaceType(video.providerID) {
+	case model.ChannelInterfaceXAIVideo, model.ChannelInterfaceNovitaVideo:
+		// These protocols serialize a starting image and have no tail field.
+		return false
+	}
+	if images > video.maxImagesFor(operation) {
+		return false
+	}
+	upstreamModel = firstNonEmpty(strings.TrimPrefix(strings.TrimSpace(upstreamModel), "models/"), video.providerModel)
+	if limit, limited := video.referenceContract.ImageLimit(upstreamModel, operation); limited && images > limit {
+		return false
+	}
+	if len(video.providerModes) == 0 {
+		return true
+	}
+	mode, ok := video.providerModes[upstreamModel][operation]
+	return ok && images <= mode.MaxImages && (mode.InputRoles == nil || containsCapabilityString(mode.InputRoles, "last_frame"))
 }
 
 const (
@@ -353,11 +374,13 @@ func NormalizeModelCapabilityConfigForModel(capability string, protocol string, 
 	}
 	resolvedVideo := *video
 	resolvedVideo.ModeLimits = nil
+	resolvedVideo.providerModes = nil
 	resolvedVideo.providerID, resolvedVideo.providerModel = protocol, modelName
 	if registry != nil {
 		if adapter, ok := registry.Resolve(protocol); ok {
 			metadata := adapter.Metadata()
 			resolvedVideo.referenceContract = metadata.VideoReferences
+			resolvedVideo.providerModes = metadata.VideoModes
 			resolvedVideo.ModeLimits = metadata.VideoModes[modelName]
 			if err := validateDeclaredVideoProfile(&resolvedVideo, metadata, modelName); err != nil {
 				return nil, err
@@ -599,6 +622,7 @@ func CapabilitySpecFromModelCapabilityConfig(config *ModelCapabilityConfig, capa
 			return spec, BadAuthRequest("渠道视频模型尚未配置能力参数")
 		}
 		video := config.Video
+		spec.video = video
 		spec.Operations = append([]string(nil), video.Operations...)
 		addInputConstraint(spec.Inputs, "image", video.References.MinImages, video.References.MaxImages)
 		addInputConstraint(spec.Inputs, "video", 0, video.References.MaxVideos)

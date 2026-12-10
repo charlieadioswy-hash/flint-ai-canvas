@@ -24,6 +24,7 @@ const canvasNodeEditorSource = readFileSync(resolve(import.meta.dir, "../src/pag
 const assetLibrarySource = moduleGroupSource("pages/assets/index.tsx");
 const dramaSharedSource = readFileSync(resolve(import.meta.dir, "../src/pages/projects/drama-shared.tsx"), "utf8");
 const videoPlayerSource = readFileSync(resolve(import.meta.dir, "../src/components/video-player.tsx"), "utf8");
+const workflowPreviewSource = readFileSync(resolve(import.meta.dir, "../src/pages/projects/workflow-video-preview-dialog.tsx"), "utf8");
 const canvasProjectSource = moduleGroupSource("pages/canvas/project.tsx");
 const globalStylesSource = readFileSync(resolve(import.meta.dir, "../src/styles/globals.css"), "utf8");
 const resourceBlobCacheSource = readFileSync(resolve(import.meta.dir, "../src/services/resource-blob-cache.ts"), "utf8");
@@ -210,9 +211,12 @@ describe("video canvas controls", () => {
         expect(playerCSS).not.toContain("canvas-video-player-compact:not([data-fullscreen]) .vds-video-layout[data-lg] .vds-controls-group:last-child");
     });
 
-    test("does not duplicate the node title or expose player settings", () => {
+    test("keeps playback settings opt-in for video previews", () => {
         expect(videoPlayerSource).toContain("chapterTitle: null");
-        expect(videoPlayerSource).toContain("settingsMenu: null");
+        expect(videoPlayerSource).toContain("showPlaybackControls = false");
+        expect(videoPlayerSource).toContain("settingsMenu: showPlaybackControls ? undefined : null");
+        expect(canvasNodeContentSource).not.toContain("showPlaybackControls");
+        expect(workflowPreviewSource).toContain("autoPlay showPlaybackControls");
         expect(videoPlayerSource).toContain('data-player-variant={compactControls ? "compact" : "dialog"}');
     });
 

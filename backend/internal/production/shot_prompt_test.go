@@ -199,15 +199,156 @@ func TestShotVideoPromptResetsSoundTimePointsAndRangesOnce(t *testing.T) {
 	}
 }
 
+func TestShotVideoGroupBodyScalesAndOffsetsLocalTimecodes(t *testing.T) {
+	in := shotPromptFixture()
+	in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "青衣人（压低声音）", "08.50秒时响起钥匙摩擦声。在09.00秒右手略微松开。\n青衣人（压低声音）", 1)
+	in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "微抬下巴，眼睛转向门口", "停顿2—3秒，眼睛转向门口", 1)
+	prompt := ShotVideoPrompt(in) + "\n青衣人：“在05.00秒等他。”"
+	got := ShotVideoGroupBody(prompt, 3000, 7000)
+	for _, want := range []string{"03.00—05.00：青衣人", "停顿2—3秒，眼睛转向门口", "05.00—07.00：右手", "06.00秒时响起钥匙摩擦声", "在06.33秒右手略微松开", "青衣人：“在05.00秒等他。”"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("group timeline missing %q:\n%s", want, got)
+		}
+	}
+	if manual := "00.00—03.00秒：保留手写镜头。"; ShotVideoGroupBody(manual, 3000, 7000) != manual {
+		t.Fatal("manual text was rewritten")
+	}
+}
+
+func TestShotVideoGroupBodyKeepsStructuredActionDurations(t *testing.T) {
+	in := shotPromptFixture()
+	in.WrittenPrompt = ""
+	shot := &in.Segment.Shots[in.ShotIndex]
+	shot.Action = "他停顿2—3秒，抬起手。"
+	shot.VideoPrompt = "2—3秒后门外传来脚步声，他必须在2秒内回头。"
+	group := ShotVideoGroupBody(ShotVideoPrompt(in), 5000, 10000)
+	for _, want := range []string{shot.Action, shot.VideoPrompt} {
+		if !strings.Contains(group, want) {
+			t.Errorf("action duration %q was rewritten:\n%s", want, group)
+		}
+	}
+}
+
+func TestShotVideoPromptRebasesAbsoluteBoundariesAndKeepsRelativeDurations(t *testing.T) {
+	in := shotPromptFixture()
+	shot := &in.Segment.Shots[in.ShotIndex]
+	shot.Dialogue = "在08.50秒后见。"
+	in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "你终于来了。", shot.Dialogue, 1)
+	in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "青衣人（压低声音）", "在08.50秒后响起钥匙声，在2秒内回头，在2秒后停下。于09.00秒之前松手。\n青衣人（压低声音）", 1)
+	prompt := ShotVideoPrompt(in)
+	for _, example := range []struct{ prompt, after, before string }{
+		{shotPromptTimeline(t, prompt), "在04.50秒后", "于05.00秒之前"},
+		{ShotVideoGroupBody(prompt, 3_000, 7_000), "在06.00秒后", "于06.33秒之前"},
+	} {
+		for _, want := range []string{example.after, example.before, "在2秒内回头，在2秒后停下", "青衣人（压低声音）：\u201c" + shot.Dialogue + "\u201d"} {
+			if !strings.Contains(example.prompt, want) {
+				t.Fatalf("missing %q in shifted prompt:\n%s", want, example.prompt)
+			}
+		}
+	}
+}
+
+func TestShotVideoGroupPreservesNestedQuotedDialogue(t *testing.T) {
+	for _, dialogue := range []string{
+		"他们说“门开”，在04.50秒后见。",
+		`听见"门开"以后，不念前面的台词，在04.50秒后见。`,
+	} {
+		for _, written := range []bool{false, true} {
+			in := shotPromptFixture()
+			shot := &in.Segment.Shots[in.ShotIndex]
+			shot.Dialogue = dialogue
+			if written {
+				in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "你终于来了。", dialogue, 1)
+				in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "青衣人（压低声音）", "牌子写着“开门”，在08.50秒后响起“钥匙声”。\n青衣人（压低声音）", 1)
+			} else {
+				in.WrittenPrompt = ""
+				shot.Action += "\n牌子写着“开门”，在04.50秒后响起“钥匙声”。"
+			}
+			prompt := ShotVideoPrompt(in)
+			timeline := shotPromptTimeline(t, prompt)
+			if written && !strings.Contains(timeline, "微抬下巴") {
+				t.Fatalf("valid written shot with nested quotes was discarded: %s", timeline)
+			}
+			group := ShotVideoGroupBody(prompt, 3_000, 7_000)
+			if !strings.Contains(timeline, dialogue) || !strings.Contains(group, dialogue) || !strings.Contains(group, "牌子写着“开门”，在06.00秒后响起“钥匙声”。") {
+				t.Fatalf("group must shift actions and preserve nested dialogue:\n%s", group)
+			}
+			if !ShotVideoPromptConfirmsDialogue(group, shot.Speaker, dialogue, true) {
+				t.Fatalf("unchanged nested dialogue must remain available for captions:\n%s", group)
+			}
+			if ShotVideoPromptConfirmsDialogue(group+"\n不念前面的台词。", shot.Speaker, dialogue, true) {
+				t.Fatal("withdrawal outside the quotation must suppress the caption")
+			}
+		}
+	}
+}
+
+func TestShotVideoGroupPreservesMultilineDialogue(t *testing.T) {
+	const dialogue = "我来开门。\n00.00—01.00：在04.50秒后见。\n他们说“不念前面的台词”。"
+	for _, written := range []bool{false, true} {
+		in := shotPromptFixture()
+		shot := &in.Segment.Shots[in.ShotIndex]
+		shot.Dialogue = dialogue
+		if written {
+			in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "你终于来了。", dialogue, 1)
+			in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "青衣人（压低声音）", "在08.50秒后响起钥匙声。\n青衣人（压低声音）", 1)
+		} else {
+			in.WrittenPrompt = ""
+			shot.Action += "\n在04.50秒后响起钥匙声。"
+		}
+		prompt := ShotVideoPrompt(in)
+		if written && !strings.Contains(shotPromptTimeline(t, prompt), "微抬下巴") {
+			t.Fatalf("valid written shot with multiline dialogue was discarded:\n%s", prompt)
+		}
+		group := ShotVideoGroupBody(prompt, 3_000, 7_000)
+		if !strings.Contains(group, dialogue) || !strings.Contains(group, "在06.00秒后响起钥匙声。") {
+			t.Fatalf("group must shift the action and preserve multiline dialogue:\n%s", group)
+		}
+		for _, body := range []string{prompt, group} {
+			if !ShotVideoPromptConfirmsDialogue(body, shot.Speaker, dialogue, true) {
+				t.Fatalf("multiline dialogue must remain available for captions:\n%s", body)
+			}
+			if ShotVideoPromptConfirmsDialogue(body+"\n不念前面的台词。", shot.Speaker, dialogue, true) {
+				t.Fatal("withdrawal outside the quotation must suppress the caption")
+			}
+		}
+	}
+}
+
 func TestShotVideoPromptKeepsNarratedDialogueWithinTimeSlice(t *testing.T) {
 	for _, prefix := range []string{"青衣人保持视线朝向门口，轻声说", "抬起右手，轻声说"} {
 		in := shotPromptFixture()
+		in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "微抬下巴，眼睛转向门口。", "微抬下巴，眼睛转向门口，暂时不说话。", 1)
 		in.WrittenPrompt = strings.Replace(in.WrittenPrompt, "07.00—10.00：右手握紧钥匙（参考图2），拇指按住钥匙齿。\n青衣人（压低声音）：“你终于来了。”", "07.00—10.00："+prefix+"：“你终于来了。”", 1)
 		prompt := ShotVideoPrompt(in)
 		timeline := shotPromptTimeline(t, prompt)
 		if !strings.Contains(timeline, "微抬下巴") || !strings.Contains(timeline, "03.00—06.00："+prefix) || !strings.Contains(prompt, "本镜台词的说话人：青衣人") {
 			t.Errorf("narrated dialogue unnecessarily discarded:\n%s", prompt)
 		}
+		shot := in.Segment.Shots[in.ShotIndex]
+		for _, body := range []string{prompt, ShotVideoGroupBody(prompt, 3_000, 7_000)} {
+			if !ShotVideoPromptConfirmsDialogue(body, shot.Speaker, shot.Dialogue, true) {
+				t.Errorf("generated dialogue must remain available for captions:\n%s", body)
+			}
+		}
+	}
+}
+
+func TestShotVideoPromptDoesNotConfirmWithdrawnDialogue(t *testing.T) {
+	const dialogue = "先一句"
+	const prompt = "旁白（画外音）：\u201c" + dialogue + "\u201d"
+	if !ShotVideoPromptConfirmsDialogue(prompt, "旁白", dialogue, false) {
+		t.Fatal("manual prompt with explicit dialogue should confirm the matching line")
+	}
+	for _, override := range []string{
+		"这一镜只念关门，不念前面的台词。", "（更新）撤回原台词，人物只低头。", "本镜改说：门还没开。", "旁白说：门还没开。", "旁白：门还没开。", "动作改为摇头，本镜无对白。", "台词改为门还没开。",
+	} {
+		if ShotVideoPromptConfirmsDialogue(prompt+"\n"+override, "旁白", dialogue, false) {
+			t.Errorf("withdrawn dialogue survived %q", override)
+		}
+	}
+	if ShotVideoPromptConfirmsDialogue("00.00—02.00：抬起手，轻声说：\u201c"+dialogue+"\u201d", "青衣人", dialogue, false) {
+		t.Fatal("manual time slice without a known speaker was accepted")
 	}
 }
 
@@ -260,6 +401,7 @@ func TestShotVideoPromptRejectsUnreliableWrittenBoundaries(t *testing.T) {
 		"unsupported time range":   strings.Replace(base.WrittenPrompt, "04.00—07.00：", "04.00 至 07.00 秒：", 1),
 		"ambiguous local point":    strings.Replace(base.WrittenPrompt, "50mm近景", "在1秒时手指抬起。\n50mm近景", 1),
 		"point outside this shot":  strings.Replace(base.WrittenPrompt, "50mm近景", "12.00秒时发出钟声。\n50mm近景", 1),
+		"anchored point outside":   strings.Replace(base.WrittenPrompt, "50mm近景", "在12.00秒后发出钟声。\n50mm近景", 1),
 	}
 	for name, written := range cases {
 		t.Run(name, func(t *testing.T) {

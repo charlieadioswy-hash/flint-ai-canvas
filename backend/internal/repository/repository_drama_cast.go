@@ -188,12 +188,13 @@ func (r *Repository) dramaShotMediaWithSubjects(projectID string) ([]model.Drama
 }
 
 type dramaShotMediaSubjectBindings struct {
-	ReferenceSubjects map[string]string              `json:"referenceSubjects,omitempty"`
-	ReferenceSlots    []model.DramaShotReferenceSlot `json:"referenceSlots,omitempty"`
+	ReferenceSubjects map[string]string                        `json:"referenceSubjects,omitempty"`
+	ReferenceSlots    []model.DramaShotReferenceSlot           `json:"referenceSlots,omitempty"`
+	GroupReferences   map[string]dramaShotMediaSubjectBindings `json:"groupReferences,omitempty"`
 }
 
 func (b dramaShotMediaSubjectBindings) empty() bool {
-	return len(b.ReferenceSubjects) == 0 && len(b.ReferenceSlots) == 0
+	return len(b.ReferenceSubjects) == 0 && len(b.ReferenceSlots) == 0 && len(b.GroupReferences) == 0
 }
 
 func (b dramaShotMediaSubjectBindings) forAssets(ids map[string]bool) dramaShotMediaSubjectBindings {
@@ -209,6 +210,14 @@ func (b dramaShotMediaSubjectBindings) forAssets(ids map[string]bool) dramaShotM
 	for _, slot := range b.ReferenceSlots {
 		if ids[slot.AssetID] {
 			matched.ReferenceSlots = append(matched.ReferenceSlots, slot)
+		}
+	}
+	for mode, bindings := range b.GroupReferences {
+		if refs := bindings.forAssets(ids); !refs.empty() {
+			if matched.GroupReferences == nil {
+				matched.GroupReferences = map[string]dramaShotMediaSubjectBindings{}
+			}
+			matched.GroupReferences[mode] = refs
 		}
 	}
 	return matched
@@ -256,33 +265,8 @@ func (r *Repository) detachDramaShotMediaSubjects(projectID string, removed map[
 		if err := json.Unmarshal([]byte(row.ConfigJSON), &config); err != nil {
 			return err
 		}
-		if len(matched.ReferenceSubjects) > 0 {
-			for resourceID := range matched.ReferenceSubjects {
-				delete(bindings.ReferenceSubjects, resourceID)
-			}
-			if len(bindings.ReferenceSubjects) == 0 {
-				delete(config, "referenceSubjects")
-			} else {
-				config["referenceSubjects"], _ = json.Marshal(bindings.ReferenceSubjects)
-			}
-		}
-		if len(matched.ReferenceSlots) > 0 {
-			kept := bindings.ReferenceSlots[:0]
-			for _, slot := range bindings.ReferenceSlots {
-				if removed[slot.AssetID] {
-					if slot.ResourceID == "" {
-						continue
-					}
-					// Preserve the pinned image as an independent reference.
-					slot.AssetID, slot.PreviousResourceID = "", ""
-				}
-				kept = append(kept, slot)
-			}
-			if len(kept) == 0 {
-				delete(config, "referenceSlots")
-			} else {
-				config["referenceSlots"], _ = json.Marshal(kept)
-			}
+		if err := bindings.detach(config, matched, removed); err != nil {
+			return err
 		}
 		encoded, err := json.Marshal(config)
 		if err != nil {
@@ -291,6 +275,50 @@ func (r *Repository) detachDramaShotMediaSubjects(projectID string, removed map[
 		if err := r.db.Model(&model.DramaShotMedia{}).Where("id = ? AND project_id = ?", row.ID, projectID).Updates(map[string]any{"config_json": string(encoded), "revision": gorm.Expr("revision + 1")}).Error; err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+func (b dramaShotMediaSubjectBindings) detach(config map[string]json.RawMessage, matched dramaShotMediaSubjectBindings, removed map[string]bool) error {
+	if len(matched.ReferenceSubjects) > 0 {
+		for resourceID := range matched.ReferenceSubjects {
+			delete(b.ReferenceSubjects, resourceID)
+		}
+		if len(b.ReferenceSubjects) == 0 {
+			delete(config, "referenceSubjects")
+		} else {
+			config["referenceSubjects"], _ = json.Marshal(b.ReferenceSubjects)
+		}
+	}
+	if len(matched.ReferenceSlots) > 0 {
+		kept := b.ReferenceSlots[:0]
+		for _, slot := range b.ReferenceSlots {
+			if removed[slot.AssetID] {
+				if slot.ResourceID == "" {
+					continue
+				}
+				// Preserve the pinned image as an independent reference.
+				slot.AssetID, slot.PreviousResourceID = "", ""
+			}
+			kept = append(kept, slot)
+		}
+		if len(kept) == 0 {
+			delete(config, "referenceSlots")
+		} else {
+			config["referenceSlots"], _ = json.Marshal(kept)
+		}
+	}
+	if len(matched.GroupReferences) > 0 {
+		var groups map[string]map[string]json.RawMessage
+		if err := json.Unmarshal(config["groupReferences"], &groups); err != nil {
+			return err
+		}
+		for mode, groupMatched := range matched.GroupReferences {
+			if err := b.GroupReferences[mode].detach(groups[mode], groupMatched, removed); err != nil {
+				return err
+			}
+		}
+		config["groupReferences"], _ = json.Marshal(groups)
 	}
 	return nil
 }

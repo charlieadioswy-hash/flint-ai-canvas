@@ -26,7 +26,7 @@ func dramaDispatchPool(kind string) string {
 		return dramaPoolImage
 	case model.DramaJobSegmentVideo:
 		return dramaPoolVideo
-	case model.DramaJobRender, model.DramaJobCompose:
+	case model.DramaJobRender, model.DramaJobCompose, model.DramaJobVideoExport:
 		return dramaPoolRender
 	}
 	return dramaPoolText

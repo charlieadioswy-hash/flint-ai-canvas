@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 // ShotVideoPromptInput 将段内的一个镜头渲染为独立生成请求。
@@ -214,19 +215,24 @@ func writeStructuredShotBody(b *strings.Builder, segment SegmentPromptInput, sho
 }
 
 var (
-	shotVideoPromptTitle      = regexp.MustCompile(`^第[0-9]+镜头视频｜单镜生成$`)
-	shotWrittenLensPrefix     = regexp.MustCompile(`(?i)^\d+(?:\.\d+)?[\t ]*mm[\t ]*`)
-	shotWrittenMotionClause   = regexp.MustCompile(`^(?:(?:固定|稳定)(?:机位|镜头)|(?:机位|镜头)(?:固定|稳定)$|(?:镜头|摄影机|机位)?(?:先|再|始终|全程|缓慢|慢慢|平稳|轻微|轻轻|快速|匀速|逐渐|自然|横向|纵向|垂直|连续)*(?:跟随|跟拍|跟进|推入|推近|前推|拉远|后拉|拉出|摇向|横移|平移|侧移|升起|升高|抬升|俯拍|环绕|手持(?:镜头|拍摄|机位|晃动)|航拍|变焦))`)
-	shotWrittenHeading        = regexp.MustCompile(`(?m)^[\t ]*【\s*([0-9]+(?:\.[0-9]{1,2})?)\s*[—–-]\s*([0-9]+(?:\.[0-9]{1,2})?)\s*秒\s*[｜|]\s*镜头([^：:】\r\n]+)[：:]([^】\r\n]*)】[\t ]*$`)
-	shotHeadingCandidate      = regexp.MustCompile(`(?m)^[\t ]*【[^】\r\n]*镜头[^】\r\n]*】[\t ]*$`)
-	shotSectionHeading        = regexp.MustCompile(`(?m)^[\t ]*【[^】\r\n]+】`)
-	shotTimeRange             = regexp.MustCompile(`([0-9]+(?:\.[0-9]{1,2})?)[\t ]*[—–-][\t ]*([0-9]+(?:\.[0-9]{1,2})?)[\t ]*(秒|[：:])`)
-	shotTimePoint             = regexp.MustCompile(`((?:在|于)[\t ]*)([0-9]+(?:\.[0-9]{1,2})?)[\t ]*秒|([0-9]+(?:\.[0-9]{1,2})?)[\t ]*秒(时|处|[：:])`)
-	shotTimeToken             = regexp.MustCompile(shotTimeRange.String() + "|" + shotTimePoint.String())
-	shotUnclearTime           = regexp.MustCompile(`[0-9]+\.[0-9]{2}[\t ]*秒|第[0-9]+(?:\.[0-9]+)?秒`)
-	shotUnclearRange          = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?[\t ]*(?:至|到|~|～|－)[\t ]*[0-9]+(?:\.[0-9]+)?[\t ]*秒?`)
-	shotDialogue              = regexp.MustCompile(`[：:][\t ]*[“"]([^”"\r\n]+)[”"]`)
-	shotDialogueSpeaker       = regexp.MustCompile(`(?m)^[\t ]*([^“”"\r\n]+?)[：:][\t ]*[“"]([^”"\r\n]+)[”"]`)
+	shotVideoPromptTitle    = regexp.MustCompile(`^第[0-9]+镜头视频｜单镜生成$`)
+	shotWrittenLensPrefix   = regexp.MustCompile(`(?i)^\d+(?:\.\d+)?[\t ]*mm[\t ]*`)
+	shotWrittenMotionClause = regexp.MustCompile(`^(?:(?:固定|稳定)(?:机位|镜头)|(?:机位|镜头)(?:固定|稳定)$|(?:镜头|摄影机|机位)?(?:先|再|始终|全程|缓慢|慢慢|平稳|轻微|轻轻|快速|匀速|逐渐|自然|横向|纵向|垂直|连续)*(?:跟随|跟拍|跟进|推入|推近|前推|拉远|后拉|拉出|摇向|横移|平移|侧移|升起|升高|抬升|俯拍|环绕|手持(?:镜头|拍摄|机位|晃动)|航拍|变焦))`)
+	shotWrittenHeading      = regexp.MustCompile(`(?m)^[\t ]*【\s*([0-9]+(?:\.[0-9]{1,2})?)\s*[—–-]\s*([0-9]+(?:\.[0-9]{1,2})?)\s*秒\s*[｜|]\s*镜头([^：:】\r\n]+)[：:]([^】\r\n]*)】[\t ]*$`)
+	shotHeadingCandidate    = regexp.MustCompile(`(?m)^[\t ]*【[^】\r\n]*镜头[^】\r\n]*】[\t ]*$`)
+	shotSectionHeading      = regexp.MustCompile(`(?m)^[\t ]*【[^】\r\n]+】`)
+	// 时间片是行首带冒号的段落标签，正文中的「停顿 2—3 秒」是时长。
+	shotTimeRange        = regexp.MustCompile(`(?m)^[\t ]*([0-9]+(?:\.[0-9]{1,2})?)[\t ]*[—–-][\t ]*([0-9]+(?:\.[0-9]{1,2})?)[\t ]*((?:秒[\t ]*)?[：:])`)
+	shotTimePoint        = regexp.MustCompile(`((?:在|于)[\t ]*)([0-9]+(?:\.[0-9]{1,2})?)[\t ]*秒([\t ]*(?:(?:之|以)?[内外前后]|左右|多|钟))?|([0-9]+(?:\.[0-9]{1,2})?)[\t ]*秒(时|处|[：:])`)
+	shotClockNotation    = regexp.MustCompile(`^[0-9]{2,}\.[0-9]{2}$`)
+	shotUnclearTime      = regexp.MustCompile(`[0-9]+\.[0-9]{2}[\t ]*秒|第[0-9]+(?:\.[0-9]+)?秒`)
+	shotUnclearRange     = regexp.MustCompile(`[0-9]+(?:\.[0-9]+)?[\t ]*(?:至|到|~|～|－)[\t ]*[0-9]+(?:\.[0-9]+)?[\t ]*秒?`)
+	shotTimeToken        = regexp.MustCompile(shotTimeRange.String() + "|" + shotTimePoint.String())
+	shotDialogueOverride = regexp.MustCompile(
+		`无(?:台词|对白)|(?:不要|不再|不用|无需|禁止|别)(?:说|念|读|开口|发声)|改(?:口)?说|改(?:念|读)|` +
+			`不(?:说|念|读)(?:前面|上面|之前|原来|原话|上一句|前一句|这句|那句|台词|对白|[：:])|` +
+			`(?:取消|删去|删掉|删除|去掉|移除|撤回|跳过|忽略|替换|覆盖)(?:(?:前面|上面|原来|原有|原先|下列|本镜|原)?的?(?:台词|对白|话)|上一句|前一句|这句|那句)|` +
+			`(?:台词|对白)(?:取消|删去|删除|撤回|不算|改成|改为)`)
 	shotReferenceLabelPattern = regexp.MustCompile(`^参考图[1-9][0-9]*$`)
 	shotOtherInstruction      = regexp.MustCompile(`第[0-9一二三四五六七八九十百]+段|镜头[0-9一二三四五六七八九十百]+`)
 )
@@ -357,15 +363,15 @@ func ShotVideoCameraPrompt(prompt, shotSize, inheritedCamera, explicit string) s
 	return strings.TrimSpace(strings.Join(retained, "\n") + "\n运镜要求：" + CameraPresetRule(intent) + "。如正文中的运镜描述与本项冲突，以本项为准；人物动作、场景与对白照原文执行。")
 }
 
-// ShotVideoGroupBody removes the generated single-request wrapper before a
-// shot is assigned a span in a shared timeline. The shot's scene, movement,
-// dialogue and manual prose remain in the body.
-func ShotVideoGroupBody(prompt string) string {
+// ShotVideoGroupBody places a generated single-shot body's local timecodes in
+// its assigned group timeline. Freeform prompts and quoted dialogue stay intact.
+func ShotVideoGroupBody(prompt string, startMs, endMs int64) string {
 	title, rest, ok := strings.Cut(strings.TrimSpace(prompt), "\n")
 	if !ok || !shotVideoPromptTitle.MatchString(title) {
 		return prompt
 	}
-	lines := strings.Split(rest, "\n")
+	lines := shotPromptLines(rest)
+	var durationMs int64
 	for i, line := range lines {
 		switch {
 		case i <= 1 && strings.HasSuffix(line, "｜1个镜头"):
@@ -373,12 +379,171 @@ func ShotVideoGroupBody(prompt string) string {
 		case line == "仅生成当前一个镜头，完整覆盖下方时间范围；保持本场景的服装、道具状态、光线方向和机位轴线连续。":
 			lines[i] = "保持本场景的服装、道具状态、光线方向和机位轴线连续。"
 		default:
-			if match := shotWrittenHeading.FindStringSubmatch(line); len(match) > 0 {
+			if match := shotWrittenHeading.FindStringSubmatch(line); len(match) > 0 && match[0] == line {
 				lines[i] = "【景别与运镜：" + match[4] + "】"
+				if match[1] == "00.00" && durationMs == 0 {
+					durationMs, _ = shotPromptMilliseconds(match[2])
+				}
+			} else if durationMs > 0 {
+				lines[i] = rebaseShotGroupLine(line, startMs, endMs, durationMs)
 			}
 		}
 	}
 	return strings.TrimSpace(strings.Join(lines, "\n"))
+}
+
+func rebaseShotGroupLine(line string, startMs, endMs, durationMs int64) string {
+	scale := float64(endMs-startMs) / float64(durationMs)
+	return rewriteShotPromptTimecodes(line, shotPromptQuotes(line), func(ms int64) (int64, bool) {
+		return startMs + int64(math.Round(float64(ms)*scale)), ms <= durationMs
+	})
+}
+
+type shotPromptQuote struct {
+	start, end int
+}
+
+// Track matching delimiters across line breaks so dialogue remains intact even
+// when it contains another quote or spans several lines.
+func shotPromptQuotes(text string) []shotPromptQuote {
+	var quotes []shotPromptQuote
+	var closing []rune
+	var start int
+	for offset, mark := range text {
+		if len(closing) > 0 && mark == closing[len(closing)-1] {
+			closing = closing[:len(closing)-1]
+			if len(closing) == 0 {
+				quotes = append(quotes, shotPromptQuote{start, offset + utf8.RuneLen(mark)})
+			}
+			continue
+		}
+		if mark == '“' || mark == '"' {
+			if len(closing) == 0 {
+				start = offset
+			}
+			if mark == '“' {
+				mark = '”'
+			}
+			closing = append(closing, mark)
+		}
+	}
+	return quotes
+}
+
+// Split prompt instructions at line breaks outside quoted text.
+func shotPromptLines(text string) []string {
+	quotes := shotPromptQuotes(text)
+	if len(quotes) == 0 {
+		return strings.Split(text, "\n")
+	}
+	var lines []string
+	start := 0
+	for offset, mark := range text {
+		if mark != '\n' {
+			continue
+		}
+		for len(quotes) > 0 && quotes[0].end <= offset {
+			quotes = quotes[1:]
+		}
+		if len(quotes) == 0 || offset < quotes[0].start {
+			lines = append(lines, text[start:offset])
+			start = offset + 1
+		}
+	}
+	return append(lines, text[start:])
+}
+
+func withoutShotPromptQuotes(text string, quotes []shotPromptQuote) string {
+	if len(quotes) == 0 {
+		return text
+	}
+	var outside strings.Builder
+	end := 0
+	for _, quote := range quotes {
+		outside.WriteString(text[end:quote.start])
+		outside.WriteString("“”")
+		end = quote.end
+	}
+	outside.WriteString(text[end:])
+	return outside.String()
+}
+
+func shotPromptDialogueSeparator(text string, quoteStart int) int {
+	before := strings.TrimRight(text[:quoteStart], " \t")
+	last, width := utf8.DecodeLastRuneInString(before)
+	if last == '：' || last == ':' {
+		return len(before) - width
+	}
+	return -1
+}
+
+// ShotVideoPromptConfirmsDialogue recognizes explicit dialogue lines in the
+// submitted prompt. Generated drafts also assign the speaker for time slices
+// that express a line as part of an action.
+func ShotVideoPromptConfirmsDialogue(prompt, speaker, dialogue string, generated bool) bool {
+	speaker = strings.TrimSpace(speaker)
+	if speaker == "" || IsNarrator(speaker) {
+		speaker = "旁白"
+	}
+	dialogue = strings.TrimSpace(dialogue)
+	found, silence := false, false
+	for _, line := range shotPromptLines(prompt) {
+		line = strings.TrimSpace(line)
+		switch strings.TrimRight(line, "。.！!") {
+		case "当前镜头绝对无台词", "绝对无台词", "本镜无台词", "无台词", "无对白", "不要说台词":
+			silence = true
+			continue
+		}
+		prefix := shotTimeRange.FindStringIndex(line)
+		if prefix != nil && prefix[0] != 0 {
+			prefix = nil
+		}
+		if prefix != nil {
+			line = strings.TrimLeft(line[prefix[1]:], "\t ：:")
+		}
+		quotes := shotPromptQuotes(line)
+		if shotDialogueOverride.MatchString(withoutShotPromptQuotes(line, quotes)) {
+			return false
+		}
+		separator := strings.IndexAny(line, "：:")
+		for _, quote := range quotes {
+			if colon := shotPromptDialogueSeparator(line, quote.start); colon >= 0 {
+				separator = colon
+				break
+			}
+		}
+		if separator < 0 {
+			continue
+		}
+		_, width := utf8.DecodeRuneInString(line[separator:])
+		label, spoken := strings.TrimSpace(line[:separator]), strings.TrimSpace(line[separator+width:])
+		explicitSpeech := strings.HasSuffix(label, "说") || label == "台词" || label == "对白"
+		quoted := strings.HasPrefix(spoken, "“") || strings.HasPrefix(spoken, `"`)
+		actor := strings.TrimSpace(strings.TrimSuffix(label, "说"))
+		// The written prompt names the speaker with an optional delivery cue in parentheses.
+		if start := strings.IndexAny(actor, "（("); start >= 0 && (strings.HasSuffix(actor, "）") || strings.HasSuffix(actor, ")")) {
+			actor = strings.TrimSpace(actor[:start])
+		}
+		knownSpeaker := label == speaker || actor == speaker || (speaker == "旁白" && IsNarrator(actor)) || shotReferenceLabelPattern.MatchString(actor)
+		timedSpeech := prefix != nil && strings.HasSuffix(label, "说") && (generated || strings.HasPrefix(label, speaker))
+		// Voice descriptions precede dialogue in generated drafts. A plain line
+		// from that speaker after an explicit quote can replace the spoken text.
+		if !quoted && !explicitSpeech && !(found && knownSpeaker) {
+			continue
+		}
+		if !knownSpeaker && !timedSpeech && label != "台词" && label != "对白" {
+			continue
+		}
+		if spoken == "“"+dialogue+"”" || spoken == `"`+dialogue+`"` || spoken == dialogue {
+			found = true
+		} else {
+			return false
+		}
+	}
+	if dialogue == "" {
+		return silence && !found
+	}
+	return found && !silence
 }
 
 // 不复用段首栏目：其中可混有首镜动作、跨镜情绪变化和依赖上一段尾帧的指令。
@@ -440,43 +605,55 @@ func writtenShotBody(in ShotVideoPromptInput, seconds int) (string, bool) {
 			}
 		}
 	}
-	if dialogue := strings.TrimSpace(shot.Dialogue); dialogue != "" && !strings.Contains(body, dialogue) {
+	dialogue := strings.TrimSpace(shot.Dialogue)
+	if dialogue != "" && !strings.Contains(body, dialogue) {
 		return "", false
 	}
-	for _, dialogue := range shotDialogue.FindAllStringSubmatch(body, -1) {
-		if strings.TrimSpace(dialogue[1]) != strings.TrimSpace(shot.Dialogue) {
+	quotes := shotPromptQuotes(body)
+	var speakerPrefix string
+	for _, quote := range quotes {
+		separator := shotPromptDialogueSeparator(body, quote.start)
+		if separator < 0 {
+			continue
+		}
+		_, openingWidth := utf8.DecodeRuneInString(body[quote.start:])
+		_, closingWidth := utf8.DecodeLastRuneInString(body[:quote.end])
+		if strings.TrimSpace(body[quote.start+openingWidth:quote.end-closingWidth]) != dialogue {
 			return "", false
 		}
+		prefix := strings.TrimSpace(body[strings.LastIndexByte(body[:separator], '\n')+1 : separator])
+		if prefix == "" || strings.ContainsAny(prefix, "“”\"") {
+			continue
+		}
+		if speakerPrefix != "" {
+			return "", false
+		}
+		speakerPrefix = prefix
 	}
-	if strings.TrimSpace(shot.Dialogue) != "" {
-		lines := shotDialogueSpeaker.FindAllStringSubmatch(body, -1)
-		if len(lines) > 1 {
-			return "", false
-		}
-		if len(lines) == 1 {
-			prefix := shotTimeRange.ReplaceAllString(lines[0][1], "")
-			expected := strings.TrimSpace(shot.Speaker)
-			// 写稿允许时间片内叙述“某人侧身，轻声说”；未写姓名时由上方结构化说话人约束。
-			if expected == "" || !strings.Contains(prefix, expected) {
-				for _, other := range in.Segment.Shots {
-					if speaker := strings.TrimSpace(other.Speaker); speaker != "" && speaker != expected && !IsNarrator(speaker) && strings.Contains(prefix, speaker) {
-						return "", false
-					}
+	if dialogue != "" && speakerPrefix != "" {
+		prefix := shotTimeRange.ReplaceAllString(speakerPrefix, "")
+		expected := strings.TrimSpace(shot.Speaker)
+		// 写稿允许时间片内叙述“某人侧身，轻声说”；未写姓名时由上方结构化说话人约束。
+		if expected == "" || !strings.Contains(prefix, expected) {
+			for _, other := range in.Segment.Shots {
+				if speaker := strings.TrimSpace(other.Speaker); speaker != "" && speaker != expected && !IsNarrator(speaker) && strings.Contains(prefix, speaker) {
+					return "", false
 				}
-				for _, ref := range in.Segment.References {
-					if name := strings.TrimSpace(ref.Name); ref.Kind == "character" && name != "" && name != expected && strings.Contains(prefix, name) {
-						return "", false
-					}
+			}
+			for _, ref := range in.Segment.References {
+				if name := strings.TrimSpace(ref.Name); ref.Kind == "character" && name != "" && name != expected && strings.Contains(prefix, name) {
+					return "", false
 				}
 			}
 		}
 	}
 	// 有时间片时必须整段连续覆盖当前镜头，混用局部与段内时间码时降级。
-	ranges := shotTimeRange.FindAllStringSubmatchIndex(body, -1)
+	outsideDialogue := withoutShotPromptQuotes(body, quotes)
+	ranges := shotTimeRange.FindAllStringSubmatch(outsideDialogue, -1)
 	previous := start
 	for _, part := range ranges {
-		from, okFrom := shotPromptMilliseconds(body[part[2]:part[3]])
-		to, okTo := shotPromptMilliseconds(body[part[4]:part[5]])
+		from, okFrom := shotPromptMilliseconds(part[1])
+		to, okTo := shotPromptMilliseconds(part[2])
 		if !okFrom || !okTo || from != previous || from < start || to > end || from >= to {
 			return "", false
 		}
@@ -485,9 +662,12 @@ func writtenShotBody(in ShotVideoPromptInput, seconds int) (string, bool) {
 	if len(ranges) > 0 && previous != end {
 		return "", false
 	}
-	withoutTimes := shotTimeRange.ReplaceAllString(body, "")
+	withoutTimes := shotTimeRange.ReplaceAllString(outsideDialogue, "")
 	for _, point := range shotTimePoint.FindAllStringSubmatch(withoutTimes, -1) {
-		value := firstNonEmpty(point[2], point[3])
+		value := shotAbsoluteTimePoint(point)
+		if value == "" {
+			continue
+		}
 		at, ok := shotPromptMilliseconds(value)
 		if !ok || at < start || at > end {
 			return "", false
@@ -497,18 +677,65 @@ func writtenShotBody(in ShotVideoPromptInput, seconds int) (string, bool) {
 	if shotUnclearTime.MatchString(withoutTimes) || shotUnclearRange.MatchString(withoutTimes) {
 		return "", false
 	}
-	// 时间范围和单点统一做一次替换，防止范围末端的“秒：”被再次当成单点平移。
-	body = shotTimeToken.ReplaceAllStringFunc(body, func(value string) string {
+	body = rewriteShotPromptTimecodes(body, quotes, func(ms int64) (int64, bool) { return ms - start, true })
+	return body, true
+}
+
+// 时间范围和单点统一做一次替换，防止范围末端的“秒：”被再次当成单点平移。
+func rewriteShotPromptTimecodes(body string, quotes []shotPromptQuote, move func(int64) (int64, bool)) string {
+	shift := func(value string) string {
 		if part := shotTimeRange.FindStringSubmatch(value); len(part) > 0 {
-			from, _ := shotPromptMilliseconds(part[1])
-			to, _ := shotPromptMilliseconds(part[2])
-			return segmentClock(from-start) + "—" + segmentClock(to-start) + part[3]
+			from, fromOK := shotPromptMilliseconds(part[1])
+			to, toOK := shotPromptMilliseconds(part[2])
+			newFrom, movedFrom := move(from)
+			newTo, movedTo := move(to)
+			if !fromOK || !toOK || from >= to || !movedFrom || !movedTo {
+				return value
+			}
+			indent := value[:len(value)-len(strings.TrimLeft(value, " \t"))]
+			return indent + segmentClock(newFrom) + "—" + segmentClock(newTo) + part[3]
 		}
 		part := shotTimePoint.FindStringSubmatch(value)
-		at, _ := shotPromptMilliseconds(firstNonEmpty(part[2], part[3]))
-		return part[1] + segmentClock(at-start) + "秒" + part[4]
-	})
-	return body, true
+		point := shotAbsoluteTimePoint(part)
+		if point == "" {
+			return value
+		}
+		at, valid := shotPromptMilliseconds(point)
+		newAt, moved := move(at)
+		if !valid || !moved {
+			return value
+		}
+		return part[1] + segmentClock(newAt) + "秒" + part[3] + part[5]
+	}
+	var result strings.Builder
+	end := 0
+	for _, match := range shotTimeToken.FindAllStringIndex(body, -1) {
+		for len(quotes) > 0 && quotes[0].end <= match[0] {
+			quotes = quotes[1:]
+		}
+		if len(quotes) > 0 && quotes[0].start < match[1] {
+			continue
+		}
+		result.WriteString(body[end:match[0]])
+		result.WriteString(shift(body[match[0]:match[1]]))
+		end = match[1]
+	}
+	if end == 0 {
+		return body
+	}
+	result.WriteString(body[end:])
+	return result.String()
+}
+
+func shotAbsoluteTimePoint(point []string) string {
+	if point[3] == "" {
+		return firstNonEmpty(point[2], point[4])
+	}
+	// 「在08.50秒后」用的是写稿时码，「在2秒后」和「在2秒内」是相对时长。
+	if shotClockNotation.MatchString(point[2]) && strings.ContainsAny(point[3], "前后") {
+		return point[2]
+	}
+	return ""
 }
 
 func hasShotContinuation(text string) bool {

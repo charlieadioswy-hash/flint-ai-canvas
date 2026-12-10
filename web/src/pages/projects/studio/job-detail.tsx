@@ -23,6 +23,7 @@ export const JOB_KIND_LABEL: Record<DramaJob["kind"], string> = {
     shot_audio: "单镜音频",
     render: "合成成片",
     compose: "手动合成成片",
+    video_export: "所选片段合成",
 };
 
 export const JOB_STATUS_LABEL: Record<string, string> = {
@@ -104,7 +105,7 @@ export function JobDetailModal({ projectId, job, onClose, onLocate }: { projectI
                                     onClose();
                                 }}
                             >
-                                定位到镜头
+                                {current.kind === "video_export" ? "打开视频预览" : "定位到镜头"}
                             </Button>
                         ) : null}
                     </header>

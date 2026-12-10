@@ -27,6 +27,90 @@ func TestCurrentSchemaVersionMatchesMigrationPlan(t *testing.T) {
 	}
 }
 
+func TestMigrateSchemaV141PreservesSegmentVideoTakeEpisode(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-drama-take-episode-v141?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&model.DramaSegment{ID: "current-segment", ProjectID: "project", EpisodeID: "episode"},
+		&model.DramaJob{ID: "generated-video", ProjectID: "project", EpisodeID: "episode", Kind: model.DramaJobSegmentVideo, ShotID: "removed-segment"},
+		&model.DramaJob{ID: "other-project", ProjectID: "other", EpisodeID: "other-episode", Kind: model.DramaJobSegmentVideo, ShotID: "orphan"},
+		&model.DramaJob{ID: "old-export", ProjectID: "project", EpisodeID: "episode", Kind: model.DramaJobCompose, PayloadJSON: `{"revision":2,"takeIds":["from-canvas","removed-canvas"],"timeline":{"width":720,"height":1280}}`},
+		&model.DramaJob{ID: "ordinary-compose", ProjectID: "project", EpisodeID: "episode", Kind: model.DramaJobCompose, PayloadJSON: `{"revision":2,"timeline":{"width":720,"height":1280}}`},
+		&model.DramaTake{ID: "from-canvas", ProjectID: "project", OwnerID: "current-segment", Kind: "video", ResourceID: "old-resource"},
+		&model.DramaTake{ID: "removed-canvas", ProjectID: "project", OwnerID: "removed-canvas-segment", Kind: "video", ResourceID: "canvas-resource"},
+		&model.DramaTake{ID: "from-generation", ProjectID: "project", OwnerID: "removed-segment", Kind: "video"},
+		&model.DramaTake{ID: "unknown", ProjectID: "project", OwnerID: "orphan", Kind: "video"},
+		&model.DramaTake{ID: "image", ProjectID: "project", OwnerID: "current-segment", Kind: "shot_image"},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Migrator().DropColumn(&model.DramaTake{}, "SegmentEpisodeID"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Where("version IN ?", []int{140, 141, 142}).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatalf("upgrade from v139: %v", err)
+	}
+	for id, episodeID := range map[string]string{"from-canvas": "episode", "removed-canvas": "episode", "from-generation": "episode", "unknown": "", "image": ""} {
+		var take model.DramaTake
+		if err := db.Take(&take, "id = ?", id).Error; err != nil || take.SegmentEpisodeID != episodeID {
+			t.Fatalf("migration take %s = %+v, %v", id, take, err)
+		}
+	}
+	for id, kind := range map[string]string{"old-export": model.DramaJobVideoExport, "ordinary-compose": model.DramaJobCompose} {
+		var job model.DramaJob
+		if err := db.Take(&job, "id = ?", id).Error; err != nil || job.Kind != kind || !strings.Contains(job.PayloadJSON, `"timeline":{"width":720,"height":1280}`) {
+			t.Fatalf("migration job %s = %+v, %v", id, job, err)
+		}
+	}
+}
+
+func TestMigrateSchemaV142RestoresVideoTakeEpisodeFromExports(t *testing.T) {
+	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-drama-export-take-episode-v142?mode=memory&cache=shared"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []any{
+		&model.DramaTake{ID: "canvas-take", ProjectID: "project", OwnerID: "removed-segment", Kind: "video"},
+		&model.DramaTake{ID: "ambiguous", ProjectID: "project", OwnerID: "removed-segment", Kind: "video"},
+		&model.DramaTake{ID: "foreign-take", ProjectID: "other-project", OwnerID: "other-segment", Kind: "video"},
+		&model.DramaTake{ID: "known-take", ProjectID: "project", OwnerID: "still-current-segment", Kind: "video", SegmentEpisodeID: "known-episode"},
+		&model.DramaTake{ID: "shot-take", ProjectID: "project", OwnerID: "shot", Kind: "shot_video"},
+		&model.DramaJob{ID: "export-1", ProjectID: "project", EpisodeID: "episode", Kind: model.DramaJobVideoExport, PayloadJSON: `{"takeIds":["canvas-take","ambiguous","foreign-take","known-take","shot-take"]}`},
+		&model.DramaJob{ID: "export-2", ProjectID: "project", EpisodeID: "episode", Kind: model.DramaJobVideoExport, PayloadJSON: `{"takeIds":["canvas-take"]}`},
+		&model.DramaJob{ID: "export-3", ProjectID: "project", EpisodeID: "different-episode", Kind: model.DramaJobVideoExport, PayloadJSON: `{"takeIds":["ambiguous"]}`},
+		&model.DramaJob{ID: "export-4", ProjectID: "project", EpisodeID: "episode", Kind: model.DramaJobVideoExport, PayloadJSON: `{"takeIds":["ambiguous"]}`},
+	} {
+		if err := db.Create(row).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Where("version = ?", 142).Delete(&schemaMigration{}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := MigrateSchema(db); err != nil {
+		t.Fatalf("upgrade from v141: %v", err)
+	}
+	for id, episodeID := range map[string]string{"canvas-take": "episode", "ambiguous": "", "foreign-take": "", "known-take": "known-episode", "shot-take": ""} {
+		var take model.DramaTake
+		if err := db.Take(&take, "id = ?", id).Error; err != nil || take.SegmentEpisodeID != episodeID {
+			t.Fatalf("migration take %s = %+v, %v", id, take, err)
+		}
+	}
+}
+
 func TestMigrateSchemaV123PreservesExistingDramaCastImage(t *testing.T) {
 	db, err := Open(Config{Driver: "sqlite", DSN: "file:migration-drama-cast-image-take?mode=memory&cache=shared"})
 	if err != nil {

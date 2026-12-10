@@ -252,7 +252,7 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	}
 	if err == nil && quote == nil {
 		if mode == "audio" && routed != nil {
-			quote, routeSnapshot, err = s.quoteDramaAudioRoute(userID, routed, intent)
+			quote, routeSnapshot, err = s.quoteDramaMediaRoute(userID, routed, intent)
 		} else if req.Model.LogicalModelID != "" {
 			quote, err = s.QuoteLogicalModel(userID, req.Model.LogicalModelID, intent)
 		} else {

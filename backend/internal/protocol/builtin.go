@@ -291,7 +291,7 @@ func xAIVideosAdapter() Adapter {
 		if len(frameImages) > 0 && len(referenceImages) > 0 {
 			return RequestSpec{}, fmt.Errorf("xAI 视频协议不能同时混用首尾帧和角色参考图")
 		}
-		if len(frameImages) > 1 {
+		if len(frameImages) > 1 || hasVideoImageRole(frameImages, "last_frame") {
 			return RequestSpec{}, fmt.Errorf("xAI 视频协议最多支持 1 张起始图，不支持尾帧输入")
 		}
 		if len(frameImages) == 1 {

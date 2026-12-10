@@ -44,6 +44,11 @@ func capabilityMatchNeedsImage(match CapabilityMatch) bool {
 // 目录尚未组装剧情段素材；同时接受纯文本和单张参考图入口，实际素材数量在提交时校验。
 func (s *Service) resolveDramaLogicalModel(access *userGroupAccess, id, capability string) (*RoutedModel, error) {
 	intent := *dramaModelIntent(capability)
+	if access == nil {
+		// Repeated profile reads must assemble the same draft before the
+		// request-specific inputs are available to select a provider.
+		intent.routeKey = "drama-profile/" + id
+	}
 	routed, err := s.ResolveLogicalModel(access, id, intent)
 	if err != nil && capability == "video" {
 		intent.Inputs = map[string]int{"image": 1}
@@ -419,11 +424,28 @@ type dramaVideoProfile struct {
 	// PromptMaxChars 是提示词字符上限（含系统追加的参考图说明），与任务准入同一份能力合同；0 表示不限。
 	PromptMaxChars int
 	video          *VideoCapabilityConfig
+	mixedScreen    bool
 }
 
 // screen 把作品画幅与分辨率换算成本模型的画面参数，与任务准入使用同一份能力合同；resolution 为空按模型默认。
 func (p dramaVideoProfile) screen(ratio string, resolution string) dramaVideoScreen {
-	return dramaVideoScreenFor(p.video, ratio, resolution)
+	screen := dramaVideoScreenFor(p.video, ratio, resolution)
+	if !p.mixedScreen {
+		return screen
+	}
+	_, labeled := dramaResolutionLabelRatio(screen.Resolution)
+	if screen.Issue == "" && !labeled {
+		return screen
+	}
+	target, ok := dramaRatioValue(ratio)
+	if !ok {
+		return screen
+	}
+	fixed := dramaLabeledVideoScreen(p.video, ratio, target, resolution)
+	if fixed.Issue == "" || labeled {
+		return fixed
+	}
+	return screen
 }
 
 // effectiveResolution 是模型实际会用的分辨率：作品指定且模型给得出时沿用，否则退回模型默认（空串）。
@@ -435,7 +457,7 @@ func (p dramaVideoProfile) effectiveResolution(resolution string) string {
 	key := dramaVideoResolutionKey(resolution)
 	tier := dramaResolutionTier(resolution)
 	for _, label := range p.video.Resolutions {
-		if dramaVideoResolutionKey(label) == key || (p.video.FixedScreenSpec != nil && tier != "" && dramaResolutionTier(label) == tier) {
+		if dramaVideoResolutionKey(label) == key || ((p.video.FixedScreenSpec != nil || p.mixedScreen) && tier != "" && dramaResolutionTier(label) == tier) {
 			return resolution
 		}
 	}
@@ -522,6 +544,7 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 	var logicalResolutions []string
 	var logicalDefaultResolution string
 	var logicalRatios []string
+	var logicalHasIndependentSize bool
 	if choice.LogicalModelID != "" {
 		// 只读取能力画像；用户授权在任务准入时按分组校验。
 		routed, err := s.withRepo(repo).resolveDramaLogicalModel(nil, choice.LogicalModelID, "video")
@@ -540,7 +563,8 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 		logicalAudio = dramaVideoAudioSupported(product)
 		logicalDuration = dramaLogicalVideoDurationOptions(product.Options["videoSeconds"])
 		logicalResolutions = dramaLogicalStringOptions(product.Options["vquality"])
-		logicalRatios = dramaLogicalStringOptions(product.Options["size"])
+		size, hasSize := product.Options["size"]
+		logicalRatios, logicalHasIndependentSize = dramaLogicalStringOptions(size), hasSize
 		logicalDefaultResolution = stringValue(routed.Defaults["vquality"])
 	} else if choice.ChannelID != "" && choice.ModelKey != "" {
 		row, err := repo.ChannelModelByKey(choice.ChannelID, choice.ModelKey)
@@ -571,20 +595,27 @@ func (s *Service) dramaVideoProfileFor(repo *repository.Repository, choice Drama
 		// an explicit duration, resolution, or aspect ratio.
 		options, durationSupported = logicalDuration, true
 		generateAudio = logicalAudio
-		if video.FixedScreenSpec == nil {
-			if logicalResolutions != nil {
-				video.Resolutions = logicalResolutions
-			}
-			if logicalDefaultResolution != "" && logicalDefaultResolution != "*" {
-				video.DefaultResolution = logicalDefaultResolution
-			}
-			if logicalRatios != nil {
-				video.Ratios = logicalRatios
-			}
+		if logicalHasIndependentSize {
+			// The route picked without request parameters may encode its aspect
+			// ratio in a preset. That does not constrain the public product.
+			video.FixedScreenSpec = nil
+			video.Ratios = logicalRatios
+		}
+		if logicalHasIndependentSize || logicalResolutions != nil {
+			video.Resolutions = logicalResolutions
+		}
+		if logicalDefaultResolution != "" && logicalDefaultResolution != "*" {
+			video.DefaultResolution = logicalDefaultResolution
+		} else if !containsCapabilityString(video.Resolutions, video.DefaultResolution) {
+			video.DefaultResolution = ""
 		}
 	}
 	// 不声明同步生成声音的模型也可以用：段视频没有对白与音效，由用户在选模型时自行取舍。
 	profile := dramaVideoProfile{Durations: options, durationSupported: durationSupported, Operations: video.Operations, MaxImages: video.References.MaxImages, MinImages: max(video.References.MinImages, 0), MaxAudios: max(video.References.MaxAudios, 0), MaxAudioSeconds: max(video.References.MaxAudioDuration, 0), GenerateAudio: video.GenerateAudio.Supported, shotAudioSupported: generateAudio, PromptMaxChars: max(video.References.PromptMaxChars, 0), video: video}
+	profile.mixedScreen = logicalHasIndependentSize && slices.ContainsFunc(logicalResolutions, func(label string) bool {
+		_, labeled := dramaResolutionLabelRatio(label)
+		return labeled
+	})
 	if profile.maxSeconds() <= 0 {
 		return profile, errors.New("未声明可生成时长，无法按剧情段切分")
 	}
@@ -1152,7 +1183,9 @@ type dramaVideoScreen struct {
 }
 
 func (s dramaVideoScreen) apply(config map[string]any) {
-	if s.Size != "" {
+	// A complete resolution preset carries its own ratio. An empty size
+	// overrides any independent ratio default of a mixed logical model.
+	if s.Size != "" || s.Resolution != "" {
 		config["size"] = s.Size
 	}
 	if s.Resolution != "" {

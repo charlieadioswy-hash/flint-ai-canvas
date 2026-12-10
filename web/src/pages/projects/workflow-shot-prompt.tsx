@@ -165,6 +165,7 @@ export function WorkflowShotPromptEditor({
     userId,
     shot,
     kind,
+    label = "提示词",
     config,
     disabled,
     onChange,
@@ -173,6 +174,7 @@ export function WorkflowShotPromptEditor({
     userId: string;
     shot: DramaShot;
     kind: "image" | "video";
+    label?: string;
     config: DramaShotMediaConfig;
     disabled: boolean;
     onChange: (patch: Partial<DramaShotMediaConfig>) => void;
@@ -189,7 +191,7 @@ export function WorkflowShotPromptEditor({
     return (
         <section className="drama-shot-media-prompt">
             <div className="drama-shot-prompt-heading">
-                <span>提示词</span>
+                <span>{label}</span>
                 <Tooltip title="在光标处引用本镜头的资产或参考图" placement="top">
                     <button
                         type="button"

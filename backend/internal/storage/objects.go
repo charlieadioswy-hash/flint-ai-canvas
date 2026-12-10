@@ -93,7 +93,7 @@ func putAliyunOSSObject(ctx context.Context, setting Settings, objectKey string,
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit(setting)))
-		return "", newHTTPStatusError(setting.Provider, resp, detail)
+		return "", newHTTPStatusError(setting.Provider, "OSS 上传失败", resp, detail)
 	}
 	return strings.Trim(resp.Header.Get("ETag"), `"`), nil
 }
@@ -181,7 +181,7 @@ func GetAliyunOSSObjectRange(setting Settings, objectKey string, rangeHeader str
 	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		defer resp.Body.Close()
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit(setting)))
-		return nil, fmt.Errorf("OSS 读取失败：%s %s", resp.Status, strings.TrimSpace(string(detail)))
+		return nil, newHTTPStatusError(setting.Provider, "OSS 读取失败", resp, detail)
 	}
 	return &ObjectStream{Body: resp.Body, StatusCode: resp.StatusCode, ContentLength: resp.ContentLength, ContentRange: resp.Header.Get("Content-Range"), AcceptRanges: kernel.FirstNonEmpty(resp.Header.Get("Accept-Ranges"), "bytes")}, nil
 }
@@ -435,7 +435,7 @@ func GetQiniuObjectRange(setting Settings, objectKey string, rangeHeader string)
 	if (resp.StatusCode < 200 || resp.StatusCode >= 300) && resp.StatusCode != http.StatusRequestedRangeNotSatisfiable {
 		defer resp.Body.Close()
 		detail, _ := io.ReadAll(io.LimitReader(resp.Body, errorBodyLimit(setting)))
-		return nil, fmt.Errorf("七牛云 Kodo 读取失败：%s %s", resp.Status, strings.TrimSpace(string(detail)))
+		return nil, newHTTPStatusError(setting.Provider, "七牛云 Kodo 读取失败", resp, detail)
 	}
 	return &ObjectStream{Body: resp.Body, StatusCode: resp.StatusCode, ContentLength: resp.ContentLength, ContentRange: resp.Header.Get("Content-Range"), AcceptRanges: kernel.FirstNonEmpty(resp.Header.Get("Accept-Ranges"), "bytes")}, nil
 }

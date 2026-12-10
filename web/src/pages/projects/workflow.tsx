@@ -877,7 +877,7 @@ function DramaWorkflowSession({
                                     onJump={(job) => {
                                         if (episodeConfigurationBusy) return;
                                         if (job.kind === "cast_image" && job.shotId) setEditingCast(job.shotId);
-                                        else if (workflowJobShotMedia(job.kind)) void navigateToJob(job);
+                                        else if (job.kind === "video_export" || workflowJobShotMedia(job.kind)) void navigateToJob(job);
                                     }}
                                 />
                             ) : null}

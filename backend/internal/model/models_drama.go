@@ -62,6 +62,7 @@ const (
 	DramaJobScript      = "script"
 	DramaJobRender      = "render"
 	DramaJobCompose     = "compose"
+	DramaJobVideoExport = "video_export"
 	// DramaJobSegmentPrompt 为一个剧情段撰写完整视频提示词；ShotID 存放 drama_segments.id。
 	DramaJobSegmentPrompt = "segment_prompt"
 	// DramaJobSegmentVideo 为一个剧情段生成整段视频；ShotID 存放 drama_segments.id。
@@ -282,17 +283,18 @@ type DramaReferenceImage struct {
 
 // DramaTake 保存每个产物的全部版本，包括主图、独立视图、段视频与成片。
 type DramaTake struct {
-	ID           string    `json:"id" gorm:"primaryKey;size:36"`
-	OriginTakeID string    `json:"-" gorm:"size:36"` // 跨视图时记录最初的版本，原始记录留空。
-	ProjectID    string    `json:"projectId" gorm:"index;size:36"`
-	OwnerID      string    `json:"ownerId" gorm:"size:36;index:idx_drama_takes_owner_kind,priority:1"`
-	Kind         string    `json:"kind" gorm:"size:16;index:idx_drama_takes_owner_kind,priority:2"`
-	Version      int       `json:"version"`
-	ResourceID   string    `json:"resourceId" gorm:"size:36"`
-	TaskID       string    `json:"taskId" gorm:"size:36"`
-	Prompt       string    `json:"prompt" gorm:"type:text"`
-	DurationMs   int64     `json:"durationMs"`
-	CreatedAt    time.Time `json:"createdAt"`
+	ID               string    `json:"id" gorm:"primaryKey;size:36"`
+	OriginTakeID     string    `json:"-" gorm:"size:36"` // 跨视图时记录最初的版本，原始记录留空。
+	SegmentEpisodeID string    `json:"-" gorm:"size:36"` // 段视频版本的剧集归属，剧情段重编后仍可追溯。
+	ProjectID        string    `json:"projectId" gorm:"index;size:36"`
+	OwnerID          string    `json:"ownerId" gorm:"size:36;index:idx_drama_takes_owner_kind,priority:1"`
+	Kind             string    `json:"kind" gorm:"size:16;index:idx_drama_takes_owner_kind,priority:2"`
+	Version          int       `json:"version"`
+	ResourceID       string    `json:"resourceId" gorm:"size:36"`
+	TaskID           string    `json:"taskId" gorm:"size:36"`
+	Prompt           string    `json:"prompt" gorm:"type:text"`
+	DurationMs       int64     `json:"durationMs"`
+	CreatedAt        time.Time `json:"createdAt"`
 }
 
 // DramaJob 是调度队列中的一项工作；任务创建延迟到派发时，保证使用最新数据。
@@ -326,5 +328,5 @@ func (job DramaJob) ReplaceableByCompose() bool {
 
 // A queued automatic render has no payload until dispatch. Explicit requests persist their revision at admission.
 func (job DramaJob) ExplicitComposition() bool {
-	return job.Kind == DramaJobCompose || job.Kind == DramaJobRender && job.TaskID == "" && job.PayloadJSON != ""
+	return job.Kind == DramaJobCompose || job.Kind == DramaJobVideoExport || job.Kind == DramaJobRender && job.TaskID == "" && job.PayloadJSON != ""
 }

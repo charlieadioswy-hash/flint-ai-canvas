@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"strings"
 	"time"
 
@@ -25,15 +24,17 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 	if err != nil {
 		return nil, err
 	}
+	// An independent export does not update episode state. Its admissions are
+	// serialized by the production row, and storage reads happen after commit.
+	if req.TakeIDs != nil {
+		return s.renderSelectedDramaVideoTakes(userID, project.ID, episodeID, *req.ExpectedRevision, req.TakeIDs)
+	}
 	// A scheduler tick must not overwrite the requested render stage using an older episode snapshot.
 	release, err := s.lockDramaSchedule(projectID)
 	if err != nil {
 		return nil, err
 	}
 	defer release()
-	if req.TakeIDs != nil {
-		return s.renderSelectedDramaVideoTakes(userID, project.ID, episodeID, *req.ExpectedRevision, req.TakeIDs)
-	}
 	var p *model.DramaProduction
 	var renderJob *model.DramaJob
 	var timeline renderProject
@@ -159,72 +160,4 @@ func (s *Service) RenderDramaEpisode(userID, projectID, episodeID string, req Re
 		s.wakeDramaScheduler()
 	}
 	return map[string]any{"jobs": count}, nil
-}
-
-func (s *Service) renderSelectedDramaVideoTakes(userID, projectID, episodeID string, revision int64, takeIDs []string) (map[string]any, error) {
-	if err := validateDramaVideoTakeIDs(takeIDs); err != nil {
-		return nil, err
-	}
-	jobID := newID()
-	var job model.DramaJob
-	err := s.repo.Transaction(func(tx *repository.Repository) error {
-		production, err := tx.DramaProductionForUpdate(projectID)
-		if err != nil {
-			return err
-		}
-		episode, err := tx.DramaEpisode(projectID, episodeID)
-		if err != nil {
-			return dramaLookupError(err)
-		}
-		if episode.Revision != revision {
-			return repository.ErrDramaJobChanged
-		}
-		active, err := tx.DramaJobsByStatus(projectID, model.DramaJobQueued, model.DramaJobRunning)
-		if err != nil {
-			return err
-		}
-		for _, existing := range active {
-			if existing.EpisodeID != episodeID || existing.Kind != model.DramaJobCompose {
-				continue
-			}
-			var payload dramaRenderRevision
-			if err := json.Unmarshal([]byte(existing.PayloadJSON), &payload); err != nil {
-				return err
-			}
-			if slices.Equal(payload.TakeIDs, takeIDs) {
-				job = existing
-				return nil
-			}
-			return repository.ErrDramaJobChanged
-		}
-		selected, err := selectedDramaVideoTakes(tx, userID, projectID, episodeID, takeIDs)
-		if err != nil {
-			return err
-		}
-		width, height := dramaRenderSize(dramaEpisodeSettings(parseDramaSettings(production.SettingsJSON), *episode).AspectRatio)
-		visible := true
-		timeline := renderProject{Version: 2, Width: width, Height: height, Tracks: []renderTrack{{ID: "video", Kind: "video", Visible: &visible}}}
-		for _, take := range selected {
-			appendDramaVideoClip(&timeline, "v-"+take.Row.ID, take.Video.Resource.ID, take.Video.DurationMs)
-		}
-		payload, err := json.Marshal(dramaComposePayload{dramaRenderRevision: dramaRenderRevision{Revision: revision, TakeIDs: takeIDs}, Timeline: timeline})
-		if err != nil {
-			return err
-		}
-		job = model.DramaJob{ID: jobID, ProjectID: projectID, EpisodeID: episodeID, Kind: model.DramaJobCompose, Status: model.DramaJobQueued,
-			Label: fmt.Sprintf("第 %d 集 合成所选版本（%d 段）", episode.Number, len(selected)), Priority: episodePriority(dramaRankRender, episode.Number), PayloadJSON: string(payload)}
-		// 独立导出可与已排队的成片合成共存，后者仍按普通成片流程派发。
-		return tx.CreateDramaJobs([]model.DramaJob{job})
-	})
-	if errors.Is(err, repository.ErrDramaJobChanged) {
-		return nil, dramaGuideConflict("本集已有合成任务或内容已修改，请刷新后重试")
-	}
-	if err != nil {
-		return nil, err
-	}
-	if job.ID != jobID {
-		return map[string]any{"jobs": 0, "jobId": job.ID}, nil
-	}
-	s.wakeDramaScheduler()
-	return map[string]any{"jobs": 1, "jobId": jobID}, nil
 }

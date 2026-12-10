@@ -11,7 +11,7 @@ export type JianyingDraftPreview = {
     durationMs: number;
     mediaBytes: number;
     captionCount: number;
-    segments: Array<{ index: number; shotNumber?: number; title: string; included: boolean; stale: boolean; reason?: string; durationMs: number; durationEstimated: boolean }>;
+    segments: Array<{ index: number; takeId?: string; shotNumber?: number; title: string; included: boolean; stale: boolean; reason?: string; durationMs: number; durationEstimated: boolean }>;
     warnings: string[];
 };
 

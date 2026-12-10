@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const CurrentSchemaVersion int64 = 139
+const CurrentSchemaVersion int64 = 142
 
 const baselineSchemaChecksum = "sha256:open-ai-canvas-schema-v1-20260830"
 const schemaMigrationAppliedAtIndexChecksum = "sha256:schema-migrations-applied-at-index-v2-20260830"
@@ -548,6 +548,97 @@ var schemaMigrations = []migration{
 		}
 		return tx.Migrator().AddColumn(&model.DramaShotMedia{}, "GroupShotIDsJSON")
 	}},
+	{version: 140, name: "drama_video_export_jobs", checksum: "sha256:drama-video-export-jobs-v140", apply: func(tx *gorm.DB) error {
+		if !tx.Migrator().HasTable(&model.DramaJob{}) {
+			return nil
+		}
+		// The previous export payload includes a non-empty array; ordinary compose never emits this field.
+		return tx.Model(&model.DramaJob{}).Where("kind = ? AND payload_json LIKE ?", model.DramaJobCompose, `%"takeIds":["%`).UpdateColumn("kind", model.DramaJobVideoExport).Error
+	}},
+	{version: 141, name: "drama_segment_take_episode", checksum: "sha256:drama-segment-take-episode-v141", apply: func(tx *gorm.DB) error {
+		if !tx.Migrator().HasTable(&model.DramaTake{}) {
+			return nil
+		}
+		if !tx.Migrator().HasColumn(&model.DramaTake{}, "SegmentEpisodeID") {
+			if err := tx.Migrator().AddColumn(&model.DramaTake{}, "SegmentEpisodeID"); err != nil {
+				return err
+			}
+		}
+		if tx.Migrator().HasTable(&model.DramaSegment{}) {
+			if err := tx.Exec(`UPDATE drama_takes SET segment_episode_id = (
+				SELECT NULLIF(segment.episode_id, '') FROM drama_segments AS segment
+				WHERE segment.project_id = drama_takes.project_id AND segment.id = drama_takes.owner_id)
+				WHERE kind = 'video' AND COALESCE(segment_episode_id, '') = ''`).Error; err != nil {
+				return err
+			}
+		}
+		if !tx.Migrator().HasTable(&model.DramaJob{}) {
+			return nil
+		}
+		// 已重编的旧段从作业记录找归属，只保留能唯一对应到一集的版本。
+		return tx.Exec(`UPDATE drama_takes SET segment_episode_id = (
+			 SELECT MIN(job.episode_id) FROM drama_jobs AS job
+			 WHERE job.project_id = drama_takes.project_id AND job.shot_id = drama_takes.owner_id AND job.kind = ? AND job.episode_id <> ''
+			 HAVING COUNT(DISTINCT job.episode_id) = 1)
+			WHERE kind = 'video' AND COALESCE(segment_episode_id, '') = ''`, model.DramaJobSegmentVideo).Error
+	}},
+	{version: 142, name: "drama_export_take_episode", checksum: "sha256:drama-export-take-episode-v142", apply: migrateDramaExportTakeEpisode},
+}
+
+func migrateDramaExportTakeEpisode(tx *gorm.DB) error {
+	if !tx.Migrator().HasTable(&model.DramaTake{}) || !tx.Migrator().HasTable(&model.DramaJob{}) {
+		return nil
+	}
+	var takes []model.DramaTake
+	if err := tx.Select("id", "project_id").Where("kind = 'video' AND COALESCE(segment_episode_id, '') = ''").Find(&takes).Error; err != nil {
+		return err
+	}
+	if len(takes) == 0 {
+		return nil
+	}
+	projectsByTake := make(map[string]string, len(takes))
+	for _, take := range takes {
+		projectsByTake[take.ID] = take.ProjectID
+	}
+
+	// The v140 export snapshot stores IDs validated against its own project and episode.
+	// Adopted canvas footage can have this record even after its segment is removed.
+	episodesByTake := map[string]string{}
+	var jobs []model.DramaJob
+	err := tx.Select("id", "project_id", "episode_id", "payload_json").Where("kind = ? AND episode_id <> ''", model.DramaJobVideoExport).
+		FindInBatches(&jobs, 200, func(_ *gorm.DB, _ int) error {
+			for _, job := range jobs {
+				var payload struct {
+					TakeIDs []string `json:"takeIds"`
+				}
+				if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+					return fmt.Errorf("解析短剧视频导出作业 %s: %w", job.ID, err)
+				}
+				for _, id := range payload.TakeIDs {
+					if projectID, ok := projectsByTake[id]; !ok || projectID != job.ProjectID {
+						continue
+					}
+					if episodeID, exists := episodesByTake[id]; exists && episodeID != job.EpisodeID {
+						episodesByTake[id] = ""
+					} else {
+						episodesByTake[id] = job.EpisodeID
+					}
+				}
+			}
+			return nil
+		}).Error
+	if err != nil {
+		return err
+	}
+	for id, episodeID := range episodesByTake {
+		if episodeID == "" {
+			continue
+		}
+		if err := tx.Model(&model.DramaTake{}).Where("id = ?", id).UpdateColumn("segment_episode_id", episodeID).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func migrateModel3DRequests(tx *gorm.DB) error {

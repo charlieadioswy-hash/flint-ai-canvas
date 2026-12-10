@@ -52,6 +52,13 @@ func prepareDramaReferencePlan(input canvasGenerationInput, request protocol.Gen
 	if len(labels) == 0 {
 		return plan, nil
 	}
+	rule := provider.VideoReferences
+	numberingErr := rule.CheckNumbering(provider.ID, request.Model)
+	if numberingErr != nil && metadataString(input.Metadata, "source") == "drama_shot_media" {
+		// Group media already carries references in editor order. Keep that
+		// behavior for providers or workflows without a numbered prompt contract.
+		return plan, nil
+	}
 	data, err := json.Marshal(raw)
 	if err != nil {
 		return plan, errors.New("短剧参考图绑定无效，请重新提交本段")
@@ -82,8 +89,8 @@ func prepareDramaReferencePlan(input canvasGenerationInput, request protocol.Gen
 		}
 		plan.required = append(plan.required, dramaReferenceBinding{Label: label, MediaID: id})
 	}
-	plan.rule = provider.VideoReferences
-	return plan, plan.rule.CheckNumbering(provider.ID, request.Model)
+	plan.rule = rule
+	return plan, numberingErr
 }
 
 func (plan dramaReferencePlan) compile(request protocol.GenerationRequest, spec *protocol.RequestSpec, capability *VideoCapabilityConfig) error {

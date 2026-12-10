@@ -18,6 +18,7 @@ const dramaVideoTakeSelectionLimit = 200
 
 type DramaEpisodeVideoTake struct {
 	ID           string   `json:"id"`
+	OwnerID      string   `json:"ownerId"`
 	ResourceID   string   `json:"resourceId,omitempty"`
 	TaskID       string   `json:"taskId,omitempty"`
 	Kind         string   `json:"kind"`
@@ -77,7 +78,7 @@ func (s *Service) DramaEpisodeVideoTakes(userID, projectID, episodeID, beforeTak
 		video := dramaSelectedVideo{}
 		video.useResource(resources[row.ResourceID], row.DurationMs)
 		view := DramaEpisodeVideoTake{
-			ID: row.ID, TaskID: row.TaskID, Kind: kind, ShotIDs: ids, SegmentIndex: row.SegmentIndex,
+			ID: row.ID, OwnerID: row.OwnerID, TaskID: row.TaskID, Kind: kind, ShotIDs: ids, SegmentIndex: row.SegmentIndex,
 			Version: row.Version, Model: firstNonEmpty(labels["m:"+row.Model], row.Model),
 			Status: "unavailable", Current: row.Current, CreatedAt: row.CreatedAt.Format(time.RFC3339Nano),
 		}
@@ -96,7 +97,12 @@ func (s *Service) DramaEpisodeVideoTakes(userID, projectID, episodeID, beforeTak
 
 func dramaTakeVideoResources(repo *repository.Repository, userID string, rows []repository.DramaEpisodeVideoTakeRow) (map[string]model.Resource, error) {
 	ids := make([]string, 0, len(rows))
-	for _, row := range rows {
+	for i := range rows {
+		row := &rows[i]
+		if row.TaskResultJSON != "" {
+			// The take and the scoped successful task already bind the stored output even if registration failed.
+			row.ResourceID = dramaTaskResource(&model.Task{Type: "canvas_video", ResultJSON: row.TaskResultJSON})
+		}
 		if row.ResourceID != "" {
 			ids = append(ids, row.ResourceID)
 		}
@@ -131,8 +137,8 @@ type dramaVideoTakeSelection struct {
 	Video dramaSelectedVideo
 }
 
-func selectedDramaVideoTakes(repo *repository.Repository, userID, projectID, episodeID string, ids []string) ([]dramaVideoTakeSelection, error) {
-	rows, err := repo.DramaEpisodeVideoTakesForIDs(userID, projectID, episodeID, ids)
+func selectedDramaVideoTakes(repo *repository.Repository, userID, projectID, episodeID string, ids []string, withTaskInput bool) ([]dramaVideoTakeSelection, error) {
+	rows, err := repo.DramaEpisodeVideoTakesForIDs(userID, projectID, episodeID, ids, withTaskInput)
 	if err != nil {
 		return nil, err
 	}

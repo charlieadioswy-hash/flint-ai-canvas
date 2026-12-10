@@ -281,7 +281,7 @@ func (s *Service) quoteLogicalRoute(userID string, access *userGroupAccess, rout
 	return quote, nil
 }
 
-func (s *Service) quoteDramaAudioRoute(userID string, routed *RoutedModel, intent ModelRequestIntent) (*LogicalModelQuote, []any, error) {
+func (s *Service) quoteDramaMediaRoute(userID string, routed *RoutedModel, intent ModelRequestIntent) (*LogicalModelQuote, []any, error) {
 	access, err := s.userGroupAccess(userID)
 	if err != nil {
 		return nil, nil, err

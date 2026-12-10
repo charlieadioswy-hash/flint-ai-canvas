@@ -3,7 +3,8 @@ import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { Button } from "antd";
 import { ArrowDown, ArrowUp, Download, FileArchive, Play, X } from "lucide-react";
 
-import { getDramaJob, listDramaEpisodeVideoTakes, renderDramaEpisode, type DramaEpisodeDetail, type DramaEpisodeVideoTake } from "@/services/api/drama";
+import { getRecentDramaEpisodeVideoExport, listDramaEpisodeVideoExports, listDramaEpisodeVideoTakes, renderDramaEpisode, type DramaEpisodeDetail, type DramaEpisodeVideoExport, type DramaEpisodeVideoTake } from "@/services/api/drama";
+import { ApiError } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 
 import { downloadResource } from "./drama-shared";
@@ -36,13 +37,13 @@ function episodeVideoRows(detail: DramaEpisodeDetail, takes: DramaEpisodeVideoTa
             const shot = shots.get(id);
             return shot ? [shot] : [];
         });
-        const key = take.kind === "shot" ? `shot:${shotIds[0]}` : JSON.stringify([take.kind, take.segmentIndex, shotIds]);
+        const key = `${take.kind}:${take.ownerId}`;
         let row = rows.get(key);
         if (!row) {
             const position = Math.min(...members.map((shot) => shot.position), Number.MAX_SAFE_INTEGER);
             const memberNumbers = members.map((shot) => shot.position + 1).join("、");
             const segmentName = segment?.title || (take.segmentIndex === undefined ? "" : `第 ${take.segmentIndex + 1} 段`);
-            const groupName = take.kind === "segment" ? segmentName : memberNumbers ? `第 ${memberNumbers} 镜` : "历史片段";
+            const groupName = take.kind === "segment" ? segmentName || "历史剧情段" : memberNumbers ? `第 ${memberNumbers} 镜` : "历史片段";
             row = {
                 key,
                 title: take.kind === "shot" ? "历史分镜" : `多镜头${groupName ? ` · ${groupName}` : ""}`,
@@ -59,6 +60,10 @@ function episodeVideoRows(detail: DramaEpisodeDetail, takes: DramaEpisodeVideoTa
 
 function selectedVersionLabel(title: string, version: number) {
     return `${title} · 版本 ${version}`;
+}
+
+function videoExportActive(job: DramaEpisodeVideoExport) {
+    return job.status === "queued" || job.status === "running";
 }
 
 export function WorkflowEpisodeVideoPreview({
@@ -82,11 +87,12 @@ export function WorkflowEpisodeVideoPreview({
     const [selection, setSelection] = useState<Selection>({ clips: [], manualOrder: false });
     const [playing, setPlaying] = useState<{ resourceId: string; title: string }>();
     const [exporting, setExporting] = useState<string[]>();
-    const [assembly, setAssembly] = useState<{ jobId: string; selectionKey: string }>();
-    const [working, setWorking] = useState<"selected" | "existing">();
+    const [submittedExport, setSubmittedExport] = useState<DramaEpisodeVideoExport>();
+    const [working, setWorking] = useState<"selected" | "existing" | "recent">();
     const [error, setError] = useState("");
     const actionLock = useRef(false);
     const deliveredJob = useRef<string | undefined>(undefined);
+    const requestedJobId = submittedExport?.jobId;
     const history = useInfiniteQuery({
         queryKey: ["drama-shot-media", userId, projectId, "episode-video-takes", episode.id],
         queryFn: ({ pageParam, signal }) => listDramaEpisodeVideoTakes(projectId, episode.id, pageParam, signal),
@@ -103,29 +109,38 @@ export function WorkflowEpisodeVideoPreview({
         }
         return episodeVideoRows(detail, [...takes.values()]);
     }, [detail, history.data]);
-    const job = useQuery({
-        queryKey: ["drama", projectId, "selected-video-render", userId, assembly?.jobId],
-        queryFn: ({ signal }) => getDramaJob(projectId, assembly!.jobId, signal),
-        enabled: Boolean(assembly),
-        refetchInterval: (query) => (["queued", "running"].includes(query.state.data?.job.status ?? "") ? 2_500 : false),
+    const exports = useQuery({
+        queryKey: ["drama", projectId, "episode-video-exports", userId, episode.id, requestedJobId],
+        queryFn: ({ signal }) => listDramaEpisodeVideoExports(projectId, episode.id, requestedJobId, signal),
+        refetchOnMount: "always",
+        refetchOnWindowFocus: "always",
+        refetchInterval: ({ state }) => {
+            const jobs = state.data?.exports ?? [];
+            const waitForNewJob = !state.data && submittedExport && videoExportActive(submittedExport);
+            return jobs.some(videoExportActive) || waitForNewJob ? 2_500 : false;
+        },
     });
     const takeIds = selection.clips.map((clip) => clip.takeId);
-    const selectionKey = JSON.stringify(takeIds);
-    const activeJob = job.data?.job;
-    const assembling = !job.isError && Boolean(assembly && (job.isPending || activeJob?.status === "queued" || activeJob?.status === "running"));
-    const finishedResourceId = activeJob?.status === "succeeded" ? job.data?.attempts.find((attempt) => attempt.taskId === activeJob.taskId)?.task?.resourceIds?.[0] : undefined;
-    const selectedResourceId = assembly?.selectionKey === selectionKey ? finishedResourceId : undefined;
-    const canDownloadSelection = Boolean(takeIds.length && !assembling && !job.isError && (selectedResourceId || !unavailable));
-    const assemblyError = activeJob?.status === "failed" || activeJob?.status === "canceled" ? activeJob.error || "所选片段合成失败" : activeJob?.status === "succeeded" && !finishedResourceId ? "合成任务没有可下载的视频，请重新合成" : "";
+    const jobs = exports.data?.exports ?? (submittedExport ? [submittedExport] : []);
+    const requestedJob = jobs.find((job) => job.jobId === requestedJobId);
+    const activeExport = jobs.some(videoExportActive);
+    const assembling = !exports.isError && activeExport;
+    const requestedResourceId = requestedJob?.resourceId;
+    const selectedExport = jobs.find((job) => job.resourceId && job.matchesCurrentAspect && job.takeIds.length === takeIds.length && job.takeIds.every((id, index) => id === takeIds[index]));
+    const recentExport = jobs.find((job) => job.resourceId);
+    const canDownloadSelection = Boolean(takeIds.length && !activeExport && (selectedExport || !unavailable));
+    const reportJob = requestedJob ?? jobs[0];
+    const assemblyError =
+        reportJob?.status === "failed" || reportJob?.status === "canceled" ? reportJob.error || "所选片段合成失败" : reportJob?.status === "succeeded" && !reportJob.resourceId ? reportJob.error || "合成任务没有可下载的视频，请重新合成" : "";
     const existingFileName = `${title}-第${episode.number}集.mp4`;
     const selectionFileName = `${title}-第${episode.number}集-所选片段.mp4`;
     useEffect(() => {
-        if (!assembly || !finishedResourceId || job.isError || working || deliveredJob.current === assembly.jobId || actionLock.current) return;
-        deliveredJob.current = assembly.jobId;
+        if (!requestedJobId || !requestedResourceId || working || deliveredJob.current === requestedJobId || actionLock.current) return;
+        deliveredJob.current = requestedJobId;
         actionLock.current = true;
         const ticket = capture();
         setWorking("selected");
-        void downloadResource(finishedResourceId, selectionFileName)
+        void downloadResource(requestedResourceId, selectionFileName)
             .catch((cause) => {
                 if (isCurrent(ticket)) setError(cause instanceof Error ? cause.message : "下载成片失败，请重试");
             })
@@ -133,7 +148,7 @@ export function WorkflowEpisodeVideoPreview({
                 actionLock.current = false;
                 if (isCurrent(ticket)) setWorking(undefined);
             });
-    }, [assembly, finishedResourceId, job.isError, working, selectionFileName, capture, isCurrent]);
+    }, [requestedJobId, requestedResourceId, working, selectionFileName, capture, isCurrent]);
 
     const toggle = (row: VideoRow, take: DramaEpisodeVideoTake) => {
         setSelection((previous) => {
@@ -162,25 +177,45 @@ export function WorkflowEpisodeVideoPreview({
     const openVideo = (resourceId: string | undefined, title: string) => {
         if (resourceId) setPlaying({ resourceId, title });
     };
-    const download = async (kind: "selected" | "existing") => {
+    const download = async (kind: "selected" | "existing" | "recent") => {
         if (actionLock.current) return;
         if (kind === "selected" && !canDownloadSelection) return;
-        const resourceId = kind === "existing" ? episode.finalResourceId : selectedResourceId;
         const ticket = capture();
         actionLock.current = true;
         setWorking(kind);
         setError("");
         try {
-            if (resourceId) await downloadResource(resourceId, kind === "existing" ? existingFileName : selectionFileName);
-            else if (kind === "selected") {
-                const result = await renderDramaEpisode(projectId, episode.id, { expectedRevision: episode.revision, takeIds });
-                if (!result.jobId) throw new Error("合成请求没有返回任务编号，请刷新后重试");
+            if (kind === "existing") {
+                if (episode.finalResourceId) await downloadResource(episode.finalResourceId, existingFileName);
+            } else if (kind === "recent") {
+                const recent = await getRecentDramaEpisodeVideoExport(projectId, episode.id);
                 if (!isCurrent(ticket)) return;
-                setAssembly({ jobId: result.jobId, selectionKey });
-                await onChanged();
+                await downloadResource(recent.resourceId, selectionFileName);
+            } else {
+                if (selectedExport) {
+                    const existing = await getRecentDramaEpisodeVideoExport(projectId, episode.id, selectedExport.jobId).catch((cause) => {
+                        if (!(cause instanceof ApiError) || cause.status !== 404) throw cause;
+                    });
+                    if (!isCurrent(ticket)) return;
+                    if (existing?.matchesCurrentAspect) {
+                        await downloadResource(existing.resourceId, selectionFileName);
+                        return;
+                    }
+                }
+                if (unavailable) throw new Error("本集内容读取失败，请刷新后重新合成");
+                const result = await renderDramaEpisode(projectId, episode.id, { expectedRevision: episode.revision, takeIds });
+                if (!result.export) throw new Error("合成请求没有返回任务，请刷新后重试");
+                if (!isCurrent(ticket)) return;
+                deliveredJob.current = undefined;
+                setSubmittedExport(result.export);
+                if (result.export.jobId === requestedJobId) void exports.refetch();
+                if (result.jobs) await onChanged();
             }
         } catch (cause) {
-            if (isCurrent(ticket)) setError(cause instanceof Error ? cause.message : "下载成片失败，请重试");
+            if (isCurrent(ticket)) {
+                if (kind !== "existing") void exports.refetch();
+                setError(cause instanceof Error ? cause.message : "下载成片失败，请重试");
+            }
         } finally {
             actionLock.current = false;
             if (isCurrent(ticket)) setWorking(undefined);
@@ -294,14 +329,19 @@ export function WorkflowEpisodeVideoPreview({
                     <Button icon={<FileArchive className="size-3.5" />} disabled={!takeIds.length} onClick={() => setExporting(takeIds)}>
                         导出剪映草稿
                     </Button>
+                    {recentExport && recentExport.resourceId !== selectedExport?.resourceId ? (
+                        <Button icon={<Download className="size-3.5" />} disabled={Boolean(working)} loading={working === "recent"} onClick={() => void download("recent")}>
+                            下载上次合成
+                        </Button>
+                    ) : null}
                 </footer>
                 {assembling ? <p role="status">正在合成所选片段…</p> : null}
-                {selectedResourceId ? <p role="status">合成完成，可下载成片</p> : null}
+                {selectedExport ? <p role="status">合成完成，可下载成片</p> : null}
                 {error || assemblyError ? <p role="alert">{error || assemblyError}</p> : null}
-                {job.isError ? (
+                {exports.isError ? (
                     <p role="alert">
                         合成状态读取失败{" "}
-                        <Button size="small" onClick={() => void job.refetch()}>
+                        <Button size="small" onClick={() => void exports.refetch()}>
                             重试读取合成状态
                         </Button>
                     </p>

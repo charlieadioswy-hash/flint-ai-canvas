@@ -192,9 +192,24 @@ test("rapid clicks send one preflight and one form, without claiming completed d
 
 test("explicit clip order is sent in both the preflight JSON and the streaming form", async () => {
     const takeIds = ["group-older", "shot-newer"];
+    preflight = () =>
+        Promise.resolve({
+            ...preview,
+            totalSegments: 2,
+            missingSegments: 0,
+            staleSegments: 0,
+            warnings: ["1 个历史视频未添加字幕"],
+            segments: [
+                { ...preview.segments[0], index: -1, takeId: takeIds[0], title: "历史剧情段" },
+                { ...preview.segments[0], takeId: takeIds[1], shotNumber: 1, title: "推门" },
+            ],
+        });
     await mount(takeIds);
-    await accept();
+    await click("检查导出内容");
     expect(posts[0].body).toEqual({ draftRoot: preview.draftRoot, captions: true, takeIds });
+    expect(document.body.textContent).toContain("历史剧情段：2.5 秒");
+    expect(document.body.textContent).toContain("1 个历史视频未添加字幕");
+    expect(document.body.textContent).not.toContain("第 0 段");
     await click("确认并请求下载");
     expect(forms).toHaveLength(1);
     expect(forms[0].takeIds).toEqual(takeIds);

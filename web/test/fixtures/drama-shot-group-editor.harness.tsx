@@ -3,9 +3,10 @@ import { Window } from "happy-dom";
 import type { ReactNode } from "react";
 import { create } from "zustand";
 
+import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import type { DramaShot } from "@/services/api/drama";
 import type { DramaShotGroupSubmission } from "@/services/api/drama-shot-group-media";
-import type { DramaShotMediaConfig } from "@/services/api/drama-shot-media";
+import type { DramaShotGroupReferenceMode, DramaShotGroupReferences, DramaShotMediaConfig } from "@/services/api/drama-shot-media";
 
 const browser = new Window({ url: "http://localhost/projects/p/e/e" });
 for (const [key, value] of Object.entries({
@@ -20,7 +21,7 @@ for (const [key, value] of Object.entries({
 })) {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 }
-const { act } = await import("react");
+const { act, useEffect } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 
@@ -32,24 +33,55 @@ const shots = [
     { id: "C", projectId: "p", episodeId: "e", position: 2, durationMs: 3000, name: "开灯" },
 ] as DramaShot[];
 const prompts = new Map<string, string>();
+const revisions = new Map<string, number>();
+const alternateReferences = new Map<string, DramaShotMediaConfig["groupReferences"]>();
+const singleMode = new Map<string, DramaShotMediaConfig["operation"]>();
 let failSaving = false;
 let failExecuting = false;
 let accepted = false;
+let mismatchedReferences = false;
+let referenceRefreshes = 0;
+let historyVersions: number | undefined;
+let failRefreshedOlderPage = false;
 const scopedPrompt = (ids: string[]) => ["水墨风格", ...ids.map((id) => prompts.get(id))].join("\n");
-const read = (id: string) => ({ id, revision: 7, status: "idle", config: { ...base, prompt: prompts.get(id) }, takes: [] });
+const read = (id: string) => ({ id, revision: revisions.get(id) ?? 7, status: "idle", config: { ...base, operation: singleMode.get(id) ?? base.operation, prompt: prompts.get(id), groupReferences: alternateReferences.get(id) }, takes: [] });
+const getMedia = mock(async (_project: string, id: string) => read(id));
 const savePrompt = mock(async (_project: string, id: string, input: { expectedRevision: number; prompt: string }) => {
-    if (failSaving) throw new Error("镜头已在别处修改");
+    if (failSaving || input.expectedRevision !== read(id).revision) throw new Error("镜头已在别处修改");
     prompts.set(id, input.prompt);
-    return { ...read(id), revision: input.expectedRevision + 1 };
+    revisions.set(id, input.expectedRevision + 1);
+    return read(id);
 });
-const getGroup = mock(async (_project: string, _episode: string, ids: string[], _signal?: AbortSignal, beforeTakeId?: string) => ({
-    shotIds: ids,
-    revision: accepted ? 2 : 1,
-    status: accepted ? "queued" : "idle",
-    config: { ...base, prompt: scopedPrompt(ids) },
-    takes: ids[0] === "A" ? (beforeTakeId ? [{ id: "take-old", version: 1, status: "failed", error: "模型错误" }] : [{ id: "take-ab", version: 2, status: "succeeded", resourceId: "resource-ab" }]) : [],
-    nextBeforeTakeId: ids[0] === "A" && !beforeTakeId ? "take-ab" : undefined,
-}));
+const saveGroupReferences = mock(async (_project: string, id: string, input: { expectedRevision: number; mode: DramaShotGroupReferenceMode; references: DramaShotGroupReferences; prompt?: string }) => {
+    const existing = alternateReferences.get(id);
+    alternateReferences.set(id, { ...existing, [input.mode]: { ...existing?.[input.mode], ...input.references } });
+    if (input.prompt !== undefined) prompts.set(id, input.prompt);
+    revisions.set(id, input.expectedRevision + 1);
+    return read(id);
+});
+const getGroup = mock(async (_project: string, _episode: string, ids: string[], _signal?: AbortSignal, beforeTakeId?: string) => {
+    const group = { shotIds: ids, revision: accepted ? 2 : 1, status: accepted ? "queued" : "idle", config: { ...base, prompt: scopedPrompt(ids) } };
+    if (historyVersions !== undefined) {
+        if (failRefreshedOlderPage && accepted && beforeTakeId) throw new Error("旧历史读取失败");
+        const totalTakes = historyVersions + Number(accepted);
+        const newest = beforeTakeId ? Number(beforeTakeId.slice("take-".length)) - 1 : totalTakes;
+        const count = Math.min(newest, beforeTakeId ? 50 : 100);
+        return {
+            ...group,
+            totalTakes,
+            takes: Array.from({ length: count }, (_, index) => {
+                const version = newest - index;
+                return { id: `take-${version}`, version, status: "succeeded", resourceId: `resource-${version}` };
+            }),
+            nextBeforeTakeId: newest > count ? `take-${newest - count + 1}` : undefined,
+        };
+    }
+    return {
+        ...group,
+        takes: ids[0] === "A" ? (beforeTakeId ? [{ id: "take-old", version: 1, status: "failed", error: "模型错误" }] : [{ id: "take-ab", version: 2, status: "succeeded", resourceId: "resource-ab" }]) : [],
+        nextBeforeTakeId: ids[0] === "A" && !beforeTakeId ? "take-ab" : undefined,
+    };
+});
 const quote = mock(async (_project: string, _episode: string, input: { shotIds: string[] }) => ({
     revision: 1,
     baseRevision: 4,
@@ -68,6 +100,7 @@ const submit = mock(async (_project: string, _episode: string, _input: DramaShot
 
 mock.module("antd", () => ({
     App: { useApp: () => ({ message: { success() {} } }) },
+    Tooltip: ({ children }: { children: ReactNode }) => children,
     Button: ({ children, disabled, onClick }: { children: ReactNode; disabled?: boolean; onClick?: () => void }) => (
         <button disabled={disabled} onClick={onClick}>
             {children}
@@ -80,20 +113,61 @@ mock.module("antd", () => ({
 mock.module("@/stores/use-user-store", () => ({ useUserStore: create(() => ({ user: { id: "u" } })) }));
 mock.module("@/pages/projects/drama-model-picker", () => ({
     DramaModelPicker: () => null,
-    useDramaModelCatalog: () => ({ data: { options: { video: [{ choice, videoOperations: ["reference_to_video"], videoRatios: ["16:9"] }] } } }),
+    useDramaModelCatalog: () => ({ data: { options: { video: [{ choice, videoOperations: ["reference_to_video", "image_to_video"], videoRatios: ["16:9"] }] } } }),
 }));
 mock.module("@/pages/projects/studio/segment-parts", () => ({ secondsLabel: (ms: number) => `${ms / 1000} 秒` }));
-mock.module("@/pages/projects/drama-shared", () => ({ useResourceMediaUrl: (id?: string) => (id ? `/play/${id}` : "") }));
-mock.module("@/pages/projects/workflow-shot-references", () => ({ WorkflowShotReferences: ({ shot }: { shot: DramaShot }) => <p>参考内容 {shot.name}</p> }));
-mock.module("@/pages/projects/workflow-shot-prompt", () => ({
-    WorkflowShotPromptEditor: ({ config, onChange }: { config: DramaShotMediaConfig; onChange: (config: Partial<DramaShotMediaConfig>) => void }) => (
-        <textarea aria-label="镜头媒体提示词" value={config.prompt} onInput={(event) => onChange({ prompt: event.currentTarget.value, promptSourceHash: "" })} />
+mock.module("@/pages/projects/drama-shared", () => ({ useResourceMediaUrl: (id?: string) => (id ? `/play/${id}` : ""), parseList: () => [] }));
+mock.module("@/services/api/drama", () => ({ listDramaCast: async () => ({ cast: [] }) }));
+mock.module("@/pages/projects/workflow-shot-references", () => ({
+    WorkflowShotReferences: ({
+        shot,
+        config,
+        frameRole,
+        onChange,
+        onRefreshReferences,
+    }: {
+        shot: DramaShot;
+        config: DramaShotMediaConfig;
+        frameRole?: "first" | "last";
+        onChange: (patch: Partial<DramaShotMediaConfig>) => void;
+        onRefreshReferences: () => void;
+    }) => {
+        useEffect(() => {
+            if (!mismatchedReferences || referenceRefreshes >= 5) return;
+            referenceRefreshes++;
+            onRefreshReferences();
+        }, [onRefreshReferences]);
+        return (
+            <>
+                <p>参考内容 {shot.name}</p>
+                {config.operation === "image_to_video" ? (
+                    <button onClick={() => onChange(frameRole === "first" ? { firstFrameResourceId: "frame-a" } : { lastFrameResourceId: "frame-end" })}>添加{frameRole === "first" ? "首帧" : "尾帧"}</button>
+                ) : (
+                    <button onClick={() => onChange({ referenceResourceIds: ["ref-b"] })}>添加普通参考图</button>
+                )}
+            </>
+        );
+    },
+}));
+mock.module("@/components/canvas/canvas-resource-mention-textarea", () => ({
+    CanvasResourceMentionTextarea: ({ value, onChange, references }: { value: string; onChange: (next: string) => void; references: CanvasResourceReference[] }) => (
+        <>
+            <textarea aria-label="镜头媒体提示词" value={value} onInput={(event) => onChange(event.currentTarget.value)} />
+            {references
+                .filter(({ mentionMenuHidden }) => !mentionMenuHidden)
+                .map((reference) => (
+                    <button key={reference.id} onClick={() => onChange(value + reference.mentionToken)}>
+                        引用{reference.label}
+                    </button>
+                ))}
+        </>
     ),
 }));
 mock.module("@/pages/projects/workflow-video-preview-dialog", () => ({ WorkflowVideoPreviewDialog: ({ resourceId }: { resourceId: string }) => <div role="dialog">正在播放 {resourceId}</div> }));
 mock.module("@/services/api/drama-shot-media", () => ({
-    getDramaShotMedia: async (_id: string, shotId: string) => read(shotId),
+    getDramaShotMedia: getMedia,
     saveDramaShotVideoPrompt: savePrompt,
+    saveDramaShotGroupReferences: saveGroupReferences,
     saveDramaShotMedia: () => {
         throw new Error("纯提示词不应覆盖参考图配置");
     },
@@ -103,10 +177,17 @@ const { WorkflowShotGroupEditor } = await import("@/pages/projects/workflow-shot
 
 beforeEach(() => {
     shots.forEach((shot) => prompts.set(shot.id, shot.name || ""));
+    revisions.clear();
+    alternateReferences.clear();
+    singleMode.clear();
     failSaving = false;
     failExecuting = false;
     accepted = false;
-    for (const callback of [getGroup, quote, submit, savePrompt]) callback.mockClear();
+    mismatchedReferences = false;
+    referenceRefreshes = 0;
+    failRefreshedOlderPage = false;
+    historyVersions = undefined;
+    for (const callback of [getMedia, getGroup, quote, submit, savePrompt, saveGroupReferences]) callback.mockClear();
 });
 afterAll(() => browser.happyDOM.abort());
 
@@ -114,11 +195,14 @@ async function settle() {
     await new Promise((resolve) => setTimeout(resolve, 15));
 }
 
-async function mount(selected: DramaShot[]) {
+async function mount(selected: DramaShot[], prefetchMedia = false) {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    if (prefetchMedia) {
+        for (const shot of selected) client.setQueryData(["drama-shot-media", "u", "p", shot.id, "video"], read(shot.id));
+    }
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
@@ -153,7 +237,7 @@ async function mount(selected: DramaShot[]) {
 }
 
 test("按组读取历史，切镜先保存当前提示词，回执丢失复用提交标识", async () => {
-    const view = await mount(shots.slice(0, 2));
+    const view = await mount(shots.slice(0, 2), true);
     try {
         expect(view.host.querySelector("pre")?.textContent).toBe("水墨风格\n开门\n回头");
         expect(view.host.querySelectorAll("nav button")).toHaveLength(2);
@@ -167,6 +251,7 @@ test("按组读取历史，切镜先保存当前提示词，回执丢失复用�
         await view.click("切换分镜 2");
         await act(settle);
         expect(savePrompt.mock.calls).toEqual([["p", "A", { expectedRevision: 7, prompt: "推开木门" }]]);
+        expect(view.host.querySelectorAll("textarea")).toHaveLength(1);
         expect(view.host.querySelector("textarea")?.value).toBe("回头");
         expect(view.host.textContent).toContain("参考内容 回头");
         expect(view.host.querySelector("pre")?.textContent).toBe("水墨风格\n推开木门\n回头");
@@ -178,6 +263,143 @@ test("按组读取历史，切镜先保存当前提示词，回执丢失复用�
         expect(submit.mock.calls).toHaveLength(2);
         expect(submit.mock.calls[0][2]).toEqual(submit.mock.calls[1][2]);
         expect(submit.mock.calls[0][2].shotIds).toEqual(["A", "B"]);
+    } finally {
+        await view.close();
+    }
+});
+
+test("参考图仍不匹配时不随重新渲染反复刷新", async () => {
+    mismatchedReferences = true;
+    const view = await mount(shots.slice(0, 2), true);
+    try {
+        await view.edit("推开木门");
+        await act(settle);
+        expect(referenceRefreshes).toBe(1);
+    } finally {
+        await view.close();
+    }
+});
+
+test("切回镜头后返回的旧读取不会覆盖已保存的提示词和版本", async () => {
+    const view = await mount(shots.slice(0, 2), true);
+    const lateRead = Promise.withResolvers<void>();
+    try {
+        await view.click("切换分镜 2");
+        getMedia.mockImplementationOnce(async (_project, id) => {
+            const snapshot = read(id);
+            await lateRead.promise;
+            return snapshot;
+        });
+        await view.click("切换分镜 1");
+        expect(getMedia.mock.calls.at(-1)?.[1]).toBe("A");
+        await view.edit("推开木门");
+        await view.click("保存本镜修改");
+        expect(read("A").revision).toBe(8);
+
+        await act(async () => lateRead.resolve());
+        await act(settle);
+        expect(view.host.querySelector("textarea")?.value).toBe("推开木门");
+        await view.edit("推开木门后停步");
+        await view.click("保存本镜修改");
+        expect(savePrompt.mock.calls.at(-1)?.[2].expectedRevision).toBe(8);
+        expect(read("A").config.prompt).toBe("推开木门后停步");
+    } finally {
+        lateRead.resolve();
+        await view.close();
+    }
+});
+
+test("按多镜头模式保存边界图和普通参考图，保留原单镜模式", async () => {
+    singleMode.set("C", "image_to_video");
+    const view = await mount(shots, true);
+    try {
+        await view.click("首尾帧");
+        expect(view.button("添加普通参考图")).toBeUndefined();
+        expect(view.button("添加尾帧")).toBeUndefined();
+        await view.click("添加首帧");
+        await view.edit("推开门");
+        await view.click("切换分镜 2");
+        expect(saveGroupReferences.mock.calls[0]).toEqual(["p", "A", { expectedRevision: 7, mode: "image_to_video", references: { firstFrameResourceId: "frame-a", referenceNames: {}, referenceSubjects: {} }, prompt: "推开门" }]);
+        expect(read("A").config.operation).toBe("reference_to_video");
+        expect(view.button("添加首帧")).toBeUndefined();
+        expect(view.button("添加尾帧")).toBeUndefined();
+        await view.click("切换分镜 3");
+        await view.click("添加尾帧");
+        await view.click("保存本镜修改");
+        expect(saveGroupReferences.mock.calls[1]?.[2].references.lastFrameResourceId).toBe("frame-end");
+        await view.click("参考生视频");
+        await view.click("添加普通参考图");
+        await view.click("保存本镜修改");
+        expect(saveGroupReferences.mock.calls[2]?.[2].references.referenceResourceIds).toEqual(["ref-b"]);
+        expect(read("C").config.operation).toBe("image_to_video");
+    } finally {
+        await view.close();
+    }
+});
+
+test("多镜头专用图片可插入独立提示词，切换模式仍保留单镜提示词", async () => {
+    singleMode.set("A", "image_to_video");
+    const view = await mount(shots.slice(0, 2), true);
+    try {
+        expect(view.button("插入资产或参考图引用").disabled).toBe(true);
+        await view.click("添加普通参考图");
+        expect(view.button("插入资产或参考图引用").disabled).toBe(false);
+        await view.click("引用参考图1");
+        await view.click("保存本镜修改");
+        expect(saveGroupReferences.mock.calls[0]?.[2].references).toMatchObject({ referenceResourceIds: ["ref-b"], prompt: "开门@[shot-image:ref-b]" });
+        expect(read("A").config.prompt).toBe("开门");
+        await view.click("首尾帧");
+        expect(view.host.querySelector("textarea")?.value).toBe("开门");
+        await view.click("参考生视频");
+        expect(view.host.querySelector("textarea")?.value).toBe("开门@[shot-image:ref-b]");
+        await view.edit("");
+        await view.click("保存本镜修改");
+        expect(saveGroupReferences.mock.calls[1]?.[2].references.prompt).toBe("");
+        expect(view.host.querySelector("textarea")?.value).toBe("");
+    } finally {
+        await view.close();
+    }
+});
+
+test("生成新版本后按新的游标刷新已加载的历史页", async () => {
+    historyVersions = 101;
+    const view = await mount(shots.slice(0, 2));
+    try {
+        await view.click("加载更早的版本");
+        expect(getGroup.mock.calls.at(-1)?.[4]).toBe("take-2");
+        expect(view.host.querySelectorAll(".drama-shot-media-take")).toHaveLength(101);
+        await view.click("生成多镜头视频");
+        expect(view.host.textContent).toContain("102 个版本");
+        expect(getGroup.mock.calls.at(-1)?.[4]).toBe("take-3");
+        expect(view.host.querySelectorAll(".drama-shot-media-take")).toHaveLength(102);
+        expect(view.button("加载更早的版本")).toBeUndefined();
+    } finally {
+        await view.close();
+    }
+});
+
+test("旧历史读取失败仍保留最新版本和任务状态，并可单独重试历史页", async () => {
+    historyVersions = 101;
+    failRefreshedOlderPage = true;
+    const view = await mount(shots.slice(0, 2));
+    try {
+        await view.click("加载更早的版本");
+        expect(view.host.querySelectorAll(".drama-shot-media-take")).toHaveLength(101);
+        await view.click("生成多镜头视频");
+        expect(getGroup.mock.calls.at(-2)?.[4]).toBeUndefined();
+        expect(getGroup.mock.calls.at(-1)?.[4]).toBe("take-3");
+        expect(view.host.textContent).toContain("旧历史读取失败");
+        expect(view.host.textContent).toContain("已提交，等待任务更新");
+        expect(view.host.textContent).toContain("102 个版本");
+        expect(view.button("播放版本 102")).toBeDefined();
+        expect(view.host.querySelectorAll(".drama-shot-media-take")).toHaveLength(100);
+
+        failRefreshedOlderPage = false;
+        const readsBeforeRetry = getGroup.mock.calls.length;
+        await view.click("重试读取历史版本");
+        expect(getGroup.mock.calls.slice(readsBeforeRetry).map((call) => call[4])).toEqual(["take-3"]);
+        expect(view.host.querySelectorAll(".drama-shot-media-take")).toHaveLength(102);
+        expect(view.host.textContent).not.toContain("旧历史读取失败");
     } finally {
         await view.close();
     }

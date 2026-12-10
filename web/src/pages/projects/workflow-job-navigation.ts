@@ -47,7 +47,8 @@ export function useWorkflowJobNavigation(projectId: string) {
         const current = () => operation.isCurrent(ticket) && request === jumpRequest.current && latestLocation.current.key === location.key;
         const next = new URLSearchParams(location.search);
         for (const key of ["manage", "scope", "segment", "shot", "editor", "media", "status"]) next.delete(key);
-        next.set("step", "story");
+        const step = job.kind === "video_export" ? "preview" : "story";
+        next.set("step", step);
         if (!routeEpisodeId) next.set("episode", episodeId);
         else next.delete("episode");
         const shotMedia = workflowJobShotMedia(job.kind);
@@ -83,6 +84,6 @@ export function useWorkflowJobNavigation(projectId: string) {
                 return;
             }
         }
-        if (current()) navigate(workflowPath(projectId, routeEpisodeId ? episodeId : undefined, next, "story"));
+        if (current()) navigate(workflowPath(projectId, routeEpisodeId ? episodeId : undefined, next, step));
     };
 }

@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Select, Switch } from "antd";
 import { Play } from "lucide-react";
 
@@ -7,8 +7,17 @@ import { createClientUUID } from "@/lib/client-id";
 import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoOptionFits, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 import type { DramaShot } from "@/services/api/drama";
-import { executeDramaShotGroupMedia, getDramaShotGroupMedia, quoteDramaShotGroupMedia, type DramaShotGroupSubmission, type DramaShotGroupVideoSettings } from "@/services/api/drama-shot-group-media";
-import { getDramaShotMedia, saveDramaShotMedia, saveDramaShotVideoPrompt, type DramaShotMediaConfig, type DramaShotMediaTake } from "@/services/api/drama-shot-media";
+import { executeDramaShotGroupMedia, getDramaShotGroupMedia, quoteDramaShotGroupMedia, type DramaShotGroupMedia, type DramaShotGroupSubmission, type DramaShotGroupVideoSettings } from "@/services/api/drama-shot-group-media";
+import {
+    getDramaShotMedia,
+    saveDramaShotGroupReferences,
+    saveDramaShotMedia,
+    saveDramaShotVideoPrompt,
+    type DramaShotGroupReferenceMode,
+    type DramaShotGroupReferences,
+    type DramaShotMediaConfig,
+    type DramaShotMediaTake,
+} from "@/services/api/drama-shot-media";
 import { ApiError } from "@/services/api/request";
 
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
@@ -17,7 +26,7 @@ import { secondsLabel } from "./studio/segment-parts";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { generationLabel, sameGenerationCost } from "./workflow-generation";
 import { WorkflowShotPromptEditor } from "./workflow-shot-prompt";
-import { preserveShotImageMentions } from "./workflow-shot-reference-bindings";
+import { preserveShotImageMentions, shotImageMentionToken } from "./workflow-shot-reference-bindings";
 import { WorkflowShotReferences } from "./workflow-shot-references";
 import { WorkflowVideoPreviewDialog } from "./workflow-video-preview-dialog";
 import "./workflow-shot-media.css";
@@ -33,7 +42,7 @@ type Props = {
     onDirtyChange?: (dirty: boolean, busy?: boolean) => void;
 };
 
-type ShotDraft = { revision: number; patch: Partial<DramaShotMediaConfig> };
+type ShotDraft = { revision: number; patch: Partial<DramaShotMediaConfig>; groupReferences?: { mode: DramaShotGroupReferenceMode; references: DramaShotGroupReferences } };
 
 const MODES = [
     { value: "text_to_video", label: "文生视频" },
@@ -50,6 +59,52 @@ function activeTask(status?: string) {
 function groupSettings(config: DramaShotMediaConfig): DramaShotGroupVideoSettings {
     const { model, operation, aspectRatio, resolution, seconds, generateAudio } = config;
     return { model, operation, aspectRatio, resolution, seconds, generateAudio };
+}
+
+function groupReferenceDisplay(config: DramaShotMediaConfig, operation: DramaShotMediaConfig["operation"], separate: boolean, frameRole?: "first" | "last", effectiveFrames?: DramaShotMediaConfig): DramaShotMediaConfig {
+    if (operation === "image_to_video") {
+        const frames = config.groupReferences?.image_to_video;
+        return {
+            ...config,
+            operation,
+            referenceResourceIds: [],
+            referenceSlots: undefined,
+            referenceNames: { ...config.referenceNames, ...frames?.referenceNames },
+            referenceSubjects: { ...config.referenceSubjects, ...frames?.referenceSubjects },
+            firstFrameResourceId: frameRole === "first" ? (frames?.firstFrameResourceId ?? effectiveFrames?.firstFrameResourceId ?? config.firstFrameResourceId) : undefined,
+            lastFrameResourceId: frameRole === "last" ? (frames?.lastFrameResourceId ?? effectiveFrames?.lastFrameResourceId ?? config.lastFrameResourceId) : undefined,
+        };
+    }
+    const alternate = separate ? config.groupReferences?.reference_to_video : undefined;
+    return {
+        ...config,
+        ...(alternate ? { referenceResourceIds: [], referenceSlots: undefined, referenceNames: undefined, referenceSubjects: undefined, ...alternate } : {}),
+        operation,
+        firstFrameResourceId: undefined,
+        lastFrameResourceId: undefined,
+    };
+}
+
+function sharedPromptForGroup(config: DramaShotMediaConfig, group: DramaShotMediaConfig): string {
+    const names = new Map(config.referenceResourceIds.map((id) => [id, config.referenceNames?.[id] || "相关素材"]));
+    for (const { resourceId, previousResourceId, name } of config.referenceSlots ?? []) {
+        for (const id of [resourceId, previousResourceId]) {
+            if (id) names.set(id, name || names.get(id) || "相关素材");
+        }
+    }
+    // Resolve inherited numbering against the single-shot list before exposing group references.
+    return config.prompt.replace(/@\[shot-image:([^\]\s]+)\]|@?参考图[ \t]*(\d+)/g, (token, resourceId: string | undefined, ordinal: string | undefined) => {
+        const id = resourceId ?? config.referenceResourceIds[Number(ordinal) - 1];
+        if (!id) return token;
+        if (group.firstFrameResourceId === id) return "首帧";
+        if (group.lastFrameResourceId === id) return "尾帧";
+        if (group.referenceResourceIds.includes(id)) return shotImageMentionToken(id);
+        return names.get(id) ?? token;
+    });
+}
+
+function ordinaryGroupReferences({ referenceResourceIds, referenceSlots, referenceNames, referenceSubjects }: DramaShotMediaConfig): DramaShotGroupReferences {
+    return { referenceResourceIds, referenceSlots, referenceNames, referenceSubjects };
 }
 
 export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, onClose, onChanged, onDirtyChange }: Props) {
@@ -70,7 +125,6 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
     const [uncertain, setUncertain] = useState<DramaShotGroupSubmission>();
     const [pendingRevision, setPendingRevision] = useState<number>();
     const [preview, setPreview] = useState<DramaShotMediaTake>();
-    const [older, setOlder] = useState<{ takes: DramaShotMediaTake[]; cursor?: string }>();
     const lock = useRef(false);
     const group = useQuery({
         queryKey: groupKey,
@@ -79,19 +133,40 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
         refetchOnWindowFocus: "always",
         refetchInterval: (query) => (pendingRevision !== undefined || activeTask(query.state.data?.status) ? 3000 : false),
     });
+    const current = group.data;
+    const history = useInfiniteQuery({
+        queryKey: [...groupKey, "history"],
+        queryFn: async ({ signal, pageParam }) => {
+            if (pageParam) return getDramaShotGroupMedia(projectId, episodeId, shotIds, signal, pageParam);
+            // On rebase, derive the first history cursor from the current page without re-fetching it.
+            return { takes: [], nextBeforeTakeId: client.getQueryData<DramaShotGroupMedia>(groupKey)?.nextBeforeTakeId };
+        },
+        initialPageParam: undefined as string | undefined,
+        getNextPageParam: (page) => page.nextBeforeTakeId,
+        enabled: Boolean(current),
+        refetchOnMount: "always",
+        refetchOnWindowFocus: "always",
+    });
+    const historyAnchor = history.data?.pages[0]?.nextBeforeTakeId;
+    const currentCursor = current?.nextBeforeTakeId;
+    const historyAligned = historyAnchor === currentCursor;
+    const needsHistoryRebase = Boolean(current && history.data && !historyAligned);
+    useEffect(() => {
+        if (needsHistoryRebase) void history.refetch();
+    }, [needsHistoryRebase, currentCursor, historyAnchor, history.refetch]);
     const media = useQuery({
         queryKey: shotKey,
         queryFn: ({ signal }) => getDramaShotMedia(projectId, shot.id, "video", signal),
         refetchOnMount: "always",
         refetchInterval: (query) => (activeTask(query.state.data?.status) ? 3000 : false),
     });
-    const current = group.data;
-    const history = useMutation({
-        mutationFn: (beforeTakeId: string) => getDramaShotGroupMedia(projectId, episodeId, shotIds, undefined, beforeTakeId),
-        onSuccess: (page) => setOlder((history) => ({ takes: [...(history?.takes || []), ...page.takes], cursor: page.nextBeforeTakeId })),
-    });
-    const historyCursor = older ? older.cursor : current?.nextBeforeTakeId;
-    const allTakes = [...(older?.takes || []), ...(current?.takes || [])];
+    const refreshReferences = useCallback(() => {
+        void media.refetch();
+        void group.refetch();
+    }, [media.refetch, group.refetch]);
+    const groupFailed = group.isError;
+    const olderTakes = historyAligned ? (history.data?.pages.flatMap((page) => page.takes) ?? []) : [];
+    const allTakes = [...(current?.takes ?? []), ...olderTakes];
     const takes = [...new Map(allTakes.map((take) => [take.id, take])).values()].sort((left, right) => right.version - left.version);
     const settings = current ? { ...groupSettings(current.config), ...settingsChanges } : undefined;
     const active = activeTask(current?.status) || pendingRevision !== undefined;
@@ -104,23 +179,63 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
     const quote = useQuery({
         queryKey: [...groupKey, "quote", group.dataUpdatedAt, quoteInput],
         queryFn: ({ signal }) => quoteDramaShotGroupMedia(projectId, episodeId, quoteInput!, signal),
-        enabled: Boolean(quoteInput && modelReady && validSeconds && !shotDraft && !group.isFetching && !group.isError && !active && !busy && !uncertain && !referenceBusy),
+        enabled: Boolean(quoteInput && modelReady && validSeconds && !shotDraft && !group.isFetching && !groupFailed && !active && !busy && !uncertain && !referenceBusy),
         retry: false,
         staleTime: 15_000,
     });
-    const price = quote.isError || group.isError || !modelReady ? undefined : quote.data;
+    const price = quote.isError || groupFailed || !modelReady ? undefined : quote.data;
     const controlsBusy = Boolean(busy || referenceBusy || uncertain);
     const dirty = Boolean(shotDraft);
+    const frameMode = settings?.operation === "image_to_video";
+    const frameRole = shot.id === shotIds[0] ? "first" : shot.id === shotIds.at(-1) ? "last" : undefined;
+    const referenceMode = frameMode ? "image_to_video" : "reference_to_video";
+    const savedGroupReferences = config?.groupReferences?.[referenceMode];
+    const separateReferences = frameMode || (settings?.operation === "reference_to_video" && (config?.operation === "image_to_video" || savedGroupReferences !== undefined));
+    const effectiveGroupFrames = price?.config.operation === "image_to_video" ? price.config : current?.config.operation === "image_to_video" ? current.config : undefined;
+    const referenceConfig = config && settings ? { ...groupReferenceDisplay(config, settings.operation, separateReferences, frameRole, effectiveGroupFrames), ...shotDraft?.groupReferences?.references } : undefined;
+    const groupPrompt = shotDraft?.groupReferences?.references.prompt ?? savedGroupReferences?.prompt;
+    const groupPromptScoped = settings?.operation === "reference_to_video" && separateReferences;
+    const promptConfig = config && referenceConfig && groupPromptScoped ? { ...referenceConfig, prompt: groupPrompt ?? sharedPromptForGroup(config, referenceConfig), promptSourceHash: "" } : config;
 
     useEffect(() => {
-        if (!group.isError && current && pendingRevision !== undefined && current.revision > pendingRevision) setPendingRevision(undefined);
-    }, [current?.revision, group.isError, pendingRevision]);
+        if (!groupFailed && current && pendingRevision !== undefined && current.revision > pendingRevision) setPendingRevision(undefined);
+    }, [current?.revision, groupFailed, pendingRevision]);
     useEffect(() => onDirtyChange?.(dirty, controlsBusy), [dirty, controlsBusy, onDirtyChange]);
     useEffect(() => () => onDirtyChange?.(false, false), [onDirtyChange]);
 
     const patchShot = (patch: Partial<DramaShotMediaConfig>) => {
         if (!media.data) return;
-        setShotDraft((draft) => ({ revision: draft?.revision ?? media.data.revision, patch: { ...draft?.patch, ...patch } }));
+        setShotDraft((draft) => ({ ...draft, revision: draft?.revision ?? media.data.revision, patch: { ...draft?.patch, ...patch } }));
+    };
+    const patchGroup = (patch: DramaShotGroupReferences) => {
+        if (!media.data) return;
+        setShotDraft((draft) => ({
+            revision: draft?.revision ?? media.data.revision,
+            patch: draft?.patch ?? {},
+            groupReferences: { mode: referenceMode, references: { ...draft?.groupReferences?.references, ...patch } },
+        }));
+    };
+    const patchPrompt = (patch: Partial<DramaShotMediaConfig>) => {
+        if (!groupPromptScoped || !referenceConfig || patch.prompt === undefined) {
+            patchShot(patch);
+            return;
+        }
+        patchGroup({ ...ordinaryGroupReferences(referenceConfig), prompt: patch.prompt });
+    };
+    const patchReferences = (patch: Partial<DramaShotMediaConfig>) => {
+        if (!media.data || !referenceConfig || !config) return;
+        if (!separateReferences) {
+            patchShot(preserveShotImageMentions(config, patch, "video"));
+            return;
+        }
+        const next = { ...referenceConfig, ...patch };
+        if (frameMode) {
+            const frames = frameRole === "first" ? { firstFrameResourceId: next.firstFrameResourceId || "" } : { lastFrameResourceId: next.lastFrameResourceId || "" };
+            patchGroup({ ...frames, referenceNames: next.referenceNames, referenceSubjects: next.referenceSubjects });
+            return;
+        }
+        const prompt = groupPrompt !== undefined && promptConfig ? (preserveShotImageMentions(promptConfig, patch, "video").prompt ?? groupPrompt) : undefined;
+        patchGroup({ ...ordinaryGroupReferences(next), ...(prompt !== undefined ? { prompt } : {}) });
     };
     const patchSettings = (patch: Partial<DramaShotGroupVideoSettings>) => {
         setSettingsChanges((changes) => ({ ...changes, ...patch }));
@@ -138,9 +253,16 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
         lock.current = true;
         setBusy("save");
         setError("");
-        const request = onlyText ? saveDramaShotVideoPrompt(projectId, shot.id, { ...input, prompt: config.prompt }) : saveDramaShotMedia(projectId, shot.id, "video", { ...input, config });
+        const request = shotDraft.groupReferences
+            ? saveDramaShotGroupReferences(projectId, shot.id, { ...input, ...shotDraft.groupReferences, prompt: shotDraft.patch.prompt })
+            : onlyText
+              ? saveDramaShotVideoPrompt(projectId, shot.id, { ...input, prompt: config.prompt })
+              : saveDramaShotMedia(projectId, shot.id, "video", { ...input, config });
         void request
-            .then((saved) => {
+            .then(async (saved) => {
+                if (!operation.isCurrent(ticket)) return;
+                // A refresh started before the save can still return the previous revision.
+                await client.cancelQueries({ queryKey: shotKey, exact: true });
                 if (!operation.isCurrent(ticket)) return;
                 client.setQueryData(shotKey, saved);
                 setShotDraft(undefined);
@@ -201,7 +323,7 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
     const ratios = model?.videoRatios || ["16:9", "9:16", "1:1"];
     const shownPrompt = price?.config.prompt ?? current?.config.prompt;
     const name = `第 ${shots[0].position + 1}–${shots.at(-1)!.position + 1} 镜`;
-    const referenceWarning = settings?.operation === "image_to_video" ? "首帧取自第一镜，尾帧取自最后一镜。" : undefined;
+    const referenceWarning = frameMode ? (effectiveGroupFrames?.firstFrameResourceId && !effectiveGroupFrames.lastFrameResourceId ? "本次仅使用首帧。" : "首帧取自第一镜，尾帧取自最后一镜。") : undefined;
     return (
         <div className="drama-root drama-shot-media drama-shot-group-editor is-page">
             <header className="drama-shot-media-header">
@@ -224,7 +346,7 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                         <>
                             <div className="drama-shot-media-operation" aria-label="多镜头生成模式" role="group">
                                 {MODES.map(({ value, label }) => (
-                                    <button type="button" key={value} disabled={controlsBusy || active} aria-pressed={settings.operation === value} onClick={() => patchSettings({ operation: value })}>
+                                    <button type="button" key={value} disabled={controlsBusy || active || Boolean(shotDraft)} aria-pressed={settings.operation === value} onClick={() => patchSettings({ operation: value })}>
                                         {label}
                                     </button>
                                 ))}
@@ -316,23 +438,32 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                             本镜提示词和参考内容读取失败 <Button onClick={() => void media.refetch()}>重试</Button>
                         </p>
                     ) : config ? (
-                        <>
-                            <WorkflowShotPromptEditor key={shot.id} projectId={projectId} userId={userId} shot={shot} kind="video" config={config} disabled={controlsBusy || activeTask(media.data?.status)} onChange={patchShot} />
-                            <WorkflowShotReferences
-                                key={shot.id}
+                        <Fragment key={shot.id}>
+                            <WorkflowShotPromptEditor
                                 projectId={projectId}
                                 userId={userId}
                                 shot={shot}
                                 kind="video"
-                                config={config}
-                                disabled={Boolean(busy || uncertain || activeTask(media.data?.status))}
-                                onChange={(patch) => patchShot(preserveShotImageMentions(config, patch, "video"))}
-                                onBusyChange={setReferenceBusy}
-                                onRefreshReferences={() => {
-                                    void media.refetch();
-                                    void group.refetch();
-                                }}
+                                label={groupPromptScoped ? "多镜头提示词" : undefined}
+                                config={promptConfig ?? config}
+                                disabled={controlsBusy || activeTask(media.data?.status)}
+                                onChange={patchPrompt}
                             />
+                            {referenceConfig && (!frameMode || frameRole) ? (
+                                <WorkflowShotReferences
+                                    key={referenceConfig.operation}
+                                    projectId={projectId}
+                                    userId={userId}
+                                    shot={shot}
+                                    kind="video"
+                                    config={referenceConfig}
+                                    frameRole={frameMode ? frameRole : undefined}
+                                    disabled={Boolean(busy || uncertain || activeTask(media.data?.status) || (settings?.operation === "text_to_video" && config.operation === "image_to_video"))}
+                                    onChange={patchReferences}
+                                    onBusyChange={setReferenceBusy}
+                                    onRefreshReferences={refreshReferences}
+                                />
+                            ) : null}
                             {shotDraft ? (
                                 <div className="drama-shot-group-save">
                                     <Button size="small" loading={busy === "save"} disabled={controlsBusy || activeTask(media.data?.status)} onClick={() => saveShot()}>
@@ -351,7 +482,7 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                                     </Button>
                                 </div>
                             ) : null}
-                        </>
+                        </Fragment>
                     ) : (
                         <p role="status">正在读取本镜提示词…</p>
                     )}
@@ -360,7 +491,7 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                             className="drama-shot-media-generate"
                             type="primary"
                             loading={busy === "submit"}
-                            disabled={Boolean(busy || referenceBusy || (!uncertain && (group.isError || group.isFetching || quote.isFetching || shotDraft || active || !price?.ready || !price?.confirmationToken || !price.priced)))}
+                            disabled={Boolean(busy || referenceBusy || (!uncertain && (groupFailed || group.isFetching || quote.isFetching || shotDraft || active || !price?.ready || !price?.confirmationToken || !price.priced)))}
                             onClick={() => void submit()}
                         >
                             {uncertain ? "核对提交结果" : generationLabel("生成多镜头视频", price, quote.isFetching)}
@@ -386,9 +517,9 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                         <span>{name}</span>
                     </header>
                     {referenceWarning ? <p className="drama-shot-group-reference-note">{referenceWarning}</p> : null}
-                    {group.isError ? (
+                    {groupFailed ? (
                         <div role="alert">
-                            <p>{group.error.message}</p>
+                            <p>{group.error?.message}</p>
                             <Button onClick={() => void group.refetch()}>重试读取多镜头视频</Button>
                         </div>
                     ) : group.isPending ? (
@@ -415,15 +546,21 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                 <aside className="drama-shot-media-output" aria-label="多镜头生成历史">
                     <header>
                         <strong>生成历史</strong>
-                        {current && !group.isError ? <span>{current.totalTakes ?? current.takes.length} 个版本</span> : null}
+                        {current && !groupFailed ? <span>{current.totalTakes ?? current.takes.length} 个版本</span> : null}
                     </header>
                     {active ? <p role="status">{current?.status === "running" ? "视频生成中" : "已提交，等待任务更新"}</p> : null}
                     {current?.error ? <p role="alert">{current.error}</p> : null}
-                    {current && !group.isError ? takes.length ? takes.map((take) => <GroupHistoryItem take={take} key={take.id} onPreview={() => setPreview(take)} />) : <p>暂无生成记录</p> : null}
-                    {history.isError ? <p role="alert">{history.error.message}</p> : null}
-                    {historyCursor && !group.isError ? (
-                        <Button size="small" loading={history.isPending} disabled={history.isPending} onClick={() => history.mutate(historyCursor)}>
-                            {history.isError ? "重试读取" : "加载更早的版本"}
+                    {current && !groupFailed ? takes.length ? takes.map((take) => <GroupHistoryItem take={take} key={take.id} onPreview={() => setPreview(take)} />) : <p>暂无生成记录</p> : null}
+                    {history.isError ? (
+                        <p role="alert">
+                            {history.error.message}{" "}
+                            <Button size="small" loading={history.isFetching} onClick={() => void (historyAligned && history.isFetchNextPageError ? history.fetchNextPage() : history.refetch())}>
+                                重试读取历史版本
+                            </Button>
+                        </p>
+                    ) : history.hasNextPage && historyAligned && !groupFailed ? (
+                        <Button size="small" loading={history.isFetchingNextPage} disabled={history.isFetching} onClick={() => void history.fetchNextPage({ cancelRefetch: false })}>
+                            加载更早的版本
                         </Button>
                     ) : null}
                 </aside>

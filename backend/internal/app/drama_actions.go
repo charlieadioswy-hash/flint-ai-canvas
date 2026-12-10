@@ -438,10 +438,9 @@ func (s *Service) rescriptDramaEpisode(userID, projectID, episodeID string, prev
 }
 
 type dramaRenderRevision struct {
-	Revision                int64    `json:"revision"`
-	Incomplete              bool     `json:"incomplete,omitempty"`
-	PreviousFinalResourceID string   `json:"previousFinalResourceId,omitempty"`
-	TakeIDs                 []string `json:"takeIds,omitempty"`
+	Revision                int64  `json:"revision"`
+	Incomplete              bool   `json:"incomplete,omitempty"`
+	PreviousFinalResourceID string `json:"previousFinalResourceId,omitempty"`
 }
 
 type dramaComposePayload struct {

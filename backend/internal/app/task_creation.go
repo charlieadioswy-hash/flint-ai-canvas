@@ -187,7 +187,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (result *mode
 			return nil, err
 		}
 		if req.expectedRouteID != "" && (routed == nil || routed.Route.ID != req.expectedRouteID) {
-			return nil, creationConflict("音频线路已变化，请重新预检")
+			return nil, creationConflict("供应线路已变化，请重新预检")
 		}
 	}
 
@@ -206,6 +206,13 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (result *mode
 	}
 	if err := s.validateTaskCapability(normalizedInput, prompt); err != nil {
 		return nil, err
+	}
+	if req.creationPrepare != nil && taskType == "canvas_video" {
+		if metadata, ok := normalizedInput["metadata"].(map[string]any); ok && metadataString(metadata, "source") == "drama_shot_media" {
+			if err := s.validateDramaShotMediaFrameProtocol(normalizedInput); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if containsInlineMediaDataURL(normalizedInput) {
 		return nil, BadAuthRequest("任务输入不能包含内嵌媒体，请先上传到资源存储")

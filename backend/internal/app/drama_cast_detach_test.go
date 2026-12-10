@@ -17,7 +17,9 @@ func TestDramaCastDeleteDetachesReferencesAndPreservesPromptIdentity(t *testing.
 	prop := model.DramaCast{ID: "prop", ProjectID: projectID, Kind: "prop", Name: "雨伞"}
 	mediaOnlyShot := model.DramaShot{ID: "media-only-shot", ProjectID: projectID, EpisodeID: episodeID, Position: 1}
 	media := model.DramaShotMedia{ID: "image-slot", ProjectID: projectID, EpisodeID: episodeID, ShotID: mediaOnlyShot.ID, Kind: "image", ConfigJSON: `{"prompt":"@［镜头主体］","referenceResourceIds":["historic-look"],"referenceSubjects":{"historic-look":"look"},"referenceSlots":[{"assetId":"look","resourceId":"historic-look","name":"雨衣"}]}`}
-	for _, row := range []any{&look, &prop, &mediaOnlyShot, &media} {
+	groupOnlyShot := model.DramaShot{ID: "group-only-shot", ProjectID: projectID, EpisodeID: episodeID, Position: 2}
+	groupMedia := model.DramaShotMedia{ID: "group-ref-slot", ProjectID: projectID, EpisodeID: episodeID, ShotID: groupOnlyShot.ID, Kind: "video", ConfigJSON: `{"operation":"image_to_video","groupReferences":{"reference_to_video":{"referenceResourceIds":["historic-look"],"referenceSubjects":{"historic-look":"look"},"referenceSlots":[{"assetId":"look","resourceId":"historic-look","name":"雨衣"}]},"image_to_video":{"firstFrameResourceId":"first-frame"}}}`}
+	for _, row := range []any{&look, &prop, &mediaOnlyShot, &media, &groupOnlyShot, &groupMedia} {
 		if err := db.Create(row).Error; err != nil {
 			t.Fatal(err)
 		}
@@ -34,8 +36,8 @@ func TestDramaCastDeleteDetachesReferencesAndPreservesPromptIdentity(t *testing.
 		t.Fatal(err)
 	}
 	impact, err := svc.DramaCastImpact("usr-drama", projectID, f.cast.ID)
-	if err != nil || impact.Shots != 2 || impact.Segments != 1 {
-		t.Fatalf("impact must include the media-only shot: %+v, %v", impact, err)
+	if err != nil || impact.Shots != 3 || impact.Segments != 1 {
+		t.Fatalf("impact must include both media-only shots: %+v, %v", impact, err)
 	}
 	revision := f.summary.Production.Revision
 	if err := svc.DeleteDramaCast("usr-drama", projectID, f.cast.ID, DeleteDramaCastRequest{ExpectedRevision: &revision, DeleteScopeToken: impact.DeleteScopeToken}); err != nil {
@@ -74,6 +76,16 @@ func TestDramaCastDeleteDetachesReferencesAndPreservesPromptIdentity(t *testing.
 	}
 	if len(config.ReferenceSlots) != 1 || config.ReferenceSlots[0] != (DramaShotReferenceSlot{ResourceID: look.ImageResourceID, Name: "雨衣"}) {
 		t.Fatalf("ready image should remain selected without the deleted asset: %+v", config.ReferenceSlots)
+	}
+	stored, err = svc.repo.DramaShotMedia(projectID, groupOnlyShot.ID, "video")
+	var groupConfig DramaShotMediaConfig
+	if err != nil || json.Unmarshal([]byte(stored.ConfigJSON), &groupConfig) != nil {
+		t.Fatalf("read group reference after asset deletion: %+v, %v", stored, err)
+	}
+	groupRefs := groupConfig.GroupReferences["reference_to_video"]
+	frame := groupConfig.GroupReferences["image_to_video"].FirstFrameResourceID
+	if len(groupRefs.ReferenceSubjects) != 0 || len(groupRefs.ReferenceSlots) != 1 || groupRefs.ReferenceSlots[0] != (DramaShotReferenceSlot{ResourceID: look.ImageResourceID, Name: "雨衣"}) || frame == nil || *frame != "first-frame" {
+		t.Fatalf("only the nested subject binding should be detached: %+v", groupConfig.GroupReferences)
 	}
 	takes, err := svc.repo.DramaTakes(projectID, look.ID, "cast", 10)
 	if err != nil || len(takes) != 1 || takes[0].ResourceID != look.ImageResourceID {

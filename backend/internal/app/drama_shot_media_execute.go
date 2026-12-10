@@ -8,6 +8,7 @@ import (
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
 )
 
@@ -45,7 +46,12 @@ func (s *Service) executePreparedDramaShotMedia(userID, projectID, kind string, 
 	if group {
 		metadata["dramaShotScriptHash"] = plan.groupSourceHash
 	} else if kind == "video" {
-		metadata["dramaShotPromptHash"] = dramaShotMediaDigest(stringValue(plan.request.Input["prompt"]))
+		prompt := stringValue(plan.request.Input["prompt"])
+		metadata["dramaShotPromptHash"] = dramaShotMediaDigest(prompt)
+		sourceHash := plan.view.Config.PromptSourceHash
+		if production.ShotVideoPromptConfirmsDialogue(prompt, plan.shot.Speaker, plan.shot.Dialogue, sourceHash != nil && *sourceHash != "") {
+			metadata["dramaShotVerifiedDialogue"] = plan.shot.Dialogue
+		}
 		metadata["dramaShotCameraPromptVersion"] = dramaShotCameraPromptVersion
 		if key := plan.view.Config.unwrittenSegmentKey; key != "" {
 			metadata["dramaShotUnwrittenSegmentKey"] = key

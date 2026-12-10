@@ -4,9 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 	"yingce/backend/internal/model"
@@ -37,6 +41,13 @@ type dramaShotGroupCompilation struct {
 	sourceHash string
 	reason     string
 	audios     []any
+	captions   []dramaShotGroupCaption
+}
+
+type dramaShotGroupCaption struct {
+	DurationMs int64  `json:"durationMs"`
+	Dialogue   string `json:"dialogue,omitempty"`
+	Verified   bool   `json:"verified,omitempty"`
 }
 
 func selectDramaShotGroup(shots []model.DramaShot, selection []string) ([]model.DramaShot, error) {
@@ -117,7 +128,7 @@ func (s *Service) compileDramaShotGroup(repo *repository.Repository, userID stri
 	}
 	profile, _ := s.dramaVideoProfileFor(repo, config.Model)
 	if row.Revision == 0 && draft == nil {
-		config.Resolution = dramaShotEpisodeResolution(settings, profile.video)
+		config.Resolution = dramaShotEpisodeResolution(settings, profile)
 	}
 	if profile.video != nil && profile.video.FixedScreenSpec == nil && len(profile.video.Resolutions) == 0 && isAutomaticVideoResolution(config.Resolution) {
 		config.Resolution = ""
@@ -142,6 +153,31 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 		if err != nil {
 			return err
 		}
+		references, overridden := shotConfig.GroupReferences[config.Operation]
+		if referenceVideo && overridden {
+			original := shotConfig
+			if references.Prompt == nil {
+				// Without a group draft, shared ordinals still refer to single-shot attachments.
+				shotConfig = remapDramaShotReferencePrompt(shotConfig, nil, shotConfig.ReferenceResourceIDs)
+			}
+			shotConfig = references.applyTo(shotConfig)
+			shotConfig.Operation, shotConfig.Model = config.Operation, config.Model
+			var issue string
+			shotConfig, issue, err = s.resolveDramaShotMediaReferences(repo, userID, shot, *p, "video", shotConfig)
+			if err != nil {
+				return err
+			}
+			if issue != "" && group.reason == "" {
+				group.reason = fmt.Sprintf("镜头 %d：%s", shot.Position+1, issue)
+			}
+			shotConfig, err = s.enrichDramaShotMediaPrompt(repo, shot, *p, "video", shotConfig, "")
+			if err != nil {
+				return err
+			}
+			if references.Prompt == nil {
+				shotConfig.Prompt = dramaShotGroupRemovedReferenceNames(shotConfig, original)
+			}
+		}
 		shotConfigs[index] = shotConfig
 		needsSubjectNames = needsSubjectNames || (textVideo || imageVideo) && len(shotConfig.ReferenceResourceIDs) > 0
 	}
@@ -158,22 +194,74 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 			}
 		}
 	}
+	config.ReferenceNames, config.ReferenceSubjects = map[string]string{}, map[string]string{}
 	if imageVideo {
 		lastIndex := len(group.shots) - 1
+		first, last := shotConfigs[0], shotConfigs[lastIndex]
+		firstOverride, lastOverride := first.GroupReferences[config.Operation], last.GroupReferences[config.Operation]
+		inferredTail := false
 		for _, boundary := range []struct {
-			index int
-			id    string
-			dest  *string
-		}{{0, shotConfigs[0].FirstFrameResourceID, &config.FirstFrameResourceID}, {lastIndex, shotConfigs[lastIndex].LastFrameResourceID, &config.LastFrameResourceID}} {
-			if boundary.id != "" {
-				*boundary.dest = boundary.id
+			index    int
+			id       string
+			dest     *string
+			override *string
+			refs     DramaShotGroupReferences
+		}{
+			{0, first.FirstFrameResourceID, &config.FirstFrameResourceID, firstOverride.FirstFrameResourceID, firstOverride},
+			{lastIndex, last.LastFrameResourceID, &config.LastFrameResourceID, lastOverride.LastFrameResourceID, lastOverride},
+		} {
+			id := boundary.id
+			names, subjects := shotConfigs[boundary.index].ReferenceNames, shotConfigs[boundary.index].ReferenceSubjects
+			switch {
+			case boundary.override != nil:
+				id = *boundary.override
+				names, subjects = boundary.refs.ReferenceNames, boundary.refs.ReferenceSubjects
+			case id == "":
+				fallback, err := s.defaultDramaShotVideoReferences(repo, group.shots[boundary.index], *p, settings, profile.video, DramaShotMediaConfig{Operation: "image_to_video"})
+				if err != nil {
+					return err
+				}
+				id = fallback.FirstFrameResourceID
+				names, subjects = fallback.ReferenceNames, fallback.ReferenceSubjects
+				inferredTail = boundary.index == lastIndex && id != ""
+			}
+			*boundary.dest = id
+			if id == "" {
 				continue
 			}
-			fallback, err := s.defaultDramaShotVideoReferences(repo, group.shots[boundary.index], *p, settings, profile.video, DramaShotMediaConfig{Operation: "image_to_video"})
+			if name := names[id]; name != "" && config.ReferenceNames[id] == "" {
+				config.ReferenceNames[id] = name
+			}
+			if castID := subjects[id]; castID != "" {
+				if current := config.ReferenceSubjects[id]; current != "" && current != castID {
+					group.reason = "同一张首尾帧图片关联了不同主体，请统一图片的主体关联"
+				} else {
+					config.ReferenceSubjects[id] = castID
+				}
+			}
+		}
+		if inferredTail {
+			candidate := *config
+			if defaultAudio {
+				var err error
+				candidate.GenerateAudio, err = s.defaultDramaShotVideoAudio(userID, candidate, profile)
+				if err != nil {
+					return err
+				}
+			}
+			supported, err := s.canInferDramaShotGroupTail(userID, candidate, profile)
 			if err != nil {
 				return err
 			}
-			*boundary.dest = fallback.FirstFrameResourceID
+			if supported {
+				config.GenerateAudio, defaultAudio = candidate.GenerateAudio, false
+			} else {
+				if config.LastFrameResourceID != config.FirstFrameResourceID {
+					delete(config.ReferenceNames, config.LastFrameResourceID)
+					delete(config.ReferenceSubjects, config.LastFrameResourceID)
+				}
+				config.LastFrameResourceID = ""
+			}
 		}
 	}
 	parts := make([]string, 0, len(group.shots)+1)
@@ -186,9 +274,8 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 			missing = append(missing, name)
 		}
 	}
-	config.ReferenceNames, config.ReferenceSubjects = map[string]string{}, map[string]string{}
 	var elapsedMs int64
-	timeScale := float64(max(config.Seconds, 1)) / float64(max(group.durationMs, 1))
+	timeScale := float64(max(config.Seconds, 1)) * 1000 / float64(max(group.durationMs, 1))
 	for index, shot := range group.shots {
 		shotConfig := shotConfigs[index]
 		// Automatic single-shot text may identify assets by an ordinal. Rebase
@@ -294,10 +381,17 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 			}
 		}
 		body = production.ShotVideoCameraPrompt(strings.TrimSpace(body), shot.ShotSize, shot.Camera, shotConfig.CameraIntent)
-		start := float64(elapsedMs) * timeScale
+		start := int64(math.Round(float64(elapsedMs) * timeScale))
 		elapsedMs += shot.DurationMs
-		end := float64(elapsedMs) * timeScale
-		parts = append(parts, fmt.Sprintf("【镜头 %d｜%.2f—%.2f 秒】\n%s", shot.Position+1, start, end, production.ShotVideoGroupBody(body)))
+		end := int64(math.Round(float64(elapsedMs) * timeScale))
+		body = production.ShotVideoGroupBody(body, start, end)
+		caption := dramaShotGroupCaption{DurationMs: shot.DurationMs}
+		generated := shotConfig.PromptSourceHash != nil && *shotConfig.PromptSourceHash != ""
+		if production.ShotVideoPromptConfirmsDialogue(body, shot.Speaker, shot.Dialogue, generated) {
+			caption.Dialogue, caption.Verified = shot.Dialogue, true
+		}
+		group.captions = append(group.captions, caption)
+		parts = append(parts, fmt.Sprintf("【镜头 %d｜%.2f—%.2f 秒】\n%s", shot.Position+1, float64(start)/1000, float64(end)/1000, body))
 	}
 	if len(missing) > 0 {
 		group.reason = "以下镜头参考图未就绪或未附带：" + strings.Join(missing, "、")
@@ -327,8 +421,76 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 		group.audios = audios
 	}
 	body := strings.Join(parts, "\n\n")
-	config.Prompt = withDramaVisualDirection(body, dramaVisualDirection(settings, "", ""))
+	direction := dramaVideoVisualDirection(dramaVisualDirection(settings, "", ""), profile.PromptMaxChars, utf8.RuneCountInString(body)+2)
+	config.Prompt = withDramaVisualDirection(body, direction)
 	return nil
+}
+
+func (s *Service) canInferDramaShotGroupTail(userID string, config DramaShotMediaConfig, profile dramaVideoProfile) (bool, error) {
+	images := len(dramaShotMediaReferenceIDs(config))
+	access, err := s.userGroupAccess(userID)
+	if err != nil {
+		return false, err
+	}
+	intent := ModelRequestIntent{
+		Capability: "video", Operation: config.Operation, videoTailFrame: true, Inputs: map[string]int{"image": images},
+		Options: map[string]any{"videoSeconds": strconv.Itoa(config.Seconds), "videoGenerateAudio": strconv.FormatBool(config.GenerateAudio)},
+	}
+	dramaShotVideoRequestScreen(profile, config).apply(intent.Options)
+	if config.Model.LogicalModelID == "" {
+		if profile.video == nil {
+			return true, nil
+		}
+		input := quoteInput(intent, config.Model.ModelKey)
+		input["config"].(map[string]any)["channelId"] = config.Model.ChannelID
+		resolved, err := s.resolveSystemChannelModelSelection(access, input, "canvas_video", intent.Operation)
+		if err != nil {
+			var modelErr *ModelError
+			var requestErr *AppError
+			if errors.As(err, &modelErr) || errors.As(err, &requestErr) && requestErr.Status < http.StatusInternalServerError {
+				return false, nil
+			}
+			return false, err
+		}
+		return profile.video.acceptsTailFrame(intent.Operation, stringValue(inputConfigValue(resolved, "providerModelKey")), images), nil
+	}
+	snapshot, err := s.routeCatalogSnapshot()
+	if err != nil {
+		return false, err
+	}
+	cached, ok := snapshot.Models[strings.TrimSpace(config.Model.LogicalModelID)]
+	if !ok {
+		return false, nil
+	}
+	// The optional tail is inferred only when this user's actual request can be routed.
+	_, routes, _ := s.logicalModelRoutesForIntent(access, cached, intent)
+	return len(routes) > 0, nil
+}
+
+// A removed group attachment cannot resolve to an image number, but the
+// shared single-shot prompt still refers to it by resource identity.
+func dramaShotGroupRemovedReferenceNames(selected, original DramaShotMediaConfig) string {
+	if !dramaShotImageToken.MatchString(selected.Prompt) {
+		return selected.Prompt
+	}
+	names := make(map[string]string, len(original.ReferenceResourceIDs))
+	for _, id := range original.ReferenceResourceIDs {
+		names[id] = firstNonEmpty(original.ReferenceNames[id], "相关素材")
+	}
+	for _, slot := range original.ReferenceSlots {
+		for _, id := range []string{slot.ResourceID, slot.PreviousResourceID} {
+			if id != "" {
+				names[id] = firstNonEmpty(slot.Name, names[id], "相关素材")
+			}
+		}
+	}
+	return dramaShotImageToken.ReplaceAllStringFunc(selected.Prompt, func(token string) string {
+		id := dramaShotImageToken.FindStringSubmatch(token)[1]
+		if name := names[id]; name != "" && !slices.Contains(selected.ReferenceResourceIDs, id) {
+			return name
+		}
+		return token
+	})
 }
 
 func (s *Service) DramaShotGroupMedia(userID, projectID, episodeID string, shotIDs []string, beforeTakeID string) (DramaShotGroupMediaView, error) {
@@ -452,8 +614,9 @@ func (s *Service) prepareDramaShotGroupMedia(repo *repository.Repository, userID
 	if err != nil {
 		return plan, err
 	}
-	scope := []any{projectID, row.ShotID, group.sourceHash}
-	confirmationScope := []any{projectID, row.ShotID, group.sourceHash, row.Revision}
+	input["metadata"].(map[string]any)["dramaShotGroupCaptions"] = group.captions
+	scope := []any{projectID, row.ShotID, group.sourceHash, group.captions}
+	confirmationScope := []any{projectID, row.ShotID, group.sourceHash, row.Revision, group.captions}
 	return scoped.prepareDramaShotMediaSubmission(repo, userID, "video", plan, input, scope, confirmationScope)
 }
 

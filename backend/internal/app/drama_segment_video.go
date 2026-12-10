@@ -561,7 +561,7 @@ func (r *dramaRun) applySegmentVideo(job *model.DramaJob, task *model.Task) erro
 	}
 	current := err == nil && segment.Revision == payload.Revision && segment.VideoRevision == payload.VideoRevision
 	// 抽尾帧在后台进行，每轮重入时按任务复用同一个 Take。
-	take := &model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.ShotID, Kind: "video", ResourceID: resourceID, TaskID: task.ID, Prompt: task.Prompt, DurationMs: durationMs, CreatedAt: time.Now()}
+	take := &model.DramaTake{ID: newID(), ProjectID: r.project.ID, OwnerID: job.ShotID, SegmentEpisodeID: job.EpisodeID, Kind: "video", ResourceID: resourceID, TaskID: task.ID, Prompt: task.Prompt, DurationMs: durationMs, CreatedAt: time.Now()}
 	if err := r.s.repo.Transaction(func(tx *repository.Repository) error {
 		if _, err := tx.DramaProductionForUpdate(r.project.ID); err != nil {
 			return err

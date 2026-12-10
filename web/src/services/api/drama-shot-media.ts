@@ -28,9 +28,13 @@ export type DramaShotMediaConfig = {
     referenceSubjects?: Record<string, string>;
     firstFrameResourceId?: string;
     lastFrameResourceId?: string;
+    groupReferences?: Partial<Record<DramaShotGroupReferenceMode, DramaShotGroupReferences>>;
     audioVoice?: string;
     audioInstructions?: string;
 };
+
+export type DramaShotGroupReferenceMode = "image_to_video" | "reference_to_video";
+export type DramaShotGroupReferences = Partial<Pick<DramaShotMediaConfig, "referenceResourceIds" | "referenceSlots" | "referenceNames" | "referenceSubjects" | "customReferenceSelection" | "firstFrameResourceId" | "lastFrameResourceId" | "prompt">>;
 
 export type DramaShotMediaTake = {
     id: string;
@@ -118,6 +122,10 @@ export function saveDramaShotMedia(projectId: string, shotId: string, kind: Dram
 
 export function saveDramaShotVideoPrompt(projectId: string, shotId: string, input: { expectedRevision: number; prompt: string }) {
     return http.patch<DramaShotMedia>(`${mediaPath(projectId, shotId, "video")}/prompt`, input);
+}
+
+export function saveDramaShotGroupReferences(projectId: string, shotId: string, input: { expectedRevision: number; mode: DramaShotGroupReferenceMode; references: DramaShotGroupReferences; prompt?: string }) {
+    return http.patch<DramaShotMedia>(`${mediaPath(projectId, shotId, "video")}/group-references`, input);
 }
 
 export function preflightDramaShotMedia(projectId: string, shotId: string, kind: DramaShotMediaKind, input: DramaShotMediaAction) {

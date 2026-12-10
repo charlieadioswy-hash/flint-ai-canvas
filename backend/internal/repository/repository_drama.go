@@ -33,8 +33,8 @@ func (r *Repository) DramaProduction(projectID string) (*model.DramaProduction, 
 // 含“上游已成功、本地保存失败且仍有恢复检查点”的失败作业，避免暂停后项目掉出调度、已出图无法落库。
 func (r *Repository) RunningDramaProductions(limit int) ([]model.DramaProduction, error) {
 	var productions []model.DramaProduction
-	pending := r.db.Model(&model.DramaJob{}).Select("project_id").Where("status = ? OR (status = ? AND (kind = ? OR (kind = ? AND COALESCE(task_id, '') = '' AND payload_json <> '') OR (kind = ? AND payload_json LIKE ?)))",
-		model.DramaJobRunning, model.DramaJobQueued, model.DramaJobCompose, model.DramaJobRender, model.DramaJobBible, dramaAssetExtractionPayloadLike)
+	pending := r.db.Model(&model.DramaJob{}).Select("project_id").Where("status = ? OR (status = ? AND (kind IN ? OR (kind = ? AND COALESCE(task_id, '') = '' AND payload_json <> '') OR (kind = ? AND payload_json LIKE ?)))",
+		model.DramaJobRunning, model.DramaJobQueued, []string{model.DramaJobCompose, model.DramaJobVideoExport}, model.DramaJobRender, model.DramaJobBible, dramaAssetExtractionPayloadLike)
 	recoverable := r.db.Model(&model.DramaJob{}).Select("project_id").Where(
 		"status = ? AND updated_at > ? AND task_id IN (?)",
 		model.DramaJobFailed,
@@ -280,10 +280,11 @@ func (r *Repository) DeleteDramaEpisode(production *model.DramaProduction, episo
 		}
 	}
 	segments := episodeRows.Model(&model.DramaSegment{}).Select("id")
-	// 段视频作业在 shot_id 保存段 ID，重新改编删除旧段后仍可据此确认版本的归属。
+	// 未记录剧集的旧段版本仍可通过本集的段视频作业清理。
 	segmentJobs := episodeRows.Model(&model.DramaJob{}).Select("shot_id").Where("kind = ? AND shot_id <> ''", model.DramaJobSegmentVideo)
-	if err := tx.Where("project_id = ? AND ((kind = ? AND (owner_id IN (?) OR owner_id IN (?))) OR (kind = ? AND owner_id = ?))",
-		projectID, "video", segments, segmentJobs, "final", episode.ID).Delete(&model.DramaTake{}).Error; err != nil {
+	if err := tx.Where(`project_id = ? AND ((kind = ? AND (segment_episode_id = ? OR owner_id IN (?)
+		OR (COALESCE(segment_episode_id, '') = '' AND owner_id IN (?)))) OR (kind = ? AND owner_id = ?))`,
+		projectID, "video", episode.ID, segments, segmentJobs, "final", episode.ID).Delete(&model.DramaTake{}).Error; err != nil {
 		return err
 	}
 	// 重新改编后的旧镜头只剩逐镜媒体槽，两个来源都要纳入版本清理。
@@ -361,7 +362,7 @@ func (r *Repository) DramaShotVideoHistoryByEpisode(projectID string) (map[strin
 }
 
 // dramaEpisodeHasVideo 判断一集是否生成过视频：成片、逐镜视频、当前段视频、段视频与成片的历史版本，
-// 以及成功的段视频或合成作业（重新改编会删掉旧剧情段，旧段视频只能从作业记录对上本集）。
+// 以及成功的段视频或合成作业。旧段视频版本仍以保存的剧集 ID 归属本集。
 func dramaEpisodeHasVideo(tx *gorm.DB, projectID string, episode model.DramaEpisode) (bool, error) {
 	if episode.FinalResourceID != "" {
 		return true, nil
@@ -370,8 +371,8 @@ func dramaEpisodeHasVideo(tx *gorm.DB, projectID string, episode model.DramaEpis
 	checks := []*gorm.DB{
 		New(tx).dramaEpisodesWithShotVideo(projectID).Where("drama_episodes.id = ?", episode.ID),
 		tx.Model(&model.DramaSegment{}).Where("project_id = ? AND episode_id = ? AND video_resource_id <> ''", projectID, episode.ID),
-		tx.Model(&model.DramaTake{}).Where("project_id = ? AND ((kind = ? AND owner_id IN (?)) OR (kind = ? AND owner_id = ?))", projectID, "video", segments, "final", episode.ID),
-		tx.Model(&model.DramaJob{}).Where("project_id = ? AND episode_id = ? AND kind IN ? AND status = ?", projectID, episode.ID, []string{model.DramaJobSegmentVideo, model.DramaJobRender, model.DramaJobCompose}, model.DramaJobSucceeded),
+		tx.Model(&model.DramaTake{}).Where("project_id = ? AND ((kind = ? AND (segment_episode_id = ? OR owner_id IN (?))) OR (kind = ? AND owner_id = ?))", projectID, "video", episode.ID, segments, "final", episode.ID),
+		tx.Model(&model.DramaJob{}).Where("project_id = ? AND episode_id = ? AND kind IN ? AND status = ?", projectID, episode.ID, []string{model.DramaJobSegmentVideo, model.DramaJobRender, model.DramaJobCompose, model.DramaJobVideoExport}, model.DramaJobSucceeded),
 	}
 	for _, check := range checks {
 		var count int64
