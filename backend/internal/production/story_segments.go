@@ -58,12 +58,20 @@ func ValidateStorySegments(segments []StorySegment, durations []int64) error {
 	return nil
 }
 
-// CompleteStorySegmentTail assigns the omitted suffix of an otherwise valid model grouping.
+// CompleteStorySegmentTail fills an omitted suffix or clips an overrun of the final model segment.
 func CompleteStorySegmentTail(segments []StorySegment, shots []ScriptShot, durations []int64) []StorySegment {
 	if len(segments) == 0 || len(shots) != len(durations) {
 		return segments
 	}
 	covered := segments[len(segments)-1].LastShot
+	if covered > len(shots) {
+		completed := slices.Clone(segments)
+		completed[len(completed)-1].LastShot = len(shots)
+		if ValidateStorySegments(completed, durations) == nil {
+			return completed
+		}
+		return segments
+	}
 	if covered <= 0 || covered >= len(shots) || ValidateStorySegments(segments, durations[:covered]) != nil {
 		return segments
 	}

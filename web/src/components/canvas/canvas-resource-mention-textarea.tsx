@@ -51,6 +51,7 @@ export type MentionTextPart =
     | {
           type: "mention";
           token: string;
+          sourceText: string;
           reference: CanvasResourceReference;
       };
 

@@ -29,7 +29,7 @@ func TestDramaShotGroupMediaRebasesOrderedReferencesAndSeparatesHistory(t *testi
 		refs       []string
 		revision   int64
 	}{
-		{"real-shot", "参考图2在门外停下。", []string{"ref-one", "ref-two"}, first.Revision},
+		{"real-shot", "参考图2在门外停下。\n【首帧约束】沿用参考图3的人物站位。", []string{"ref-one", "ref-two"}, first.Revision},
 		{"shot-b", "参考图1（压低声音）：“开门。”\n参考图2回头。", []string{"ref-two", "ref-one"}, 0},
 	} {
 		config := first.Config
@@ -70,6 +70,9 @@ func TestDramaShotGroupMediaRebasesOrderedReferencesAndSeparatesHistory(t *testi
 	prompt := quote.Config.Prompt
 	if !slices.Equal(quote.Config.ReferenceResourceIDs, []string{"ref-one", "ref-two"}) || !strings.Contains(prompt, firstLine) || strings.Index(prompt, firstLine) >= strings.Index(prompt, secondLine) {
 		t.Fatalf("wrong references or prompt order: %v, %s", quote.Config.ReferenceResourceIDs, prompt)
+	}
+	if strings.Contains(prompt, "【首帧约束】") || strings.Contains(prompt, "参考图3") {
+		t.Fatalf("an unused frame constraint must not affect the group prompt: %s", prompt)
 	}
 	req.DramaShotMediaActionRequest = DramaShotMediaActionRequest{ExpectedRevision: &quote.Revision, BaseRevision: &quote.BaseRevision, ConfirmationToken: quote.ConfirmationToken, ClientOperationID: "group-one"}
 	task, err := s.ExecuteDramaShotGroupMedia(user, project, episode, req)
@@ -189,6 +192,38 @@ func TestDramaShotGroupMediaMissingModelAndAssetsAllowPromptEdit(t *testing.T) {
 	quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, DramaShotGroupMediaRequest{ShotIDs: ids})
 	if err != nil || quote.Ready || quote.ConfirmationToken != "" || !strings.Contains(quote.Reason, "门钥匙") {
 		t.Fatalf("missing inputs must still block the provider request: %+v, %v", quote, err)
+	}
+}
+
+func TestDramaShotGroupMediaMarksUnboundShotOrdinal(t *testing.T) {
+	const user, project, episode = "user", "drama-project", "episode"
+	s, db, first := shotMediaFixture(t)
+	if err := db.Create(&model.DramaShot{ID: "shot-b", ProjectID: project, EpisodeID: episode, Position: 2, DurationMs: 5000}).Error; err != nil {
+		t.Fatal(err)
+	}
+	config := first.Config
+	config.Operation = "reference_to_video"
+	config.FirstFrameResourceID, config.LastFrameResourceID = "", ""
+	for _, draft := range []struct {
+		shotID, resourceID, prompt string
+		revision                   int64
+	}{
+		{first.ShotID, "ref-one", "参考图1走向参考图2。", first.Revision},
+		{"shot-b", "ref-two", "参考图1回头。", 0},
+	} {
+		config.Prompt, config.ReferenceResourceIDs = draft.prompt, []string{draft.resourceID}
+		if _, err := s.SaveDramaShotMedia(user, project, draft.shotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: &draft.revision, Config: config}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quote, err := s.QuoteDramaShotGroupMedia(user, project, episode, DramaShotGroupMediaRequest{ShotIDs: []string{first.ShotID, "shot-b"}, Config: &config})
+	if err != nil || quote.Ready || quote.ConfirmationToken != "" || !strings.Contains(quote.Reason, "镜头 2 的参考图2") {
+		t.Fatalf("the unbound local ordinal must block generation: %+v, %v", quote, err)
+	}
+	prompt := quote.Config.Prompt
+	if !slices.Equal(quote.Config.ReferenceResourceIDs, []string{"ref-one", "ref-two"}) ||
+		!strings.Contains(prompt, "参考图1走向〔缺少参考图2〕。") || !strings.Contains(prompt, "参考图2回头。") {
+		t.Fatalf("the unbound ordinal must stay distinct from the valid group ordinal: %s", prompt)
 	}
 }
 

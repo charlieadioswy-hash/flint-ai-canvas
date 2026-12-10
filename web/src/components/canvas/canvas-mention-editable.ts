@@ -71,10 +71,11 @@ export function splitMentionText(value: string, references: CanvasResourceRefere
         }
         const matched = referenceByToken.get(token)!;
         const mentionStart = index + (matched.prefix?.length ?? 0);
+        const mentionEnd = index + token.length - (matched.suffix?.length ?? 0);
         if (mentionStart > textStart) parts.push({ type: "text", text: value.slice(textStart, mentionStart) });
-        parts.push({ type: "mention", token: matched.serializedToken, reference: matched.reference });
+        parts.push({ type: "mention", token: matched.serializedToken, sourceText: value.slice(mentionStart, mentionEnd), reference: matched.reference });
         index += token.length;
-        textStart = index - (matched.suffix?.length ?? 0);
+        textStart = mentionEnd;
     }
     if (textStart < value.length) parts.push({ type: "text", text: value.slice(textStart) });
     return parts;

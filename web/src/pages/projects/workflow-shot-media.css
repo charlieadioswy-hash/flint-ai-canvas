@@ -162,6 +162,9 @@
     width: 100%;
     min-width: 0;
 }
+.drama-shot-media-parameters > label > .ant-switch {
+    align-self: flex-start;
+}
 .drama-shot-media-operation {
     display: flex;
     flex: none;

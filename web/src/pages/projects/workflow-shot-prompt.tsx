@@ -75,6 +75,74 @@ function buildShotImagePromptReferences(casts: DramaCast[], images: PromptImage[
     });
 }
 
+export function buildShotAssetPromptReferences(shots: DramaShot[], casts: DramaCast[], images: PromptImage[], extraAssetIds: Array<string | undefined> = []): (CanvasResourceReference & { castId: string })[] {
+    const shotAssets = shots.map((shot) => ({ index: shot.segmentIndex, characters: parseList(shot.castIdsJson), looks: parseList(shot.lookCastIdsJson), scene: shot.sceneCastId, props: parseList(shot.propIdsJson) }));
+    const ids = new Set([...shotAssets.flatMap(({ characters, looks, scene, props }) => [scene, ...characters, ...looks, ...props]), ...extraAssetIds]);
+    const attached = new Set(images.filter(({ subjectId }) => !subjectId).map(({ id }) => id));
+    const subjectImages = new Map<string, string>();
+    for (const { id, subjectId } of images) {
+        if (subjectId && !subjectImages.has(subjectId)) subjectImages.set(subjectId, id);
+    }
+    const linked = casts.filter((cast) => ids.has(cast.id) || subjectImages.has(cast.id) || (cast.imageResourceId && attached.has(cast.imageResourceId)));
+    const lookParents = new Set(linked.filter((cast) => cast.parentId && (ids.has(cast.id) || subjectImages.has(cast.id))).map((cast) => cast.parentId));
+    const standaloneCharacters = new Set<string>();
+    if (shots.length > 1) {
+        // A look replaces its parent within a segment. A neighboring segment may still use the base character.
+        const parentByLook = new Map(linked.map((cast) => [cast.id, cast.parentId]));
+        const looksBySegment = new Map<number, Set<string>>();
+        for (const { index, looks } of shotAssets) {
+            const parents = looksBySegment.get(index) ?? new Set<string>();
+            for (const id of looks) {
+                const parent = parentByLook.get(id);
+                if (parent) parents.add(parent);
+            }
+            looksBySegment.set(index, parents);
+        }
+        for (const { index, characters } of shotAssets) {
+            for (const id of characters) if (!looksBySegment.get(index)?.has(id)) standaloneCharacters.add(id);
+        }
+    }
+    const subjects = linked.filter((cast) => !lookParents.has(cast.id) || (shots.length > 1 && (standaloneCharacters.has(cast.id) || subjectImages.has(cast.id) || attached.has(cast.imageResourceId || ""))));
+    const subjectIds = new Set(subjects.map((cast) => cast.id));
+    const aliases = new Map<string, Set<string>>();
+    const captions = new Map<string, number>();
+    for (const cast of subjects) {
+        const caption = castLabel(cast);
+        captions.set(caption, (captions.get(caption) || 0) + 1);
+        const compactCaption = cast.lookName ? `${cast.name}·${cast.lookName}` : caption;
+        for (const raw of [cast.name, caption, compactCaption, ...parseList(cast.aliasesJson)]) {
+            const name = raw.trim();
+            if (cast.parentId && subjectIds.has(cast.parentId) && name === cast.name.trim()) continue;
+            if (Array.from(name).length < 2) continue;
+            if (!aliases.has(name)) aliases.set(name, new Set());
+            aliases.get(name)!.add(cast.id);
+        }
+    }
+    const ordinals = new Map<string, number>();
+    return subjects.map((cast) => {
+        const caption = castLabel(cast);
+        const ordinal = (ordinals.get(caption) || 0) + 1;
+        ordinals.set(caption, ordinal);
+        const label = captions.get(caption)! > 1 || (aliases.get(caption)?.size || 0) > 1 ? `${caption}（${KIND_LABEL[cast.kind]} ${ordinal}）` : caption;
+        const subjectImageId = subjectImages.get(cast.id);
+        const imageId = subjectImageId || cast.imageResourceId;
+        const status = !imageId ? "未生成图片" : subjectImageId || attached.has(imageId) ? "已附图" : "未附图，按文字设定";
+        return {
+            id: `shot-cast:${cast.id}`,
+            castId: cast.id,
+            nodeId: "",
+            kind: cast.kind === "character" ? "character" : "image",
+            label,
+            title: `${label} · ${KIND_LABEL[cast.kind]}（${status}）`,
+            text: [cast.appearance, cast.description].filter(Boolean).join("；"),
+            storageKey: imageId ? `resource:${imageId}` : undefined,
+            mentionToken: Array.from(caption).length < 2 || label !== caption ? `@${label}` : label,
+            textAliases: [...aliases].filter(([, owners]) => owners.size === 1 && owners.has(cast.id)).map(([name]) => name),
+            active: true,
+        };
+    });
+}
+
 /** 资产身份来自镜头关联；图片编号仅来自本次实际绑定，不为缺图资产分配图片编号。 */
 export function buildShotPromptReferences(shot: DramaShot, casts: DramaCast[], config: DramaShotMediaConfig, kind: "image" | "video"): CanvasResourceReference[] {
     const frameMode = kind === "video" && config.operation === "image_to_video";
@@ -87,47 +155,7 @@ export function buildShotPromptReferences(shot: DramaShot, casts: DramaCast[], c
               return [{ ...image, subjectId: assetId || image.subjectId, name: config.referenceNames?.[previousResourceId || resourceId] || name || image.name }];
           }) ?? config.referenceResourceIds.map(imageInfo));
     const attached = new Set(images.map((image) => image.id));
-    const subjectImages = new Map<string, string>();
-    for (const { id, subjectId } of images) {
-        if (subjectId && !subjectImages.has(subjectId)) subjectImages.set(subjectId, id);
-    }
-    const ids = new Set([shot.sceneCastId, ...parseList(shot.castIdsJson), ...parseList(shot.lookCastIdsJson), ...parseList(shot.propIdsJson), ...(frameMode ? [] : (config.referenceSlots?.map((slot) => slot.assetId) ?? []))]);
-    const linked = casts.filter((cast) => ids.has(cast.id) || subjectImages.has(cast.id) || (cast.imageResourceId && attached.has(cast.imageResourceId)));
-    const lookParents = new Set(linked.filter((cast) => cast.parentId && (ids.has(cast.id) || subjectImages.has(cast.id))).map((cast) => cast.parentId));
-    const subjects = linked.filter((cast) => !lookParents.has(cast.id));
-    const aliases = new Map<string, Set<string>>();
-    const captions = new Map<string, number>();
-    for (const cast of subjects) {
-        const caption = castLabel(cast);
-        captions.set(caption, (captions.get(caption) || 0) + 1);
-        for (const raw of [cast.name, caption, ...parseList(cast.aliasesJson)]) {
-            const name = raw.trim();
-            if (Array.from(name).length < 2) continue;
-            if (!aliases.has(name)) aliases.set(name, new Set());
-            aliases.get(name)!.add(cast.id);
-        }
-    }
-    const ordinals = new Map<string, number>();
-    const assetReferences: CanvasResourceReference[] = subjects.map((cast) => {
-        const caption = castLabel(cast);
-        const ordinal = (ordinals.get(caption) || 0) + 1;
-        ordinals.set(caption, ordinal);
-        const label = captions.get(caption)! > 1 || (aliases.get(caption)?.size || 0) > 1 ? `${caption}（${KIND_LABEL[cast.kind]} ${ordinal}）` : caption;
-        const imageId = subjectImages.get(cast.id) || cast.imageResourceId;
-        const status = !imageId ? "未生成图片" : attached.has(imageId) ? "已附图" : "未附图，按文字设定";
-        return {
-            id: `shot-cast:${cast.id}`,
-            nodeId: "",
-            kind: cast.kind === "character" ? "character" : "image",
-            label,
-            title: `${label} · ${KIND_LABEL[cast.kind]}（${status}）`,
-            text: [cast.appearance, cast.description].filter(Boolean).join("；"),
-            storageKey: imageId ? `resource:${imageId}` : undefined,
-            mentionToken: Array.from(caption).length < 2 || label !== caption ? `@${label}` : label,
-            textAliases: [...aliases].filter(([, owners]) => owners.size === 1 && owners.has(cast.id)).map(([name]) => name),
-            active: true,
-        };
-    });
+    const assetReferences = buildShotAssetPromptReferences([shot], casts, images, frameMode ? undefined : config.referenceSlots?.map((slot) => slot.assetId));
     const imageReferences: CanvasResourceReference[] = frameMode
         ? [
               { id: config.firstFrameResourceId, role: "first", label: "首帧" },
@@ -160,6 +188,15 @@ export function buildShotPromptReferences(shot: DramaShot, casts: DramaCast[], c
     return [...assetReferences, ...imageReferences, ...missingImages];
 }
 
+export function useDramaShotReferenceCasts(projectId: string, userId: string) {
+    return useQuery({
+        queryKey: ["drama-shot-reference-cast", userId, projectId],
+        queryFn: ({ signal }) => listDramaCast(projectId, signal),
+        staleTime: 20_000,
+        refetchInterval: (query) => (query.state.data?.cast.some((cast) => ["queued", "running"].includes(cast.imageStatus)) ? 3000 : false),
+    });
+}
+
 export function WorkflowShotPromptEditor({
     projectId,
     userId,
@@ -180,12 +217,7 @@ export function WorkflowShotPromptEditor({
     onChange: (patch: Partial<DramaShotMediaConfig>) => void;
 }) {
     const actions = useRef<CanvasResourceMentionTextareaActions | null>(null);
-    const casts = useQuery({
-        queryKey: ["drama-shot-reference-cast", userId, projectId],
-        queryFn: ({ signal }) => listDramaCast(projectId, signal),
-        staleTime: 20_000,
-        refetchInterval: (query) => (query.state.data?.cast.some((cast) => ["queued", "running"].includes(cast.imageStatus)) ? 3000 : false),
-    });
+    const casts = useDramaShotReferenceCasts(projectId, userId);
     const references = useMemo(() => buildShotPromptReferences(shot, casts.data?.cast || [], config, kind), [shot, casts.data, config, kind]);
     const missingImages = references.some((reference) => reference.mentionMenuHidden);
     return (

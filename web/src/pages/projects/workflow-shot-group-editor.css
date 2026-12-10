@@ -17,6 +17,94 @@
     white-space: pre-wrap;
 }
 
+.drama-shot-group-prompt-reference {
+    user-select: text;
+}
+
+.drama-shot-group-prompt-reference > .canvas-resource-inline-label {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+button.drama-shot-group-prompt-reference {
+    cursor: pointer;
+}
+
+button.drama-shot-group-prompt-reference:is(:hover, :focus-visible) {
+    background: var(--canvas-composer-control-hover);
+}
+
+.drama-shot-group-references {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+}
+
+.drama-shot-group-references > li {
+    min-width: 0;
+    max-width: min(100%, 180px);
+}
+
+.drama-shot-group-reference-card {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    width: 100%;
+    min-height: 44px;
+    padding: var(--space-1) var(--space-2) var(--space-1) var(--space-1);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--foreground);
+    font-size: var(--fs-tiny);
+    text-align: start;
+}
+
+button.drama-shot-group-reference-card {
+    cursor: pointer;
+}
+
+button.drama-shot-group-reference-card:is(:hover, :focus-visible) {
+    border-color: var(--drama-line-strong, var(--border));
+}
+
+.drama-shot-group-reference-thumb {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: 36px;
+    height: 36px;
+    overflow: hidden;
+    border-radius: var(--radius-sm);
+    background: var(--drama-sunken);
+    color: var(--drama-muted);
+}
+
+.drama-shot-group-reference-thumb img {
+    width: 36px;
+    height: 36px;
+    object-fit: cover;
+}
+
+.drama-shot-group-reference-label {
+    display: grid;
+    min-width: 0;
+}
+
+.drama-shot-group-reference-label > * {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.drama-shot-group-reference-label > span {
+    color: var(--drama-muted);
+}
+
 .drama-shot-group-shot-heading {
     padding-block-start: var(--space-3);
     border-block-start: 1px solid var(--border);

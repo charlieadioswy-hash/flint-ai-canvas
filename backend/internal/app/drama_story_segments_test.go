@@ -707,6 +707,48 @@ func TestDramaStorySegmentsCompletesTailOfStoredDraft(t *testing.T) {
 	}
 }
 
+func TestDramaStorySegmentsFirstCompilationKeepsGroupsWhenLastShotExceedsTotal(t *testing.T) {
+	const shotCount, split = 41, 16
+	shots := make([]production.ScriptShot, shotCount)
+	for i := range shots {
+		shots[i] = production.ScriptShot{Scene: "原场景", Action: "在大厅调查", DurationSeconds: 5}
+	}
+	shots[shotCount-1].Action = "关门离开"
+	groups := []production.StorySegment{
+		{FirstShot: 1, LastShot: split, Title: "走访现场"},
+		{FirstShot: split + 1, LastShot: 44, Title: "寻找线索"},
+	}
+	text, err := json.Marshal(map[string]any{"shots": shots, "storySegments": groups})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := prepareFirstDramaStoryboard(t, "她在大厅调查，找到线索后关门离开。")
+	episode, task, job := seedDramaScriptRetry(t, f, string(text), "")
+	payload, _ := json.Marshal(dramaRevisionPayload{Revision: episode.Revision, Story: true})
+	job.Status, job.PayloadJSON = model.DramaJobRunning, string(payload)
+	if err := f.svc.repo.SaveDramaJob(&job); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.svc, episode.ProjectID, 1)
+	detail, err := f.svc.DramaEpisodeDetail(task.UserID, episode.ProjectID, episode.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Shots) != shotCount || len(detail.Segments) != len(groups) || detail.StoryboardDraft != nil || detail.Episode.Error != "" {
+		t.Fatalf("expected %d shots in %d segments and no draft, got %d shots, %d segments, draft present %t, episode error %q",
+			shotCount, len(groups), len(detail.Shots), len(detail.Segments), detail.StoryboardDraft != nil, detail.Episode.Error)
+	}
+	for i, shot := range detail.Shots {
+		group := 0
+		if i >= split {
+			group = 1
+		}
+		if shot.StoryIndex != group+1 || shot.StoryTitle != groups[group].Title || shot.Action != shots[i].Action {
+			t.Fatalf("shot %d changed content or grouping: %+v", i+1, shot)
+		}
+	}
+}
+
 func TestDramaStorySegmentsFirstCompilationDoesNotWaitForOmittedDialogue(t *testing.T) {
 	f, detail := compileFirstDramaStoryboard(t, "她说：「请把最后一封信交给我。」")
 	if len(detail.Shots) != 2 || len(detail.Segments) != 1 || detail.Segments[0].PromptStatus != model.DramaMediaReady ||

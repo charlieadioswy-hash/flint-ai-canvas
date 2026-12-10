@@ -278,9 +278,22 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 	timeScale := float64(max(config.Seconds, 1)) * 1000 / float64(max(group.durationMs, 1))
 	for index, shot := range group.shots {
 		shotConfig := shotConfigs[index]
+		body := stripDramaVisualDirection(shotConfig.Prompt)
+		// Discard per-shot frame constraints before looking for references in
+		// them. Only the frames in the group request can constrain its output.
+		keepFirst := index == 0 && config.FirstFrameResourceID != ""
+		keepLast := index == len(group.shots)-1 && config.LastFrameResourceID != ""
+		if !keepFirst || !keepLast {
+			lines := strings.Split(body, "\n")
+			for i, line := range lines {
+				if (!keepFirst && strings.HasPrefix(line, "【首帧约束】")) || (!keepLast && strings.HasPrefix(line, "【尾帧约束】")) {
+					lines[i] = ""
+				}
+			}
+			body = strings.Join(lines, "\n")
+		}
 		// Automatic single-shot text may identify assets by an ordinal. Rebase
 		// that ordinal on its own attachments before any group deduplication.
-		body := stripDramaVisualDirection(shotConfig.Prompt)
 		shotConfig.Prompt = body
 		shotConfig = remapDramaShotReferencePrompt(shotConfig, nil, shotConfig.ReferenceResourceIDs)
 		names := map[string]string{}
@@ -332,7 +345,13 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 			config.ReferenceNames[id] = name
 			labels[id] = fmt.Sprintf("参考图%d", len(config.ReferenceResourceIDs))
 		}
-		body = dramaShotImageToken.ReplaceAllStringFunc(shotConfig.Prompt, func(token string) string {
+		// Remaining ordinals are unbound in this shot, even if another shot
+		// contributes a group attachment with the same number.
+		body = production.ReplaceReferenceTokens(shotConfig.Prompt, func(label string) string {
+			noteMissing(fmt.Sprintf("镜头 %d 的%s", shot.Position+1, label))
+			return "〔缺少" + label + "〕"
+		})
+		body = dramaShotImageToken.ReplaceAllStringFunc(body, func(token string) string {
 			id := dramaShotImageToken.FindStringSubmatch(token)[1]
 			name := firstNonEmpty(names[id], shotConfig.ReferenceNames[id])
 			switch {
@@ -355,31 +374,6 @@ func (s *Service) composeDramaShotGroupPrompt(repo *repository.Repository, userI
 			noteMissing(name)
 			return "〔缺少" + name + "〕"
 		})
-		// Any ordinal left over did not index this shot, even if the group
-		// happens to have that many attachments. The preceding replacement
-		// writes valid group ordinals, so check the precompiled text instead.
-		for _, token := range production.UnknownReferenceTokens(shotConfig.Prompt, 0) {
-			noteMissing(fmt.Sprintf("镜头 %d 的%s", shot.Position+1, token))
-		}
-		for _, frame := range []struct {
-			mark string
-			keep bool
-		}{
-			{"【首帧约束】", index == 0 && config.FirstFrameResourceID != ""},
-			{"【尾帧约束】", index == len(group.shots)-1 && config.LastFrameResourceID != ""},
-		} {
-			if !frame.keep {
-				// A per-shot frame constraint only applies to a request that
-				// actually attaches that frame in the corresponding role.
-				lines := strings.Split(body, "\n")
-				for i, line := range lines {
-					if strings.HasPrefix(line, frame.mark) {
-						lines[i] = ""
-					}
-				}
-				body = strings.Join(lines, "\n")
-			}
-		}
 		body = production.ShotVideoCameraPrompt(strings.TrimSpace(body), shot.ShotSize, shot.Camera, shotConfig.CameraIntent)
 		start := int64(math.Round(float64(elapsedMs) * timeScale))
 		elapsedMs += shot.DurationMs

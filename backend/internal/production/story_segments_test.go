@@ -2,6 +2,7 @@ package production
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -87,12 +88,45 @@ func TestCompleteStorySegmentTailPreservesInvalidGroupings(t *testing.T) {
 		{{FirstShot: 1, LastShot: 2, Title: "出门"}, {FirstShot: 4, LastShot: 5, Title: "跳过了第 3 镜"}},
 		{{FirstShot: 1, LastShot: 1, Title: "不足 10 秒"}},
 		{{FirstShot: 1, LastShot: 2}},
-		{{FirstShot: 1, LastShot: 7, Title: "无效尾号"}},
+		{{FirstShot: 1, LastShot: 2, Title: "出门"}, {FirstShot: 4, LastShot: 7, Title: "跳过了第 3 镜"}},
+		{{FirstShot: 1, LastShot: 5, Title: "出门"}, {FirstShot: 6, LastShot: 7, Title: "截断后不足 10 秒"}},
+		{{FirstShot: 1, LastShot: 6, Title: "出门"}, {FirstShot: 7, LastShot: 8, Title: "末段没有镜头"}},
 		{{FirstShot: 1, LastShot: 6, Title: "已覆盖全片"}},
 	} {
-		if got := CompleteStorySegmentTail(groups, shots, durations); !reflect.DeepEqual(got, groups) {
-			t.Fatalf("completed groups = %+v, want %+v", got, groups)
+		want := slices.Clone(groups)
+		if got := CompleteStorySegmentTail(groups, shots, durations); !reflect.DeepEqual(got, want) || !reflect.DeepEqual(groups, want) {
+			t.Fatalf("completed groups = %+v, input = %+v, want %+v", got, groups, want)
 		}
+	}
+}
+
+func TestCompleteStorySegmentTailClipsFinalModelSegment(t *testing.T) {
+	shots := make([]ScriptShot, 41)
+	durations := make([]int64, len(shots))
+	for index := range durations {
+		durations[index] = 5000
+	}
+	copy(durations[38:], []int64{7000, 7000, 8000})
+	groups := []StorySegment{
+		{FirstShot: 1, LastShot: 6, Title: "遭遇袭击"},
+		{FirstShot: 7, LastShot: 13, Title: "躲避与救人"},
+		{FirstShot: 14, LastShot: 21, Title: "交代穿越背景"},
+		{FirstShot: 22, LastShot: 28, Title: "同伴挑衅"},
+		{FirstShot: 29, LastShot: 33, Title: "众人离开"},
+		{FirstShot: 34, LastShot: 38, Title: "巨蝠出现"},
+		{FirstShot: 39, LastShot: 43, Title: "获得系统奖励"},
+	}
+	want := slices.Clone(groups)
+	want[6].LastShot = 41
+	if err := ValidateStorySegments(groups, durations); err == nil {
+		t.Fatal("explicit grouping must still reject an out-of-range end")
+	}
+	got := CompleteStorySegmentTail(groups, shots, durations)
+	if !reflect.DeepEqual(got, want) || groups[6].LastShot != 43 {
+		t.Fatalf("completed groups = %+v, input = %+v, want %+v", got, groups, want)
+	}
+	if err := ValidateStorySegments(got, durations); err != nil {
+		t.Fatal(err)
 	}
 }
 

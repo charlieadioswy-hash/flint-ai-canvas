@@ -364,7 +364,7 @@ test("补齐末尾剧情段的新稿可预览和应用，弹窗拒绝非整数�
     };
     const view = await mount(<WorkflowStoryboardDraft projectId="p" detail={draftDetail} onChanged={() => undefined} />);
     try {
-        expect(view.host.textContent).toContain("已补齐末尾剧情段");
+        expect(view.host.textContent).toContain("已自动修正末尾剧情段。");
         await click(view.host, "预览新稿");
         expect(view.host.textContent).toContain(videoDurationWarning);
         expect(view.host.querySelector(".drama-storyboard-draft-shots")?.textContent).toContain("第 1 镜（6.1 秒）");

@@ -1,8 +1,11 @@
-import { Fragment, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Select, Switch } from "antd";
-import { Play } from "lucide-react";
+import { ImageIcon, Play } from "lucide-react";
 
+import { splitMentionText } from "@/components/canvas/canvas-mention-editable";
+import type { MentionTextPart } from "@/components/canvas/canvas-resource-mention-textarea";
+import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { createClientUUID } from "@/lib/client-id";
 import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoOptionFits, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
@@ -19,13 +22,15 @@ import {
     type DramaShotMediaTake,
 } from "@/services/api/drama-shot-media";
 import { ApiError } from "@/services/api/request";
+import { resourceIdFromStorageKey } from "@/services/api/resources";
 
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
-import { useResourceMediaUrl } from "./drama-shared";
+import { MediaThumb, useResourceMediaUrl } from "./drama-shared";
 import { secondsLabel } from "./studio/segment-parts";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { generationLabel, sameGenerationCost } from "./workflow-generation";
-import { WorkflowShotPromptEditor } from "./workflow-shot-prompt";
+import { WorkflowShotImagePreview } from "./workflow-shot-image-preview";
+import { buildShotAssetPromptReferences, useDramaShotReferenceCasts, WorkflowShotPromptEditor } from "./workflow-shot-prompt";
 import { preserveShotImageMentions, shotImageMentionToken } from "./workflow-shot-reference-bindings";
 import { WorkflowShotReferences } from "./workflow-shot-references";
 import { WorkflowVideoPreviewDialog } from "./workflow-video-preview-dialog";
@@ -321,9 +326,9 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
     const duration = dramaVideoDurationLimits(model);
     const resolutionOptions = model?.videoResolutions?.map((value) => ({ value, label: formatVideoResolutionLabel(value) })) || [];
     const ratios = model?.videoRatios || ["16:9", "9:16", "1:1"];
-    const shownPrompt = price?.config.prompt ?? current?.config.prompt;
+    const shownConfig = price?.config ?? (Object.keys(settingsChanges).length === 0 ? current?.config : undefined);
     const name = `第 ${shots[0].position + 1}–${shots.at(-1)!.position + 1} 镜`;
-    const referenceWarning = frameMode ? (effectiveGroupFrames?.firstFrameResourceId && !effectiveGroupFrames.lastFrameResourceId ? "本次仅使用首帧。" : "首帧取自第一镜，尾帧取自最后一镜。") : undefined;
+    const referenceWarning = shownConfig?.operation === "image_to_video" ? (shownConfig.firstFrameResourceId && !shownConfig.lastFrameResourceId ? "本次仅使用首帧。" : "首帧取自第一镜，尾帧取自最后一镜。") : undefined;
     return (
         <div className="drama-root drama-shot-media drama-shot-group-editor is-page">
             <header className="drama-shot-media-header">
@@ -522,12 +527,12 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                             <p>{group.error?.message}</p>
                             <Button onClick={() => void group.refetch()}>重试读取多镜头视频</Button>
                         </div>
-                    ) : group.isPending ? (
+                    ) : group.isPending || (!shownConfig && (group.isFetching || quote.isFetching)) ? (
                         <p role="status">正在合成提示词…</p>
+                    ) : shownConfig ? (
+                        <GroupPromptPreview projectId={projectId} userId={userId} shots={shots} config={shownConfig} />
                     ) : (
-                        <pre className="drama-shot-group-prompt thin-scrollbar" tabIndex={0}>
-                            {shownPrompt || "暂无可合成的提示词"}
-                        </pre>
+                        <p>当前配置暂无可用的合成提示词</p>
                     )}
                     <footer className="drama-shot-media-strip">
                         <strong>本次选择 · {shots.length} 镜</strong>
@@ -567,6 +572,141 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
             </div>
             {preview?.resourceId ? <WorkflowVideoPreviewDialog key={preview.id} resourceId={preview.resourceId} title={`${name} · 版本 ${preview.version}`} onClose={() => setPreview(undefined)} /> : null}
         </div>
+    );
+}
+
+function GroupPromptPreview({ projectId, userId, shots, config }: Pick<Props, "projectId" | "userId" | "shots"> & { config: DramaShotMediaConfig }) {
+    const [preview, setPreview] = useState<{ resourceId: string; name: string }>();
+    const casts = useDramaShotReferenceCasts(projectId, userId);
+    const { images, unattachedAssets, bindings, parts } = useMemo(() => {
+        const slots =
+            config.operation === "image_to_video"
+                ? [
+                      { label: "首帧", resourceId: config.firstFrameResourceId },
+                      { label: "尾帧", resourceId: config.lastFrameResourceId },
+                  ]
+                : config.operation === "reference_to_video"
+                  ? config.referenceResourceIds.map((resourceId, index) => ({ label: `参考图${index + 1}`, resourceId }))
+                  : [];
+        const images = slots.flatMap(({ label, resourceId }) => (resourceId ? [{ label, resourceId, assetName: config.referenceNames?.[resourceId], subjectId: config.referenceSubjects?.[resourceId] }] : []));
+        const bindings = new Map<string, (typeof images)[number]>();
+        const imageReferences = images.map((image): CanvasResourceReference => {
+            const { label, resourceId } = image;
+            const id = `group-image:${label}`;
+            bindings.set(id, image);
+            return {
+                id,
+                nodeId: "",
+                kind: "image",
+                label,
+                title: label,
+                mentionToken: label,
+                textAliases: config.operation === "image_to_video" ? [label] : undefined,
+                storageKey: `resource:${resourceId}`,
+                active: true,
+            };
+        });
+        const unattachedAssets: Array<{ id: string; label: string; resourceId: string }> = [];
+        const assets = buildShotAssetPromptReferences(
+            shots,
+            casts.data?.cast || [],
+            images.map(({ resourceId, subjectId }) => ({ id: resourceId, subjectId })),
+        ).map((asset) => {
+            const matches = images.filter(({ resourceId, subjectId }) => (subjectId ? subjectId === asset.castId : asset.storageKey === `resource:${resourceId}`));
+            if (matches.length === 1) bindings.set(asset.id, matches[0]);
+            if (!matches.length) unattachedAssets.push({ id: asset.id, label: asset.label, resourceId: resourceIdFromStorageKey(asset.storageKey) });
+            return matches.length > 1 ? { ...asset, storageKey: undefined, title: `${asset.label} · ${matches.map(({ label }) => label).join("、")}` } : asset;
+        });
+        const references = [...assets, ...imageReferences];
+        // A missing local ordinal can coincide with another shot's valid group ordinal.
+        const parts = config.prompt.split(/(〔缺少[^〕\n]*〕)/u).flatMap((text, index): MentionTextPart[] => (index % 2 ? [{ type: "text", text }] : splitMentionText(text, references)));
+        return { images, unattachedAssets, bindings, parts };
+    }, [casts.data, config, shots]);
+    const previewName = ({ label, assetName }: (typeof images)[number]) => (assetName ? `${label} · ${assetName}` : label);
+    const cards = [...images.map(({ label, resourceId, assetName }) => ({ id: label, label, resourceId, caption: assetName })), ...unattachedAssets.map((asset) => ({ ...asset, caption: asset.resourceId ? "未附图" : "未生成图片" }))];
+    return (
+        <>
+            {casts.isError ? (
+                <p role="alert">
+                    关联资产读取失败{" "}
+                    <Button size="small" loading={casts.isFetching} onClick={() => void casts.refetch()}>
+                        重试读取关联资产
+                    </Button>
+                </p>
+            ) : casts.isPending ? (
+                <p role="status">正在读取关联资产…</p>
+            ) : !cards.length ? (
+                <p>未附带参考图片</p>
+            ) : null}
+            {cards.length ? (
+                <ul className="drama-shot-group-references" role="list" aria-label="合成提示词的参考资产">
+                    {cards.map(({ id, label, resourceId, caption }) => {
+                        const name = caption ? `${label} · ${caption}` : label;
+                        const placeholder = <ImageIcon className="size-4" />;
+                        const content = (
+                            <>
+                                <span className="drama-shot-group-reference-thumb" aria-hidden="true">
+                                    {resourceId ? <MediaThumb resourceId={resourceId} alt="" fallback={placeholder} /> : placeholder}
+                                </span>
+                                <span className="drama-shot-group-reference-label">
+                                    <strong>{label}</strong>
+                                    {caption ? <span>{caption}</span> : null}
+                                </span>
+                            </>
+                        );
+                        return (
+                            <li key={id}>
+                                {resourceId ? (
+                                    <button className="drama-shot-group-reference-card" type="button" aria-label={`预览${name}`} title={name} onClick={() => setPreview({ resourceId, name })}>
+                                        {content}
+                                    </button>
+                                ) : (
+                                    <div className="drama-shot-group-reference-card" title={name}>
+                                        {content}
+                                    </div>
+                                )}
+                            </li>
+                        );
+                    })}
+                </ul>
+            ) : null}
+            <pre className="drama-shot-group-prompt thin-scrollbar" tabIndex={0}>
+                {config.prompt
+                    ? parts.map((part, index) => {
+                          if (part.type === "text") return <Fragment key={index}>{part.text}</Fragment>;
+                          const image = bindings.get(part.reference.id);
+                          const resourceId = image?.resourceId || resourceIdFromStorageKey(part.reference.storageKey);
+                          const name = image ? previewName(image) : part.reference.title;
+                          const label = <span className="canvas-resource-inline-label">{part.sourceText}</span>;
+                          if (!resourceId) {
+                              return (
+                                  <span key={index} className="canvas-resource-inline-mention drama-shot-group-prompt-reference" title={name}>
+                                      {label}
+                                  </span>
+                              );
+                          }
+                          return (
+                              <button key={index} type="button" className="canvas-resource-inline-mention drama-shot-group-prompt-reference" title={name} aria-label={`${part.sourceText}，预览${name}`} onClick={() => setPreview({ resourceId, name })}>
+                                  <span className="canvas-resource-inline-preview" aria-hidden="true">
+                                      <MediaThumb
+                                          resourceId={resourceId}
+                                          alt=""
+                                          className={`canvas-resource-inline-preview is-${part.reference.kind}`}
+                                          fallback={
+                                              <span className="canvas-resource-inline-preview is-fallback">
+                                                  <ImageIcon className="size-3" />
+                                              </span>
+                                          }
+                                      />
+                                  </span>
+                                  {label}
+                              </button>
+                          );
+                      })
+                    : "暂无可合成的提示词"}
+            </pre>
+            {preview ? <WorkflowShotImagePreview {...preview} onClose={() => setPreview(undefined)} /> : null}
+        </>
     );
 }
 

@@ -4,8 +4,8 @@ import type { ReactNode } from "react";
 import { create } from "zustand";
 
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
-import type { DramaShot } from "@/services/api/drama";
-import type { DramaShotGroupSubmission } from "@/services/api/drama-shot-group-media";
+import type { DramaCast, DramaShot } from "@/services/api/drama";
+import type { DramaShotGroupSubmission, DramaShotGroupVideoSettings } from "@/services/api/drama-shot-group-media";
 import type { DramaShotGroupReferenceMode, DramaShotGroupReferences, DramaShotMediaConfig } from "@/services/api/drama-shot-media";
 
 const browser = new Window({ url: "http://localhost/projects/p/e/e" });
@@ -43,6 +43,10 @@ let mismatchedReferences = false;
 let referenceRefreshes = 0;
 let historyVersions: number | undefined;
 let failRefreshedOlderPage = false;
+let groupPreview: Partial<DramaShotMediaConfig>;
+let quotedPreviews: Partial<Record<DramaShotMediaConfig["operation"], Partial<DramaShotMediaConfig>>>;
+let castRows: DramaCast[];
+let holdQuote: Promise<void> | undefined;
 const scopedPrompt = (ids: string[]) => ["水墨风格", ...ids.map((id) => prompts.get(id))].join("\n");
 const read = (id: string) => ({ id, revision: revisions.get(id) ?? 7, status: "idle", config: { ...base, operation: singleMode.get(id) ?? base.operation, prompt: prompts.get(id), groupReferences: alternateReferences.get(id) }, takes: [] });
 const getMedia = mock(async (_project: string, id: string) => read(id));
@@ -60,7 +64,7 @@ const saveGroupReferences = mock(async (_project: string, id: string, input: { e
     return read(id);
 });
 const getGroup = mock(async (_project: string, _episode: string, ids: string[], _signal?: AbortSignal, beforeTakeId?: string) => {
-    const group = { shotIds: ids, revision: accepted ? 2 : 1, status: accepted ? "queued" : "idle", config: { ...base, prompt: scopedPrompt(ids) } };
+    const group = { shotIds: ids, revision: accepted ? 2 : 1, status: accepted ? "queued" : "idle", config: { ...base, prompt: scopedPrompt(ids), ...groupPreview } };
     if (historyVersions !== undefined) {
         if (failRefreshedOlderPage && accepted && beforeTakeId) throw new Error("旧历史读取失败");
         const totalTakes = historyVersions + Number(accepted);
@@ -82,21 +86,25 @@ const getGroup = mock(async (_project: string, _episode: string, ids: string[], 
         nextBeforeTakeId: ids[0] === "A" && !beforeTakeId ? "take-ab" : undefined,
     };
 });
-const quote = mock(async (_project: string, _episode: string, input: { shotIds: string[] }) => ({
-    revision: 1,
-    baseRevision: 4,
-    ready: true,
-    priced: true,
-    amountMicrocredits: 1_000_000,
-    scopeHash: scopedPrompt(input.shotIds),
-    confirmationToken: "confirmation",
-    config: { ...base, prompt: scopedPrompt(input.shotIds) },
-}));
+const quote = mock(async (_project: string, _episode: string, input: { shotIds: string[]; config: DramaShotGroupVideoSettings }) => {
+    await holdQuote;
+    return {
+        revision: 1,
+        baseRevision: 4,
+        ready: true,
+        priced: true,
+        amountMicrocredits: 1_000_000,
+        scopeHash: scopedPrompt(input.shotIds),
+        confirmationToken: "confirmation",
+        config: { ...base, operation: input.config.operation, prompt: scopedPrompt(input.shotIds), ...quotedPreviews[input.config.operation] },
+    };
+});
 const submit = mock(async (_project: string, _episode: string, _input: DramaShotGroupSubmission) => {
     if (failExecuting) throw new Error("请求回执丢失");
     accepted = true;
     return { id: "task-1", status: "queued" };
 });
+const listCast = mock(async () => ({ cast: castRows }));
 
 mock.module("antd", () => ({
     App: { useApp: () => ({ message: { success() {} } }) },
@@ -113,11 +121,15 @@ mock.module("antd", () => ({
 mock.module("@/stores/use-user-store", () => ({ useUserStore: create(() => ({ user: { id: "u" } })) }));
 mock.module("@/pages/projects/drama-model-picker", () => ({
     DramaModelPicker: () => null,
-    useDramaModelCatalog: () => ({ data: { options: { video: [{ choice, videoOperations: ["reference_to_video", "image_to_video"], videoRatios: ["16:9"] }] } } }),
+    useDramaModelCatalog: () => ({ data: { options: { video: [{ choice, videoOperations: ["reference_to_video", "image_to_video", "text_to_video"], videoRatios: ["16:9"] }] } } }),
 }));
 mock.module("@/pages/projects/studio/segment-parts", () => ({ secondsLabel: (ms: number) => `${ms / 1000} 秒` }));
-mock.module("@/pages/projects/drama-shared", () => ({ useResourceMediaUrl: (id?: string) => (id ? `/play/${id}` : ""), parseList: () => [] }));
-mock.module("@/services/api/drama", () => ({ listDramaCast: async () => ({ cast: [] }) }));
+mock.module("@/pages/projects/drama-shared", () => ({
+    useResourceMediaUrl: (id?: string) => (id ? `/play/${id}` : ""),
+    MediaThumb: ({ resourceId, alt }: { resourceId: string; alt: string }) => <img src={`/thumbnail/${resourceId}`} alt={alt} />,
+    parseList: (raw?: string) => (raw ? JSON.parse(raw) : []),
+}));
+mock.module("@/services/api/drama", () => ({ listDramaCast: listCast }));
 mock.module("@/pages/projects/workflow-shot-references", () => ({
     WorkflowShotReferences: ({
         shot,
@@ -164,6 +176,13 @@ mock.module("@/components/canvas/canvas-resource-mention-textarea", () => ({
     ),
 }));
 mock.module("@/pages/projects/workflow-video-preview-dialog", () => ({ WorkflowVideoPreviewDialog: ({ resourceId }: { resourceId: string }) => <div role="dialog">正在播放 {resourceId}</div> }));
+mock.module("@/pages/projects/workflow-shot-image-preview", () => ({
+    WorkflowShotImagePreview: ({ resourceId, name }: { resourceId: string; name: string }) => (
+        <div role="dialog">
+            {name} · {resourceId}
+        </div>
+    ),
+}));
 mock.module("@/services/api/drama-shot-media", () => ({
     getDramaShotMedia: getMedia,
     saveDramaShotVideoPrompt: savePrompt,
@@ -187,7 +206,11 @@ beforeEach(() => {
     referenceRefreshes = 0;
     failRefreshedOlderPage = false;
     historyVersions = undefined;
-    for (const callback of [getMedia, getGroup, quote, submit, savePrompt, saveGroupReferences]) callback.mockClear();
+    groupPreview = {};
+    quotedPreviews = {};
+    castRows = [];
+    holdQuote = undefined;
+    for (const callback of [getMedia, getGroup, quote, submit, savePrompt, saveGroupReferences, listCast]) callback.mockClear();
 });
 afterAll(() => browser.happyDOM.abort());
 
@@ -235,6 +258,184 @@ async function mount(selected: DramaShot[], prefetchMedia = false) {
         },
     };
 }
+
+test("合成提示词的引用标签直接显示素材缩略图，点击可预览", async () => {
+    groupPreview = { prompt: "参考图1对应旧资产", referenceResourceIds: ["old"], referenceNames: { old: "旧资产" } };
+    castRows = [
+        { id: "qin", kind: "character", name: "秦子文", aliasesJson: '["子文"]', imageResourceId: "old-qin" },
+        { id: "xie", kind: "character", name: "谢军", imageResourceId: "unattached-xie" },
+        { id: "elder", kind: "character", name: "老人" },
+    ] as DramaCast[];
+    const prompt = "参考图1对应秦子文\n参考图2对应秦子武\n【镜头 4｜10.00—15.00 秒】\n子文抬头望向天空，谢军走向@参考图2，老人站在原地，〔缺少参考图2〕，参考图20。";
+    quotedPreviews.reference_to_video = {
+        prompt,
+        referenceResourceIds: ["ref-z", "ref-a"],
+        referenceNames: { "ref-a": "秦子武", "ref-z": "秦子文", "text-only": "谢军" },
+        referenceSubjects: { "ref-z": "qin" },
+    };
+    const view = await mount([{ ...shots[0], castIdsJson: '["qin","xie","elder"]' }, shots[1]], true);
+    try {
+        const references = view.host.querySelector('ul[aria-label="合成提示词的参考资产"]')!;
+        const body = view.host.querySelector("pre")!;
+        expect(body.textContent).toBe(prompt);
+        expect([...references.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["预览参考图1 · 秦子文", "预览参考图2 · 秦子武", "预览谢军 · 未附图"]);
+        expect([...references.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["/thumbnail/ref-z", "/thumbnail/ref-a", "/thumbnail/unattached-xie"]);
+        expect(references.lastElementChild?.textContent).toContain("老人未生成图片");
+        expect([...body.querySelectorAll("button")].map((button) => [button.textContent, button.querySelector("img")?.getAttribute("src")])).toEqual([
+            ["参考图1", "/thumbnail/ref-z"],
+            ["秦子文", "/thumbnail/ref-z"],
+            ["参考图2", "/thumbnail/ref-a"],
+            ["子文", "/thumbnail/ref-z"],
+            ["谢军", "/thumbnail/unattached-xie"],
+            ["@参考图2", "/thumbnail/ref-a"],
+        ]);
+        expect(body.querySelector('button[title^="谢军"]')?.getAttribute("title")).toContain("未附图，按文字设定");
+        const textOnly = body.querySelector("pre > span.drama-shot-group-prompt-reference");
+        expect(textOnly?.textContent).toBe("老人");
+        expect(textOnly?.querySelector("img")).toBeNull();
+        await view.click("子文，预览参考图1 · 秦子文");
+        expect(view.host.querySelector('[role="dialog"]')?.textContent).toContain("秦子文 · ref-z");
+        await view.click("@参考图2，预览参考图2 · 秦子武");
+        expect(view.host.querySelector('[role="dialog"]')?.textContent).toContain("秦子武 · ref-a");
+    } finally {
+        await view.close();
+    }
+});
+
+test("同一资产有多张附图时，正文通过各自的编号打开图片", async () => {
+    castRows = [{ id: "qin", kind: "character", name: "秦子文", imageResourceId: "ref-z" }] as DramaCast[];
+    quotedPreviews.reference_to_video = {
+        prompt: "秦子文抬头。参考图1是近景，参考图2是远景。",
+        referenceResourceIds: ["ref-z", "ref-a"],
+        referenceNames: { "ref-z": "近景", "ref-a": "远景" },
+        referenceSubjects: { "ref-z": "qin", "ref-a": "qin" },
+    };
+    const view = await mount(shots.slice(0, 2), true);
+    try {
+        const body = view.host.querySelector("pre")!;
+        expect(body.querySelector("pre > span.drama-shot-group-prompt-reference")?.getAttribute("title")).toBe("秦子文 · 参考图1、参考图2");
+        expect([...body.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["参考图1", "参考图2"]);
+        await view.click("参考图2，预览参考图2 · 远景");
+        expect(view.host.querySelector('[role="dialog"]')?.textContent).toContain("远景 · ref-a");
+    } finally {
+        await view.close();
+    }
+});
+
+test("生成期间使用已读取的合成内容展示参考图", async () => {
+    accepted = true;
+    groupPreview = { prompt: "参考图1对应秦子文", referenceResourceIds: ["saved"], referenceNames: { saved: "秦子文" } };
+    const view = await mount(shots.slice(0, 2));
+    try {
+        expect(quote).not.toHaveBeenCalled();
+        expect(view.host.querySelector("pre")?.textContent).toBe(groupPreview.prompt);
+        expect(view.button("预览参考图1 · 秦子文")?.querySelector("img")?.getAttribute("src")).toBe("/thumbnail/saved");
+    } finally {
+        await view.close();
+    }
+});
+
+test("文生视频生成期间在合成提示词上方显示关联资产的缩略图和缺图状态", async () => {
+    accepted = true;
+    groupPreview = { operation: "text_to_video", prompt: "秦子文在大厅捡起信封。" };
+    castRows = [
+        { id: "qin", kind: "character", name: "秦子文", imageResourceId: "qin-image" },
+        { id: "letter", kind: "prop", name: "信封" },
+    ] as DramaCast[];
+    const view = await mount(shots.slice(0, 2).map((shot) => ({ ...shot, castIdsJson: '["qin"]', propIdsJson: '["letter"]' })));
+    try {
+        const references = view.host.querySelector('ul[aria-label="合成提示词的参考资产"]')!;
+        expect(quote).not.toHaveBeenCalled();
+        expect(references.querySelectorAll("li")).toHaveLength(2);
+        expect(references.querySelector("img")?.getAttribute("src")).toBe("/thumbnail/qin-image");
+        expect(references.lastElementChild?.textContent).toContain("信封未生成图片");
+        expect(references.lastElementChild?.querySelector("button")).toBeNull();
+        expect(view.host.querySelector("pre")?.textContent).toBe(groupPreview.prompt);
+        await view.click("预览秦子文 · 未附图");
+        expect(view.host.querySelector('[role="dialog"]')?.textContent).toContain("秦子文 · 未附图 · qin-image");
+    } finally {
+        await view.close();
+    }
+});
+
+test("跨段选择同时保留基础角色和另一段使用的造型，并识别紧凑造型名", async () => {
+    accepted = true;
+    groupPreview = { operation: "text_to_video", prompt: "秦子文站在窗前。秦子文·礼服走进大厅。" };
+    castRows = [
+        { id: "qin", kind: "character", name: "秦子文", imageResourceId: "qin-image" },
+        { id: "qin-look", parentId: "qin", kind: "character", name: "秦子文", lookName: "礼服", imageResourceId: "dress-image" },
+    ] as DramaCast[];
+    const view = await mount([
+        { ...shots[0], segmentIndex: 0, castIdsJson: '["qin"]' },
+        { ...shots[1], segmentIndex: 1, castIdsJson: '["qin"]', lookCastIdsJson: '["qin-look"]' },
+    ]);
+    try {
+        const cards = view.host.querySelector('ul[aria-label="合成提示词的参考资产"]');
+        expect([...cards!.querySelectorAll("img")].map((image) => image.getAttribute("src"))).toEqual(["/thumbnail/qin-image", "/thumbnail/dress-image"]);
+        expect([...view.host.querySelectorAll("pre button")].map((button) => [button.textContent, button.querySelector("img")?.getAttribute("src")])).toEqual([
+            ["秦子文", "/thumbnail/qin-image"],
+            ["秦子文·礼服", "/thumbnail/dress-image"],
+        ]);
+    } finally {
+        await view.close();
+    }
+});
+
+test("关联资产读取失败时保留合成提示词并提供重试", async () => {
+    accepted = true;
+    groupPreview = { operation: "text_to_video", prompt: "秦子文站在窗前。" };
+    castRows = [{ id: "qin", kind: "character", name: "秦子文", imageResourceId: "qin-image" }] as DramaCast[];
+    listCast.mockImplementationOnce(async () => {
+        throw new Error("暂时无法读取资产");
+    });
+    const view = await mount([{ ...shots[0], castIdsJson: '["qin"]' }, shots[1]]);
+    try {
+        expect(view.host.querySelector("pre")?.textContent).toBe(groupPreview.prompt);
+        expect(view.host.textContent).toContain("关联资产读取失败");
+        expect(view.host.textContent).not.toContain("未附带参考图片");
+        await view.click("重试读取关联资产");
+        expect(view.button("预览秦子文 · 未附图")?.querySelector("img")?.getAttribute("src")).toBe("/thumbnail/qin-image");
+        expect(view.host.textContent).not.toContain("关联资产读取失败");
+    } finally {
+        await view.close();
+    }
+});
+
+test("切换视频模式后显示首尾帧角色，文生视频只显示文字设定", async () => {
+    groupPreview = { prompt: "参考图1对应旧资产", referenceResourceIds: ["old"], referenceNames: { old: "旧资产" } };
+    quotedPreviews.reference_to_video = groupPreview;
+    quotedPreviews.image_to_video = {
+        prompt: "首帧对应巷口，画面向前移动，尾帧对应街道。",
+        firstFrameResourceId: "frame-z",
+        lastFrameResourceId: "frame-a",
+        referenceNames: { "frame-a": "街道", "frame-z": "巷口" },
+    };
+    quotedPreviews.text_to_video = { prompt: "秦子文的最新外观设定：26岁。" };
+    const view = await mount(shots.slice(0, 2));
+    const nextQuote = Promise.withResolvers<void>();
+    try {
+        expect(view.button("预览参考图1 · 旧资产")).toBeDefined();
+        holdQuote = nextQuote.promise;
+        await view.click("首尾帧");
+        expect(view.host.textContent).toContain("正在合成提示词…");
+        expect(view.host.querySelector('ul[aria-label="合成提示词的参考资产"]')).toBeNull();
+        expect(view.host.querySelector("pre")).toBeNull();
+        await act(async () => nextQuote.resolve());
+        await act(settle);
+        const references = view.host.querySelector('ul[aria-label="合成提示词的参考资产"]')!;
+        expect([...references.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"))).toEqual(["预览首帧 · 巷口", "预览尾帧 · 街道"]);
+        expect([...view.host.querySelectorAll("pre button")].map((button) => button.textContent)).toEqual(["首帧", "尾帧"]);
+        expect([...view.host.querySelectorAll("pre button img")].map((image) => image.getAttribute("src"))).toEqual(["/thumbnail/frame-z", "/thumbnail/frame-a"]);
+        await view.click("文生视频");
+        expect(view.host.querySelector('ul[aria-label="合成提示词的参考资产"]')).toBeNull();
+        expect(view.host.textContent).toContain("未附带参考图片");
+        expect(view.host.querySelector("pre")?.textContent).toBe("秦子文的最新外观设定：26岁。");
+        expect(view.host.querySelectorAll("pre button")).toHaveLength(0);
+    } finally {
+        nextQuote.resolve();
+        await view.close();
+    }
+});
 
 test("按组读取历史，切镜先保存当前提示词，回执丢失复用提交标识", async () => {
     const view = await mount(shots.slice(0, 2), true);
