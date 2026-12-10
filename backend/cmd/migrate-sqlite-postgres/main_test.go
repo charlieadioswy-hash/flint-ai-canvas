@@ -42,6 +42,7 @@ func TestMigrationListCopiesCompleteMergedSchema(t *testing.T) {
 		&model.SkillCurationRootAssignment{SkillID: "skill", RootID: "custom"},
 		&model.Model3DProvider{ID: "3d", Name: "3D provider"},
 		&model.ImageModerationProvider{ID: "moderation", Name: "Moderation provider"},
+		&model.ArkPortraitApprovalBatch{ID: "approval", RequestedBy: "user", Kind: model.ArkUploadResourceSync, ResourceID: "resource", Status: model.TaskStatusQueued},
 	} {
 		if err := source.Create(record).Error; err != nil {
 			t.Fatal(err)

@@ -454,6 +454,7 @@ func migrations() []tableMigration {
 		migrateTable[model.ArkPortraitGroup]("ark_portrait_groups"),
 		migrateTable[model.ArkPortraitAsset]("ark_portrait_assets"),
 		migrateTable[model.ArkPortraitGroupGrant]("ark_portrait_group_grants"),
+		migrateTable[model.ArkPortraitApprovalBatch]("ark_portrait_approval_batches"),
 		migrateTable[model.UserOSSSetting]("user_oss_settings"),
 		migrateTable[model.StorageLocation]("storage_locations"),
 		migrateTable[model.UserDailyUploadUsage]("user_daily_upload_usages"),
