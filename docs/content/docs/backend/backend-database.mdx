@@ -428,9 +428,17 @@ Schema 116 `drama_episode_style` 的 `style_mode/style_name/style_prompt` 为历
 
 版本 112 `drama_character_library` 为 `drama_casts` 增加 `definition_json`（text）、`library_asset_id` 和 `library_version_id`（各 36 字符）。完整人物 JSON 保留未知键与原始人物定义；平铺字段继续作为当前已保存的名称、外观、说明和声线。已有行只增加空字段，不回填或猜测年龄、性别、背景。新提取人物有原文定义时逐字保存全文，不把模型推测补成作者设定；无定义时保存提取器的已明确字段。来源只用于溯源，作品编辑不回写库卡，也不自动跟随角色库更新。导入以作品 Revision、目标角色 Revision 和库当前版本共同校验，形象与声音由现有资源和版本绑定复用；另存只创建独立 `assets`、`asset_versions`、`asset_representations` 和可选 `character_voice_bindings`，不改变来源作品或旧库卡。
 
-版本 110 `drama_cast_image_options` 为 `drama_casts` 增加 `image_options_json`（text）：保存单资产图片模型、画幅、分辨率、主体参考与风格参考的资源 ID。空项继承作品设置；造型的本体图仍固定排在参考图第一位。保存以作品和资产两种 Revision 校验，不启动生成、不改现有图片或自定义提示词；预检、报价与 worker 使用同一参数解析。两组参考均纳入素材引用与孤儿清理保护。
+版本 110 `drama_cast_image_options` 为 `drama_casts` 增加 `image_options_json`，保存单资产图片模型、画幅、分辨率及两组参考图的资源 ID。未指定的模型和规格沿用本集或作品配置。造型的本体图仍排在第一位。保存时校验作品和资产版本，保留已采用图片。
+
+关闭独立风格后，`image_options_json.styleDraft` 保存原提示词、画风和风格参考图 ID。生效列 `image_prompt`、`image_style_id`、`image_style_name`、`image_style_prompt` 和生效列表 `styleReferenceIds` 清空，`subjectReferenceIds` 保留。生成和独立视图继承只读取生效配置。草稿中的 `styleReferenceIds` 按用户归属、资源类型、MIME 类型和就绪状态检查，独立计数，并与生效引用一起受素材删除和孤儿清理保护。旧记录无需回填。
 
 版本 111 `drama_shot_media` 新建 `drama_shot_media` 表，以 `(project_id, shot_id, kind)` 唯一标识真实 `drama_shots` 的独立图片或视频。`config_json` 保存模型、提示词、规格、普通参考与首尾帧；`revision` 用于 CAS，`current_take_id/resource_id` 与 `pending_take_id/task_id` 分开保存当前采用和在途任务。版本复用 `drama_takes`，新增 `kind=shot_image/shot_video`，`owner_id` 为真实短剧镜头 ID；任务入队时就原子绑定真实 Task，产物就绪后才写入 Resource。`script_hash`、媒体版本和任务绑定共同阻止迟到结果覆盖改稿或主动采用。资源引用检查保护配置、当前产物和历史版本，孤儿清理在资源行锁内再次检查；保存、入队与采用在同一资源锁下重验资源。整个作品删除时清除媒体槽，删镜头与重新提取保留已付费的历史产物。
+
+单镜头视频的 `current_take_id` 为空且提交快照仍匹配时，首个有效结果自动写入采用指针。已有采用版本时，保存生成配置或提示词会保留原版的 `script_hash`。重做结果写入对应的 `shot_video` 历史版本，保留当前指针与资源。整集合成会核对已采用版本和当前镜头脚本是否匹配。只新增历史版本不会使成片过期，也不会自动恢复之前已过期的版本。
+
+单镜视频重做期间解绑角色可能改变媒体修订号。任务成功回写时，服务端按媒体 ID、当前修订号、任务 ID 和 `pending_take_id` 核对后结束排队。读取镜头详情或摘要时也会补处理已保存视频但仍在排队的记录。
+
+单镜视频任务完成后，精简的 `tasks.input_json.metadata` 保留 `dramaShotPromptHash`、`dramaShotReferenceHash` 和 `dramaShotVideoSeconds`。引用摘要按发送顺序对图片、音频的类别、`storageKey` 和 `role` 计算哈希，忽略临时地址与展示名。回写时用提交秒数复核提示词。旧任务缺少秒数时尝试读取原配置。缺少引用摘要的旧参考生视频任务依靠完整附件核对，附件已清除时结果仅留在历史中供手动采用。风格草稿和任务摘要均复用现有 JSON 字段，无需新增迁移。
 
 版本 139 `drama_shot_group_media` 为媒体槽增加 `group_shot_ids_json`。选中的真实镜头按本集时间线顺序保存，可横跨剧情段。同一组使用稳定组 ID，存入槽位的 `shot_id` 与 `shot_video` 版本的 `owner_id`。提交时在作品事务内绑定任务与版本。当前镜头内容或附件和提交快照不一致时，已付费结果进入历史，采用指针保留原值。
 

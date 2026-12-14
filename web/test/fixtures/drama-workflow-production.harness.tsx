@@ -157,6 +157,7 @@ mock.module("@/components/layout/workspace-state", () => ({
     WorkspaceLoadingState: ({ label }: { label: string }) => createElement("div", null, label),
 }));
 mock.module("@/services/api/drama", () => ({
+    listDramaEpisodeVideoTakes: async () => ({ takes: [] }),
     updateDramaShot: async () => {
         throw new Error("此测试不应修改分镜");
     },
@@ -300,7 +301,7 @@ mock.module("@/pages/projects/studio/asset-transfer", () => ({
         createElement("section", { role: "dialog", "aria-label": "导出资产包", "data-project": projectId, "data-episodes": episodes.map((episode) => episode.id).join(",") }, createElement("button", { onClick: onClose }, "关闭导出")),
 }));
 mock.module("@/pages/projects/workflow-episode-video-preview", () => ({
-    WorkflowEpisodeVideoPreview: ({ detail }: { detail: DramaEpisodeDetail }) => createElement("article", { "data-final": detail.episode.id }, `第 ${detail.episode.number} 集视频版本`),
+    WorkflowEpisodeVideoPreview: ({ detail }: { detail: DramaEpisodeDetail }) => createElement("article", { "data-final": detail.episode.id }, `第${detail.episode.number}集视频版本`),
 }));
 mock.module("@/pages/projects/drama-shared", () => ({
     MediaThumb: () => createElement("span", null, "缩略图"),
@@ -663,7 +664,10 @@ test("原先超出 5 秒的新稿现在可应用时收起对应的旧错误和�
 });
 
 test("分镜默认选中首集并保留真实分集选项，状态筛选不隐藏标题引导或固定队列", async () => {
-    const data = summary("story", [failed, ready]);
+    const data = summary("story", [
+        { ...failed, title: "第2集" },
+        { ...ready, title: "第一集 · 初见" },
+    ]);
     data.production.chapterCount = 2;
     data.production.reservedChapterCount = 7;
     const view = await renderProduction("story", data, "/projects/project/guide?step=story&status=ready", true, {
@@ -683,8 +687,9 @@ test("分镜默认选中首集并保留真实分集选项，状态筛选不隐�
         expect(queue?.closest(".drama-workflow-production-scroll")).toBeNull();
         const options = [...view.host.querySelectorAll('[aria-label="选择集数"] option')].map((option) => option.getAttribute("value"));
         expect(options).toEqual([failed.id, ready.id]);
+        expect([...view.host.querySelectorAll('[aria-label="选择集数"] option')].map((option) => option.textContent)).toEqual(["第2集", "第1集 · 初见"]);
         expect(view.host.querySelector<HTMLSelectElement>('[aria-label="选择集数"]')?.value).toBe(ready.id);
-        expect(view.host.querySelector('[aria-label="第 2 集"]')).toBeNull();
+        expect(view.host.querySelector('[aria-label="第2集"]')).toBeNull();
         await click(toolbar, "视频预览");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain(`/e/${ready.id}?step=preview`);
         expect(calls.actions).toHaveLength(0);
@@ -743,7 +748,7 @@ test("分镜继承路由或查询集，旧全部集范围仍只显示当前集",
         try {
             expect(view.host.querySelector<HTMLSelectElement>('[aria-label="选择集数"]')?.value).toBe(expectedId);
             expect(view.host.querySelectorAll(".drama-workflow-production-episode")).toHaveLength(1);
-            expect(view.host.querySelector(`[aria-label="第 ${expectedId === ready.id ? 1 : 3} 集"]`)).toBeTruthy();
+            expect(view.host.querySelector(`[aria-label="第${expectedId === ready.id ? 1 : 3}集"]`)).toBeTruthy();
             expect(view.host.querySelector('[aria-label="选择集数"] option[value="all"]')).toBeNull();
             expect(calls.ensured).toEqual([]);
             expect(calls.storyboards).toEqual([]);
@@ -917,7 +922,7 @@ test("段编辑深链接打开真实段，主工作区不展示段视频生成�
         expect(view.host.textContent).not.toContain("本集连续视频");
         expect(view.host.textContent).not.toContain("生成本段视频");
         expect(view.host.textContent).not.toContain("幕");
-        const segmentCounts = view.host.querySelector('[aria-label="第 1 集段列表"] header');
+        const segmentCounts = view.host.querySelector('[aria-label="第1集段列表"] header');
         expect(segmentCounts?.querySelector("strong")?.textContent).toBe("共 2 段");
         expect(segmentCounts?.querySelector("span")?.textContent).toBe("2 镜");
         expect(view.host.querySelector("[data-editor]")?.getAttribute("data-editor")).toBe("ep-ready:0");
@@ -942,17 +947,17 @@ test("分镜逐集打开主体使用镜头所属集，切集或切账号后关�
     }
     const view = await renderProduction("story", summary("completed", [ready, preview]), "/projects/project/e/ep-ready?step=story&scope=all");
     try {
-        expect(view.host.querySelector('[aria-label="第 3 集"]')).toBeNull();
-        await click(view.host.querySelector('[aria-label="第 1 集"]')!, subject.name);
+        expect(view.host.querySelector('[aria-label="第3集"]')).toBeNull();
+        await click(view.host.querySelector('[aria-label="第1集"]')!, subject.name);
         expect(view.host.querySelector("[aria-label='资产设定']")?.getAttribute("data-episode")).toBe(ready.id);
         await select(view.host, "选择集数", preview.id);
         expect(view.host.querySelector("[aria-label='资产设定']")).toBeNull();
-        await waitFor(() => view.host.querySelector('[aria-label="第 3 集"]')?.textContent?.includes(subject.name) === true);
-        await click(view.host.querySelector('[aria-label="第 3 集"]')!, subject.name);
+        await waitFor(() => view.host.querySelector('[aria-label="第3集"]')?.textContent?.includes(subject.name) === true);
+        await click(view.host.querySelector('[aria-label="第3集"]')!, subject.name);
         expect(view.host.querySelector("[aria-label='资产设定']")?.getAttribute("data-episode")).toBe(preview.id);
         await select(view.host, "选择集数", ready.id);
         expect(view.host.querySelector("[aria-label='资产设定']")).toBeNull();
-        await click(view.host.querySelector('[aria-label="第 1 集"]')!, subject.name);
+        await click(view.host.querySelector('[aria-label="第1集"]')!, subject.name);
         expect(view.host.querySelector("[aria-label='资产设定']")?.getAttribute("data-episode")).toBe(ready.id);
         await act(async () => userStore.setState({ user: { id: "other-user" } }));
         expect(view.host.querySelector("[aria-label='资产设定']")).toBeNull();
@@ -978,11 +983,11 @@ test("已有镜头可生成，漏台词提醒与未完成的段提示词不阻�
 });
 
 test("逐镜视频与批量提示词和资产可以使用，保留有实际依赖的批量提示", async () => {
-    const view = await renderProduction("story", summary("story", [ready, failed]), firstSegmentEditorPath);
+    const view = await renderProduction("story", summary("story", [{ ...ready, title: "第一集 · 初见" }, failed]), firstSegmentEditorPath);
     try {
         expect(actionButton(view.host, "生成本段视频")).toBeUndefined();
         await waitFor(() => view.host.querySelector(".drama-storyboard-shot")?.getAttribute("data-tone") === "idle");
-        await act(async () => view.host.querySelector<HTMLInputElement>('input[aria-label="选择第 1 集第 1 段"]')!.click());
+        await act(async () => view.host.querySelector<HTMLInputElement>('input[aria-label="选择第1集第 1 段"]')!.click());
         const notice = view.host.querySelector('.drama-workflow-production-batch-notices [role="status"]');
         expect(notice?.textContent).toBe("等待上一段视频生成（需要它的最后一帧）");
         expect(notice?.closest(".drama-workflow-production-episode-notices")?.previousElementSibling?.textContent).toBe("下载全部素材");
@@ -996,7 +1001,9 @@ test("逐镜视频与批量提示词和资产可以使用，保留有实际依�
         expect(calls.videos.map((call) => call[0])).toEqual([ready.id]);
         await click(view.host, "视频预览");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain(`/e/${ready.id}?step=preview`);
-        expect(view.host.querySelector('[aria-label="第 1 集预览"]')).not.toBeNull();
+        expect(view.host.querySelector('[aria-label="第1集预览"]')).not.toBeNull();
+        expect(view.host.querySelector(".drama-workflow-production-number")?.textContent).toBe("第1集");
+        expect(view.host.querySelector(".drama-workflow-production-episode > header h3")?.textContent).toBe("第1集初见");
     } finally {
         await view.dispose();
     }
@@ -1049,13 +1056,13 @@ test("跨集批量选择使用真实段 ID，切筛选与集数保留选择，�
         expect(batch?.closest(".drama-workflow-production-toolbar")).not.toBeNull();
         expect(view.host.querySelectorAll("[data-batch-targets]")).toHaveLength(1);
         expect(batchTargets()).toBe("");
-        const list = view.host.querySelector('[aria-label="第 1 集段列表"]');
+        const list = view.host.querySelector('[aria-label="第1集段列表"]');
         expect(list).not.toBeNull();
         expect(Boolean(batch!.compareDocumentPosition(list!) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-        await check("选择第 1 集第 2 段");
+        await check("选择第1集第 2 段");
         await select(view.host, "选择集数", preview.id);
-        await waitFor(() => Boolean(view.host.querySelector('input[aria-label="选择第 3 集第 2 段"]')));
-        await check("选择第 3 集第 2 段");
+        await waitFor(() => Boolean(view.host.querySelector('input[aria-label="选择第3集第 2 段"]')));
+        await check("选择第3集第 2 段");
         expect(batchTargets()).toBe("preview-2,segment-2");
         await select(view.host, "筛选当前段的镜头视频状态", "ready");
         expect(batchTargets()).toBe("preview-2,segment-2");
@@ -1452,15 +1459,15 @@ test("队列定位的迟到详情不能覆盖用户新选中的集", async () =>
 test("URL段仅定位，旧全部集范围收敛为选中单集", async () => {
     const view = await renderProduction("story", summary("completed", [ready, preview]), "/projects/project/guide?step=story&scope=all&episode=ep-ready&segment=1");
     try {
-        const selected = () => view.host.querySelector("[aria-label='第 1 集段列表'] [aria-pressed='true']")?.getAttribute("aria-label");
+        const selected = () => view.host.querySelector("[aria-label='第1集段列表'] [aria-pressed='true']")?.getAttribute("aria-label");
         expect(selected()).toBe("查看第 2 段：场景2");
-        expect(view.host.querySelector("[aria-label='第 3 集段列表']")).toBeNull();
+        expect(view.host.querySelector("[aria-label='第3集段列表']")).toBeNull();
         expect(view.host.querySelector("[data-editor]")).toBeNull();
-        await click(view.host.querySelector("[aria-label='第 1 集段列表']")!, "查看第 1 段");
+        await click(view.host.querySelector("[aria-label='第1集段列表']")!, "查看第 1 段");
         expect(selected()).toBe("查看第 1 段：场景1");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).toContain("segment=0");
         expect(view.host.querySelector("[data-location]")?.getAttribute("data-location")).not.toContain("scope=all");
-        expect(view.host.querySelector("[aria-label='第 3 集段列表']")).toBeNull();
+        expect(view.host.querySelector("[aria-label='第3集段列表']")).toBeNull();
         expect(view.host.querySelector("[data-editor]")).toBeNull();
     } finally {
         await view.dispose();

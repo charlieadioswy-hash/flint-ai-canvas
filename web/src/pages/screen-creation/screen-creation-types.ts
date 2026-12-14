@@ -33,15 +33,19 @@ export type ScreenCreationResult = {
     refinementRawOnly?: boolean;
 };
 
+type RefinementSelection = Pick<ScreenRefinementRun, "imageModel" | "textModel" | "editMode">;
+
 export type ScreenCreationRefinement = {
     config: AiConfig;
     run?: ScreenRefinementRun;
     models: string[];
     textModels: string[];
     unavailableReason?: string;
-    onStart: (selection: Pick<ScreenRefinementRun, "imageModel" | "textModel">) => void;
-    onSubmitPrompt: (prompt: string, selection: Pick<ScreenRefinementRun, "imageModel" | "textModel">) => void;
+    onStart: (selection: RefinementSelection) => void;
+    onSubmitPrompt: (prompt: string, selection: RefinementSelection) => void;
     onResume: () => void;
+    retryTextModels?: string[];
+    onRetryRegistration?: (textModel: string) => void;
     replacement?: {
         capability: "image" | "text";
         models: string[];
@@ -56,6 +60,9 @@ export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
     onFieldsChange: (patch: Partial<ScreenWizardFields>) => void;
     originalUV: ScreenCreationImage | null;
     subject: ScreenCreationImage | null;
+    styleReference: ScreenCreationImage | null;
+    uploadStyleReference: (file: File) => Promise<void>;
+    clearStyleReference: () => void;
     maskSource?: string;
     uploadUV: (file: File) => Promise<void>;
     uploadDisplayMask: (file: File) => Promise<void>;
@@ -96,6 +103,7 @@ export type ScreenCreationWorkspaceProps = {
     prompt: string;
     automaticPrompt?: string;
     optimizeBeforeGeneration?: boolean;
+    cachedOptimization?: { positive: string; negative: string };
     promptOptimizationUnavailableReason?: string;
     promptOptimizationPicker?: { config: AiConfig; value: string; choices: string[]; requirements?: ModelRequirements; onChange: (model: string) => void };
     promptOptimization?: {

@@ -878,6 +878,227 @@ test("版本冲突重试的文字校验失败后，修正文案即可自动保�
     expect(save.mock.calls[2][2]).toEqual(expect.objectContaining({ expectedCastRevision: 3, appearance: "已修正的描述", imageOptions: expect.objectContaining({ styleReferenceIds: ["remote-style"] }) }));
 });
 
+for (const surface of ["资产", "造型", "内联造型"] as const) {
+    const fields = { imagePrompt: "初始手写要求", imageStyleId: "", imageStyleName: "", imageStylePrompt: "" };
+    const target = { ...(surface === "资产" ? hero : childhood), ...fields, imageOptionsJson: JSON.stringify({ styleReferenceIds: ["old-ref"] }) };
+    const renderConcurrentEdit = async (remote: DramaCast, initial: DramaCast = target, pending?: Promise<void>) => {
+        spyOn(api, "listDramaCast").mockResolvedValue({ cast: [remote] });
+        const persist = async (patch: Parameters<typeof api.updateDramaCast>[2]) => {
+            await pending;
+            if (patch.expectedCastRevision !== remote.revision) throw new ApiError("资产版本已变化", { status: 409, reason: "conflict" });
+            remote = { ...remote, ...patch, revision: remote.revision! + 1, imageOptionsJson: JSON.stringify(patch.imageOptions) };
+            return remote;
+        };
+        const save =
+            surface === "资产"
+                ? spyOn(api, "updateDramaCast").mockImplementation(async (_project, _id, patch) => ({ cast: await persist(patch) }))
+                : spyOn(api, "updateDramaCastLook").mockImplementation(async (_project, _id, patch) => ({ look: await persist(patch), affectedSegments: 0 }));
+        await render(<DialogHarness castId={surface === "内联造型" ? hero.id : initial.id} items={surface === "资产" ? [initial] : [hero, initial]} />);
+        if (surface === "内联造型") await click("编辑造型 幼年");
+        const editor = document.querySelector(surface === "内联造型" ? ".drama-look-form" : ".drama-cast-dialog")!;
+        return { editor, save };
+    };
+
+    if (surface === "资产") {
+        test("资产外貌保存期间删除最后一张风格参考，另一页已关闭风格时同步删除草稿中的图片", async () => {
+            const initial = { ...target, imagePrompt: "" };
+            const styleDraft = { ...fields, imagePrompt: "", styleReferenceIds: ["old-ref"] };
+            const remote = { ...initial, revision: 3, imageOptionsJson: JSON.stringify({ styleDraft }) };
+            const pending = Promise.withResolvers<void>();
+            const { editor, save } = await renderConcurrentEdit(remote, initial, pending.promise);
+            await fill("外貌描述", "白色风衣", editor);
+            await waitForAutoSave();
+            expect(save).toHaveBeenCalledTimes(1);
+            await click("移除风格参考 1", editor);
+            await act(async () => pending.resolve());
+            await waitForAutoSave();
+            expect(save.mock.calls.at(-1)?.[2].imageOptions).toMatchObject({ styleReferenceIds: [], styleDraft: { styleReferenceIds: [] } });
+            expect(button("为此设定单独设置风格", editor).getAttribute("aria-checked")).toBe("false");
+            await click("为此设定单独设置风格", editor);
+            expect(button("为此设定单独设置风格", editor).getAttribute("aria-checked")).toBe("true");
+            expect(editor.querySelector('[aria-label="移除风格参考 1"]')).toBeNull();
+        });
+
+        test("资产外貌保存期间只改提示词，另一页关闭风格后草稿保留新文字和远端替换的图片", async () => {
+            const styleDraft = { ...fields, styleReferenceIds: ["new-ref"] };
+            const remote = { ...target, revision: 3, imagePrompt: "", imageOptionsJson: JSON.stringify({ styleDraft }) };
+            const pending = Promise.withResolvers<void>();
+            const { editor, save } = await renderConcurrentEdit(remote, target, pending.promise);
+            await fill("外貌描述", "白色风衣", editor);
+            await waitForAutoSave();
+            expect(save).toHaveBeenCalledTimes(1);
+            await fill("参考图生成提示词", "本地新要求", editor);
+            await act(async () => pending.resolve());
+            await waitForAutoSave();
+            expect(save.mock.calls.at(-1)?.[2]).toMatchObject({
+                expectedCastRevision: 4,
+                imagePrompt: "",
+                imageOptions: { styleReferenceIds: [], styleDraft: { ...styleDraft, imagePrompt: "本地新要求" } },
+            });
+            expect(button("为此设定单独设置风格", editor).getAttribute("aria-checked")).toBe("false");
+            await click("为此设定单独设置风格", editor);
+            expect(editor.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe("本地新要求");
+        });
+    }
+
+    if (surface === "内联造型") {
+        test("内联造型恢复远端新草稿后改回原提示词，仍能自动保存并关闭编辑", async () => {
+            const styleDraft = { ...fields, styleReferenceIds: ["old-ref"] };
+            const initial = { ...target, imagePrompt: "", imageOptionsJson: JSON.stringify({ styleDraft }) };
+            const remote = { ...initial, revision: 3, imageOptionsJson: JSON.stringify({ styleDraft: { ...styleDraft, imagePrompt: "远端新要求" } }) };
+            const { editor, save } = await renderConcurrentEdit(remote, initial);
+            await click("为此设定单独设置风格", editor);
+            await waitForAutoSave();
+            expect(editor.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe("远端新要求");
+            await fill("参考图生成提示词", fields.imagePrompt, editor);
+            await waitForAutoSave();
+            expect(save.mock.calls.at(-1)?.[2]).toMatchObject({ expectedCastRevision: 4, imagePrompt: fields.imagePrompt });
+            expect(button("关闭编辑", editor).disabled).toBe(false);
+            expect(button("关闭资产设定").disabled).toBe(false);
+        });
+    }
+
+    test(`${surface}关闭独立风格的保存尚未返回时重开，下一次保存沿用远端新提示词和参考`, async () => {
+        const remote = { ...target, revision: 3, imagePrompt: "远端新要求", imageOptionsJson: JSON.stringify({ styleReferenceIds: ["new-ref"] }) };
+        const pending = Promise.withResolvers<void>();
+        const { editor, save } = await renderConcurrentEdit(remote, target, pending.promise);
+        await click("为此设定单独设置风格", editor);
+        await waitForAutoSave();
+        expect(save).toHaveBeenCalledTimes(1);
+        await click("为此设定单独设置风格", editor);
+        await act(async () => pending.resolve());
+        await waitForAutoSave();
+        expect(save).toHaveBeenCalledTimes(3);
+        expect(save.mock.calls[1][2].imageOptions?.styleDraft).toMatchObject({ imagePrompt: "远端新要求", styleReferenceIds: ["new-ref"] });
+        expect(save.mock.calls[2][2]).toMatchObject({ expectedCastRevision: 4, imagePrompt: "远端新要求", imageOptions: { styleReferenceIds: ["new-ref"] } });
+        expect(save.mock.calls[2][2].imageOptions?.styleDraft).toBeUndefined();
+        expect(editor.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe("远端新要求");
+    });
+
+    test(`${surface}恢复独立风格的保存尚未返回时修改提示词再关闭，草稿合并新输入和远端修改`, async () => {
+        const initial = { ...target, imagePrompt: "", imageOptionsJson: JSON.stringify({ styleDraft: { ...fields, styleReferenceIds: ["old-ref"] } }) };
+        const latest = { ...fields, imagePrompt: "远端新要求", imageStylePrompt: "远端的新预设", styleReferenceIds: ["new-ref"] };
+        const remote = { ...initial, revision: 3, imageOptionsJson: JSON.stringify({ styleDraft: latest }) };
+        const pending = Promise.withResolvers<void>();
+        const { editor, save } = await renderConcurrentEdit(remote, initial, pending.promise);
+        await click("为此设定单独设置风格", editor);
+        await waitForAutoSave();
+        expect(save).toHaveBeenCalledTimes(1);
+        await fill("参考图生成提示词", "本地新要求", editor);
+        await click("为此设定单独设置风格", editor);
+        await act(async () => pending.resolve());
+        await waitForAutoSave();
+        expect(save).toHaveBeenCalledTimes(3);
+        expect(save.mock.calls[2][2]).toMatchObject({ expectedCastRevision: 4, imagePrompt: "", imageOptions: { styleReferenceIds: [], styleDraft: { ...latest, imagePrompt: "本地新要求" } } });
+        expect(button("为此设定单独设置风格", editor).getAttribute("aria-checked")).toBe("false");
+    });
+
+    test(`${surface}清空最后一项时另一页已关闭风格，按提示关闭后能保存清空操作`, async () => {
+        const onlyPrompt = surface === "内联造型";
+        const draft = { ...fields, imagePrompt: onlyPrompt ? fields.imagePrompt : "", styleReferenceIds: onlyPrompt ? [] : ["old-ref"] };
+        const initial = { ...target, imagePrompt: draft.imagePrompt, imageOptionsJson: JSON.stringify({ styleReferenceIds: draft.styleReferenceIds }) };
+        const remote = { ...initial, revision: 3, imagePrompt: "", imageOptionsJson: JSON.stringify({ styleDraft: draft }) };
+        const { editor, save } = await renderConcurrentEdit(remote, initial);
+        if (onlyPrompt) await fill("参考图生成提示词", "", editor);
+        else await click("移除风格参考 1", editor);
+        await waitForAutoSave();
+        expect(editor.textContent).toContain("其他页面已关闭独立风格");
+        await click("为此设定单独设置风格", editor);
+        await waitForAutoSave();
+        expect(editor.textContent).not.toContain("其他页面已关闭独立风格");
+        expect(save.mock.calls.at(-1)?.[2]).toMatchObject({ expectedCastRevision: 3, imagePrompt: "", imageOptions: { styleReferenceIds: [], styleDraft: { imagePrompt: "", styleReferenceIds: [] } } });
+        expect(button("为此设定单独设置风格", editor).getAttribute("aria-checked")).toBe("false");
+    });
+
+    test(`${surface}关闭独立风格遇到版本冲突，恢复最新提示词和替换后的参考`, async () => {
+        const remote = { ...target, revision: 3, imagePrompt: "最新要求", imageOptionsJson: JSON.stringify({ styleReferenceIds: ["new-ref"] }) };
+        const { editor, save } = await renderConcurrentEdit(remote);
+        await click("为此设定单独设置风格", editor);
+        await waitForAutoSave();
+        expect(save.mock.calls[1][2]).toMatchObject({
+            expectedCastRevision: 3,
+            imagePrompt: "",
+            imageOptions: { styleReferenceIds: [], styleDraft: { ...fields, imagePrompt: "最新要求", styleReferenceIds: ["new-ref"] } },
+        });
+        await click("为此设定单独设置风格", editor);
+        expect(editor.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe("最新要求");
+        await waitForAutoSave();
+        expect(save.mock.calls[2][2]).toMatchObject({ expectedCastRevision: 4, imagePrompt: "最新要求", imageOptions: { styleReferenceIds: ["new-ref"] } });
+        expect(save.mock.calls[2][2].imageOptions?.styleDraft).toBeUndefined();
+    });
+
+    for (const adopted of [false, true]) {
+        test(`${surface}恢复独立风格遇到版本冲突，保留另一页${adopted ? "已采用的反推提示词" : "更新的草稿"}和最新参考`, async () => {
+            const initial = { ...target, imagePrompt: "", imageOptionsJson: JSON.stringify({ styleDraft: { ...fields, styleReferenceIds: ["old-ref"] } }) };
+            const latest = { ...fields, imagePrompt: "最新要求", styleReferenceIds: ["new-ref"] };
+            const remote = { ...initial, revision: 3, ...(adopted ? { imagePrompt: latest.imagePrompt } : { imageOptionsJson: JSON.stringify({ styleDraft: latest }) }) };
+            const { editor, save } = await renderConcurrentEdit(remote, initial);
+            await click("为此设定单独设置风格", editor);
+            await waitForAutoSave();
+            expect(save.mock.calls[1][2]).toMatchObject({ expectedCastRevision: 3, imagePrompt: latest.imagePrompt, imageOptions: { styleReferenceIds: adopted ? [] : latest.styleReferenceIds } });
+            expect(save.mock.calls[1][2].imageOptions?.styleDraft).toBeUndefined();
+            expect(editor.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe(latest.imagePrompt);
+        });
+    }
+
+    test(`${surface}与其他页面关闭独立风格冲突时保留本地提示词，显式关闭后只保存草稿`, async () => {
+        const remote = { ...target, revision: 3, imagePrompt: "", imageOptionsJson: JSON.stringify({ styleDraft: { ...fields, styleReferenceIds: ["new-ref"] } }) };
+        const { editor, save } = await renderConcurrentEdit(remote);
+        await fill("参考图生成提示词", "本地未保存的光影要求", editor);
+        await waitForAutoSave();
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(editor.textContent).toContain("其他页面已关闭独立风格");
+        expect(editor.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe("本地未保存的光影要求");
+        await click("为此设定单独设置风格", editor);
+        await waitForAutoSave();
+        expect(save.mock.calls.at(-1)?.[2]).toMatchObject({
+            expectedCastRevision: 3,
+            imagePrompt: "",
+            imageStyleId: "",
+            imageStyleName: "",
+            imageStylePrompt: "",
+            imageOptions: { styleReferenceIds: [], styleDraft: { imagePrompt: "本地未保存的光影要求", styleReferenceIds: ["new-ref"] } },
+        });
+        expect(editor.textContent).not.toContain("其他页面已关闭独立风格");
+    });
+}
+
+test("独立风格关闭后采用图片反推提示词，可直接继续编辑，不启用旧参考", async () => {
+    const styleDraft = { imagePrompt: "旧手写要求", imageStyleId: "", imageStyleName: "", imageStylePrompt: "", styleReferenceIds: ["old-ref"] };
+    let target = { ...hero, imagePrompt: "已采用的图片反推结果", imageOptionsJson: JSON.stringify({ styleDraft }) };
+    const save = spyOn(api, "updateDramaCast").mockImplementation(async (_project, _id, patch) => {
+        target = { ...target, ...patch, revision: target.revision! + 1, imageOptionsJson: JSON.stringify(patch.imageOptions) };
+        return { cast: target };
+    });
+    await render(<DialogHarness castId={target.id} items={[target]} />);
+    await fill("参考图生成提示词", "继续手动调整光影");
+    await waitForAutoSave();
+    expect(document.body.textContent).not.toContain("其他页面已关闭独立风格");
+    expect(save.mock.calls[0][2]).toMatchObject({ imagePrompt: "继续手动调整光影", imageOptions: { styleReferenceIds: [], styleDraft } });
+    await click("为此设定单独设置风格");
+    await waitForAutoSave();
+    expect(save.mock.calls[1][2]).toMatchObject({ imagePrompt: "", imageOptions: { styleReferenceIds: [], styleDraft: { imagePrompt: "继续手动调整光影" } } });
+    await click("为此设定单独设置风格");
+    expect(document.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe("继续手动调整光影");
+});
+
+test("其他页面关闭独立风格时仍可合并无关的外观编辑", async () => {
+    const target = { ...hero, imagePrompt: "初始光影" };
+    const styleDraft = { imagePrompt: target.imagePrompt, imageStyleId: "", imageStyleName: "", imageStylePrompt: "", styleReferenceIds: [] };
+    const remote = { ...target, revision: 3, imagePrompt: "", imageOptionsJson: JSON.stringify({ styleDraft }) };
+    spyOn(api, "listDramaCast").mockResolvedValue({ cast: [remote] });
+    const save = spyOn(api, "updateDramaCast")
+        .mockRejectedValueOnce(new ApiError("资产版本已变化", { status: 409, reason: "conflict" }))
+        .mockImplementation(async (_project, _id, patch) => ({ cast: { ...remote, ...patch, revision: 4, imageOptionsJson: JSON.stringify(patch.imageOptions) } }));
+    await render(<DialogHarness castId={target.id} items={[target]} />);
+    await fill("外貌描述", "白色风衣");
+    await waitForAutoSave();
+    expect(save.mock.calls[1][2]).toMatchObject({ appearance: "白色风衣", expectedCastRevision: 3, imageOptions: { styleDraft } });
+    expect(save.mock.calls[1][2].imagePrompt).toBeUndefined();
+    expect(document.querySelector('[aria-label="参考图生成提示词"]')).toBeNull();
+    expect(button("为此设定单独设置风格").getAttribute("aria-checked")).toBe("false");
+});
+
 test("造型冲突重试只覆盖页面实际编辑字段，保留远端名称章节与提示词", async () => {
     const refreshed = { ...childhood, revision: 3, lookName: "远端造型名", lookFromChapter: 8, lookToChapter: 9, imagePrompt: "远端造型提示词" };
     const save = spyOn(api, "updateDramaCastLook")
@@ -1176,6 +1397,7 @@ for (const [target, appearanceLabel, expectedTitle] of [
         expect(dialog.querySelector<HTMLTextAreaElement>(`[aria-label="${appearanceLabel}"]`)?.value).toBe(target.appearance);
         expect(dialog.querySelector(".drama-cast-grid")).toBeNull();
         await fill(appearanceLabel, `${target.appearance}，保留标志性细节`, dialog);
+        await click("为此设定单独设置风格", dialog);
         await fill("参考图生成提示词", "暖色侧光，完整保留设定细节", dialog);
         await waitForAutoSave();
         expect(save).toHaveBeenCalledTimes(1);
@@ -1501,6 +1723,7 @@ test("reference dialog polling preserves draft fields and autosaves before closi
     await render(<DialogHarness castId={room.id} items={[hero, room]} onChanged={changed} />);
     const dialog = document.querySelector('[role="dialog"]')!;
     await fill("环境描述", "尚未保存的落地窗与破损地板", dialog);
+    await click("为此设定单独设置风格", dialog);
     await fill("参考图生成提示词", "保留我手工输入的晨光", dialog);
     const originalInput = dialog.querySelector<HTMLTextAreaElement>('[aria-label="环境描述"]');
     for (const patch of [{ imageStatus: "queued" }, { imageStatus: "ready", imageVersion: 2, imageResourceId: "room-new-image", locked: true }] as const) {
@@ -1632,6 +1855,7 @@ test("资产详情隐藏锁定形象开关，锁定状态刷新后保存沿用�
     const editor = host.querySelector(".drama-view-side")!;
     expect(editor.textContent).not.toContain("锁定形象");
     await fill("外貌描述", "保留草稿中的白色风衣", editor);
+    await click("为此设定单独设置风格", editor);
     await fill("参考图生成提示词", "保留草稿中的暖色侧光", editor);
     await click("移除主体参考 1", editor);
     await waitForAutoSave();
@@ -1692,10 +1916,15 @@ for (const [kind, name] of [
         expect(button("保存设定", dialog).disabled).toBe(true);
         await fill("新设定名称", `  ${name}  `, dialog);
         await fill("新设定外观", `  ${name}的具体外观  `, dialog);
+        expect(dialog.querySelector('[aria-label="参考图生成提示词"]')).toBeNull();
+        await click("为此设定单独设置风格", dialog);
         await fill("参考图生成提示词", "柔和侧光，保留细节", dialog);
+        await click("为此设定单独设置风格", dialog);
+        expect(dialog.querySelector('[aria-label="参考图生成提示词"]')).toBeNull();
+        await click("为此设定单独设置风格", dialog);
         expect(save).not.toHaveBeenCalled();
         await click("保存设定", dialog);
-        expect(save).toHaveBeenCalledWith("current", { kind, name, appearance: `${name}的具体外观`, imagePrompt: "柔和侧光，保留细节" });
+        expect(save).toHaveBeenCalledWith("current", expect.objectContaining({ kind, name, appearance: `${name}的具体外观`, imagePrompt: "柔和侧光，保留细节", imageStyleId: expect.any(String) }));
         expect(onCreated).toHaveBeenCalledWith(created);
         expect(onClose).toHaveBeenCalledTimes(1);
         expectNoGeneration(generation);
@@ -1772,9 +2001,11 @@ test("switching import source clears cast selections and replacement permission"
     await check(`关联${sourceScene.name}`);
     await check(replaceLabel);
     expect(checkbox(replaceLabel).checked).toBe(true);
+    expect(document.body.textContent).toContain("来源没有草稿时会清空本地草稿");
     expect(button("关联 2 个设定")).toBeDefined();
     await chooseSource("第二季", `关联${sourceProp.name}`);
     expect(checkbox(replaceLabel).checked).toBe(false);
+    expect(document.body.textContent).not.toContain("来源没有草稿时会清空本地草稿");
     expect(document.querySelector<HTMLInputElement>(`[aria-label="关联${sourceProp.name}"]`)?.checked).toBe(false);
     expect(document.querySelector(`[aria-label="关联${sourceHero.name}"]`)).toBeNull();
     expect(button("关联 0 个设定").disabled).toBe(true);
@@ -2051,12 +2282,72 @@ function ImageFieldsHarness({ initial = {}, onChange = () => {}, overrideAppeara
         </>
     );
 }
-async function enableOwnStyle() {
-    const label = [...document.querySelectorAll<HTMLLabelElement>("label")].find((item) => item.textContent?.includes("为此设定单独设置风格"));
-    const control = label?.querySelector<HTMLButtonElement>('[role="switch"]');
-    expect(control).toBeDefined();
-    await act(async () => control!.click());
-}
+test("开启空白风格不写入预设，取消预设可保留提示词并沿用本集风格", async () => {
+    const save = spyOn(api, "updateDramaCast").mockImplementation(async (_project, _id, patch) => ({ cast: { ...hero, ...patch, revision: 2, imageOptionsJson: JSON.stringify(patch.imageOptions) } }));
+    await render(<DialogHarness castId={hero.id} items={[hero]} episodeId="episode-b" />);
+    await click("为此设定单独设置风格");
+    await click("为此设定单独设置风格");
+    await waitForAutoSave();
+    expect(save).not.toHaveBeenCalled();
+    await click("为此设定单独设置风格");
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="参考图风格"]')!;
+    expect(select.value).toBe("");
+    expect(select.selectedOptions[0]?.textContent).toBe("沿用本集风格");
+    await waitForAutoSave();
+    expect(save).not.toHaveBeenCalled();
+    await chooseImageStyle("3d-guoman");
+    await fill("参考图生成提示词", "仅调整灯光");
+    await chooseImageStyle("");
+    expect(select.value).toBe("");
+    await waitForAutoSave();
+    expect(save.mock.calls[0][2].imagePrompt).toBe("仅调整灯光");
+    for (const key of ["imageStyleId", "imageStyleName", "imageStylePrompt"] as const) expect(save.mock.calls[0][2][key]).toBeUndefined();
+});
+
+test("旧资产只有风格参考时可以取消预设、删除最后一张参考并继续编辑", async () => {
+    const target = { ...hero, imageOptionsJson: JSON.stringify({ styleReferenceIds: ["style"] }) };
+    await render(<DialogHarness castId={target.id} items={[target]} />);
+    await chooseImageStyle("3d-guoman");
+    await chooseImageStyle("");
+    expect(button("移除风格参考 1")).toBeDefined();
+    await click("移除风格参考 1");
+    expect(button("为此设定单独设置风格").getAttribute("aria-checked")).toBe("true");
+    expect(document.querySelector<HTMLSelectElement>('select[aria-label="参考图风格"]')?.selectedOptions[0]?.textContent).toBe("沿用作品风格");
+    await fill("参考图生成提示词", "继续补充光影要求");
+});
+
+test("关闭独立风格后只用主体参考，重开编辑器仍能恢复预设、手写提示词和风格参考", async () => {
+    const style = findDramaStyle("3d-guoman")!;
+    const fields = { imagePrompt: "蓝色工笔人物", imageStyleId: style.id, imageStyleName: style.name, imageStylePrompt: style.prompt };
+    const refs = { subjectReferenceIds: ["subject"], styleReferenceIds: ["style"] };
+    let saved = { ...hero, ...fields, imageOptionsJson: JSON.stringify(refs) };
+    const quote = spyOn(api, "preflightDramaStudioBatch").mockImplementation(async (_project, input) => imageBatchQuote(input, 2_000_000));
+    const save = spyOn(api, "updateDramaCast").mockImplementation(async (_project, _id, patch) => {
+        saved = { ...saved, ...patch, imageOptionsJson: JSON.stringify(patch.imageOptions), revision: saved.revision! + 1 };
+        return { cast: saved };
+    });
+    await render(<DialogHarness castId={saved.id} items={[saved]} episodeId="episode-b" />);
+    await click("为此设定单独设置风格");
+    expect(document.body.textContent).toContain("沿用本集风格和模板");
+    expect(document.body.textContent).not.toContain("重新编排提示词");
+    for (const label of ["题材筛选", "参考图风格", "参考图生成提示词", "移除风格参考 1", "本地上传风格参考图"]) expect(document.querySelector(`[aria-label="${label}"]`)).toBeNull();
+    expect(button("移除主体参考 1")).toBeDefined();
+    await waitForAutoSave();
+    const inactive = { imagePrompt: "", imageStyleId: "", imageStyleName: "", imageStylePrompt: "" };
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(save.mock.calls[0][2]).toMatchObject({ ...inactive, imageOptions: { subjectReferenceIds: ["subject"], styleReferenceIds: [], styleDraft: { ...fields, styleReferenceIds: ["style"] } } });
+    const quoted = quote.mock.calls.at(-1)?.[1].castDrafts?.[saved.id];
+    expect(quoted).toMatchObject({ ...inactive, imageOptions: { subjectReferenceIds: ["subject"], styleReferenceIds: [] } });
+    expect(quoted?.imageOptions?.styleDraft).toBeUndefined();
+    await render(<DialogHarness key="reopen" castId={saved.id} items={[saved]} episodeId="episode-b" />);
+    expect(document.querySelector('[aria-label="参考图生成提示词"]')).toBeNull();
+    await click("为此设定单独设置风格");
+    expect(document.querySelector<HTMLTextAreaElement>('[aria-label="参考图生成提示词"]')?.value).toBe(fields.imagePrompt);
+    expect(button("移除风格参考 1")).toBeDefined();
+    await waitForAutoSave();
+    expect(save.mock.calls[1][2]).toMatchObject({ ...fields, imageOptions: refs });
+    expect(save.mock.calls[1][2].imageOptions?.styleDraft).toBeUndefined();
+});
 
 test("prompt rebuilding uses the currently edited appearance and compatible preset without saving or generating", async () => {
     const rebuilt = spyOn(api, "rebuildDramaCastImagePrompt").mockResolvedValue({ imagePrompt: "已编排：3D 都市，白色风衣" });
@@ -2065,7 +2356,6 @@ test("prompt rebuilding uses the currently edited appearance and compatible pres
     const changed = mock();
     await render(<ImageFieldsHarness initial={{ imagePrompt: "手写原提示词" }} onChange={changed} episodeId="episode-b" />);
     await fill("当前外观", "白色风衣，短发，银色耳饰");
-    await enableOwnStyle();
     const style = findDramaStyle("3d-guoman")!;
     const presets = document.querySelector<HTMLSelectElement>('select[aria-label="参考图风格"]')!;
     expect(presets.querySelector('option[value="live-sweet"]')).toBeNull();
@@ -2079,7 +2369,7 @@ test("prompt rebuilding uses the currently edited appearance and compatible pres
     });
     expect(changed).toHaveBeenCalledTimes(changesBeforeFilter);
     expect(presets.value).toBe(selectedPreset);
-    expect(presets.selectedOptions[0]?.disabled).toBe(true);
+    expect(presets.selectedOptions[0]?.disabled).toBe(false);
     expect(presets.querySelector('option[value="2d-webtoon"]')).toBeNull();
     expect(presets.querySelector('option[value="live-sweet"]')).toBeNull();
     expect(presets.querySelector('option[value="3d-guoman"]')).not.toBeNull();

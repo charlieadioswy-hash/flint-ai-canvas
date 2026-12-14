@@ -67,22 +67,30 @@ export async function screenUVOutline(key: string, signal?: AbortSignal) {
     }
 }
 
-export async function screenMaskDifference(rawKey: string, resultKey: string, signal: AbortSignal): Promise<Blob | null> {
+export async function screenMaskDifference(rawKey: string, resultKey: string, signal: AbortSignal, source: "generation" | "registered-refinement" = "generation"): Promise<Blob | null> {
     const raw = await resourceBitmap(rawKey, signal);
     let result: ImageBitmap | undefined;
     try {
         result = await resourceBitmap(resultKey, signal);
         signal.throwIfAborted();
-        if (raw.width !== result.width || raw.height !== result.height) throw new Error("原图与合成图尺寸不同，无法对齐遮挡区域");
-        const size = screenDeliverySize(raw, Math.min(1280, Math.max(raw.width, raw.height)));
+        const resized = raw.width !== result.width || raw.height !== result.height;
+        if (resized && source !== "registered-refinement") throw new Error("原图与合成图尺寸不同，无法对齐遮挡区域");
+        const size = screenDeliverySize(result, Math.min(1280, Math.max(result.width, result.height)));
+        let beforeImage: ImageBitmap | HTMLCanvasElement = raw;
+        if (resized && (result.width !== size.width || result.height !== size.height)) {
+            // Match registration before downsampling both images so interpolation alone doesn't mark interior details.
+            const aligned = surface(result);
+            aligned.drawImage(raw, 0, 0, result.width, result.height);
+            beforeImage = aligned.canvas;
+        }
         const ctx = surface(size);
-        const pixelsOnBlack = (image: ImageBitmap) => {
+        const pixelsOnBlack = (image: ImageBitmap | HTMLCanvasElement) => {
             ctx.fillStyle = "black";
             ctx.fillRect(0, 0, size.width, size.height);
             ctx.drawImage(image, 0, 0, size.width, size.height);
             return ctx.getImageData(0, 0, size.width, size.height).data;
         };
-        const before = pixelsOnBlack(raw);
+        const before = pixelsOnBlack(beforeImage);
         const after = pixelsOnBlack(result);
         const difference = ctx.createImageData(size.width, size.height);
         let hasDifference = false;

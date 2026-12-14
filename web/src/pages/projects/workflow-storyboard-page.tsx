@@ -3,6 +3,7 @@ import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from 
 import { App, Button, Input } from "antd";
 import { Clapperboard, ListChecks, Minus, Pencil, Play, Plus, RefreshCw, Video } from "lucide-react";
 
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { deleteDramaShot, insertDramaShot, updateDramaShot, type DramaCast, type DramaEpisodeDetail, type DramaSegment, type DramaShot, type DramaSummary } from "@/services/api/drama";
@@ -12,6 +13,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { MediaThumb, useResourceMediaUrl } from "./drama-shared";
 import { SegmentVideo, secondsLabel } from "./studio/segment-parts";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
+import { WorkflowRelatedShotGroups } from "./workflow-related-shot-groups";
 import { WorkflowSceneSplits } from "./workflow-scene-splits";
 import { WorkflowStoryboardDialog } from "./workflow-storyboard-dialog";
 import "./workflow-storyboard-page.css";
@@ -88,6 +90,8 @@ export function WorkflowStoryboardPage({
         else shotsBySegment.set(shot.segmentIndex, [shot]);
     }
     const shots = segment ? shotsBySegment.get(segment.index) || [] : [];
+    const [related, setRelated] = useState<{ scope: string; shotId: string }>();
+    const relatedShot = related?.scope === selectionScope ? shots.find((shot) => shot.id === related.shotId) : undefined;
     const expandedShots = collapsed ? [] : shots;
     const videos = useQueries({
         queries: expandedShots.map((shot) =>
@@ -197,6 +201,10 @@ export function WorkflowStoryboardPage({
     const promptFailed = Boolean(onWriteSegmentPrompt && segment?.promptStatus === "failed");
     const editingShots = insert.isPending || remove.isPending;
     const shotActionsDisabled = editingShots || shotEditingUnavailable;
+    const previewVideo = (resourceId: string, title: string) => {
+        editorIntent.current += 1;
+        setShotPreview({ userId, projectId: summary.project.id, episodeId: detail.episode.id, resourceId, title });
+    };
     const insertAfter = (anchor?: DramaShot) => {
         if (!segment || !anchor || shotEditLock.current || shotActionsDisabled) return;
         shotEditLock.current = true;
@@ -223,7 +231,7 @@ export function WorkflowStoryboardPage({
     };
     return (
         <div className="drama-storyboard-page">
-            <nav className="drama-storyboard-segments thin-scrollbar" aria-label={`第 ${detail.episode.number} 集段列表`}>
+            <nav className="drama-storyboard-segments thin-scrollbar" aria-label={`${dramaEpisodeLabel(detail.episode.number)}段列表`}>
                 <header>
                     <strong>共 {segments.length} 段</strong>
                     <span>{detail.shots.length} 镜</span>
@@ -231,7 +239,7 @@ export function WorkflowStoryboardPage({
                 <label className="drama-storyboard-segment-select-all">
                     <input
                         type="checkbox"
-                        aria-label={`选择第 ${detail.episode.number} 集全部 ${segments.length} 段`}
+                        aria-label={`选择${dramaEpisodeLabel(detail.episode.number)}全部 ${segments.length} 段`}
                         checked={segments.every((item) => selectedSegmentIds.has(item.id))}
                         onChange={(event) =>
                             onSelectSegments(
@@ -249,7 +257,7 @@ export function WorkflowStoryboardPage({
                     const title = itemShots[0]?.storyTitle || item.title;
                     return (
                         <div key={item.id} className="drama-storyboard-segment-row" data-selected={item.id === segment?.id}>
-                            <input type="checkbox" aria-label={`选择第 ${detail.episode.number} 集第 ${labelNumber} 段`} checked={selectedSegmentIds.has(item.id)} onChange={(event) => onSelectSegments([item.id], event.target.checked)} />
+                            <input type="checkbox" aria-label={`选择${dramaEpisodeLabel(detail.episode.number)}第 ${labelNumber} 段`} checked={selectedSegmentIds.has(item.id)} onChange={(event) => onSelectSegments([item.id], event.target.checked)} />
                             <button type="button" aria-pressed={item.id === segment?.id} aria-label={`查看第 ${labelNumber} 段${title ? `：${title}` : ""}`} disabled={editingShots || boardOpen} onClick={() => selectSegment(item)}>
                                 <span>
                                     <strong>
@@ -379,10 +387,15 @@ export function WorkflowStoryboardPage({
                                 castById={castById}
                                 video={video}
                                 state={state}
-                                onPreview={(resourceId, title) => {
-                                    editorIntent.current += 1;
-                                    setShotPreview({ userId, projectId: summary.project.id, episodeId: detail.episode.id, resourceId, title });
-                                }}
+                                onPreview={previewVideo}
+                                onRelated={
+                                    onOpenShotGroup && !selectedShotIds
+                                        ? () => {
+                                              editorIntent.current += 1;
+                                              setRelated({ scope: selectionScope, shotId: shot.id });
+                                          }
+                                        : undefined
+                                }
                                 defaultKind={defaultKind}
                                 onOpen={(kind) => onOpenShot(shot, kind)}
                                 onEditVideo={() => onEditShot(shot)}
@@ -420,6 +433,23 @@ export function WorkflowStoryboardPage({
                     </p>
                 ) : null}
             </section>
+            {relatedShot && (
+                <WorkflowRelatedShotGroups
+                    userId={userId}
+                    shot={relatedShot}
+                    episodeShots={episodeShots}
+                    onClose={() => setRelated(undefined)}
+                    onPreview={previewVideo}
+                    onOpen={
+                        onOpenShotGroup && !shotActionsDisabled
+                            ? (members) => {
+                                  setRelated(undefined);
+                                  onOpenShotGroup(members);
+                              }
+                            : undefined
+                    }
+                />
+            )}
             {currentShotPreview ? (
                 <AppModal open centered title={currentShotPreview.title} width={760} footer={null} onCancel={() => setShotPreview(undefined)}>
                     {shotPreviewUrl ? <video className="drama-storyboard-shot-video-preview" controls src={shotPreviewUrl} preload="metadata" playsInline /> : <p role="status">正在读取视频…</p>}
@@ -503,6 +533,7 @@ function StoryboardShotCard({
     video,
     state,
     onPreview,
+    onRelated,
     defaultKind,
     onOpen,
     onEditVideo,
@@ -520,6 +551,7 @@ function StoryboardShotCard({
     video?: DramaShotMedia;
     state: ReturnType<typeof shotVideoState>;
     onPreview: (resourceId: string, title: string) => void;
+    onRelated?: () => void;
     defaultKind: "image" | "video";
     onOpen: (kind: "image" | "video") => void;
     onEditVideo: () => void;
@@ -627,8 +659,13 @@ function StoryboardShotCard({
             <footer>
                 {showVideoEditor ? <Button type="text" size="small" aria-label={`打开分镜视频：${name}`} title="打开视频工作区" icon={<Video className="size-3.5" />} onClick={onEditVideo} /> : null}
                 {videoResourceId ? <Button type="text" size="small" aria-label={`预览分镜视频：${name}`} title="预览视频" icon={<Play className="size-3.5" />} onClick={() => onPreview(videoResourceId, `预览分镜视频：${name}`)} /> : null}
-                <Button className="drama-storyboard-shot-edit" type="text" size="small" aria-label={`编辑分镜名称：${name}`} icon={<Pencil className="size-3.5" />} onClick={onRename}>
-                    编辑分镜名称
+                {onRelated && (
+                    <Button type="text" size="small" aria-label={`关联多镜头：${name}`} onClick={onRelated}>
+                        关联多镜头
+                    </Button>
+                )}
+                <Button className="drama-storyboard-shot-edit" type="text" size="small" aria-label={`编辑分镜名称：${name}`} title="编辑分镜名称" icon={<Pencil className="size-3.5" />} onClick={onRename}>
+                    {onRelated ? null : "编辑分镜名称"}
                 </Button>
             </footer>
             <button type="button" className="drama-storyboard-shot-action is-delete" aria-label={`删除镜头：${name}`} title={canDelete ? "删除镜头" : "本段至少保留一个镜头"} disabled={actionsDisabled || !canDelete} onClick={onDelete}>

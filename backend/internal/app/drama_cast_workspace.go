@@ -186,9 +186,8 @@ func (s *Service) validateDramaCastWorkspaceOptions(tx *repository.Repository, u
 	}
 	options.Ratio = strings.TrimSpace(options.Ratio)
 	options.Resolution = strings.ToLower(strings.TrimSpace(options.Resolution))
-	ids := append(append([]string{}, options.SubjectReferenceIDs...), options.StyleReferenceIDs...)
-	if err := tx.LockDramaCastImageReferences(userID, ids); err != nil {
-		return "", BadAuthRequest("参考图片已变化或无权使用，请重新选择")
+	if err := options.lockReferences(tx, userID); err != nil {
+		return "", err
 	}
 	encoded, err := json.Marshal(options)
 	if err != nil {

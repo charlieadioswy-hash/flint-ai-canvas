@@ -1,6 +1,7 @@
 package app
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -207,6 +208,12 @@ func (s *Service) ImportDramaCast(userID, projectID string, req ImportDramaCastR
 				}
 				copy.VoiceProfileID, copy.VoiceSampleResourceID, copy.VoiceInstructions, copy.AliasesJSON = "", "", "", "[]"
 			}
+			if current == nil || req.ReplaceExisting {
+				copy.ImageOptionsJSON, err = importedDramaCastImageOptions(repo, userID, src, current)
+				if err != nil {
+					return err
+				}
+			}
 			if current == nil {
 				if parentID != "" {
 					if lookCounts[parentID] >= production.MaxCharacterLooks {
@@ -223,6 +230,9 @@ func (s *Service) ImportDramaCast(userID, projectID string, req ImportDramaCastR
 					return err
 				}
 				fields := dramaImportedCastFields(copy, *current)
+				if req.ReplaceExisting {
+					fields["image_options_json"] = copy.ImageOptionsJSON
+				}
 				if err := repo.UpdateDramaCastFields(current.ID, fields); err != nil {
 					return err
 				}
@@ -328,6 +338,33 @@ func validateDramaImportMedia(repo *repository.Repository, userID string, cast m
 		}
 	}
 	return nil
+}
+
+func importedDramaCastImageOptions(repo *repository.Repository, userID string, src model.DramaCast, current *model.DramaCast) (string, error) {
+	options, err := storedDramaCastImageOptions(src.ImageOptionsJSON)
+	if err != nil {
+		return "", err
+	}
+	if current != nil {
+		// 覆盖画风时同步生效参考图和草稿，保留本作品的主体参考、模型和规格。
+		local, err := storedDramaCastImageOptions(current.ImageOptionsJSON)
+		if err != nil {
+			return "", err
+		}
+		local.StyleReferenceIDs, local.StyleDraft = options.StyleReferenceIDs, options.StyleDraft
+		options = local
+	}
+	if err := options.lockReferences(repo, userID); err != nil {
+		return "", err
+	}
+	if _, err := options.activeReferenceImages(repo, userID); err != nil {
+		return "", err
+	}
+	if current == nil {
+		return src.ImageOptionsJSON, nil
+	}
+	raw, err := json.Marshal(options)
+	return string(raw), err
 }
 
 func dramaImportedCastFields(copy, current model.DramaCast) map[string]any {

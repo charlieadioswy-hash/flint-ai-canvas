@@ -3,12 +3,14 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { App, Button, Input, InputNumber } from "antd";
 import { AlertCircle, Check, Pencil, Plus, Shirt, Trash2, X, Play, Upload, Library } from "lucide-react";
 
-import { addDramaCastLook, deleteDramaCastLook, updateDramaCastLook, updateDramaCast, listDramaCast, getDrama, type DramaCast, type DramaCastImageStyle, type DramaSettings } from "@/services/api/drama";
+import { addDramaCastLook, deleteDramaCastLook, updateDramaCastLook, updateDramaCast, listDramaCast, getDrama, type DramaCast, type DramaCastImageStyle, type DramaCastImageOptions, type DramaSettings } from "@/services/api/drama";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { assertCurrentUserSession, captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { ApiError } from "@/services/api/request";
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
-import { CastImageFields, type CastImageFieldsValue } from "./cast-image-fields";
+import { CastImageFields, useCastImageDraft } from "./cast-image-fields";
+import { castImageFieldsFrom, mergeCastImageEdit } from "./cast-image-edit";
+import { castImageOptionsDraft } from "./cast-image-options";
 import { uploadResourceFile } from "@/services/api/resources";
 import { CastLibraryPicker } from "./cast-library-picker";
 import { CastImageNotSubmittedError, useCastImageQuote } from "./use-cast-image-quote";
@@ -19,7 +21,7 @@ import { generationLabel } from "../workflow-generation";
 import { mediaBusy, MediaThumb } from "../drama-shared";
 
 const MAX_LOOKS = 6;
-type LookInput = DramaCastImageStyle & { lookName: string; appearance: string; imagePrompt: string; fromChapter?: number; toChapter?: number };
+type LookInput = DramaCastImageStyle & { lookName: string; appearance: string; imagePrompt: string; fromChapter?: number; toChapter?: number; imageOptions?: DramaCastImageOptions; styleDraft?: DramaCastImageOptions["styleDraft"] };
 type ImageQuote = NonNullable<ReturnType<typeof useCastImageQuote>["data"]>;
 type LookGeneration = { look: DramaCast; accepted: ImageQuote; execute: (accepted: ImageQuote, restyleSegments?: boolean, isCurrent?: () => boolean) => Promise<{ affectedSegments?: number } | undefined>; isCurrent: () => boolean };
 
@@ -34,10 +36,7 @@ function lookInputFromCast(look: DramaCast): LookInput {
     return {
         lookName: look.lookName || "",
         appearance: look.appearance,
-        imagePrompt: look.imagePrompt || "",
-        imageStyleId: look.imageStyleId || "",
-        imageStyleName: look.imageStyleName || "",
-        imageStylePrompt: look.imageStylePrompt || "",
+        ...castImageFieldsFrom(look),
         fromChapter: look.lookFromChapter || 0,
         toChapter: look.lookToChapter || 0,
     };
@@ -69,15 +68,18 @@ function LookForm({
 }) {
     const [name, setName] = useState(initial?.lookName || "");
     const [appearance, setAppearance] = useState(initial?.appearance || "");
-    const [imageFields, setImageFields] = useState<CastImageFieldsValue>({
-        imagePrompt: initial?.imagePrompt || "",
-        imageStyleId: initial?.imageStyleId || "",
-        imageStyleName: initial?.imageStyleName || "",
-        imageStylePrompt: initial?.imageStylePrompt || "",
-    });
+    const { imageFields, imageOptions, changeImageFields, rebaseImageDraft } = useCastImageDraft(initial);
     const [from, setFrom] = useState<number | null>(initial?.lookFromChapter || null);
     const [to, setTo] = useState<number | null>(initial?.lookToChapter || null);
-    const value: LookInput = { ...imageFields, lookName: name.trim(), appearance: appearance.trim(), imagePrompt: (imageFields.imagePrompt || "").trim(), fromChapter: from ?? 0, toChapter: to ?? 0 };
+    const value: LookInput = {
+        ...imageFields,
+        lookName: name.trim(),
+        appearance: appearance.trim(),
+        imagePrompt: (imageFields.imagePrompt || "").trim(),
+        fromChapter: from ?? 0,
+        toChapter: to ?? 0,
+        ...(initial ? { imageOptions: imageOptions.options } : imageOptions.options.styleDraft ? { styleDraft: imageOptions.options.styleDraft } : {}),
+    };
     const draftKey = JSON.stringify(value);
     const [savedKey, setSavedKey] = useState(draftKey);
     const savedValue = useRef(value);
@@ -94,7 +96,7 @@ function LookForm({
     const versionError = initial && (summary.isError || (summary.data && typeof revision.current !== "number")) ? "作品或造型版本读取失败，请刷新状态后重试" : "";
     const saveIssue = saveError || versionError;
     const autoSave = useMutation({
-        mutationFn: async ({ key, value, ticket }: { key: string; value: LookInput; ticket: ReturnType<typeof operation.capture> }) => {
+        mutationFn: async ({ value, ticket }: { value: LookInput & { imageOptions: DramaCastImageOptions }; ticket: ReturnType<typeof operation.capture> }) => {
             if (inFlight.current || !operation.isCurrent(ticket)) return;
             inFlight.current = true;
             let productionRevision = summary.data!.production.revision;
@@ -104,6 +106,13 @@ function LookForm({
             const write = () => {
                 const merged = lookInputFromCast(currentBaseline);
                 for (const key of changed) Object.assign(merged, { [key]: value[key] });
+                if (savedValue.current.imageOptions) {
+                    const current = castImageOptionsDraft(currentBaseline.imageOptionsJson);
+                    if (current.corrupt && merged.imageOptions) throw new Error("最新图片设置无法读取，请在造型详情中重新配置");
+                    const edit = mergeCastImageEdit(savedValue.current.imageOptions, value.imageOptions, current.options, { previous: savedValue.current, value, current: currentBaseline });
+                    if (merged.imageOptions) merged.imageOptions = edit.imageOptions;
+                    Object.assign(merged, edit.styleFields);
+                }
                 return updateDramaCastLook(projectId, initial!.id, { ...merged, restyleSegments, expectedRevision: productionRevision, expectedCastRevision: castRevision, ...(episodeId ? { episodeId } : {}) });
             };
             try {
@@ -134,9 +143,14 @@ function LookForm({
                 if (!operation.isCurrent(ticket)) return;
                 revision.current = result.look.revision;
                 baseline.current = result.look;
-                savedValue.current = value;
                 // 回执仅推进它实际保存的快照；保存期间的新输入继续排队。
-                setSavedKey(key);
+                const savedOptions = castImageOptionsDraft(result.look.imageOptionsJson);
+                const savedStyle = castImageFieldsFrom(result.look);
+                rebaseImageDraft(value, value.imageOptions, savedStyle, savedOptions);
+                savedValue.current = { ...value, ...savedStyle, imageOptions: savedOptions.options };
+                // 冲突重试可能保存了远端新值，之后改回原提交内容也是一次新编辑。
+                attempt.current = "";
+                setSavedKey(JSON.stringify(savedValue.current));
                 setSaveError("");
                 await summary.refetch();
                 if (operation.isCurrent(ticket)) onSaved?.();
@@ -151,7 +165,7 @@ function LookForm({
         if (!initial || !valid || !summary.data || typeof revision.current !== "number" || inFlight.current) return;
         attempt.current = draftKey;
         setSaveError("");
-        autoSave.mutate({ key: draftKey, value, ticket: operation.capture() });
+        autoSave.mutate({ value: { ...value, imageOptions: imageOptions.options }, ticket: operation.capture() });
     };
     const refreshVersion = async () => {
         if (!initial || refreshing) return;
@@ -199,9 +213,11 @@ function LookForm({
                 castId={initial?.id}
                 appearance={appearance}
                 value={imageFields}
-                disabled={submitting}
-                onChange={(patch) => setImageFields((current) => ({ ...current, ...patch }))}
+                options={imageOptions.options}
+                disabled={submitting || imageOptions.corrupt}
+                onChange={changeImageFields}
             />
+            {imageOptions.corrupt ? <p role="alert">无法读取图片设置，请先在造型详情中重新配置。</p> : null}
             {saveIssue ? <p role="alert">自动保存失败：{saveIssue}。修改仍保留。</p> : null}
             {initial && dirty && !valid ? <p role="alert">请填写造型名和外观，并检查起止章节，修改仍保留。</p> : null}
             <small>以角色本体图保持人物一致。{initial ? "设定会自动保存，" : "确认只保存设定，"}点击“生成图片”才调用模型。</small>

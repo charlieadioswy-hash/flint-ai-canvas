@@ -19,6 +19,9 @@ type DramaCastViewConfig struct {
 var dramaCastViewDirections = map[string]string{"front": "正面", "back": "背面", "left": "左侧", "right": "右侧", "top": "俯视", "detail": "局部", "custom": "自定义"}
 
 func normalizeDramaCastViewConfig(config DramaCastViewConfig) (DramaCastViewConfig, error) {
+	if config.ImageOptions.StyleDraft != nil {
+		return config, BadAuthRequest("独立视图不支持资产画风草稿")
+	}
 	config.Name, config.Prompt = strings.TrimSpace(config.Name), strings.TrimSpace(config.Prompt)
 	if utf8.RuneCountInString(config.Name) < 1 || utf8.RuneCountInString(config.Name) > 60 {
 		return config, BadAuthRequest("视图名称须为 1–60 字")

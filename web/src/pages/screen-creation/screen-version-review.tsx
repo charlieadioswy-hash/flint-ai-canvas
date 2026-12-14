@@ -181,12 +181,12 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                         {snapshot && draft ? (
                             <div className="screen-version-facts">
                                 <div className="screen-version-images">
-                                    {[draft.uv, draft.mask, subject, !multiReferenceRefinement && !structureBase && draft.generationMode === "img2img" ? draft.contentReference : undefined].map(
+                                    {[draft.uv, draft.mask, subject, !multiReferenceRefinement && !structureBase && draft.generationMode === "img2img" ? draft.contentReference : undefined, !multiReferenceRefinement && draft.styleReference].map(
                                         (file, i) =>
                                             file && (
                                                 <figure key={i}>
                                                     <ScreenCreationPreviewImage src="" storageKey={file.storageKey} alt={file.name || "输入素材"} fallback={<span>素材暂时无法读取</span>} />
-                                                    <figcaption>{["线稿图", "显示范围", multiReferenceRefinement || draft.fields.referenceMode === "joint" ? "主体参考" : "主体参考（提示词）", "内容原图"][i]}</figcaption>
+                                                    <figcaption>{["线稿图", "显示范围", multiReferenceRefinement || draft.fields.referenceMode === "joint" ? "主体参考" : "主体参考（提示词）", "内容原图", "风格参考（提示词）"][i]}</figcaption>
                                                 </figure>
                                             ),
                                     )}
@@ -323,6 +323,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
     const rawKey = showRaw ? item.snapshot?.rawImage?.storageKey : undefined;
     const uvKey = mode === "线稿图叠加" ? draft?.uv?.storageKey : undefined;
     const resultKey = mode === "遮挡区域" ? item.storageKey : undefined;
+    const registeredRefinement = item.refinementRound !== undefined && !item.refinementRawOnly;
     const key = uvKey || (resultKey && rawKey);
     const [overlay, setOverlay] = useState<{ key: string; resultKey?: string; url?: string; message?: string }>();
     const [enlarged, setEnlarged] = useState(false);
@@ -332,7 +333,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
         const controller = new AbortController();
         let url = "";
         setOverlay(undefined);
-        const preview = resultKey ? screenMaskDifference(key, resultKey, controller.signal) : screenUVOutline(key, controller.signal);
+        const preview = resultKey ? screenMaskDifference(key, resultKey, controller.signal, registeredRefinement ? "registered-refinement" : "generation") : screenUVOutline(key, controller.signal);
         void preview.then(
             (blob) => {
                 if (!controller.signal.aborted) {
@@ -348,7 +349,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
             controller.abort();
             if (url) URL.revokeObjectURL(url);
         };
-    }, [key, resultKey]);
+    }, [key, resultKey, registeredRefinement]);
     const activeOverlay = overlay?.key === key && overlay?.resultKey === resultKey ? overlay : undefined;
     const actualSize = item.width && item.height ? { width: item.width, height: item.height } : undefined;
     const workingSize = parseIrregularScreenOutputSize(draft?.size || "");
@@ -365,7 +366,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
             ) : structureBase ? (
                 <ScreenCreationPreviewImage eager src="" storageKey={structureBase.storageKey} alt={label} fallback={<span>底图暂时无法显示</span>} />
             ) : rawKey ? (
-                <ScreenCreationPreviewImage eager src="" storageKey={rawKey} alt="套蒙版前的生图原图" fallback={<span>原图暂时无法显示</span>} />
+                <ScreenCreationPreviewImage eager src="" storageKey={rawKey} style={resultKey && registeredRefinement ? { objectFit: "fill" } : undefined} alt="套蒙版前的生图原图" fallback={<span>原图暂时无法显示</span>} />
             ) : (
                 <Picture item={item} label={label} />
             )}

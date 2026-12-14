@@ -3,7 +3,7 @@ import type { DramaCastImageOptions, DramaTake } from "./drama";
 import type { GenerationTask } from "./task-center";
 
 export type CastViewDirection = "front" | "back" | "left" | "right" | "top" | "detail" | "custom";
-export type CastViewImageOptions = Omit<DramaCastImageOptions, "subjectReferenceIds" | "styleReferenceIds"> & { subjectReferenceIds?: string[] | null; styleReferenceIds?: string[] | null };
+export type CastViewImageOptions = Omit<DramaCastImageOptions, "subjectReferenceIds" | "styleReferenceIds" | "styleDraft"> & { subjectReferenceIds?: string[] | null; styleReferenceIds?: string[] | null };
 export type CastViewConfig = { name: string; direction: CastViewDirection; prompt: string; imageOptions: CastViewImageOptions };
 export type CastView = {
     id: string;

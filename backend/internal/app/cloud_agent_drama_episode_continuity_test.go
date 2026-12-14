@@ -110,7 +110,7 @@ func TestAdoptDramaSegmentVideoPreservesLegacyEpisodeComposition(t *testing.T) {
 	if err := fake.db.Delete(&segments[0]).Error; err != nil {
 		t.Fatal(err)
 	}
-	page, err := svc.DramaEpisodeVideoTakes("usr-drama", projectID, episode.ID, "")
+	page, err := svc.DramaEpisodeVideoTakes("usr-drama", projectID, episode.ID, "", "")
 	if err != nil || len(page.Takes) != 1 || page.Takes[0].ResourceID != resourceID || page.Takes[0].Current || page.Takes[0].SegmentIndex != nil {
 		t.Fatalf("removed segment lost its adopted take: %+v, %v", page, err)
 	}

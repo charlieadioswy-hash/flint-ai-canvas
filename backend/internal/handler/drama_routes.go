@@ -349,7 +349,7 @@ func registerDramaRoutes(r *gin.RouterGroup, svc *service.Service) {
 		return svc.EnsureDramaEpisodeStoryboard(userID, c.Param("id"), c.Param("episodeId"))
 	}))
 	r.GET("/dramas/:id/episodes/:episodeId/video-takes", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
-		return svc.DramaEpisodeVideoTakes(userID, c.Param("id"), c.Param("episodeId"), c.Query("beforeTakeId"))
+		return svc.DramaEpisodeVideoTakes(userID, c.Param("id"), c.Param("episodeId"), c.Query("beforeTakeId"), c.Query("groupMemberShotId"))
 	}))
 	r.GET("/dramas/:id/episodes/:episodeId/video-exports", dramaRoute(svc, 0, func(c *gin.Context, userID string) (any, error) {
 		return svc.DramaEpisodeVideoExports(userID, c.Param("id"), c.Param("episodeId"), c.Query("jobId"))

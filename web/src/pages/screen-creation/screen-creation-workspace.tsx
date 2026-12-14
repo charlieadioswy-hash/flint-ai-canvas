@@ -104,6 +104,9 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                         onChange={props.onFieldsChange}
                                         controls={props}
                                         subject={props.subject}
+                                        styleReference={props.styleReference}
+                                        onUploadStyleReference={props.uploadStyleReference}
+                                        onClearStyleReference={props.clearStyleReference}
                                         originalUV={props.originalUV}
                                         maskSource={props.maskSource}
                                         onUploadUV={props.uploadUV}

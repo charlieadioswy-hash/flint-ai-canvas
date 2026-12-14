@@ -37,7 +37,7 @@ type DramaEpisodeVideoTakePage struct {
 	NextBeforeTakeID string                  `json:"nextBeforeTakeId,omitempty"`
 }
 
-func (s *Service) DramaEpisodeVideoTakes(userID, projectID, episodeID, beforeTakeID string) (*DramaEpisodeVideoTakePage, error) {
+func (s *Service) DramaEpisodeVideoTakes(userID, projectID, episodeID, beforeTakeID, groupMemberShotID string) (*DramaEpisodeVideoTakePage, error) {
 	project, production, err := s.dramaForUser(userID, projectID)
 	if err != nil {
 		return nil, err
@@ -46,7 +46,7 @@ func (s *Service) DramaEpisodeVideoTakes(userID, projectID, episodeID, beforeTak
 	if err != nil {
 		return nil, dramaLookupError(err)
 	}
-	rows, err := s.repo.DramaEpisodeVideoTakesPage(userID, project.ID, episode.ID, beforeTakeID, dramaVideoTakePageSize+1)
+	rows, err := s.repo.DramaEpisodeVideoTakesPage(userID, project.ID, episode.ID, beforeTakeID, groupMemberShotID, dramaVideoTakePageSize+1)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, NotFound("找不到本集的视频版本游标")
 	}

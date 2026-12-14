@@ -47,11 +47,23 @@ func (r *Repository) dramaEpisodeVideoTakes(userID, projectID, episodeID string,
 			(shot.id IS NOT NULL OR segment.id IS NOT NULL OR media.id IS NOT NULL OR (take.kind = 'video' AND take.segment_episode_id = ?))`, projectID, episodeID)
 }
 
-func (r *Repository) DramaEpisodeVideoTakesPage(userID, projectID, episodeID, beforeTakeID string, limit int) ([]DramaEpisodeVideoTakeRow, error) {
-	query := r.dramaEpisodeVideoTakes(userID, projectID, episodeID, false)
+func (r *Repository) DramaEpisodeVideoTakesPage(userID, projectID, episodeID, beforeTakeID, groupMemberShotID string, limit int) ([]DramaEpisodeVideoTakeRow, error) {
+	// 先匹配组合成员再分页，游标也必须属于同一组查询结果。
+	pageQuery := func() *gorm.DB {
+		query := r.dramaEpisodeVideoTakes(userID, projectID, episodeID, false)
+		if groupMemberShotID == "" {
+			return query
+		}
+		member := "EXISTS (SELECT 1 FROM json_each(NULLIF(media.group_shot_ids_json, '')) AS member WHERE member.value = ?)"
+		if r.db.Dialector.Name() == "postgres" {
+			member = "jsonb_exists(NULLIF(media.group_shot_ids_json, '')::jsonb, ?)"
+		}
+		return query.Where(member, groupMemberShotID)
+	}
+	query := pageQuery()
 	if beforeTakeID != "" {
 		var cursor DramaEpisodeVideoTakeRow
-		if err := r.dramaEpisodeVideoTakes(userID, projectID, episodeID, false).Where("take.id = ?", beforeTakeID).Take(&cursor).Error; err != nil {
+		if err := pageQuery().Where("take.id = ?", beforeTakeID).Take(&cursor).Error; err != nil {
 			return nil, err
 		}
 		query = query.Where("(take.created_at, take.id) < (?, ?)", cursor.CreatedAt, cursor.ID)

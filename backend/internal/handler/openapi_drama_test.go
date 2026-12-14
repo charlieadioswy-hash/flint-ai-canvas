@@ -13,6 +13,7 @@ type dramaOpenAPIContractSchema struct {
 	Type       string                                `yaml:"type"`
 	Minimum    *int64                                `yaml:"minimum"`
 	MaxLength  *int                                  `yaml:"maxLength"`
+	MaxItems   *int                                  `yaml:"maxItems"`
 	Required   []string                              `yaml:"required"`
 	Properties map[string]dramaOpenAPIContractSchema `yaml:"properties"`
 	AllOf      []dramaOpenAPIContractSchema          `yaml:"allOf"`
@@ -126,6 +127,61 @@ func TestOpenAPIDramaStyleDrawingContracts(t *testing.T) {
 	models := drawing.Properties["models"]
 	if len(models.Properties) != 3 || !slices.Contains(models.Required, "image") || !slices.Contains(models.Required, "characterImage") || !slices.Contains(models.Required, "sceneImage") {
 		t.Fatal("drawing updates must expose only the three supported image model choices")
+	}
+}
+
+func TestOpenAPIDramaGroupVideoAndStyleDraftContracts(t *testing.T) {
+	type parameter struct {
+		Name     string                     `yaml:"name"`
+		In       string                     `yaml:"in"`
+		Required bool                       `yaml:"required"`
+		Schema   dramaOpenAPIContractSchema `yaml:"schema"`
+	}
+	var spec struct {
+		Paths map[string]struct {
+			Get struct {
+				Parameters []parameter `yaml:"parameters"`
+			} `yaml:"get"`
+			Post struct {
+				RequestBody dramaOpenAPIContractBody `yaml:"requestBody"`
+			} `yaml:"post"`
+		} `yaml:"paths"`
+		Components struct {
+			Schemas map[string]dramaOpenAPIContractSchema `yaml:"schemas"`
+		} `yaml:"components"`
+	}
+	if err := yaml.Unmarshal(openAPISpec, &spec); err != nil {
+		t.Fatal(err)
+	}
+	params := spec.Paths["/dramas/{id}/episodes/{episodeId}/video-takes"].Get.Parameters
+	for _, name := range []string{"beforeTakeId", "groupMemberShotId"} {
+		if !slices.ContainsFunc(params, func(p parameter) bool {
+			return p.Name == name && p.In == "query" && !p.Required && p.Schema.Type == "string"
+		}) {
+			t.Fatalf("video history must accept optional %s", name)
+		}
+	}
+	schemas := spec.Components.Schemas
+	createLook := spec.Paths["/dramas/{id}/cast/{castId}/looks"].Post.RequestBody.Content["application/json"].Schema
+	for _, body := range []dramaOpenAPIContractSchema{schemas["CreateDramaCastRequest"], createLook} {
+		if !slices.ContainsFunc(body.AllOf, func(item dramaOpenAPIContractSchema) bool {
+			return item.Properties["styleDraft"].Ref == "#/components/schemas/NewDramaCastStyleDraft"
+		}) {
+			t.Fatal("new assets and looks must accept a text-only style draft")
+		}
+	}
+	if !slices.ContainsFunc(schemas["DramaCastImageOptions"].AllOf, func(item dramaOpenAPIContractSchema) bool {
+		return item.Properties["styleDraft"].Ref == "#/components/schemas/DramaCastStyleDraft"
+	}) {
+		t.Fatal("saved image options must expose the inactive style draft")
+	}
+	for name, limit := range map[string]int{"NewDramaCastStyleDraft": 0, "DramaCastStyleDraft": 8} {
+		if !slices.ContainsFunc(schemas[name].AllOf, func(item dramaOpenAPIContractSchema) bool {
+			maxItems := item.Properties["styleReferenceIds"].MaxItems
+			return maxItems != nil && *maxItems == limit
+		}) {
+			t.Fatalf("%s must limit styleReferenceIds to %d", name, limit)
+		}
 	}
 }
 

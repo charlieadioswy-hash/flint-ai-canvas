@@ -367,7 +367,7 @@ function SegmentToolbar({
                     复制提示词
                 </Button>
             </div>
-            <p className="drama-sdx-hint">已改为仅支持逐镜生成分镜视频：请在下方镜头列表中为每个分镜生成视频，再前往成片页合成。</p>
+            <p className="drama-sdx-hint">可在下方逐镜生成视频，或到分镜管理选择多个连续镜头生成一条视频。可用时长取决于所选模型。</p>
         </section>
     );
 }

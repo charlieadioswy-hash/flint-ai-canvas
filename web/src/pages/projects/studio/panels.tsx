@@ -74,7 +74,7 @@ import { uploadResourceFile } from "@/services/api/resources";
 import { DramaTakeList } from "./take-list";
 import { CastLibraryPicker } from "./cast-library-picker";
 import { CastVoiceField, CastVoicePreview } from "./cast-voice";
-import { CastImageOptions, castImageOptionsDraft, castImageReferenceError, mergeCastImageOptions } from "./cast-image-options";
+import { CastImageOptions, castImageOptionsDraft, castImageReferenceError } from "./cast-image-options";
 import { CastViews, CastViewWorkspace, type SelectedCastView } from "./cast-views";
 import { CastHistoryDragProvider, useCastHistoryDrag, type CastHistoryImage } from "./cast-history-drag";
 import { CastLooks } from "./cast-looks";
@@ -84,7 +84,8 @@ import { useDramaOperationScope } from "./use-drama-operation-scope";
 import { CastImageNotSubmittedError, useCastImageQuote } from "./use-cast-image-quote";
 import { WorkflowBatch } from "../workflow-batch";
 import { generationLabel } from "../workflow-generation";
-import { CastImageFields, type CastImageFieldsValue } from "./cast-image-fields";
+import { CastImageFields, useCastImageDraft } from "./cast-image-fields";
+import { castImageFieldsFrom, mergeCastImageEdit } from "./cast-image-edit";
 import { CastCreateDialog } from "./cast-create-dialog";
 import { CastProjectImport } from "./cast-project-import";
 import "./cast-editor-workspace.css";
@@ -555,10 +556,9 @@ function CastEditorForm({
     const [aliases, setAliases] = useState(parseList(cast.aliasesJson));
     const [appearance, setAppearance] = useState(cast.appearance);
     const [voiceInstructions, setVoiceInstructions] = useState(cast.voiceInstructions);
-    const [imageFields, setImageFields] = useState<CastImageFieldsValue>({ imagePrompt: cast.imagePrompt || "", imageStyleId: cast.imageStyleId || "", imageStyleName: cast.imageStyleName || "", imageStylePrompt: cast.imageStylePrompt || "" });
+    const { imageFields, imageOptions, setImageDraft, changeImageFields, setImageOptions, rebaseImageDraft } = useCastImageDraft(cast);
     const [from, setFrom] = useState<number | null>(cast.lookFromChapter || null);
     const [to, setTo] = useState<number | null>(cast.lookToChapter || null);
-    const [imageOptions, setImageOptions] = useState(() => castImageOptionsDraft(cast.imageOptionsJson));
     const [referenceUploadPending, setReferenceUploadPending] = useState(false);
     const [libraryPickPending, setLibraryPickPending] = useState(false);
     const [baselineCast, setBaselineCast] = useState(cast);
@@ -590,7 +590,7 @@ function CastEditorForm({
         episodeId,
         cast: baselineCast,
         revision: summary.data?.production.revision,
-        draft: { name, appearance, ...imageFields, imageOptions: imageOptions.options },
+        draft: { name, appearance, ...imageFields, imageOptions: { ...imageOptions.options, styleDraft: undefined } },
         failedLooks: isLook ? [] : looks.filter((look) => look.imageStatus === "failed"),
         enabled: !selectedView && Boolean(summary.data) && !cast.locked && !mediaBusy(cast.imageStatus) && !imageOptions.corrupt && generationNotice?.kind !== "uncertain",
     });
@@ -623,17 +623,19 @@ function CastEditorForm({
             for (const key of Object.keys(fields) as Array<keyof typeof fields>) {
                 if (JSON.stringify(fields[key]) !== JSON.stringify(previous[key])) Object.assign(changed, { [key]: fields[key] });
             }
-            const write = async (revision: number, current: DramaCast) => {
+            const mergeOptions = (current: DramaCast, currentOptions = castImageOptionsDraft(current.imageOptionsJson)) => {
+                if (currentOptions.corrupt && !previous.imageOptions.corrupt) throw new Error("最新图片设置无法读取，修改已保留，请重新配置后重试");
+                return mergeCastImageEdit(previous.imageOptions.options, value.imageOptions.options, currentOptions.options, { previous, value, current });
+            };
+            const write = async (revision: number, current: DramaCast, edit = mergeOptions(current)) => {
+                const { imageOptions, styleFields } = edit;
                 const revisions = { expectedRevision: revision, expectedCastRevision: current.revision };
                 const merged: Omit<typeof draft, "imageOptions"> = {
                     name: current.lookName || current.name,
                     aliases: parseList(current.aliasesJson),
                     appearance: current.appearance,
                     voiceInstructions: current.voiceInstructions,
-                    imagePrompt: current.imagePrompt || "",
-                    imageStyleId: current.imageStyleId || "",
-                    imageStyleName: current.imageStyleName || "",
-                    imageStylePrompt: current.imageStylePrompt || "",
+                    ...castImageFieldsFrom(current),
                     from: isLook ? current.lookFromChapter || 0 : 0,
                     to: isLook ? current.lookToChapter || 0 : 0,
                 };
@@ -641,10 +643,8 @@ function CastEditorForm({
                 for (const key of Object.keys(merged) as Array<keyof typeof merged>) {
                     if (JSON.stringify(value[key]) !== JSON.stringify(previous[key])) Object.assign(merged, { [key]: value[key] });
                 }
-                const currentOptions = castImageOptionsDraft(current.imageOptionsJson);
-                if (currentOptions.corrupt && !previous.imageOptions.corrupt) throw new Error("最新图片设置无法读取，修改已保留，请重新配置后重试");
-                const imageOptions = mergeCastImageOptions(previous.imageOptions.options, value.imageOptions.options, currentOptions.options);
                 if (isLook) {
+                    Object.assign(merged, styleFields);
                     const { look } = await updateDramaCastLook(projectId, cast.id, {
                         lookName: merged.name,
                         appearance: merged.appearance,
@@ -661,7 +661,7 @@ function CastEditorForm({
                     });
                     return { cast: look, imageOptions };
                 }
-                const result = await updateDramaCast(projectId, cast.id, { ...changed, imageOptions, ...revisions });
+                const result = await updateDramaCast(projectId, cast.id, { ...changed, ...styleFields, imageOptions, ...revisions });
                 return { cast: result.cast, imageOptions };
             };
             let written: Awaited<ReturnType<typeof write>>;
@@ -687,41 +687,34 @@ function CastEditorForm({
                     throw error;
                 revisionRef.current = latestSummary.production.revision;
                 const currentImageOptions = castImageOptionsDraft(current.imageOptionsJson);
-                const mergedImageOptions = mergeCastImageOptions(previous.imageOptions.options, value.imageOptions.options, currentImageOptions.options);
-                const referenceConflict = castImageReferenceError(mergedImageOptions);
+                const mergedEdit = mergeOptions(current, currentImageOptions);
+                const referenceConflict = castImageReferenceError(mergedEdit.imageOptions);
                 try {
                     if (referenceConflict) throw new Error(referenceConflict);
-                    written = await write(latestSummary.production.revision, current);
+                    written = await write(latestSummary.production.revision, current, mergedEdit);
                 } catch (retryError) {
                     const rejected = retryError instanceof ApiError && [retryError.status, retryError.code].some((status) => status === 400 || status === 422);
                     if (!referenceConflict && !rejected) throw retryError;
                     if (!operation.isCurrent(ticket) || currentImageOptions.corrupt || JSON.stringify(currentImageOptions) === JSON.stringify(previous.imageOptions)) throw retryError;
                     // Show the merged options so a user can resolve a reference or model conflict on the current revision.
-                    const mergedDraft = { ...currentImageOptions, options: mergedImageOptions, corrupt: false };
-                    saveAttempt.current = JSON.stringify({ ...value, imageOptions: mergedDraft });
+                    const mergedDraft = { ...currentImageOptions, options: mergedEdit.imageOptions, corrupt: false };
+                    const mergedStyle = mergedEdit.styleFields;
+                    rebaseImageDraft(value, value.imageOptions.options, mergedStyle ?? value, mergedDraft);
+                    saveAttempt.current = JSON.stringify({ ...value, ...mergedStyle, imageOptions: mergedDraft });
                     const baselineSnapshot = JSON.stringify({ ...previous, imageOptions: currentImageOptions });
                     baselineRef.current = current;
                     savedSnapshotRef.current = baselineSnapshot;
                     setBaselineCast(current);
                     setSavedSnapshot(baselineSnapshot);
-                    setImageOptions((currentDraft) => ({
-                        ...mergedDraft,
-                        options: mergeCastImageOptions(value.imageOptions.options, currentDraft.options, mergedDraft.options),
-                        corrupt: currentDraft.corrupt,
-                    }));
                     throw retryError;
                 }
             }
             if (!operation.isCurrent(ticket)) return;
             const updated = written.cast;
             const savedImageOptions = updated.imageOptionsJson === undefined ? { options: written.imageOptions, corrupt: false } : castImageOptionsDraft(updated.imageOptionsJson);
-            const committedSnapshot = JSON.stringify({ ...value, imageOptions: savedImageOptions });
-            // Rebase options changed while this request was in flight onto the saved configuration.
-            setImageOptions((current) => ({
-                ...savedImageOptions,
-                options: mergeCastImageOptions(value.imageOptions.options, current.options, savedImageOptions.options),
-                corrupt: savedImageOptions.corrupt || current.corrupt,
-            }));
+            const savedStyle = castImageFieldsFrom(updated);
+            rebaseImageDraft(value, value.imageOptions.options, savedStyle, savedImageOptions);
+            const committedSnapshot = JSON.stringify({ ...value, ...savedStyle, imageOptions: savedImageOptions });
             saveAttempt.current = "";
             baselineRef.current = updated;
             savedSnapshotRef.current = committedSnapshot;
@@ -872,12 +865,11 @@ function CastEditorForm({
         setAliases(parseList(cast.aliasesJson));
         setAppearance(cast.appearance);
         setVoiceInstructions(cast.voiceInstructions);
-        const imageFields = { imagePrompt: cast.imagePrompt || "", imageStyleId: cast.imageStyleId || "", imageStyleName: cast.imageStyleName || "", imageStylePrompt: cast.imageStylePrompt || "" };
-        setImageFields(imageFields);
+        const imageFields = castImageFieldsFrom(cast);
         setFrom(cast.lookFromChapter || null);
         setTo(cast.lookToChapter || null);
         const imageOptions = castImageOptionsDraft(cast.imageOptionsJson);
-        setImageOptions(imageOptions);
+        setImageDraft({ imageFields, imageOptions });
         setBaselineCast(cast);
         baselineRef.current = cast;
         saveAttempt.current = "";
@@ -1041,28 +1033,32 @@ function CastEditorForm({
                     {selectedView ? (
                         selectedView.renderSettings({ status: viewActionStatus, secondary: viewSecondaryActions, buttons: viewActionButtons })
                     ) : (
-                        <>
-                            <CastImageOptions
-                                projectId={projectId}
-                                episodeId={episodeId}
-                                cast={cast}
-                                disabled={editBlocked}
-                                onChanged={onChanged}
-                                value={imageOptions}
-                                onChange={setImageOptions}
-                                onReferenceUploadPendingChange={setReferenceUploadPending}
-                            />
-                            <CastImageFields
-                                projectId={projectId}
-                                episodeId={episodeId}
-                                dramaType={dramaType}
-                                castId={cast.id}
-                                appearance={appearance}
-                                value={imageFields}
-                                disabled={editBlocked}
-                                onChange={(patch) => setImageFields((current) => ({ ...current, ...patch }))}
-                            />
-                        </>
+                        <CastImageOptions
+                            projectId={projectId}
+                            episodeId={episodeId}
+                            cast={cast}
+                            disabled={editBlocked}
+                            onChanged={onChanged}
+                            value={imageOptions}
+                            onChange={setImageOptions}
+                            onReferenceUploadPendingChange={setReferenceUploadPending}
+                            renderStyleFields={(references) => (
+                                <CastImageFields
+                                    key="style"
+                                    projectId={projectId}
+                                    episodeId={episodeId}
+                                    dramaType={dramaType}
+                                    castId={cast.id}
+                                    appearance={appearance}
+                                    value={imageFields}
+                                    options={imageOptions.options}
+                                    disabled={editBlocked || referenceUploadPending}
+                                    onChange={changeImageFields}
+                                >
+                                    {references}
+                                </CastImageFields>
+                            )}
+                        />
                     )}
                 </div>
             </section>

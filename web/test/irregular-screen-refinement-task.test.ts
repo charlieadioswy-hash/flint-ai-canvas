@@ -244,6 +244,45 @@ test("edits the accepted raster directly and returns the persisted raw provider 
     expect(requests[0].input?.controlNet).toBeUndefined();
 });
 
+test("精修优先使用等比画幅，无等比选项时使用模型声明的近似预设", async () => {
+    const channel = structuredClone(images);
+    const profile = channel.modelCosts!.find((cost) => cost.model === "ratio-match")!.capabilityConfig!.image!;
+    const preset = { tier: "1k", ratio: "16:9", width: 1824, height: 1024, size: "1824x1024" };
+    profile.size = { parameter: "size", values: [preset.size], default: preset.size, allowCustom: false, presets: [preset] };
+    profile.parameters = [{ name: "size", label: "尺寸", type: "string", values: profile.size.values, default: preset.size, encoding: "pixels" }];
+    const modelConfig = { ...config, channels: [text, channel] };
+    const input = { ...review, editPrompt: "Brighten the scene." };
+    const { requests, run } = backendFixture({ images: [image("refined")] });
+    const signal = new AbortController().signal;
+    expect(pickScreenRefinementModels(modelConfig, frame).imageModels).toContain(matching);
+    await editScreenRefinement(modelConfig, matching, input, signal, run);
+    expect(requests[0].input?.config).toMatchObject({ size: preset.size });
+    profile.size.values.push("1920x1080");
+    await editScreenRefinement(modelConfig, matching, { ...input, operationId: "next" }, signal, run);
+    expect(requests[1].input?.config).toMatchObject({ size: "1920x1080" });
+});
+
+test("画面调整允许屏内位移与透视变化，出图和校对均保留物理边界", async () => {
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
+    const signal = new AbortController().signal;
+    const reviewing = backendFixture({ text: JSON.stringify(assessment) });
+    const editing = backendFixture({ images: [image("refined")] });
+    const editPrompt = "把熊猫移到前景，矫正地面透视";
+    const input = { ...review, manual: true as const, editMode: "composition" as const, referenceMode: "multi" as const, previous: review.base, previousPrompt: editPrompt, round: 1 };
+    await editScreenRefinement(modelConfig, gpt, { ...input, current: review.base, editPrompt }, signal, editing.run);
+    await assessScreenRefinement(modelConfig, six, input, signal, reviewing.run);
+    for (const { prompt } of [editing.requests[0], reviewing.requests[0]]) {
+        expect(prompt).toContain(editPrompt);
+        expect(prompt).toContain("border, corners, cutouts, folds, seams");
+        expect(prompt).toContain("allow changes to subject placement and scale");
+        expect(prompt).not.toContain("Keep its camera");
+        expect(prompt).not.toContain("Preserve the artwork's staging");
+        expect(prompt).not.toContain("original foreground align");
+    }
+    expect(reviewing.requests[0].prompt).toContain("are not structural drift");
+    expect(reviewing.requests[0].prompt).toContain("Omit editPrompt");
+});
+
 test("pairs the same structural and subject references with numbered review and edit prompts", async () => {
     const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
     const signal = new AbortController().signal;

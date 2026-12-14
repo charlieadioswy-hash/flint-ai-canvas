@@ -584,9 +584,22 @@ func (s *Service) saveDramaShotMedia(userID, projectID, shotID, kind string, req
 			return repo.SaveDramaShotMediaGroupReferences(&row, *req.ExpectedRevision)
 		}
 		row.TaskID = ""
-		row.Status, row.ScriptHash = "idle", dramaShotScriptHash(*shot)
-		if row.ResourceID != "" {
-			row.Status = "stale"
+		// 生成配置只影响下一次提交，保留已采用视频的脚本指纹和过期状态。
+		if kind != "video" || row.CurrentTakeID == "" || row.ResourceID == "" {
+			row.Status, row.ScriptHash = "idle", dramaShotScriptHash(*shot)
+			if row.ResourceID != "" {
+				row.Status = model.DramaMediaStale
+			}
+		} else if row.Status == model.DramaMediaQueued || row.Status == model.DramaMediaRunning {
+			// 失败、取消或尚未回写的重做仍绑定任务，解除绑定前按合成规则核对原版本。
+			slot, err := repo.DramaShotVideoSlot(projectID, userID, shotID)
+			if err != nil {
+				return err
+			}
+			row.Status, row.ScriptHash = model.DramaMediaStale, slot.AdoptedScriptHash
+			if slot.HasTake && row.ScriptHash == dramaShotScriptHash(*shot) {
+				row.Status = model.DramaMediaReady
+			}
 		}
 		return repo.SaveDramaShotMediaConfig(&row, *req.ExpectedRevision)
 	})

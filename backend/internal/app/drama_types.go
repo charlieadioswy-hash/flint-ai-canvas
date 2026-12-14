@@ -823,6 +823,7 @@ type SetDramaCastVoiceRequest struct {
 // DramaCastLookRequest 新增或修改一套角色造型：LookName 造型名，Appearance 这套造型的外观，
 // FromChapter / ToChapter 默认适用的原著章节号（从 1 起，0 或 nil 表示该端不限）。
 type DramaCastLookRequest struct {
+	StyleDraft           *DramaCastStyleDraft   `json:"styleDraft,omitempty"`
 	EpisodeID            string                 `json:"episodeId,omitempty"`
 	ExpectedRevision     *int64                 `json:"expectedRevision,omitempty"`
 	ExpectedCastRevision *int64                 `json:"expectedCastRevision,omitempty"`
@@ -839,18 +840,19 @@ type DramaCastLookRequest struct {
 }
 
 type CreateDramaCastRequest struct {
-	ExpectedRevision  *int64   `json:"expectedRevision,omitempty"`
-	EpisodeID         string   `json:"episodeId,omitempty"`
-	Kind              string   `json:"kind"`
-	Name              string   `json:"name"`
-	Aliases           []string `json:"aliases"`
-	Appearance        string   `json:"appearance"`
-	Description       string   `json:"description"`
-	VoiceInstructions string   `json:"voiceInstructions"`
-	ImagePrompt       string   `json:"imagePrompt"`
-	ImageStyleID      string   `json:"imageStyleId"`
-	ImageStyleName    string   `json:"imageStyleName"`
-	ImageStylePrompt  string   `json:"imageStylePrompt"`
+	StyleDraft        *DramaCastStyleDraft `json:"styleDraft,omitempty"`
+	ExpectedRevision  *int64               `json:"expectedRevision,omitempty"`
+	EpisodeID         string               `json:"episodeId,omitempty"`
+	Kind              string               `json:"kind"`
+	Name              string               `json:"name"`
+	Aliases           []string             `json:"aliases"`
+	Appearance        string               `json:"appearance"`
+	Description       string               `json:"description"`
+	VoiceInstructions string               `json:"voiceInstructions"`
+	ImagePrompt       string               `json:"imagePrompt"`
+	ImageStyleID      string               `json:"imageStyleId"`
+	ImageStyleName    string               `json:"imageStyleName"`
+	ImageStylePrompt  string               `json:"imageStylePrompt"`
 }
 
 type DeleteDramaCastRequest struct {

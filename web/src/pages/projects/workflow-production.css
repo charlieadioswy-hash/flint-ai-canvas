@@ -112,12 +112,22 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 36px;
+    padding-inline: var(--space-3);
     height: 36px;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
     border-radius: var(--radius-md);
     background: var(--drama-sunken);
     color: var(--drama-muted);
     font-size: var(--fs-label);
+}
+
+.drama-workflow-production-episode > header > h3 {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-width: 0;
+    overflow-wrap: anywhere;
 }
 
 .drama-workflow-production-episode h3 {

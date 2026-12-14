@@ -4,7 +4,7 @@ import { hasScreenPromptChinese } from "./screen-wizard-prompt-translation";
 
 export const containsChinese = (text: string) => /\p{Script=Han}/u.test(text);
 
-export type ScreenPromptReferenceRole = "structure" | "subject";
+export type ScreenPromptReferenceRole = "structure" | "subject" | "style";
 
 export type ScreenPromptOptimizationInput = {
     positive: string;
@@ -52,6 +52,7 @@ export function buildScreenPromptOptimization(input: ScreenPromptOptimizationInp
         structure: input.structure === "uv" ? "the UV projection guide. Use it only for the screen geometry and visible structural landmarks." : "the display-area mask. Use only its visible silhouette and openings.",
         subject:
             "the subject reference for this text step only. Observe the subject's identity and count, pose, silhouette, visible material, relative proportions, and distinguishing details. Ignore the reference's background, staging, lighting, and camera geometry.",
+        style: "the visual style reference for this text step only. Describe its palette, rendering technique, texture and lighting in the positive prompt, respecting explicit user choices. Do not copy its characters, objects, text, composition, perspective or screen geometry.",
     };
     const referenceInstructions = attachedRoles.map((role, index) => `Image ${index + 1} is ${roleInstructions[role]}`).join(" ");
     const supportsNegative = input.supportsNegative !== false;

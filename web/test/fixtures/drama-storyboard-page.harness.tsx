@@ -180,7 +180,18 @@ let episodeWriteFailure = false;
 let generationFailure = false;
 let generationHold: Promise<void> | undefined;
 let generationBase: DramaSummary | undefined;
+const groupReads = mock(async (_project: string, _episode: string, { beforeTakeId }: { beforeTakeId?: string; groupMemberShotId?: string }) => {
+    const group = { kind: "group", ownerId: "group-1", shotIds: ["s2", "s3"], status: "ready", id: "take-3", resourceId: "group-video", version: 3 };
+    if (!beforeTakeId) return { takes: [group], nextBeforeTakeId: group.id };
+    return {
+        takes: [
+            { ...group, id: "take-2", version: 2, resourceId: "earlier-video" },
+            { ...group, id: "old", ownerId: "old-group", shotIds: ["s2", "removed"], version: 1, resourceId: "old-video" },
+        ],
+    };
+});
 mock.module("@/services/api/drama", () => ({
+    listDramaEpisodeVideoTakes: groupReads,
     insertDramaShot: async (projectId: string, shotId: string, position: "before" | "after") => {
         inserted.push({ projectId, shotId, position });
         await insertResponse;
@@ -482,6 +493,85 @@ async function choose(host: HTMLElement, label: string, value: string) {
 }
 const waitGeneration = () => act(async () => new Promise((resolve) => setTimeout(resolve, 400)));
 
+test("关联多镜头按需分页，只打开原组合，缺失镜头的旧版仍可播放", async () => {
+    const open = mock((_shots: DramaShot[]) => undefined);
+    groupReads.mockClear();
+    const view = await mount(
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={detail}
+            castById={new Map()}
+            status="all"
+            onChanged={() => undefined}
+            onOpenShot={() => undefined}
+            onEditShot={() => undefined}
+            onOpenCast={() => undefined}
+            onOpenShotGroup={open}
+        />,
+    );
+    try {
+        expect(groupReads).not.toHaveBeenCalled();
+        await click(view.host, "关联多镜头：分镜 2");
+        await act(settle);
+        expect(view.host.textContent).toContain("已加载 1 个组合");
+        await click(view.host, "加载更早版本");
+        await act(settle);
+        expect(groupReads.mock.calls.map(([project, episode, query]) => [project, episode, query])).toEqual([
+            ["p", "e", { beforeTakeId: undefined, groupMemberShotId: "s2" }],
+            ["p", "e", { beforeTakeId: "take-3", groupMemberShotId: "s2" }],
+        ]);
+        expect(view.host.textContent).toContain("共 2 个组合");
+        expect(view.host.textContent).toContain("播放版本 2");
+        expect(view.host.textContent).toContain("第 2–3 镜");
+        expect(view.host.textContent).toContain("镜头已变更");
+        expect([...view.host.querySelectorAll("button")].filter((node) => node.textContent === "打开组合")).toHaveLength(1);
+        await click(view.host, "播放版本 1");
+        expect(view.host.querySelector(".drama-storyboard-shot-video-preview")?.getAttribute("src")).toBe("/resources/old-video");
+        await click(view.host, "打开组合");
+        expect(open.mock.calls[0][0].map(({ id }) => id)).toEqual(["s2", "s3"]);
+    } finally {
+        await view.close();
+    }
+});
+
+test("同一镜头的不同组合独立列出，版本号相同仍能播放和打开指定组合", async () => {
+    const open = mock((_shots: DramaShot[]) => undefined);
+    const left = { kind: "group", ownerId: "left", shotIds: ["s1", "s2"], status: "ready", id: "left-1", resourceId: "video-left", version: 1 };
+    const right = { ...left, ownerId: "right", shotIds: ["s2", "s3"], id: "right-1", resourceId: "video-right" };
+    groupReads.mockResolvedValueOnce({ takes: [{ ...left, id: "left-2", version: 2, resourceId: "video-left-2" }, right, left] });
+    const view = await mount(
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={detail}
+            castById={new Map()}
+            status="all"
+            onChanged={() => undefined}
+            onOpenShot={() => undefined}
+            onEditShot={() => undefined}
+            onOpenCast={() => undefined}
+            onOpenShotGroup={open}
+        />,
+    );
+    try {
+        expect(view.host.textContent).not.toContain("生成本段");
+        await click(view.host, "关联多镜头：分镜 2");
+        await act(settle);
+        expect(view.host.textContent).toContain("共 2 个组合");
+        expect(view.host.querySelector('[aria-label="第 1–2 镜"]')?.textContent).toContain("播放版本 2");
+        expect(view.host.querySelector('[aria-label="第 2–3 镜"]')?.textContent).not.toContain("播放版本 2");
+        await click(view.host, "播放第 2–3 镜 · 版本 1");
+        expect(view.host.querySelector(".drama-storyboard-shot-video-preview")?.getAttribute("src")).toBe("/resources/video-right");
+        await click(view.host, "播放第 1–2 镜 · 版本 1");
+        expect(view.host.querySelector(".drama-storyboard-shot-video-preview")?.getAttribute("src")).toBe("/resources/video-left");
+        await click(view.host, "打开组合 · 第 2–3 镜");
+        expect(open.mock.calls[0][0].map(({ id }) => id)).toEqual(["s2", "s3"]);
+    } finally {
+        await view.close();
+    }
+});
+
 test("多选跨剧情段保留选择，阻止不连续组合，按镜头顺序打开编辑器", async () => {
     const open = mock((_shots: DramaShot[]) => undefined);
     const view = await mount(
@@ -658,7 +748,7 @@ test("卡片减号在确认后只删除当前镜头并保留当前段", async ()
             }),
         );
         expect(view.host.querySelector('nav button[aria-pressed="true"]')?.getAttribute("aria-label")).toBe("查看第 2 段：打开灯");
-        expect(view.host.querySelector<HTMLInputElement>('input[aria-label="选择第 1 集第 2 段"]')?.checked).toBe(true);
+        expect(view.host.querySelector<HTMLInputElement>('input[aria-label="选择第1集第 2 段"]')?.checked).toBe(true);
         expect([...view.host.querySelectorAll(".drama-storyboard-shot h5")].map((name) => name.textContent)).toEqual(["门口停留"]);
     } finally {
         await view.close();
@@ -788,6 +878,44 @@ test("新增期间从重拆窗口打开段编辑时，回执只刷新分镜", as
             await settle();
         });
         insertResponse = undefined;
+        await view.close();
+    }
+});
+
+test("新增期间打开关联多镜头，插镜回执只刷新列表，不打断历史查看", async () => {
+    const response = Promise.withResolvers<void>();
+    const refresh = mock(() => undefined);
+    const edit = mock(() => undefined);
+    const view = await mount(
+        <WorkflowStoryboardPage
+            {...segmentActions}
+            summary={summary}
+            detail={secondSegmentDetail}
+            castById={new Map()}
+            status="all"
+            onChanged={refresh}
+            onOpenShot={() => undefined}
+            onEditShot={edit}
+            onOpenCast={() => undefined}
+            onOpenShotGroup={() => undefined}
+        />,
+    );
+    try {
+        insertResponse = response.promise;
+        await click(view.host, "查看第 2 段：打开灯");
+        await click(view.host, "在此后增加镜头：开灯");
+        await click(view.host, "关联多镜头：开灯");
+        expect(refresh).not.toHaveBeenCalled();
+        await act(async () => {
+            response.resolve();
+            await settle();
+        });
+        expect(refresh).toHaveBeenCalledTimes(1);
+        expect(edit).not.toHaveBeenCalled();
+        expect(view.host.querySelector('[role="dialog"][aria-label="第 3 镜 · 关联多镜头"]')).not.toBeNull();
+    } finally {
+        insertResponse = undefined;
+        response.resolve();
         await view.close();
     }
 });
@@ -1208,8 +1336,8 @@ test("提示词重试与旧版段视频预览只操作定位的真实段，勾�
         await click(view.host, "预览旧版段视频");
         expect(view.host.querySelector("[aria-label='第 2 段视频预览'] video")?.getAttribute("src")).toBe("/resources/previous-segment-video");
         await act(async () => {
-            view.host.querySelector<HTMLInputElement>("[aria-label='选择第 1 集第 2 段']")!.click();
-            view.host.querySelector<HTMLInputElement>("[aria-label='选择第 1 集全部 2 段']")!.click();
+            view.host.querySelector<HTMLInputElement>("[aria-label='选择第1集第 2 段']")!.click();
+            view.host.querySelector<HTMLInputElement>("[aria-label='选择第1集全部 2 段']")!.click();
             await settle();
         });
         expect(selected).toEqual([

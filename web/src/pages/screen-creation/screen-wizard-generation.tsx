@@ -61,14 +61,16 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
             {(protocol === "liblib-image" || Boolean(controls.advanced.additionalNetwork?.length)) && (
                 <LiblibLoraFields value={controls.advanced.additionalNetwork} profile={controls.profile?.lora} protocol={protocol} disabled={disabled} onChange={(additionalNetwork) => controls.setAdvanced({ additionalNetwork })} />
             )}
-            <WizardText label="光照方向与氛围" required value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="可在第 2 步选择预设，或直接填写" />
-            <WizardText
-                label="表面材质"
-                required
-                value={fields.finish}
-                setValue={(finish) => onChange({ finish })}
-                hint="写明屏内画面中墙面、地面或主体的材质，可补充纹理和反光效果。边框材质与造型在第 2 步填写。例如，地面为哑光深灰石材，墙面为细纹磨砂混凝土。"
-            />
+            <details className="screen-wizard-details">
+                <summary>光照与表面材质（可选）</summary>
+                <WizardText label="光照方向与氛围" value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="可在第 2 步选择预设，或直接填写" />
+                <WizardText
+                    label="表面材质"
+                    value={fields.finish}
+                    setValue={(finish) => onChange({ finish })}
+                    hint="写明屏内画面中墙面、地面或主体的材质，可补充纹理和反光效果。边框材质与造型在第 2 步填写。例如，地面为哑光深灰石材，墙面为细纹磨砂混凝土。"
+                />
+            </details>
             <div className="screen-wizard-duo">
                 <label className="screen-creation-field">
                     <span>交付尺寸</span>
@@ -122,22 +124,28 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
     const disabled = controls.busy || controls.uploading || controls.loading;
     const { protocol } = screenModelDefaults(controls.config, controls.model);
     const prompt = screenWizardPrompt(fields);
-    const sourcePrompt = screenWizardStructuredPrompt(fields);
+    const restorePrompt = fields.manualPrompt || fields.promptOverride.trim() ? screenWizardStructuredPrompt(fields) : undefined;
     const picker = controls.promptOptimizationPicker;
+    const cached = controls.cachedOptimization;
     const triggerWords = (controls.advanced.additionalNetwork || []).flatMap((selection) => controls.profile?.lora?.models.find((entry) => entry.id.toLowerCase() === selection.modelId.toLowerCase())?.triggerWords || []);
-    const triggers = [...new Set(triggerWords)].filter((word) => !prompt.includes(word));
-    const editPrompt = (value: string) => {
-        if (value === prompt) return;
-        const manualPrompt = value !== sourcePrompt;
-        onChange({ promptOverride: manualPrompt ? value : "", manualPrompt });
-    };
+    const triggers = [...new Set(triggerWords)].filter((word) => !(cached?.positive ?? prompt).includes(word));
     return (
         <section className="screen-wizard-panel" aria-label="画面提示词">
             <details className="screen-wizard-prompt-disclosure" open>
                 <summary>画面提示词</summary>
                 <fieldset disabled={disabled} className="screen-wizard-fields">
+                    {cached ? (
+                        <details className="screen-wizard-details">
+                            <summary>生成时将复用上次 AI 优化结果，点击查看</summary>
+                            <p className="screen-wizard-prompt">{cached.positive}</p>
+                            {cached.negative && <p className="screen-wizard-prompt">负向提示词　{cached.negative}</p>}
+                        </details>
+                    ) : (
+                        restorePrompt !== undefined && !controls.optimizeBeforeGeneration && <p className="screen-creation-hint">生成时使用当前提示词。若修改过分步描述或参考图，可恢复分步描述后重新优化。</p>
+                    )}
                     <ScreenWizardPromptEditor
-                        sourcePrompt={sourcePrompt}
+                        draft={Boolean(cached || controls.optimizeBeforeGeneration)}
+                        restorePrompt={restorePrompt}
                         prompt={prompt}
                         negativePrompt={protocol === "liblib-image" ? controls.advanced.negativePrompt : ""}
                         disabled={disabled}
@@ -164,8 +172,9 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
                         optimizationHint={controls.promptOptimization?.hint}
                         optimizationUnavailableReason={controls.promptOptimization ? undefined : controls.promptOptimizationUnavailableReason || "暂无可用的文本模型，可直接编辑提示词。"}
                         showNegative={protocol === "liblib-image"}
-                        onChange={(positive, negative) => {
-                            editPrompt(positive);
+                        onChange={(positive, negative, action) => {
+                            if (action === "restore") onChange({ promptOverride: "", manualPrompt: false });
+                            else if (action === "optimize" || positive !== prompt) onChange({ promptOverride: positive, manualPrompt: true });
                             if (protocol === "liblib-image" && negative !== controls.advanced.negativePrompt) controls.setAdvanced({ negativePrompt: negative });
                         }}
                     />

@@ -3,6 +3,7 @@ import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { Button, Dropdown, Input, Select } from "antd";
 import { ArrowDownWideNarrow, Clapperboard, Download, FileArchive, Film, Image, MoreVertical, Plus, Search } from "lucide-react";
 
+import { dramaEpisodeLabel, dramaEpisodeSubtitle } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { getDramaEpisode, getDramaWorkflowReadiness, renderDramaEpisode, type DramaEpisodeRow, type DramaSummary } from "@/services/api/drama";
@@ -45,6 +46,16 @@ const FILTERS: { value: Filter; label: string }[] = [
     { value: "failed", label: "失败" },
     { value: "done", label: "完成" },
 ];
+
+function EpisodeTitle({ episode }: { episode: DramaEpisodeRow }) {
+    const subtitle = dramaEpisodeSubtitle(episode.number, episode.title);
+    return (
+        <>
+            <h3>{dramaEpisodeLabel(episode.number)}</h3>
+            {subtitle ? <p title={subtitle}>{subtitle}</p> : null}
+        </>
+    );
+}
 
 function matches(episode: DramaEpisodeRow, filter: Filter) {
     const tone = episodeTone(episode);
@@ -106,11 +117,11 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
     const currentDetails = details.flatMap((detail, index) => (detail.data?.episode.id === selected[index]?.id && detail.data.episode.projectId === projectId ? [detail.data] : []));
     const scopeComplete = selected.length > 0 && !scopeLoading && !scopeFailed && currentDetails.length === selected.length;
     const segmentIds = scopeComplete ? [...new Set(currentDetails.flatMap((detail) => detail.segments.map((segment) => segment.id)))] : [];
-    const targetLabels = Object.fromEntries(currentDetails.flatMap((detail) => detail.segments.map((segment) => [segment.id, `第 ${detail.episode.number} 集 · 第 ${segment.index + 1} 段`])));
+    const targetLabels = Object.fromEntries(currentDetails.flatMap((detail) => detail.segments.map((segment) => [segment.id, `${dramaEpisodeLabel(detail.episode.number)} · 第 ${segment.index + 1} 段`])));
     const visible = useMemo(
         () =>
             summary.episodes
-                .filter((episode) => matches(episode, filter) && (!query || `${episode.number} ${episode.title} ${episode.synopsis}`.toLocaleLowerCase().includes(query)))
+                .filter((episode) => matches(episode, filter) && (!query || `${episode.number} ${episode.title} ${episode.synopsis} ${dramaEpisodeLabel(episode.number)}`.toLocaleLowerCase().includes(query)))
                 .sort((left, right) => {
                     const order = (sortBy === "updated" ? updatedTime(left) - updatedTime(right) : 0) || left.number - right.number;
                     return descending ? -order : order;
@@ -420,14 +431,14 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
                     {visible.map((episode) => (
                         <article className={`drama-workflow-episode-card${selection.has(episode.id) ? " is-selected" : ""}`} key={episode.id} data-tone={episodeTone(episode)}>
                             <label className="drama-workflow-episode-check">
-                                <input type="checkbox" aria-label={`选择第 ${episode.number} 集`} checked={selection.has(episode.id)} disabled={viewLocked} onChange={() => toggle(episode.id)} />
-                                <span className="sr-only">选择第 {episode.number} 集</span>
+                                <input type="checkbox" aria-label={`选择${dramaEpisodeLabel(episode.number)}`} checked={selection.has(episode.id)} disabled={viewLocked} onChange={() => toggle(episode.id)} />
+                                <span className="sr-only">选择{dramaEpisodeLabel(episode.number)}</span>
                             </label>
-                            <button className="drama-workflow-episode-open" type="button" aria-label={`打开第 ${episode.number} 集`} disabled={viewLocked} onClick={() => onOpenEpisode(episode.id, episodeWorkflowEntryStep(episode))}>
+                            <button className="drama-workflow-episode-open" type="button" aria-label={`打开${dramaEpisodeLabel(episode.number)}`} disabled={viewLocked} onClick={() => onOpenEpisode(episode.id, episodeWorkflowEntryStep(episode))}>
                                 <div className="drama-workflow-episode-cover">
                                     <MediaThumb
                                         resourceId={episode.finalResourceId}
-                                        alt={`第 ${episode.number} 集成片封面`}
+                                        alt={`${dramaEpisodeLabel(episode.number)}成片封面`}
                                         fallback={
                                             <span>
                                                 <Image className="size-6" aria-hidden />
@@ -437,8 +448,7 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
                                     />
                                 </div>
                                 <div className="drama-workflow-episode-title">
-                                    <h3>第 {episode.number} 集</h3>
-                                    <p title={episode.title}>{episode.title || "未命名分集"}</p>
+                                    <EpisodeTitle episode={episode} />
                                     <span className="drama-workflow-episode-type">{dramaTypeLabel(summary.production.settings.dramaType) || summary.production.settings.styleName || "未设置剧集类型"}</span>
                                     {updatedTime(episode) ? <time dateTime={episode.updatedAt}>{new Date(updatedTime(episode)).toLocaleString("zh-CN", { hour12: false })}</time> : <span>更新时间未知</span>}
                                 </div>
@@ -464,13 +474,13 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
                                     placement="bottomRight"
                                     menu={{
                                         items: [
-                                            { key: "open", label: `打开第 ${episode.number} 集`, onClick: () => onOpenEpisode(episode.id, episodeWorkflowEntryStep(episode)) },
+                                            { key: "open", label: `打开${dramaEpisodeLabel(episode.number)}`, onClick: () => onOpenEpisode(episode.id, episodeWorkflowEntryStep(episode)) },
                                             { key: "render", label: "合成本集成片", disabled: viewLocked, onClick: () => void prepare("render", [episode.id]) },
                                             { key: "download", label: "下载本集成片", disabled: viewLocked || !episode.finalResourceId, onClick: () => void prepare("download", [episode.id]) },
                                         ],
                                     }}
                                 >
-                                    <Button className="drama-workflow-episode-more" type="text" size="small" icon={<MoreVertical className="size-4" aria-hidden />} aria-label={`第 ${episode.number} 集更多操作`} disabled={viewLocked} />
+                                    <Button className="drama-workflow-episode-more" type="text" size="small" icon={<MoreVertical className="size-4" aria-hidden />} aria-label={`${dramaEpisodeLabel(episode.number)}更多操作`} disabled={viewLocked} />
                                 </Dropdown>
                             </footer>
                             <span className="sr-only">{episodeStatusText(episode)}</span>
@@ -561,9 +571,7 @@ function WorkflowEpisodesSession({ summary, onChanged, onOpenEpisode, onDirtyCha
                         <ol>
                             {result.items.map((item) => (
                                 <li key={item.episodeId} data-status={item.status}>
-                                    <strong>
-                                        第 {item.number} 集 · {item.title || "未命名分集"}
-                                    </strong>
+                                    <strong>{dramaEpisodeLabel(item.number, item.title)}</strong>
                                     <span>{item.note}</span>
                                     {item.status === "failed" || item.status === "uncertain" ? (
                                         <Button

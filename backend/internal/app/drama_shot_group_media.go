@@ -496,7 +496,7 @@ func (s *Service) DramaShotGroupMedia(userID, projectID, episodeID string, shotI
 	if err != nil {
 		return DramaShotGroupMediaView{}, err
 	}
-	takes, total, nextBeforeTakeID, err := s.dramaShotGroupHistory(userID, projectID, group.row.ShotID, beforeTakeID)
+	takes, total, nextBeforeTakeID, err := s.dramaShotGroupHistory(userID, &group.row, beforeTakeID)
 	if err != nil {
 		return DramaShotGroupMediaView{}, err
 	}
@@ -513,9 +513,9 @@ func (s *Service) DramaShotGroupMedia(userID, projectID, episodeID string, shotI
 	}, nil
 }
 
-func (s *Service) dramaShotGroupHistory(userID, projectID, groupID, beforeTakeID string) ([]DramaShotMediaTakeView, int, string, error) {
+func (s *Service) dramaShotGroupHistory(userID string, row *model.DramaShotMedia, beforeTakeID string) ([]DramaShotMediaTakeView, int, string, error) {
 	if beforeTakeID == "" {
-		takes, total, err := s.dramaShotMediaTakeViews(userID, projectID, groupID, "video")
+		takes, total, err := s.dramaShotMediaTakeViews(userID, row)
 		next := ""
 		if len(takes) > 0 && total > len(takes) {
 			next = takes[len(takes)-1].ID
@@ -523,11 +523,11 @@ func (s *Service) dramaShotGroupHistory(userID, projectID, groupID, beforeTakeID
 		return takes, total, next, err
 	}
 	const pageSize = 50
-	takes, err := s.repo.DramaTakesBefore(projectID, groupID, "shot_video", beforeTakeID, pageSize+1)
+	takes, err := s.repo.DramaTakesBefore(row.ProjectID, row.ShotID, "shot_video", beforeTakeID, pageSize+1)
 	if err != nil {
 		return nil, 0, "", dramaLookupError(err)
 	}
-	total, err := s.repo.DramaTakeCount(projectID, groupID, "shot_video")
+	total, err := s.repo.DramaTakeCount(row.ProjectID, row.ShotID, "shot_video")
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -536,7 +536,7 @@ func (s *Service) dramaShotGroupHistory(userID, projectID, groupID, beforeTakeID
 		takes = takes[:pageSize]
 		next = takes[len(takes)-1].ID
 	}
-	views, err := s.dramaShotMediaTakeViewsFor(userID, projectID, groupID, "video", takes)
+	views, err := s.dramaShotMediaTakeViewsFor(userID, row, takes)
 	return views, total, next, err
 }
 

@@ -880,7 +880,7 @@ test("九章完整展示真实九集，没有制作范围复选框或默认首�
     resetFixture();
     seedChapters(
         "project-a",
-        Array.from({ length: 9 }, (_, index) => ({ id: `scope-${index}`, title: index === 0 ? "序章" : `第${index}章`, text: "原文章节".repeat(index + 1), episodeNumber: index + 1 })),
+        Array.from({ length: 9 }, (_, index) => ({ id: `scope-${index}`, title: index === 0 ? "第一集" : `第${index}章`, text: "原文章节".repeat(index + 1), episodeNumber: index + 1 })),
     );
     const initial = summaryOf("project-a", 4);
     initial.production.chapterCount = 9;
@@ -892,8 +892,10 @@ test("九章完整展示真实九集，没有制作范围复选框或默认首�
         expect(view.container.querySelector(".drama-source-chapter-list > p")?.textContent).toBe(heading.textContent);
         expect(view.container.querySelector<HTMLDetailsElement>(".drama-source-review-options")?.open).toBe(false);
         expect(options(view.container)).toHaveLength(9);
-        expect(options(view.container)[0].textContent).toContain("第 1 集");
-        expect(options(view.container)[1].textContent).toContain("第 2 集");
+        expect(options(view.container)[0].querySelector("strong")?.textContent).toBe("第1集");
+        expect(options(view.container)[0].querySelector("span")?.textContent).toBe("4 字");
+        expect(options(view.container)[1].querySelector("strong")?.textContent).toBe("第1章");
+        expect(options(view.container)[1].textContent).toContain("第2集");
         expect(options(view.container)[1].textContent).toContain("8 字");
         expect(view.container.querySelector('input[type="checkbox"]')).toBeNull();
         expect(getComputedStyle(options(view.container)[1].querySelector("span")!).display).toBe("block");
@@ -928,8 +930,8 @@ test("确认后原文目录保持全部章节，阅读切章不再要求继续�
     try {
         expect(view.container.querySelector(".drama-source-chapter-summary")?.textContent).toBe("原文共 9 章 · 共 9 集");
         expect(options(view.container)).toHaveLength(9);
-        expect(options(view.container)[0].textContent).toContain("第 1 集");
-        expect(options(view.container)[1].textContent).toContain("第 2 集");
+        expect(options(view.container)[0].textContent).toContain("第1集");
+        expect(options(view.container)[1].textContent).toContain("第2集");
         expect(getComputedStyle(options(view.container)[1].querySelector("span")!).display).toBe("block");
         expect(view.container.querySelector('[aria-label^="本次制作 "]')).toBeNull();
         expect(view.container.textContent).not.toContain("继续选章");

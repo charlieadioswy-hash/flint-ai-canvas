@@ -45,7 +45,7 @@ function remapScreenProjectImage(image: IrregularScreenImage, media: ReadonlyMap
 
 function remapScreenDraft(draft: ScreenProjectDraft, media: ReadonlyMap<string, ImportedCanvasMedia>): ScreenProjectDraft {
     const copy = { ...draft };
-    for (const role of ["originalUV", "uv", "mask", "subject", "subjectOriginal", "contentReference"] as const) {
+    for (const role of ["originalUV", "uv", "mask", "subject", "subjectOriginal", "styleReference", "contentReference"] as const) {
         const image = draft[role];
         if (!image) continue;
         copy[role] = remapScreenProjectImage(image, media);

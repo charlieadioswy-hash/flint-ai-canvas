@@ -1,6 +1,6 @@
 import { irregularScreenContentRect, parseIrregularScreenOutputSize, type IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import { screenModelDefaults, screenReferenceSizes } from "@/lib/canvas/irregular-screen-model";
-import { MAX_SCREEN_REFINEMENT_ROUNDS } from "@/lib/canvas/irregular-screen-workflow";
+import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import { defaultImageParamsForModel, modelCompatibilityError, modelGenerationParameterError } from "@/lib/model-selection";
 import { GenerationPromptLimitError, parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
@@ -11,7 +11,7 @@ import { findGenerationTaskByClientOperation, isGenerationTaskTerminalError, rec
 import { getImageBlob } from "@/services/image-storage";
 import { modelOptionName, resolveModelChannel, selectableModelsByCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import type { ReferenceImage } from "@/types/image";
-import { screenRefinementFrameMatches } from "./irregular-screen-refinement-media";
+import { screenRefinementFrameMatches, screenRefinementPresetMatches } from "./irregular-screen-refinement-media";
 
 type Frame = { width: number; height: number };
 
@@ -42,7 +42,7 @@ export class ScreenRefinementModelUnavailableError extends Error {
 }
 
 type ScreenRefinementTaskIdentity = { projectId: string; operationId: string };
-type ScreenRefinementTaskInput = ScreenRefinementTaskIdentity & { current: IrregularScreenImage; referenceMode?: "multi"; manual?: true };
+type ScreenRefinementTaskInput = ScreenRefinementTaskIdentity & Pick<ScreenRefinementRun, "referenceMode" | "manual" | "editMode"> & { current: IrregularScreenImage };
 type ScreenRefinementReviewInput = ScreenRefinementTaskInput & {
     base: IrregularScreenImage;
     uv: IrregularScreenImage;
@@ -59,6 +59,8 @@ type RefinementMode = "text" | "image";
 
 const structureLock =
     "Keep the projected display boundary, cutouts, folds and seams, panel alignment, camera, perspective, layout, and foreground geometry pixel-aligned to the input. Preserve the silhouettes, corners, endpoints, and line junctions of all UV-defined objects and surfaces. Apply material and lighting changes within their existing shapes. Preserve the active region and its exterior, including the original canvas framing. Keep essential subjects fully inside the active region.";
+const compositionLock =
+    "Keep the physical display outline, border, corners, cutouts, folds, seams, panel alignment, exterior pixels and canvas framing fixed. Inside the active region, allow changes to subject placement and scale, scene layout, depth and floor perspective as requested. Keep essential subjects fully inside the active region.";
 const displayMaskPolarity = "In a grayscale display boundary mask, white marks the active area and black marks excluded pixels, including any interior holes.";
 const inputSummary = (imageCount: number, textCount = 0) => ({ imageCount, textCount, videoCount: 0, audioCount: 0, characterCount: 0 });
 
@@ -96,6 +98,7 @@ function editSize(config: AiConfig, model: string, frame: Frame, referenceCount:
     const configured = screenReferenceSizes(profile);
     const custom = profile.size.parameter === "size" && profile.size.allowCustom ? alignedCustomSize(ratio, frame) : [];
     const candidates = profile.size.parameter === "size" ? [pixels, ...configured, ratio, ...custom] : [ratio, ...configured];
+    let roundedPreset: string | undefined;
     for (const size of new Set(candidates)) {
         if (modelCompatibilityError(config, model, { capability: "image", input: inputSummary(referenceCount), imageSize: size })) continue;
         if (modelGenerationParameterError(config, model, "image", { ...defaults, size, count: "1", transparentBackground: "false" })) continue;
@@ -105,10 +108,12 @@ function editSize(config: AiConfig, model: string, frame: Frame, referenceCount:
             if (request.parameter === "aspect_ratio" && resolveAspectRatio(request.value.replace(":", "x")) === ratio) return size;
             const raster = parseIrregularScreenOutputSize(request.value);
             if (raster && screenRefinementFrameMatches(raster, frame)) return size;
+            if (raster && screenRefinementPresetMatches(raster, frame, profile.size.presets)) roundedPreset ??= size;
         } catch {
             // A custom request must satisfy the target provider's size rules before it is selectable.
         }
     }
+    return roundedPreset;
 }
 
 function prefersWangsuGptImage(config: AiConfig, model: string) {
@@ -142,12 +147,25 @@ function screenReference(image: IrregularScreenImage, name: string): ReferenceIm
 type RefinementReferenceRole = { name: string; image?: IrregularScreenImage; guidance?: string };
 const reviewOnlyRoles = { candidate: "Current candidate", base: "Original base comparison", previous: "Previous accepted edit target" };
 
-function refinementReferenceRoles({ current, uv, mask, subject }: ScreenRefinementEditInput | ScreenRefinementReviewInput, reviewing: boolean): RefinementReferenceRole[] {
+function refinementReferenceRoles({ current, uv, mask, subject, editMode }: ScreenRefinementEditInput | ScreenRefinementReviewInput, reviewing: boolean): RefinementReferenceRole[] {
+    const composition = editMode === "composition";
     return [
-        { name: reviewing ? reviewOnlyRoles.candidate : "Artwork to edit", image: current, guidance: "Edit this artwork in place. Keep its camera, framing, layout and scene composition." },
-        { name: "UV geometry", image: uv, guidance: "Use only as a structure guide for outline, folds, borders and interior landmarks. Keep the UV guide lines out of the finished artwork." },
+        { name: reviewing ? reviewOnlyRoles.candidate : "Artwork to edit", image: current, guidance: composition ? "Adjust the scene inside this display." : "Edit this artwork in place. Keep its camera, framing, layout and scene composition." },
+        {
+            name: "UV geometry",
+            image: uv,
+            guidance: composition
+                ? "Use only to locate physical display edges, openings, folds and seams. Do not draw the guide lines or constrain interior staging."
+                : "Use only as a structure guide for outline, folds, borders and interior landmarks. Keep the UV guide lines out of the finished artwork.",
+        },
         { name: "Display boundary mask", image: mask, guidance: `Use only to identify the active display area. ${displayMaskPolarity} Keep edits inside the active area and preserve all other pixels.` },
-        { name: "Subject reference", image: subject, guidance: "Use only for fine subject details: identity, count, pose, proportions, silhouette, materials, features and textures. Preserve the artwork's staging, placement, scale and background." },
+        {
+            name: "Subject reference",
+            image: subject,
+            guidance: composition
+                ? "Use for identity, count, features and materials. Follow the requested placement, scale and depth in the artwork."
+                : "Use only for fine subject details: identity, count, pose, proportions, silhouette, materials, features and textures. Preserve the artwork's staging, placement, scale and background.",
+        },
     ];
 }
 
@@ -218,14 +236,18 @@ function reviewPrompt(input: ScreenRefinementReviewInput, references: ReturnType
     const referenceList = references.map(({ names }, index) => `Image ${index + 1}: ${names.join(" and ")}.`).join("\n");
     const workingFrame = { width: input.current.width, height: input.current.height };
     const multi = input.referenceMode === "multi";
+    const composition = input.editMode === "composition";
     const final = input.manual && input.round > 0;
     const geometry = multi ? { fittedUVFractions: relativeUVRect(input.uv, input.frame) } : { workingFrame, fittedUV: irregularScreenContentRect(input.uv, workingFrame) };
     return [
         "Assess one iteration of an irregular-display naked-eye 3D artwork. Compare the current candidate with the UV, original composition, previous accepted target when attached, and original brief.",
         referenceList,
-        structureLock,
-        `${multi ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner." : "Compare projected placement after fitting the original UV into the supplied working frame rectangle."} UV lines are structural guides, not artwork to draw. Inspect interior junctions, silhouettes and occlusion edges even when the outer outline agrees. Set structure to match only when the display outline, openings, folds, perspective, object layout and original foreground align. Use drift if a structural line or junction visibly shifts, bends or disappears, and uncertain if alignment cannot be established.`,
-        "Assess subject identity, count, presence, legibility and contact with the scene. Assess the requested environment, material detail, lighting and foreground/midground/background depth. Check for clipping or geometry changes even when materials improve.",
+        composition ? compositionLock : structureLock,
+        composition
+            ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner. Set structure to match when the physical display geometry is preserved, drift when it moves, and uncertain if it cannot be verified. Requested changes to the interior composition or perspective are not structural drift. Assess subject identity, legibility, clipping, scene contact and depth."
+            : `${multi ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner." : "Compare projected placement after fitting the original UV into the supplied working frame rectangle."} UV lines are structural guides, not artwork to draw. Inspect interior junctions, silhouettes and occlusion edges even when the outer outline agrees. Set structure to match only when the display outline, openings, folds, perspective, object layout and original foreground align. Use drift if a structural line or junction visibly shifts, bends or disappears, and uncertain if alignment cannot be established.`,
+        !composition &&
+            "Assess subject identity, count, presence, legibility and contact with the scene. Assess the requested environment, material detail, lighting and foreground/midground/background depth. Check for clipping or geometry changes even when materials improve.",
         final && "Judge the requested changes against the submitted edit in previousPrompt. Use the original brief for details the submitted edit leaves unchanged. Still require structural alignment.",
         "Set content to ready for a usable result that meets the brief. For round 0, use improve if there is a specific actionable gap. After round 0, use improve only for a usable, materially improved result with an actionable gap, and worse when the edit loses an important detail or makes no useful progress relative to the previous accepted target (or the original composition if unavailable).",
         final
@@ -236,7 +258,9 @@ function reviewPrompt(input: ScreenRefinementReviewInput, references: ReturnType
             !final &&
             (input.round >= MAX_SCREEN_REFINEMENT_ROUNDS
                 ? "This is the final round. Omit editPrompt."
-                : "For structure=match and content=improve, editPrompt is required when another round can follow. Describe the actual UV folds, edges or interior landmarks to preserve and how they align with the artwork. If attached, describe the editable area from the display boundary mask and the traits to preserve from the subject reference. In editPrompt, use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. The other roles are for comparison only. Refer to the artwork to edit for the scene and camera. Use the subject reference only for subject detail and leave image numbering to the edit request."),
+                : composition
+                  ? "For structure=match and content=improve, provide an editPrompt describing useful adjustments to the interior composition while preserving physical display edges. Use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. Omit image numbers."
+                  : "For structure=match and content=improve, editPrompt is required when another round can follow. Describe the actual UV folds, edges or interior landmarks to preserve and how they align with the artwork. If attached, describe the editable area from the display boundary mask and the traits to preserve from the subject reference. In editPrompt, use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. The other roles are for comparison only. Refer to the artwork to edit for the scene and camera. Use the subject reference only for subject detail and leave image numbering to the edit request."),
         `Original scene data: ${JSON.stringify({ round: input.round, ...geometry, brief: input.brief, previousPrompt: input.previousPrompt })}`,
     ]
         .filter(Boolean)
@@ -349,10 +373,10 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
             const prompt =
                 references && uv
                     ? [
-                          structureLock,
+                          input.editMode === "composition" ? compositionLock : structureLock,
                           references.map(({ names, guidance }, index) => `Image ${index + 1}: ${names.join(" and ")}. ${guidance.join(" ")}`).join("\n"),
                           `The full UV maps to this rectangle, expressed as fractions of Image 1: ${JSON.stringify(relativeUVRect(uv, input.frame))}. The origin is the top-left corner.${input.mask ? " The display boundary mask uses the same rectangle." : ""}`,
-                          `Apply these local adjustments to Image 1:\n${edit}`,
+                          input.editMode === "composition" ? `Adjust the composition inside Image 1 as follows:\n${edit}` : `Apply these local adjustments to Image 1:\n${edit}`,
                       ].join("\n\n")
                     : `${structureLock}\nApply the following local adjustments to the attached artwork.\n${edit}`;
             return run({

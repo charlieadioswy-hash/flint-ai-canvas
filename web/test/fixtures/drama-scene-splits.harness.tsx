@@ -251,7 +251,7 @@ test("主工作区轮询更新段提示词时，保留段定位和重拆弹窗�
     reset();
     const fixture = await mountBoard();
     try {
-        const navigation = fixture.container.querySelector('nav[aria-label="第 1 集段列表"]')!;
+        const navigation = fixture.container.querySelector('nav[aria-label="第1集段列表"]')!;
         expect(navigation.querySelectorAll("button")).toHaveLength(2);
         expect(navigation.querySelector('button[aria-pressed="true"]')?.getAttribute("aria-label")).toContain("第 1 段");
         await click(button(fixture.container, "重拆本段"));

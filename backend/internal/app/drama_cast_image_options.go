@@ -2,21 +2,83 @@ package app
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
 )
 
 type DramaCastImageOptions struct {
-	Model               DramaModelChoice `json:"model"`
-	Ratio               string           `json:"ratio"`
-	Resolution          string           `json:"resolution"`
-	SubjectReferenceIDs []string         `json:"subjectReferenceIds"`
-	StyleReferenceIDs   []string         `json:"styleReferenceIds"`
+	Model               DramaModelChoice     `json:"model"`
+	Ratio               string               `json:"ratio"`
+	Resolution          string               `json:"resolution"`
+	SubjectReferenceIDs []string             `json:"subjectReferenceIds"`
+	StyleReferenceIDs   []string             `json:"styleReferenceIds"`
+	StyleDraft          *DramaCastStyleDraft `json:"styleDraft,omitempty"`
+}
+
+// 关闭独立画风后只保留编辑草稿，生成和独立视图只读取生效字段。
+type DramaCastStyleDraft struct {
+	ImagePrompt       string   `json:"imagePrompt"`
+	ImageStyleID      string   `json:"imageStyleId"`
+	ImageStyleName    string   `json:"imageStyleName"`
+	ImageStylePrompt  string   `json:"imageStylePrompt"`
+	StyleReferenceIDs []string `json:"styleReferenceIds"`
+}
+
+func (draft *DramaCastStyleDraft) validate() error {
+	_, err := applyDramaCastImageFields(&model.DramaCast{}, &draft.ImagePrompt, &draft.ImageStyleID, &draft.ImageStyleName, &draft.ImageStylePrompt)
+	return err
+}
+
+// 新建表单只有画风和提示词，图片引用只能在已有资产的设置中添加。
+func setNewDramaCastStyleDraft(cast *model.DramaCast, draft *DramaCastStyleDraft) error {
+	if draft == nil {
+		return nil
+	}
+	if len(draft.StyleReferenceIDs) != 0 || cast.ImagePrompt != "" || dramaCastHasImageStyle(*cast) {
+		return BadAuthRequest("新建资产的画风草稿不能包含参考图或与生效的风格同时提交")
+	}
+	if err := draft.validate(); err != nil {
+		return err
+	}
+	draft.StyleReferenceIDs = []string{}
+	raw, err := json.Marshal(DramaCastImageOptions{StyleDraft: draft})
+	if err != nil {
+		return err
+	}
+	cast.ImageOptionsJSON = string(raw)
+	return nil
+}
+
+func (options DramaCastImageOptions) lockReferences(repo *repository.Repository, userID string) error {
+	ids := slices.Concat(options.SubjectReferenceIDs, options.StyleReferenceIDs)
+	if draft := options.StyleDraft; draft != nil {
+		if err := draft.validate(); err != nil {
+			return err
+		}
+		if len(draft.StyleReferenceIDs) > 8 {
+			return BadAuthRequest("风格参考最多 8 张")
+		}
+		ids = append(ids, draft.StyleReferenceIDs...)
+	}
+	if err := repo.LockDramaCastImageReferences(userID, ids); err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return BadAuthRequest("参考图片已变化或无权使用，请重新选择")
+		}
+		return err
+	}
+	// 草稿不进入生成计划，单独校验，不能占用生效参考图的名额。
+	if draft := options.StyleDraft; draft != nil {
+		_, err := dramaCastReferenceImages(repo, userID, draft.StyleReferenceIDs)
+		return err
+	}
+	return nil
 }
 
 type UpdateDramaCastImageOptionsRequest struct {
@@ -47,7 +109,7 @@ type dramaCastImagePlan struct {
 	Resources []model.Resource
 }
 
-func parseDramaCastImageOptions(value string) (DramaCastImageOptions, error) {
+func storedDramaCastImageOptions(value string) (DramaCastImageOptions, error) {
 	options := DramaCastImageOptions{}
 	if value != "" {
 		if err := json.Unmarshal([]byte(value), &options); err != nil {
@@ -55,6 +117,52 @@ func parseDramaCastImageOptions(value string) (DramaCastImageOptions, error) {
 		}
 	}
 	return options, nil
+}
+
+func parseDramaCastImageOptions(value string) (DramaCastImageOptions, error) {
+	options, err := storedDramaCastImageOptions(value)
+	options.StyleDraft = nil
+	return options, err
+}
+
+func (options DramaCastImageOptions) activeReferenceImages(repo *repository.Repository, userID string) ([]model.Resource, error) {
+	ids := slices.Concat(options.SubjectReferenceIDs, options.StyleReferenceIDs)
+	if len(ids) > 8 {
+		return nil, BadAuthRequest("主体和风格参考合计最多 8 张")
+	}
+	return dramaCastReferenceImages(repo, userID, ids)
+}
+
+func dramaCastReferenceImages(repo *repository.Repository, userID string, ids []string) ([]model.Resource, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || seen[id] {
+			return nil, BadAuthRequest("参考图片不能为空或重复")
+		}
+		seen[id] = true
+	}
+	resources, err := repo.ResourcesForUserIDs(userID, ids)
+	if err != nil {
+		return nil, err
+	}
+	if len(resources) != len(ids) {
+		return nil, BadAuthRequest("参考图片不存在或无权使用")
+	}
+	byID := make(map[string]model.Resource, len(resources))
+	for _, resource := range resources {
+		if resource.Status != model.ResourceStatusReady || resource.Kind != "image" || !strings.HasPrefix(resource.MimeType, "image/") {
+			return nil, BadAuthRequest("参考图片尚未就绪或不是图片")
+		}
+		byID[resource.ID] = resource
+	}
+	// 数据库没有约定返回顺序，提示词编号按用户选择顺序绑定。
+	for i, id := range ids {
+		resources[i] = byID[id]
+	}
+	return resources, nil
 }
 
 // 保存、单图/补图预检与 worker 共用相同的有效参数和参考顺序。
@@ -92,26 +200,11 @@ func (s *Service) dramaCastImagePlanFor(repo *repository.Repository, userID stri
 	if plan.Request.Issue != "" {
 		return plan, BadAuthRequest(plan.Request.Issue)
 	}
-	ids := append(append([]string{}, opts.SubjectReferenceIDs...), opts.StyleReferenceIDs...)
-	if len(ids) > 8 {
-		return plan, BadAuthRequest("主体和风格参考合计最多 8 张")
+	plan.Resources, err = opts.activeReferenceImages(repo, userID)
+	if err != nil {
+		return plan, err
 	}
-	seen := map[string]bool{}
-	for _, id := range ids {
-		if strings.TrimSpace(id) == "" || seen[id] {
-			return plan, BadAuthRequest("参考图片不能为空或在两组中重复")
-		}
-		seen[id] = true
-		resource, err := repo.ResourceForUser(userID, id)
-		if err != nil {
-			return plan, BadAuthRequest("参考图片不存在或无权使用")
-		}
-		if resource.Status != model.ResourceStatusReady || resource.Kind != "image" || !strings.HasPrefix(resource.MimeType, "image/") {
-			return plan, BadAuthRequest("参考图片尚未就绪或不是图片")
-		}
-		plan.Resources = append(plan.Resources, *resource)
-	}
-	count := len(ids)
+	count := len(plan.Resources)
 	if cast.ParentID != "" {
 		count++
 	}
@@ -165,9 +258,8 @@ func (s *Service) UpdateDramaCastImageOptions(userID, projectID, castID string, 
 				return dramaGuideConflict("资产图片任务正在进行，请完成后再改配置")
 			}
 		}
-		ids := append(append([]string{}, options.SubjectReferenceIDs...), options.StyleReferenceIDs...)
-		if err := tx.LockDramaCastImageReferences(userID, ids); err != nil {
-			return BadAuthRequest("参考图片已变化或无权使用，请重新选择")
+		if err := options.lockReferences(tx, userID); err != nil {
+			return err
 		}
 		cast.ImageOptionsJSON = string(encoded)
 		settings, err := dramaCastContextSettings(tx, p, req.EpisodeID)

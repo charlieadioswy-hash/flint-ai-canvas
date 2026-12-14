@@ -156,6 +156,7 @@ test("new appearance requires confirmation and saves a custom prompt without gen
     await click("添加妆造");
     await fillLookField("造型名", "舞台妆");
     await fillLookField("造型外观", "红色长裙，盘发，淡金眼妆");
+    await click("为此设定单独设置风格");
     await fillLookField("参考图生成提示词", "保持人物五官，红色丝绸长裙，柔和舞台光");
     expect(add).not.toHaveBeenCalled();
     expect(generate).not.toHaveBeenCalled();
@@ -171,6 +172,19 @@ test("new appearance requires confirmation and saves a custom prompt without gen
         toChapter: 0,
     });
     expect(generate).not.toHaveBeenCalled();
+});
+
+test("新增妆造时关闭风格，手写要求仅存为草稿", async () => {
+    const add = spyOn(api, "addDramaCastLook").mockResolvedValue({ look });
+    await renderLooks([]);
+    await click("添加妆造");
+    await fillLookField("造型名", "夏日");
+    await fillLookField("造型外观", "蓝色衬衣");
+    await click("为此设定单独设置风格");
+    await fillLookField("参考图生成提示词", "保留手写草稿");
+    await click("为此设定单独设置风格");
+    await click("确认保存");
+    expect(add.mock.calls[0][2]).toMatchObject({ imagePrompt: "", imageStyleId: "", imageStyleName: "", imageStylePrompt: "", styleDraft: { imagePrompt: "保留手写草稿", styleReferenceIds: [] } });
 });
 
 test("本集新增造型携带当前集并在保存成功后刷新，切集后不沿用上一集", async () => {

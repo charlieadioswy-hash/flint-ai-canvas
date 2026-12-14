@@ -23,7 +23,7 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 	if err != nil {
 		return DramaShotMediaView{}, err
 	}
-	views, total, err := s.dramaShotMediaTakeViews(userID, projectID, shotID, kind)
+	views, total, err := s.dramaShotMediaTakeViews(userID, &row)
 	if err != nil {
 		return DramaShotMediaView{}, err
 	}
@@ -46,16 +46,16 @@ func (s *Service) DramaShotMedia(userID, projectID, shotID, kind string) (DramaS
 	return dramaShotMediaView(row, config, views, total, dramaShotScriptHash(*shot)), nil
 }
 
-func (s *Service) dramaShotMediaTakeViews(userID, projectID, shotID, kind string) ([]DramaShotMediaTakeView, int, error) {
-	takes, total, err := s.repo.DramaTakesWithTotal(projectID, shotID, "shot_"+kind)
+func (s *Service) dramaShotMediaTakeViews(userID string, row *model.DramaShotMedia) ([]DramaShotMediaTakeView, int, error) {
+	takes, total, err := s.repo.DramaTakesWithTotal(row.ProjectID, row.ShotID, "shot_"+row.Kind)
 	if err != nil {
 		return nil, 0, err
 	}
-	views, err := s.dramaShotMediaTakeViewsFor(userID, projectID, shotID, kind, takes)
+	views, err := s.dramaShotMediaTakeViewsFor(userID, row, takes)
 	return views, total, err
 }
 
-func (s *Service) dramaShotMediaTakeViewsFor(userID, projectID, shotID, kind string, takes []model.DramaTake) ([]DramaShotMediaTakeView, error) {
+func (s *Service) dramaShotMediaTakeViewsFor(userID string, row *model.DramaShotMedia, takes []model.DramaTake) ([]DramaShotMediaTakeView, error) {
 	views := make([]DramaShotMediaTakeView, 0, len(takes))
 	for _, take := range takes {
 		view := DramaShotMediaTakeView{DramaTake: take, Status: "ready"}
@@ -65,11 +65,13 @@ func (s *Service) dramaShotMediaTakeViewsFor(userID, projectID, shotID, kind str
 				return nil, err
 			}
 			view.Status, view.Error, view.Model = string(task.Status), task.Error, task.Model
-			if task.Status == model.TaskStatusSucceeded && take.ResourceID == "" {
+			// 旧回写可能已保存视频，但因解绑角色使媒体版本递增，未能清除待处理状态。
+			pendingVideo := row.Kind == "video" && row.GroupShotIDsJSON == "" && row.PendingTakeID == take.ID && row.TaskID == task.ID
+			if task.Status == model.TaskStatusSucceeded && (take.ResourceID == "" || pendingVideo) {
 				if _, err := s.RegisterDramaShotMediaTaskOutput(*task); err != nil {
 					return nil, err
 				}
-				stored, err := s.repo.DramaShotMediaTake(projectID, shotID, kind, take.ID)
+				stored, err := s.repo.DramaShotMediaTake(row.ProjectID, row.ShotID, row.Kind, take.ID)
 				if err != nil {
 					return nil, err
 				}
@@ -90,6 +92,10 @@ func dramaShotMediaView(row model.DramaShotMedia, config DramaShotMediaConfig, v
 		take := &result.Takes[index]
 		take.Current = take.ID == row.CurrentTakeID && take.ResourceID != "" && take.ResourceID == row.ResourceID
 		if take.TaskID != "" && take.TaskID == row.TaskID {
+			// 单镜重做成功只增加历史版本，当前版本是否仍可用以回写后的槽位状态为准。
+			if row.Kind == "video" && row.GroupShotIDsJSON == "" && row.CurrentTakeID != "" && take.Status == model.DramaMediaReady {
+				continue
+			}
 			result.Status, result.Error = take.Status, take.Error
 			if take.Status == "ready" && row.ResourceID != take.ResourceID {
 				result.Status = "stale"
@@ -187,6 +193,8 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 			ScriptHash          string `json:"dramaShotScriptHash"`
 			HashSource          string `json:"dramaShotHashSource"`
 			PromptHash          string `json:"dramaShotPromptHash"`
+			ReferenceHash       string `json:"dramaShotReferenceHash"`
+			VideoSeconds        int    `json:"dramaShotVideoSeconds"`
 			CameraVersion       int    `json:"dramaShotCameraPromptVersion"`
 			VisualDirection     bool   `json:"dramaShotVisualDirection"`
 			UnwrittenSegmentKey string `json:"dramaShotUnwrittenSegmentKey"`
@@ -231,7 +239,7 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
-		if row == nil {
+		if row == nil || row.ID != input.Metadata.MediaID {
 			row = &model.DramaShotMedia{}
 		}
 		if row.GroupShotIDsJSON != "" {
@@ -241,7 +249,13 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 		if shotErr != nil && !errors.Is(shotErr, gorm.ErrRecordNotFound) {
 			return shotErr
 		}
-		activate := shot != nil && row.ID == input.Metadata.MediaID && row.Revision == input.Metadata.MediaRevision && dramaShotScriptHash(*shot) == input.Metadata.ScriptHash
+		revision := input.Metadata.MediaRevision
+		activate := shot != nil && row.ID != "" && row.Revision == revision && dramaShotScriptHash(*shot) == input.Metadata.ScriptHash
+		if kind == "video" {
+			activate = activate && row.CurrentTakeID == ""
+			// 解绑角色可能只修改配置。自动采用仍要求提交时的版本，结束原任务则按锁内最新版本、任务和待处理版本核对。
+			revision = row.Revision
+		}
 		if activate && kind == "video" && input.Metadata.PromptHash != "" {
 			scoped := s.withRepo(repo)
 			switch version := input.Metadata.CameraVersion; version {
@@ -251,7 +265,10 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 					return err
 				}
 				// 回写时用提交任务的秒数核对提示词，模型档位变更不影响已生成结果。
-				seconds, _ := strconv.Atoi(input.Config.VideoSeconds)
+				seconds := input.Metadata.VideoSeconds
+				if seconds == 0 {
+					seconds, _ = strconv.Atoi(input.Config.VideoSeconds)
+				}
 				durationChanged := seconds > 0 && config.Seconds != seconds
 				if durationChanged {
 					config.Seconds = seconds
@@ -276,14 +293,17 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 					break
 				}
 				activate = dramaShotMediaDigest(stringValue(currentInput["prompt"])) == input.Metadata.PromptHash
-				if activate && config.Operation == "reference_to_video" {
+				if activate && input.Metadata.ReferenceHash != "" {
+					activate = dramaShotVideoReferenceHash(currentInput) == input.Metadata.ReferenceHash
+				} else if activate && config.Operation == "reference_to_video" {
+					// 旧任务仅在完整附件仍可核对时自动采用。已压缩的历史版本可手动采用。
 					sameReference := func(submitted providerMedia, current any) bool {
 						attachment := current.(map[string]any)
 						return submitted.StorageKey == stringValue(attachment["storageKey"]) && submitted.Role == stringValue(attachment["role"])
 					}
 					currentImages := currentInput["referenceImages"].([]any)
 					currentAudios, _ := currentInput["referenceAudios"].([]any)
-					activate = slices.EqualFunc(input.ReferenceImages, currentImages, sameReference) &&
+					activate = len(input.ReferenceImages) > 0 && slices.EqualFunc(input.ReferenceImages, currentImages, sameReference) &&
 						slices.EqualFunc(input.ReferenceAudios, currentAudios, sameReference)
 				}
 			default:
@@ -312,7 +332,7 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 			shot = &model.DramaShot{}
 		}
 		row.ScriptHash = input.Metadata.ScriptHash
-		return repo.CompleteDramaShotMediaTask(take, row, input.Metadata.MediaRevision, shot.UpdatedAt, activate, preserveReady, adoptedHash)
+		return repo.CompleteDramaShotMediaTask(take, row, revision, shot.UpdatedAt, activate, preserveReady, adoptedHash)
 	})
 	return true, err
 }

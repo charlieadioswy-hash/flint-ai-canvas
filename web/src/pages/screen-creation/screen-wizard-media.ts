@@ -88,7 +88,7 @@ export async function prepareScreenDisplayMask(file: File, originalUV: Dimension
     }
 }
 
-export async function prepareScreenSubject(file: File) {
+export async function prepareScreenSubject(file: File, role: "subject" | "style" = "subject") {
     const { bitmap, blob } = await decode(file);
     try {
         if (bitmap.width <= 4096 && bitmap.height <= 4096 && blob.size <= maxControlBytes) {
@@ -97,7 +97,7 @@ export async function prepareScreenSubject(file: File) {
         }
         const size = screenWorkSize(bitmap);
         const working = await encodePNG(workingCanvas(bitmap, size).canvas);
-        return { original: toScreenImage(blob, file.name, bitmap), image: toScreenImage(working, "主体参考工作图.png", size) };
+        return { original: toScreenImage(blob, file.name, bitmap), image: toScreenImage(working, role === "style" ? "风格参考工作图.png" : "主体参考工作图.png", size) };
     } finally {
         bitmap.close();
     }

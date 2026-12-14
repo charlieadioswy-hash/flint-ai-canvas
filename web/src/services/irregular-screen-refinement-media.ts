@@ -1,5 +1,6 @@
 import { irregularScreenContentRect, MAX_SCREEN_WORKING_DIMENSION, type IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import { extractScreenDisplayArea, normalizeUploadedScreenMask, type IrregularScreenPixels } from "@/lib/canvas/irregular-screen-mask";
+import type { ImageResolutionOption } from "@/lib/image-resolution-tiers";
 import { assertCurrentUserSession, captureUserSession } from "@/lib/user-scope";
 import { getImageBlob } from "@/services/image-storage";
 import { persistScreenImage } from "@/services/irregular-screen-media";
@@ -13,6 +14,7 @@ type RefinementCandidate = {
     uv: IrregularScreenImage;
     mask?: IrregularScreenImage;
     frame: Size;
+    presets?: ImageResolutionOption[];
 };
 
 export class ScreenRefinementRegistrationError extends Error {}
@@ -25,6 +27,20 @@ export function screenRefinementFrameMatches(size: Size, frame: Size) {
     if (!isWorkingSize(size) || !isWorkingSize(frame)) return false;
     // Keep the same rounding convention as the wizard's display-mask import.
     return frame.width >= frame.height ? size.height === Math.max(1, Math.round((size.width * frame.height) / frame.width)) : size.width === Math.max(1, Math.round((size.height * frame.width) / frame.height));
+}
+
+/** A provider can round a nominal ratio to its pixel grid. Never apply this tolerance to masks or the base image. */
+export function screenRefinementPresetMatches(size: Size, frame: Size, presets?: ImageResolutionOption[]) {
+    if (!presets?.length || !isWorkingSize(size) || !isWorkingSize(frame)) return false;
+    const short = frame.width >= frame.height ? size.height : size.width;
+    const target = frame.width >= frame.height ? (size.width * frame.height) / frame.width : (size.height * frame.width) / frame.height;
+    // Seedream's 16:9 presets differ by 2 px at 1824 and 12 px at 2752. Cap the correction at one grid step and 1%.
+    if (Math.abs(short - target) > Math.min(16, target * 0.01)) return false;
+    return presets.some(({ width, height, ratio }) => {
+        if (width !== size.width || height !== size.height) return false;
+        const [w, h] = ratio.split(":").map(Number);
+        return w > 0 && h > 0 && w * frame.height === h * frame.width;
+    });
 }
 
 async function readBitmap(image: IrregularScreenImage, label: string, signal: AbortSignal) {
@@ -132,7 +148,7 @@ function applyInterior(original: ImageData, candidate: ImageData, visible: Uint8
 }
 
 /** Normalize the raster and lock the display edge. Interior UV landmarks require visual review. */
-export async function registerScreenRefinementCandidate({ original, candidate, uv, mask, frame }: RefinementCandidate, signal: AbortSignal): Promise<IrregularScreenImage> {
+export async function registerScreenRefinementCandidate({ original, candidate, uv, mask, frame, presets }: RefinementCandidate, signal: AbortSignal): Promise<IrregularScreenImage> {
     const session = captureUserSession();
     const active = AbortSignal.any([signal, session.signal]);
     const base = await readBitmap(original, "原始底图", active);
@@ -150,7 +166,9 @@ export async function registerScreenRefinementCandidate({ original, candidate, u
     const edit = await readBitmap(candidate, "精修结果", active);
     try {
         active.throwIfAborted();
-        if (!screenRefinementFrameMatches(edit, frame)) throw new ScreenRefinementRegistrationError("精修结果与原生成画幅不一致，无法与线稿图对齐");
+        if (!screenRefinementFrameMatches(edit, frame) && !screenRefinementPresetMatches(edit, frame, presets)) {
+            throw new ScreenRefinementRegistrationError(`精修结果（${edit.width}×${edit.height}）与原生成画幅（${frame.width}×${frame.height}）不一致，无法与线稿图对齐`);
+        }
         context.drawImage(edit, 0, 0, pixels.width, pixels.height);
     } finally {
         edit.close();

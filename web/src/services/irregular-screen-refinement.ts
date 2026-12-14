@@ -2,6 +2,7 @@ import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import type { ScreenRefinementRound, ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import type { AiConfig } from "@/stores/use-config-store";
 import { assessScreenRefinement, canContinueScreenRefinement, editScreenRefinement, recoverScreenRefinementEdit, type ScreenRefinementAssessment } from "./irregular-screen-refinement-task";
 import { registerScreenRefinementCandidate, ScreenRefinementRegistrationError } from "./irregular-screen-refinement-media";
@@ -27,6 +28,17 @@ const defaults = { assess: assessScreenRefinement, edit: editScreenRefinement, r
 
 type SaveCheckpoint = (previous: ScreenRefinementRun, next: ScreenRefinementRun) => Promise<void>;
 
+export function screenRefinementRegistrationRetry(run?: ScreenRefinementRun): ScreenRefinementRun | undefined {
+    const last = run?.rounds.at(-1);
+    if (run?.status !== "failed" || last?.outcome !== "rejected" || !last.rawImage || last.image) return;
+    // Resume the original round after the paid image checkpoint. Keep its identity and submitted prompt.
+    return { ...run, status: "running", summary: undefined, rounds: [...run.rounds.slice(0, -1), { ...last, outcome: undefined, summary: undefined }] };
+}
+
+export function screenRefinementEditTarget(run: ScreenRefinementRun) {
+    return run.rounds.find((round) => round.round === run.bestRound && round.outcome === "accepted")?.image || run.base;
+}
+
 export async function runScreenRefinement(config: AiConfig, input: ScreenRefinementInput, initial: ScreenRefinementRun, signal: AbortSignal, save: SaveCheckpoint, dependencies: ScreenRefinementDependencies = defaults) {
     let run = initial;
     const checkpoint = async (next: ScreenRefinementRun) => {
@@ -41,7 +53,7 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
     const digest = bytesToHex(sha256(new TextEncoder().encode(JSON.stringify(identity))));
     const operationID = (phase: "review" | "edit", round: number) => `screen-refine:${digest}:${phase}:${round}`;
     const review = (current: IrregularScreenImage, round: number, previous?: IrregularScreenImage, previousPrompt?: string) =>
-        dependencies.assess(config, run.textModel, { ...input, manual: run.manual, referenceMode: run.referenceMode, operationId: operationID("review", round), base: run.base, current, previous, previousPrompt, round }, signal);
+        dependencies.assess(config, run.textModel, { ...input, manual: run.manual, editMode: run.editMode, referenceMode: run.referenceMode, operationId: operationID("review", round), base: run.base, current, previous, previousPrompt, round }, signal);
     const complete = (assessment: ScreenRefinementAssessment): ScreenRefinementRun => ({ ...run, status: "complete", summary: assessment.summary, plan: undefined });
     const updateRound = (round: ScreenRefinementRound): ScreenRefinementRun => ({ ...run, rounds: [...run.rounds.slice(0, -1), round] });
 
@@ -61,12 +73,12 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
     }
     if (pending.outcome) throw new Error("精修检查点缺少待提交的提示词");
 
-    const previous = run.rounds.find((round) => round.round === run.bestRound && round.outcome === "accepted")?.image || run.base;
+    const previous = screenRefinementEditTarget(run);
     let rawImage = pending.rawImage;
     if (!rawImage) {
         const operationId = operationID("edit", pending.round);
         rawImage = run.manual
-            ? await dependencies.edit(config, run.imageModel, { ...input, manual: run.manual, referenceMode: run.referenceMode, operationId, current: previous, editPrompt: pending.editPrompt }, signal)
+            ? await dependencies.edit(config, run.imageModel, { ...input, manual: run.manual, editMode: run.editMode, referenceMode: run.referenceMode, operationId, current: previous, editPrompt: pending.editPrompt }, signal)
             : await dependencies.recoverEdit({ projectId: input.projectId, operationId }, signal);
         if (!rawImage) {
             // The automatic workflow saved a pending round before submitting the image request.
@@ -79,7 +91,8 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
     let image = pending.image;
     if (!image) {
         try {
-            image = await dependencies.register({ original: run.base, candidate: rawImage, uv: input.uv, mask: input.mask, frame: input.frame }, signal);
+            const presets = modelCapabilityConfigFor(config, pending.imageModel || run.imageModel).image?.size.presets;
+            image = await dependencies.register({ original: run.base, candidate: rawImage, uv: input.uv, mask: input.mask, frame: input.frame, presets }, signal);
             pending = { ...pending, image };
         } catch (failure) {
             if (!(failure instanceof ScreenRefinementRegistrationError)) throw failure;

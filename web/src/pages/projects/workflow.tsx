@@ -4,6 +4,7 @@ import { App, Button, Dropdown } from "antd";
 import { ArrowRight, FolderKanban, MoreHorizontal } from "lucide-react";
 import { useBlocker, useNavigate, useParams, useSearchParams } from "react-router";
 
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { WorkspacePage } from "@/components/layout/workspace-page";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
@@ -234,6 +235,7 @@ function DramaWorkflowSession({
     const episodeStyleKey = ["drama-episode-style", userId, projectId, episodeStyleId, revision];
     const episodeStyleQuery = useQuery({ queryKey: episodeStyleKey, queryFn: ({ signal }) => getDramaEpisodeStyle(projectId, episodeStyleId!, signal), enabled: Boolean(summary && episodeStyleId), placeholderData: keepPreviousData, staleTime: 0 });
     const episodeStyle = episodeStyleQuery.data && episodeStyleQuery.data.episodeId === episodeStyleId && episodeStyleQuery.data.projectId === projectId ? episodeStyleQuery.data : undefined;
+    const episodeStyleNumber = episodeStyleId ? summary?.episodes.find((episode) => episode.id === episodeStyleId)?.number : undefined;
     const episodeConfigurationBusy = Boolean(episodeStyleId && (!episodeStyle || episodeStyleQuery.isPlaceholderData || episodeStyleQuery.isError));
     const episodeSummary = useMemo(() => (summary && episodeStyle ? { ...summary, production: { ...summary.production, settings: episodeStyle.settings } } : summary), [summary, episodeStyle]);
     const savedSettings = episodeStyleId ? episodeStyle?.settings : summary?.production.settings;
@@ -774,7 +776,7 @@ function DramaWorkflowSession({
                             {active === "style" ? (
                                 <>
                                     {episodeStyleId && episodeStyle ? (
-                                        <p className="drama-workflow-notice">第 {summary.episodes.find((episode) => episode.id === episodeStyleId)?.number || "当前"} 集配置；修改仅作用于本集，已有产物保持当前版本。</p>
+                                        <p className="drama-workflow-notice">{episodeStyleNumber ? dramaEpisodeLabel(episodeStyleNumber) : "当前集"}配置；修改仅作用于本集，已有产物保持当前版本。</p>
                                     ) : !episodeStyleId ? (
                                         <p className="drama-workflow-notice">首次配置作为各集初始值；后续每集可单独修改，已有集保持各自配置。</p>
                                     ) : null}

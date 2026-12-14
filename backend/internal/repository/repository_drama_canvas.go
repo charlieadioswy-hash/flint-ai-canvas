@@ -235,6 +235,9 @@ func (r *Repository) dramaResourceReferences(userID string, resourceIDs []string
 		var options struct {
 			SubjectReferenceIDs []string `json:"subjectReferenceIds"`
 			StyleReferenceIDs   []string `json:"styleReferenceIds"`
+			StyleDraft          struct {
+				StyleReferenceIDs []string `json:"styleReferenceIds"`
+			} `json:"styleDraft"`
 		}
 		if cast.ImageOptionsJSON != "" {
 			if err := json.Unmarshal([]byte(cast.ImageOptionsJSON), &options); err != nil {
@@ -243,6 +246,7 @@ func (r *Repository) dramaResourceReferences(userID string, resourceIDs []string
 		}
 		ids := append([]string{cast.ImageResourceID, cast.VoiceSampleResourceID}, options.SubjectReferenceIDs...)
 		ids = append(ids, options.StyleReferenceIDs...)
+		ids = append(ids, options.StyleDraft.StyleReferenceIDs...)
 		for _, resourceID := range ids {
 			if resourceID != "" && slices.Contains(resourceIDs, resourceID) {
 				references = append(references, ResourceDirectReference{Kind: DramaResourceReferenceKind, ID: cast.ID, Title: cast.Name, ResourceID: resourceID})

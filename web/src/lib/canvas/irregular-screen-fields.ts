@@ -4,6 +4,7 @@ export const maxLiblibScreenPromptCharacters = 2000;
 
 export type ScreenWizardFields = {
     scene: string;
+    visualStyle?: string;
     frameMaterial: string;
     frameShape: string;
     space: string;
@@ -76,6 +77,7 @@ export function screenWizardAutomaticPrompt({ hasUV, geometry, geometryControlle
 export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string {
     const parts = [
         ["Scene", fields.scene],
+        ["Visual style", fields.visualStyle || ""],
         ["Space and depth", fields.space],
         ["Frame material", fields.frameMaterial],
         ["Frame shape", fields.frameShape],
@@ -101,6 +103,4 @@ export function screenWizardStepIssue(step: number, fields: ScreenWizardFields, 
     if (step === 1 && !hasUV) return "请上传屏幕线稿图或透明蒙版。";
     if (fields.legacyPrompt.trim()) return;
     if (step === 2 && !fields.scene.trim()) return "请填写场景主题。";
-    if (step === 2 && (!fields.frameMaterial.trim() || !fields.frameShape.trim())) return "请填写边框材质和造型。";
-    if (step === 4 && (!fields.lighting.trim() || !fields.finish.trim())) return "请填写光照方向和表面材质。";
 }

@@ -2,18 +2,22 @@ import { useQuery } from "@tanstack/react-query";
 import { Button } from "antd";
 import { Link } from "react-router";
 
+import { dramaEpisodeLabel, dramaEpisodeSubtitle } from "@/lib/drama/drama-format";
 import { getDramaCastImpact, getDramaSettingsImpact, type DramaWorkflowAffectedSegment } from "@/services/api/drama";
 import { useUserStore } from "@/stores/use-user-store";
 import "./workflow-impact.css";
+
+function affectedSegmentLabel(segment: DramaWorkflowAffectedSegment) {
+    const subtitle = dramaEpisodeSubtitle(segment.episodeNumber, segment.episodeTitle);
+    return [dramaEpisodeLabel(segment.episodeNumber), `第 ${segment.segmentIndex + 1} 段`, subtitle].filter(Boolean).join(" · ");
+}
 
 function ImpactSegments({ projectId, segments }: { projectId: string; segments: DramaWorkflowAffectedSegment[] }) {
     return (
         <ul>
             {segments.map((segment) => (
                 <li key={segment.id}>
-                    <Link to={`/projects/${encodeURIComponent(projectId)}/e/${encodeURIComponent(segment.episodeId)}?mode=simple&step=story&segment=${segment.segmentIndex}`}>
-                        第 {segment.episodeNumber} 集 · 第 {segment.segmentIndex + 1} 段{segment.episodeTitle ? ` · ${segment.episodeTitle}` : ""}
-                    </Link>
+                    <Link to={`/projects/${encodeURIComponent(projectId)}/e/${encodeURIComponent(segment.episodeId)}?mode=simple&step=story&segment=${segment.segmentIndex}`}>{affectedSegmentLabel(segment)}</Link>
                     <span>{segment.hasVideo ? "已有视频" : segment.videoStatus === "running" || segment.videoStatus === "queued" ? "视频处理中" : "尚无视频"}</span>
                 </li>
             ))}
@@ -41,7 +45,7 @@ export function CastVideoImpact({ impact, restyleSegments = false }: { projectId
             <ul>
                 {generated.map((segment) => (
                     <li key={segment.id}>
-                        第 {segment.episodeNumber} 集 · 第 {segment.segmentIndex + 1} 段{segment.episodeTitle ? ` · ${segment.episodeTitle}` : ""}
+                        {affectedSegmentLabel(segment)}
                         <span>{direct.has(segment.id) ? "直接引用" : "尾帧续接"}</span>
                     </li>
                 ))}

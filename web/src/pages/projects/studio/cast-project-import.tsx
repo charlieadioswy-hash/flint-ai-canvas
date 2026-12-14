@@ -233,6 +233,7 @@ function CastProjectImportSession({ projectId, episodeId, currentCast, kind, dis
                 >
                     替换同名设定已有的参考图，旧图保留在版本记录中
                 </Checkbox>
+                {replaceExisting ? <p className="drama-editor-note">替换会同步来源的独立风格、风格参考图和风格草稿。来源没有草稿时会清空本地草稿。主体参考图、模型和图片规格保持不变。</p> : null}
                 <p className="drama-editor-note">{!kind || kind === "character" ? "造型的适用章节会重置，请按本季剧情重新设置。" : ""}导入不会自动启动生成；重复关联同一来源素材不会创建副本。</p>
             </div>
         </AppModal>

@@ -28,6 +28,8 @@ export type ScreenRefinementRun = {
     referenceMode?: "multi";
     /** Checkpoints with this flag use the manually approved prompt and single-image review. */
     manual?: true;
+    /** Existing runs preserve the original composition. */
+    editMode?: "detail" | "composition";
     imageModel: string;
     textModel: string;
     base: IrregularScreenImage;
@@ -69,6 +71,7 @@ export type ScreenProjectDraft = {
     mask?: IrregularScreenImage;
     subject?: IrregularScreenImage;
     subjectOriginal?: IrregularScreenImage;
+    styleReference?: IrregularScreenImage;
     contentReference?: IrregularScreenImage;
     deliveryWidth?: number;
     sourceVersionId?: string;

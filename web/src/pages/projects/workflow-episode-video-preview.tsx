@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Button } from "antd";
 import { ArrowDown, ArrowUp, Download, FileArchive, Play, X } from "lucide-react";
 
-import { getRecentDramaEpisodeVideoExport, listDramaEpisodeVideoExports, listDramaEpisodeVideoTakes, renderDramaEpisode, type DramaEpisodeDetail, type DramaEpisodeVideoExport, type DramaEpisodeVideoTake } from "@/services/api/drama";
+import { getRecentDramaEpisodeVideoExport, listDramaEpisodeVideoExports, renderDramaEpisode, type DramaEpisodeDetail, type DramaEpisodeVideoExport, type DramaEpisodeVideoTake } from "@/services/api/drama";
 import { ApiError } from "@/services/api/request";
 import { useUserStore } from "@/stores/use-user-store";
 
@@ -11,12 +11,14 @@ import { downloadResource } from "./drama-shared";
 import { JianyingDraftModal } from "./studio/asset-transfer";
 import { secondsLabel } from "./studio/segment-parts";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
+import { useEpisodeVideoTakes } from "./use-episode-video-takes";
 import { WorkflowVideoPreviewDialog } from "./workflow-video-preview-dialog";
 import "./workflow-episode-video-preview.css";
 
 type VideoRow = { key: string; title: string; description: string; position: number; versions: DramaEpisodeVideoTake[] };
 type SelectedVideo = { rowKey: string; title: string; position: number; takeId: string; version: number };
 type Selection = { clips: SelectedVideo[]; manualOrder: boolean };
+type ExportAction = "preview" | "selected" | "existing" | "recent";
 
 const MAX_SELECTED_VIDEOS = 200;
 const TAKE_STATUS = { ready: "", generating: "生成中", failed: "生成失败", unavailable: "视频不可用" };
@@ -67,6 +69,7 @@ function videoExportActive(job: DramaEpisodeVideoExport) {
 }
 
 export function WorkflowEpisodeVideoPreview({
+    pendingPreview,
     projectId,
     title,
     detail,
@@ -74,6 +77,7 @@ export function WorkflowEpisodeVideoPreview({
     unavailable = false,
     onChanged,
 }: {
+    pendingPreview: RefObject<symbol | undefined>;
     projectId: string;
     title: string;
     detail: DramaEpisodeDetail;
@@ -87,28 +91,14 @@ export function WorkflowEpisodeVideoPreview({
     const [selection, setSelection] = useState<Selection>({ clips: [], manualOrder: false });
     const [playing, setPlaying] = useState<{ resourceId: string; title: string }>();
     const [exporting, setExporting] = useState<string[]>();
-    const [submittedExport, setSubmittedExport] = useState<DramaEpisodeVideoExport>();
-    const [working, setWorking] = useState<"selected" | "existing" | "recent">();
+    const [submittedExport, setSubmittedExport] = useState<DramaEpisodeVideoExport & { action: "preview" | "selected" }>();
+    const [working, setWorking] = useState<ExportAction>();
     const [error, setError] = useState("");
     const actionLock = useRef(false);
-    const deliveredJob = useRef<string | undefined>(undefined);
+    const pendingAction = useRef<symbol | "selected" | undefined>(undefined);
     const requestedJobId = submittedExport?.jobId;
-    const history = useInfiniteQuery({
-        queryKey: ["drama-shot-media", userId, projectId, "episode-video-takes", episode.id],
-        queryFn: ({ pageParam, signal }) => listDramaEpisodeVideoTakes(projectId, episode.id, pageParam, signal),
-        initialPageParam: undefined as string | undefined,
-        getNextPageParam: (page) => page.nextBeforeTakeId,
-        refetchOnMount: "always",
-        refetchOnWindowFocus: true,
-        refetchInterval: (query) => (jobsActive || query.state.data?.pages.some((page) => page.takes.some((take) => take.status === "generating")) ? 3_000 : false),
-    });
-    const rows = useMemo(() => {
-        const takes = new Map<string, DramaEpisodeVideoTake>();
-        for (const page of history.data?.pages ?? []) {
-            for (const take of page.takes) takes.set(take.id, take);
-        }
-        return episodeVideoRows(detail, [...takes.values()]);
-    }, [detail, history.data]);
+    const { history, takes } = useEpisodeVideoTakes(userId, projectId, episode.id, { jobsActive });
+    const rows = useMemo(() => episodeVideoRows(detail, takes), [detail, takes]);
     const exports = useQuery({
         queryKey: ["drama", projectId, "episode-video-exports", userId, episode.id, requestedJobId],
         queryFn: ({ signal }) => listDramaEpisodeVideoExports(projectId, episode.id, requestedJobId, signal),
@@ -126,17 +116,27 @@ export function WorkflowEpisodeVideoPreview({
     const activeExport = jobs.some(videoExportActive);
     const assembling = !exports.isError && activeExport;
     const requestedResourceId = requestedJob?.resourceId;
-    const selectedExport = jobs.find((job) => job.resourceId && job.matchesCurrentAspect && job.takeIds.length === takeIds.length && job.takeIds.every((id, index) => id === takeIds[index]));
+    const matchesSelection = (job: DramaEpisodeVideoExport) => job.resourceId && job.matchesCurrentAspect && job.takeIds.length === takeIds.length && job.takeIds.every((id, index) => id === takeIds[index]);
+    const selectedExport = jobs.find(matchesSelection);
+    const previewMatches = requestedJob && matchesSelection(requestedJob);
     const recentExport = jobs.find((job) => job.resourceId);
-    const canDownloadSelection = Boolean(takeIds.length && !activeExport && (selectedExport || !unavailable));
+    const canUseSelection = Boolean(takeIds.length && !activeExport && !working && (selectedExport || !unavailable));
     const reportJob = requestedJob ?? jobs[0];
     const assemblyError =
         reportJob?.status === "failed" || reportJob?.status === "canceled" ? reportJob.error || "所选片段合成失败" : reportJob?.status === "succeeded" && !reportJob.resourceId ? reportJob.error || "合成任务没有可下载的视频，请重新合成" : "";
     const existingFileName = `${title}-第${episode.number}集.mp4`;
     const selectionFileName = `${title}-第${episode.number}集-所选片段.mp4`;
+    const previewTitle = `第${episode.number}集合成预览`;
     useEffect(() => {
-        if (!requestedJobId || !requestedResourceId || working || deliveredJob.current === requestedJobId || actionLock.current) return;
-        deliveredJob.current = requestedJobId;
+        const action = pendingAction.current;
+        if (!action || !requestedResourceId || working || actionLock.current) return;
+        pendingAction.current = undefined;
+        if (action !== "selected") {
+            if (pendingPreview.current !== action) return;
+            pendingPreview.current = undefined;
+            if (previewMatches) setPlaying({ resourceId: requestedResourceId, title: previewTitle });
+            return;
+        }
         actionLock.current = true;
         const ticket = capture();
         setWorking("selected");
@@ -148,9 +148,14 @@ export function WorkflowEpisodeVideoPreview({
                 actionLock.current = false;
                 if (isCurrent(ticket)) setWorking(undefined);
             });
-    }, [requestedJobId, requestedResourceId, working, selectionFileName, capture, isCurrent]);
+    }, [pendingPreview, previewMatches, requestedResourceId, working, previewTitle, selectionFileName, capture, isCurrent]);
+
+    const cancelPendingPreview = () => {
+        if (pendingAction.current === pendingPreview.current) pendingPreview.current = undefined;
+    };
 
     const toggle = (row: VideoRow, take: DramaEpisodeVideoTake) => {
+        cancelPendingPreview();
         setSelection((previous) => {
             const clips = previous.clips.slice();
             const existing = clips.findIndex((clip) => clip.rowKey === row.key);
@@ -167,6 +172,7 @@ export function WorkflowEpisodeVideoPreview({
         });
     };
     const move = (index: number, offset: number) => {
+        cancelPendingPreview();
         setSelection(({ clips }) => {
             const next = clips.slice();
             const [clip] = next.splice(index, 1);
@@ -175,11 +181,12 @@ export function WorkflowEpisodeVideoPreview({
         });
     };
     const openVideo = (resourceId: string | undefined, title: string) => {
+        pendingPreview.current = undefined;
         if (resourceId) setPlaying({ resourceId, title });
     };
-    const download = async (kind: "selected" | "existing" | "recent") => {
+    const runExport = async (kind: ExportAction) => {
         if (actionLock.current) return;
-        if (kind === "selected" && !canDownloadSelection) return;
+        if ((kind === "selected" || kind === "preview") && !canUseSelection) return;
         const ticket = capture();
         actionLock.current = true;
         setWorking(kind);
@@ -192,13 +199,19 @@ export function WorkflowEpisodeVideoPreview({
                 if (!isCurrent(ticket)) return;
                 await downloadResource(recent.resourceId, selectionFileName);
             } else {
+                const action = kind === "preview" ? Symbol() : kind;
+                pendingAction.current = action;
+                if (action !== "selected") pendingPreview.current = action;
                 if (selectedExport) {
                     const existing = await getRecentDramaEpisodeVideoExport(projectId, episode.id, selectedExport.jobId).catch((cause) => {
                         if (!(cause instanceof ApiError) || cause.status !== 404) throw cause;
                     });
-                    if (!isCurrent(ticket)) return;
+                    // 改选或切换播放后，即使旧文件已失效，也不再为先前的预览重新合成。
+                    if (!isCurrent(ticket) || (kind === "preview" && pendingPreview.current !== action)) return;
                     if (existing?.matchesCurrentAspect) {
-                        await downloadResource(existing.resourceId, selectionFileName);
+                        pendingAction.current = undefined;
+                        if (kind === "preview") openVideo(existing.resourceId, previewTitle);
+                        else await downloadResource(existing.resourceId, selectionFileName);
                         return;
                     }
                 }
@@ -206,15 +219,15 @@ export function WorkflowEpisodeVideoPreview({
                 const result = await renderDramaEpisode(projectId, episode.id, { expectedRevision: episode.revision, takeIds });
                 if (!result.export) throw new Error("合成请求没有返回任务，请刷新后重试");
                 if (!isCurrent(ticket)) return;
-                deliveredJob.current = undefined;
-                setSubmittedExport(result.export);
+                setSubmittedExport({ ...result.export, action: kind });
                 if (result.export.jobId === requestedJobId) void exports.refetch();
                 if (result.jobs) await onChanged();
             }
         } catch (cause) {
             if (isCurrent(ticket)) {
                 if (kind !== "existing") void exports.refetch();
-                setError(cause instanceof Error ? cause.message : "下载成片失败，请重试");
+                if (kind === "preview" || kind === "selected") pendingAction.current = undefined;
+                setError(cause instanceof Error ? cause.message : kind === "preview" ? "合成预览失败，请重试" : "下载成片失败，请重试");
             }
         } finally {
             actionLock.current = false;
@@ -228,10 +241,10 @@ export function WorkflowEpisodeVideoPreview({
                 {episode.finalResourceId ? (
                     <div className="drama-episode-video-existing">
                         <span>{episode.finalStale ? "已有成片 · 旧版" : "已有成片"}</span>
-                        <Button size="small" icon={<Play className="size-3.5" />} onClick={() => openVideo(episode.finalResourceId, `第 ${episode.number} 集成片`)}>
+                        <Button size="small" icon={<Play className="size-3.5" />} onClick={() => openVideo(episode.finalResourceId, `第${episode.number}集成片`)}>
                             播放成片
                         </Button>
-                        <Button size="small" disabled={Boolean(working)} loading={working === "existing"} onClick={() => void download("existing")}>
+                        <Button size="small" disabled={Boolean(working)} loading={working === "existing"} onClick={() => void runExport("existing")}>
                             下载已有成片
                         </Button>
                     </div>
@@ -312,7 +325,10 @@ export function WorkflowEpisodeVideoPreview({
                                             size="small"
                                             icon={<X className="size-3.5" />}
                                             aria-label={`移除 ${label}`}
-                                            onClick={() => setSelection((previous) => ({ ...previous, clips: previous.clips.filter((item) => item.rowKey !== clip.rowKey) }))}
+                                            onClick={() => {
+                                                cancelPendingPreview();
+                                                setSelection((previous) => ({ ...previous, clips: previous.clips.filter((item) => item.rowKey !== clip.rowKey) }));
+                                            }}
                                         />
                                     </div>
                                 </li>
@@ -320,23 +336,33 @@ export function WorkflowEpisodeVideoPreview({
                         })}
                     </ol>
                 ) : (
-                    <p>勾选要导出的片段版本</p>
+                    <p>勾选要预览或导出的片段版本</p>
                 )}
                 <footer>
-                    <Button type="primary" icon={<Download className="size-3.5" />} disabled={!canDownloadSelection || Boolean(working)} loading={working === "selected" || assembling} onClick={() => void download("selected")}>
+                    <Button type="primary" icon={<Play className="size-3.5" />} disabled={!canUseSelection} loading={working === "preview" || (assembling && submittedExport?.action === "preview")} onClick={() => void runExport("preview")}>
+                        合成预览
+                    </Button>
+                    <Button icon={<Download className="size-3.5" />} disabled={!canUseSelection} loading={working === "selected" || (assembling && submittedExport?.action === "selected")} onClick={() => void runExport("selected")}>
                         下载成片
                     </Button>
-                    <Button icon={<FileArchive className="size-3.5" />} disabled={!takeIds.length} onClick={() => setExporting(takeIds)}>
+                    <Button
+                        icon={<FileArchive className="size-3.5" />}
+                        disabled={!takeIds.length}
+                        onClick={() => {
+                            pendingPreview.current = undefined;
+                            setExporting(takeIds);
+                        }}
+                    >
                         导出剪映草稿
                     </Button>
                     {recentExport && recentExport.resourceId !== selectedExport?.resourceId ? (
-                        <Button icon={<Download className="size-3.5" />} disabled={Boolean(working)} loading={working === "recent"} onClick={() => void download("recent")}>
+                        <Button icon={<Download className="size-3.5" />} disabled={Boolean(working)} loading={working === "recent"} onClick={() => void runExport("recent")}>
                             下载上次合成
                         </Button>
                     ) : null}
                 </footer>
                 {assembling ? <p role="status">正在合成所选片段…</p> : null}
-                {selectedExport ? <p role="status">合成完成，可下载成片</p> : null}
+                {selectedExport ? <p role="status">合成完成，可在线预览或下载成片</p> : null}
                 {error || assemblyError ? <p role="alert">{error || assemblyError}</p> : null}
                 {exports.isError ? (
                     <p role="alert">
@@ -348,7 +374,7 @@ export function WorkflowEpisodeVideoPreview({
                 ) : null}
             </aside>
             {playing ? <WorkflowVideoPreviewDialog key={playing.resourceId} {...playing} onClose={() => setPlaying(undefined)} /> : null}
-            {exporting ? <JianyingDraftModal open projectId={projectId} episodeId={episode.id} episodeLabel={`第 ${episode.number} 集`} takeIds={exporting} onClose={() => setExporting(undefined)} /> : null}
+            {exporting ? <JianyingDraftModal open projectId={projectId} episodeId={episode.id} episodeLabel={`第${episode.number}集`} takeIds={exporting} onClose={() => setExporting(undefined)} /> : null}
         </div>
     );
 }

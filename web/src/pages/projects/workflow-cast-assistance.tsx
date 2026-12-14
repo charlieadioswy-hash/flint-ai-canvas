@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Input, Select } from "antd";
 import { ImagePlus, Mic, Sparkles } from "lucide-react";
 
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { AssetLibraryPickerModal } from "@/components/assets/asset-library-picker-modal";
 import { savedDramaPickerImage } from "./studio/drama-picker-image";
 import { ModelPicker } from "@/components/model-picker";
@@ -88,7 +89,7 @@ function AssistanceSources({ sources }: { sources?: string[] }) {
 }
 
 function appearanceScopeLabel({ episodeId, episodeNumber }: Pick<DramaCastAssistancePreflight, "episodeId" | "episodeNumber">) {
-    if (episodeNumber !== undefined) return `第 ${episodeNumber} 集`;
+    if (episodeNumber !== undefined) return dramaEpisodeLabel(episodeNumber);
     return episodeId ? "单集" : "作品范围";
 }
 

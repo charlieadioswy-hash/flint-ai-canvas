@@ -20,7 +20,7 @@ export type ScreenPromptOptimizationTracking = {
     validateOutput?: (output: OptimizedPrompts) => OptimizedPrompts;
 };
 
-const screenPromptReferenceOrder: readonly ScreenPromptReferenceRole[] = ["structure", "subject"];
+const screenPromptReferenceOrder: readonly ScreenPromptReferenceRole[] = ["structure", "subject", "style"];
 
 export function screenPromptOptimizationChoices(config: AiConfig) {
     const textConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
@@ -39,13 +39,12 @@ export function screenPromptOptimizationModel(config: AiConfig, referenceRoles: 
     const preferred = candidates.includes(config.textModel) ? [config.textModel, ...candidates.filter((model) => model !== config.textModel)] : candidates;
     const models = selectedModel ? [selectedModel] : preferred;
     const roles = screenPromptReferenceOrder.filter((role) => referenceRoles.includes(role));
-    // The image generator does not receive the subject photo. Only the structure can fall back to measured geometry.
-    const hasSubject = roles.includes("subject");
-    const minimumImageCount = hasSubject ? 1 : 0;
-    for (let imageCount = roles.length; imageCount >= minimumImageCount; imageCount--) {
-        const requirements = screenPromptOptimizationRequirements(imageCount);
+    // Only the structure can fall back to measured geometry. Creative references never reach the image model.
+    const alternatives = roles.includes("structure") ? [roles, roles.slice(1)] : [roles];
+    for (const referenceRoles of alternatives) {
+        const requirements = screenPromptOptimizationRequirements(referenceRoles.length);
         const model = models.find((candidate) => !modelCompatibilityError(textConfig, candidate, requirements));
-        if (model) return { model, referenceRoles: hasSubject && imageCount === 1 ? ["subject"] : roles.slice(0, imageCount) };
+        if (model) return { model, referenceRoles };
     }
 }
 
@@ -97,6 +96,7 @@ export async function optimizeScreenWizardPrompts(
     const referenceNames: Record<ScreenPromptReferenceRole, string> = {
         structure: input.structure === "mask" ? "屏幕蒙版" : "屏幕线稿图",
         subject: "主体参考",
+        style: "风格参考",
     };
     const prompt = buildScreenPromptOptimization({ ...input, attachedReferenceRoles: orderedReferences.map(({ role }) => role) });
     const promptError = modelPromptLengthError(config, model, "text", prompt);

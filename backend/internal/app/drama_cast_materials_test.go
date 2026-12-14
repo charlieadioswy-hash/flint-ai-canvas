@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -388,6 +389,80 @@ func TestDramaCastImportCopiesGraphAndIsolatesEdits(t *testing.T) {
 		if _, err := svc.repo.ResourceForUser("usr-drama", resourceID); err != nil {
 			t.Fatalf("deleting source removed shared media: %v", err)
 		}
+	}
+}
+
+func TestDramaCastImportReplacesStyleOnlyWhenRequested(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	source, target := newDramaMaterialProject(t, svc, "来源"), newDramaMaterialProject(t, svc, "目标")
+	src := createDramaMaterial(t, svc, source, "character", "林逸")
+	style := fake.resource("usr-drama", "image", "image/png")
+	subject := fake.resource("usr-drama", "image", "image/png")
+	setOptions := func(cast *model.DramaCast, options DramaCastImageOptions) {
+		t.Helper()
+		raw, err := json.Marshal(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cast.ImageOptionsJSON = string(raw)
+		if err := fake.db.Save(cast).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	req := ImportDramaCastRequest{SourceProjectID: source, CastIDs: []string{src.ID}}
+	run := func(skipped int) (model.DramaCast, DramaCastImageOptions) {
+		t.Helper()
+		result, err := svc.ImportDramaCast("usr-drama", target, req)
+		if err != nil || result.Skipped != skipped || result.Imported != 1-skipped || len(result.Cast) != 1 {
+			t.Fatalf("import: %+v %v", result, err)
+		}
+		var options DramaCastImageOptions
+		if err := json.Unmarshal([]byte(result.Cast[0].ImageOptionsJSON), &options); err != nil {
+			t.Fatal(err)
+		}
+		return result.Cast[0], options
+	}
+	setOptions(&src, DramaCastImageOptions{StyleDraft: &DramaCastStyleDraft{ImagePrompt: "初稿"}})
+	dst, first := run(0)
+	if first.StyleDraft == nil || first.StyleDraft.ImagePrompt != "初稿" {
+		t.Fatalf("missing initial draft: %+v", first)
+	}
+	local := DramaCastImageOptions{
+		Model: fakeDramaModels.Image, Ratio: "3:4", Resolution: "2k",
+		SubjectReferenceIDs: []string{subject}, StyleReferenceIDs: []string{fake.resource("usr-drama", "image", "image/png")},
+	}
+	dst.ImagePrompt = "本地生效提示词"
+	setOptions(&dst, local)
+	setOptions(&src, DramaCastImageOptions{StyleDraft: &DramaCastStyleDraft{ImagePrompt: "新稿", StyleReferenceIDs: []string{style}}})
+	if kept, _ := run(1); kept.ImageOptionsJSON != dst.ImageOptionsJSON || kept.ImagePrompt != dst.ImagePrompt {
+		t.Fatal("default import replaced local edits")
+	}
+	req.ReplaceExisting = true
+	replaced, options := run(0)
+	if replaced.ImagePrompt != "" || len(options.StyleReferenceIDs) != 0 || options.StyleDraft == nil || options.StyleDraft.ImagePrompt != "新稿" || !slices.Equal(options.StyleDraft.StyleReferenceIDs, []string{style}) {
+		t.Fatalf("replacement mixed active style with draft: %+v", replaced)
+	}
+	if options.Model != local.Model || options.Ratio != local.Ratio || options.Resolution != local.Resolution || !slices.Equal(options.SubjectReferenceIDs, local.SubjectReferenceIDs) {
+		t.Fatalf("replacement changed unrelated options: %+v", options)
+	}
+	src.ImagePrompt = "新的生效提示词"
+	setOptions(&src, DramaCastImageOptions{StyleReferenceIDs: []string{style}})
+	active, options := run(0)
+	if active.ImagePrompt != src.ImagePrompt || options.StyleDraft != nil || !slices.Equal(options.StyleReferenceIDs, []string{style}) {
+		t.Fatalf("active style did not replace draft: %+v", active)
+	}
+	// 两边各自有效的配置合并后，不能把同一张图同时用作主体和风格。
+	setOptions(&src, DramaCastImageOptions{StyleReferenceIDs: []string{subject}})
+	if _, err := svc.ImportDramaCast("usr-drama", target, req); err == nil {
+		t.Fatal("conflicting references accepted")
+	}
+	setOptions(&src, DramaCastImageOptions{StyleDraft: &DramaCastStyleDraft{StyleReferenceIDs: []string{fake.resource("other", "image", "image/png")}}})
+	if _, err := svc.ImportDramaCast("usr-drama", target, req); err == nil {
+		t.Fatal("import accepted a foreign draft image")
+	}
+	saved, err := svc.repo.DramaCast(target, dst.ID)
+	if err != nil || saved.ImageOptionsJSON != active.ImageOptionsJSON || saved.Revision != active.Revision {
+		t.Fatalf("failed import modified target: %+v %v", saved, err)
 	}
 }
 

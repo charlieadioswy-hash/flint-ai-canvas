@@ -248,7 +248,7 @@ test("选择分集才读取对应剧情段，筛选与排序不会把批次换�
     const view = await mount();
     try {
         expect(reads).toEqual([]);
-        await click(view.container.querySelector<HTMLInputElement>('[aria-label="选择第 2 集"]')!);
+        await click(view.container.querySelector<HTMLInputElement>('[aria-label="选择第2集"]')!);
         expect(reads).toEqual(["project-a:e2"]);
         expect(view.container.querySelector('[aria-label="真实批次范围"]')?.getAttribute("data-target-ids")).toBe("e2-segment");
         const sort = view.container.querySelector<HTMLSelectElement>('[aria-label="分集排序"]')!;
@@ -256,11 +256,11 @@ test("选择分集才读取对应剧情段，筛选与排序不会把批次换�
             sort.value = "desc";
             sort.dispatchEvent(new Event("change", { bubbles: true }));
         });
-        expect(view.container.querySelector(".drama-workflow-episode-open")?.getAttribute("aria-label")).toBe("打开第 3 集");
+        expect(view.container.querySelector(".drama-workflow-episode-open")?.getAttribute("aria-label")).toBe("打开第3集");
         await edit(view.container.querySelector<HTMLInputElement>('[aria-label="搜索分集"]')!, "剧情 1");
         expect(view.container.querySelectorAll(".drama-workflow-episode-card")).toHaveLength(1);
         expect(view.container.querySelector('[aria-label="真实批次范围"]')?.getAttribute("data-target-ids")).toBe("e2-segment");
-        await click(button(view.container, "打开第 1 集"));
+        await click(button(view.container, "打开第1集"));
         expect(view.opened).toEqual(["e1"]);
         expect(renders).toHaveLength(0);
     } finally {
@@ -271,7 +271,7 @@ test("选择分集才读取对应剧情段，筛选与排序不会把批次换�
 test("分集卡展示真实类型更新时间和三项进度，没有继续选章入口", async () => {
     const data = summaryOf("project-a", [
         episodeOf("e1", 1, { updatedAt: "2026-11-13T01:00:00Z" }),
-        episodeOf("e2", 2, { updatedAt: "2026-11-15T01:00:00Z", assetsReady: false, storyboardReady: true, videoReady: false }),
+        episodeOf("e2", 2, { title: "第二集：重逢", updatedAt: "2026-11-15T01:00:00Z", assetsReady: false, storyboardReady: true, videoReady: false }),
         episodeOf("e3", 3, { updatedAt: "2026-11-14T01:00:00Z", error: "视频生成失败" }),
     ]);
     data.production.settings.dramaType = "live_action";
@@ -279,7 +279,9 @@ test("分集卡展示真实类型更新时间和三项进度，没有继续选�
     data.production.reservedChapterCount = 8;
     const view = await mount(data);
     try {
-        expect(view.container.querySelector(".drama-workflow-episode-open")?.getAttribute("aria-label")).toBe("打开第 2 集");
+        expect(view.container.querySelector(".drama-workflow-episode-open")?.getAttribute("aria-label")).toBe("打开第2集");
+        expect(view.container.querySelector(".drama-workflow-episode-title h3")?.textContent).toBe("第2集");
+        expect(view.container.querySelector(".drama-workflow-episode-title p")?.textContent).toBe("重逢");
         expect(view.container.querySelector("time")?.getAttribute("datetime")).toBe("2026-11-15T01:00:00Z");
         expect(view.container.textContent).toContain("真人剧");
         expect(view.container.textContent).toContain("暂无图片");
@@ -296,8 +298,8 @@ test("分集卡展示真实类型更新时间和三项进度，没有继续选�
         expect(readProgress()).toEqual(statuses);
         expect(progress.querySelector('[title="主体：未完成"] .drama-workflow-episode-dot')?.getAttribute("aria-hidden")).toBe("true");
         expect(reads).toEqual([]);
-        expect(view.container.querySelector('[aria-label="第 2 集更多操作"]')).not.toBeNull();
-        await click(view.container.querySelector<HTMLInputElement>('[aria-label="选择第 2 集"]')!);
+        expect(view.container.querySelector('[aria-label="第2集更多操作"]')).not.toBeNull();
+        await click(view.container.querySelector<HTMLInputElement>('[aria-label="选择第2集"]')!);
         expect(reads).toEqual(["project-a:e2"]);
         expect(readProgress()).toEqual(statuses);
         await click(button(view.container, "批量制作提交中"));
@@ -307,11 +309,11 @@ test("分集卡展示真实类型更新时间和三项进度，没有继续选�
         expect(button(view.container, "新建分集").disabled).toBe(false);
         await click(button(view.container, "失败分集"));
         expect(view.container.querySelectorAll(".drama-workflow-episode-card")).toHaveLength(1);
-        expect(view.container.querySelector(".drama-workflow-episode-open")?.getAttribute("aria-label")).toBe("打开第 3 集");
+        expect(view.container.querySelector(".drama-workflow-episode-open")?.getAttribute("aria-label")).toBe("打开第3集");
         await click(button(view.container, "失败分集"));
         expect(view.container.querySelectorAll(".drama-workflow-episode-card")).toHaveLength(3);
         await click(button(view.container, "合成本集成片"));
-        expect(view.container.querySelector('[role="dialog"]')?.textContent).toContain("第 2 集");
+        expect(view.container.querySelector('[role="dialog"]')?.textContent).toContain("第2集 · 重逢");
         expect(renders).toHaveLength(0);
         expect(downloads).toHaveLength(0);
     } finally {
@@ -337,7 +339,7 @@ test("新建分集草稿与提交回传保护状态，成功后保留管理页�
         expect(view.container.querySelector('[aria-label="新建分集"]')).toBeNull();
         const next = { ...data, episodes: [...data.episodes, episodeOf("e4", 4)] };
         await view.update(next);
-        expect(view.container.querySelector<HTMLInputElement>('[aria-label="选择第 4 集"]')?.checked).toBe(true);
+        expect(view.container.querySelector<HTMLInputElement>('[aria-label="选择第4集"]')?.checked).toBe(true);
         expect(view.container.querySelector('[aria-label="真实批次范围"]')?.getAttribute("data-target-ids")).toBe("e4-segment");
         expect(view.dirtyStates.at(-1)).toEqual([false, false]);
         expect(renders).toHaveLength(0);
@@ -385,7 +387,7 @@ test("分集卡和更多菜单按本集进度打开主体、分集剧本或分�
     );
     try {
         for (const number of [1, 2, 3, 4]) {
-            const matches = [...view.container.querySelectorAll<HTMLButtonElement>("button")].filter((item) => item.getAttribute("aria-label") === `打开第 ${number} 集` || item.textContent?.trim() === `打开第 ${number} 集`);
+            const matches = [...view.container.querySelectorAll<HTMLButtonElement>("button")].filter((item) => item.getAttribute("aria-label") === `打开第${number}集` || item.textContent?.trim() === `打开第${number}集`);
             expect(matches).toHaveLength(2);
             for (const entry of matches) await click(entry);
         }

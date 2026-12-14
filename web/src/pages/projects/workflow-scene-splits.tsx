@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { App, Button, Input, InputNumber, Select } from "antd";
 import { useQuery } from "@tanstack/react-query";
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { DIRECTOR_TEMPLATES } from "@/lib/drama/director";
 import { getActiveUserScope } from "@/lib/user-scope";
@@ -207,7 +208,7 @@ function SceneSplitDialog({
         <div className="drama-scene-splits">
             <header>
                 <div>
-                    <h2>第 {detail.episode.number} 集 · 段分镜</h2>
+                    <h2>{dramaEpisodeLabel(detail.episode.number)} · 段分镜</h2>
                     <p>
                         {segments.length} 段 · {detail.shots.length} 镜
                     </p>

@@ -48,6 +48,9 @@ let exportWindow: "keep-requested" | "missing-requested" | undefined;
 let queuedRenders = 0;
 let storedExport: DramaEpisodeVideoExport | undefined;
 let scopedReadError: Error | undefined;
+let pendingProbe: Promise<void> | undefined;
+let pendingResult: Promise<void> | undefined;
+const pendingPreview = { current: undefined as symbol | undefined };
 
 mock.module("antd", () => ({
     Button: ({ children, icon, loading: _loading, type: _type, size: _size, ...props }: { children?: ReactNode; icon?: ReactNode } & Record<string, unknown>) => createElement("button", props, icon, children),
@@ -57,7 +60,8 @@ mock.module("@/pages/projects/studio/use-drama-operation-scope", () => ({ useDra
 const capture = () => ({});
 const isCurrent = () => true;
 mock.module("@/services/api/drama", () => ({
-    listDramaEpisodeVideoTakes: async (_projectId: string, _episodeId: string, beforeTakeId?: string) => {
+    listDramaEpisodeVideoTakes: async (_projectId: string, _episodeId: string, { beforeTakeId, groupMemberShotId }: { beforeTakeId?: string; groupMemberShotId?: string }) => {
+        expect(groupMemberShotId).toBeUndefined();
         reads.push(beforeTakeId);
         return beforeTakeId ? { takes: [take("a1", "shot", ["a"], 1)] } : { takes: history, nextBeforeTakeId: "b1" };
     },
@@ -73,6 +77,7 @@ mock.module("@/services/api/drama", () => ({
     },
     listDramaEpisodeVideoExports: async (_projectId: string, _episodeId: string, jobId?: string) => {
         exportReads.push(jobId);
+        if (jobId && pendingResult) await pendingResult;
         if (storedExport && netErrorAfterSubmit) throw new Error("任务暂时无法读取");
         if (exportWindow) {
             const laterJobs: DramaEpisodeVideoExport[] = Array.from({ length: 20 }, (_, index) => ({
@@ -89,6 +94,7 @@ mock.module("@/services/api/drama", () => ({
     },
     getRecentDramaEpisodeVideoExport: async (_projectId: string, _episodeId: string, jobId?: string) => {
         recentReads.push(jobId);
+        if (pendingProbe) await pendingProbe;
         if (jobId && scopedReadError) throw scopedReadError;
         if (!storedExport || !exportFileAvailable || (jobId && storedExport.jobId !== jobId)) throw new ApiError("没有可下载的历史合成视频", { status: 404 });
         return storedExport;
@@ -138,9 +144,120 @@ beforeEach(() => {
     queuedRenders = 0;
     storedExport = undefined;
     scopedReadError = undefined;
+    pendingProbe = undefined;
+    pendingResult = undefined;
+    pendingPreview.current = undefined;
 });
 
 afterAll(async () => browser.happyDOM.abort());
+
+test.each([false, true])("合成预览只播放提交顺序的成片，改选后取消自动播放（改选 %s）", async (changeSelection) => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const pick = (label: string) => host.querySelector<HTMLInputElement>(`input[aria-label="选择 ${label}"]`);
+    const button = (label: string) => [...host.querySelectorAll<HTMLButtonElement>("button")].find((node) => node.textContent === label);
+    const video = () => host.querySelector("[role='dialog']")?.getAttribute("data-resource");
+    try {
+        await act(async () => {
+            root.render(
+                <QueryClientProvider client={client}>
+                    <WorkflowEpisodeVideoPreview pendingPreview={pendingPreview} projectId="project" title="测试短剧" detail={detail} jobsActive={false} onChanged={() => undefined} />
+                </QueryClientProvider>,
+            );
+        });
+        await waitFor(() => pick("回头 · 版本 1"));
+        expect(button("合成预览")?.disabled).toBe(true);
+        await act(async () => pick("回头 · 版本 1")!.click());
+        await act(async () => pick("推门 · 版本 2")!.click());
+        netErrorAfterSubmit = true;
+        await act(async () => button("合成预览")!.click());
+        await waitFor(() => button("重试读取合成状态"));
+        expect(renders).toEqual([{ projectId: "project", episodeId: "episode", expectedRevision: 5, takeIds: ["a2", "b1"] }]);
+        if (changeSelection) await act(async () => pick("推门 · 版本 2")!.click());
+        netErrorAfterSubmit = false;
+        await act(async () => button("重试读取合成状态")!.click());
+        await waitFor(() => !button("合成预览")?.disabled);
+        if (changeSelection) {
+            expect(video()).toBeUndefined();
+            await act(async () => pick("推门 · 版本 2")!.click());
+        } else {
+            await waitFor(() => video() === "selected-result");
+            await act(async () => button("关闭播放")!.click());
+        }
+        await act(async () => client.invalidateQueries({ queryKey: ["drama", "project", "episode-video-exports"] }));
+        expect(video()).toBeUndefined();
+        await act(async () => button("合成预览")!.click());
+        await waitFor(() => video() === "selected-result");
+        expect(downloads).toEqual([]);
+        await act(async () => button("关闭播放")!.click());
+        await act(async () => button("下载成片")!.click());
+        expect(downloads).toEqual(["selected-result"]);
+        expect(renders).toHaveLength(1);
+        if (changeSelection) {
+            const probe = Promise.withResolvers<void>();
+            pendingProbe = probe.promise;
+            exportFileAvailable = false;
+            await act(async () => button("合成预览")!.click());
+            expect(button("合成预览")?.disabled).toBe(true);
+            await act(async () => pick("推门 · 版本 2")!.click());
+            await act(async () => probe.resolve());
+            await waitFor(() => !button("合成预览")?.disabled);
+            expect(renders).toHaveLength(1);
+            expect(video()).toBeUndefined();
+        }
+    } finally {
+        await act(async () => root.unmount());
+        client.clear();
+    }
+});
+
+test.each(["合成预览", "检查失效成片", "下载成片"])("全部集切换播放后，第一集的%s不会打断第二集播放", async (action) => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const episodes = [detail, { ...detail, episode: { ...detail.episode, id: "another", number: 2, finalResourceId: "second-final" } }];
+    const button = (label: string, index = 0) => [...host.querySelectorAll<HTMLButtonElement>("button")].filter((node) => node.textContent === label)[index];
+    const videos = () => Array.from(host.querySelectorAll("[data-resource]"), (node) => node.getAttribute("data-resource"));
+    const reply = Promise.withResolvers<void>();
+    const checking = action === "检查失效成片";
+    const downloading = action === "下载成片";
+    if (checking) {
+        storedExport = { jobId: "expired", status: "succeeded", resourceId: "old", takeIds: ["b1"], matchesCurrentAspect: true };
+        exportFileAvailable = false;
+        pendingProbe = reply.promise;
+    } else {
+        pendingResult = reply.promise;
+    }
+    try {
+        await act(async () => {
+            root.render(
+                <QueryClientProvider client={client}>
+                    {episodes.map((item) => (
+                        <WorkflowEpisodeVideoPreview key={item.episode.id} pendingPreview={pendingPreview} projectId="project" title="测试短剧" detail={item} jobsActive={false} onChanged={() => undefined} />
+                    ))}
+                </QueryClientProvider>,
+            );
+        });
+        const pick = () => host.querySelector<HTMLInputElement>('input[aria-label="选择 回头 · 版本 1"]');
+        await waitFor(pick);
+        await act(async () => pick()!.click());
+        if (checking) await waitFor(() => host.textContent?.includes("合成完成"));
+        await act(async () => button(downloading ? "下载成片" : "合成预览").click());
+        await waitFor(() => (checking ? recentReads.includes("expired") : exportReads.includes("selected-job-1")));
+        await act(async () => button("播放成片", 1).click());
+        expect(videos()).toEqual(["second-final"]);
+        await act(async () => reply.resolve());
+        await waitFor(() => !button("合成预览").disabled);
+        expect(videos()).toEqual(["second-final"]);
+        expect(renders).toHaveLength(checking ? 0 : 1);
+        expect(downloads).toEqual(downloading ? ["selected-result"] : []);
+    } finally {
+        reply.resolve();
+        await act(async () => root.unmount());
+        client.clear();
+    }
+});
 
 test("剧集历史可逐片段选版、重排、播放，并按同一顺序合成和导出剪映", async () => {
     netErrorAfterSubmit = true;
@@ -153,7 +270,7 @@ test("剧集历史可逐片段选版、重排、播放，并按同一顺序合�
         act(async () => {
             root.render(
                 <QueryClientProvider client={client}>
-                    <WorkflowEpisodeVideoPreview projectId="project" title="测试短剧" detail={detail} jobsActive={false} unavailable={unavailable} onChanged={() => undefined} />
+                    <WorkflowEpisodeVideoPreview pendingPreview={pendingPreview} projectId="project" title="测试短剧" detail={detail} jobsActive={false} unavailable={unavailable} onChanged={() => undefined} />
                 </QueryClientProvider>,
             );
             await settle();
@@ -316,7 +433,7 @@ test.each(["keep-requested", "missing-requested"] as const)("按任务 ID 查询
         await act(async () => {
             root.render(
                 <QueryClientProvider client={client}>
-                    <WorkflowEpisodeVideoPreview projectId="project" title="测试短剧" detail={detail} jobsActive={false} onChanged={() => undefined} />
+                    <WorkflowEpisodeVideoPreview pendingPreview={pendingPreview} projectId="project" title="测试短剧" detail={detail} jobsActive={false} onChanged={() => undefined} />
                 </QueryClientProvider>,
             );
         });

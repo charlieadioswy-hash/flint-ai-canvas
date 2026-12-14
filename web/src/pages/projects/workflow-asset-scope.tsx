@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Select } from "antd";
 
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { getDramaEpisode, type DramaCast, type DramaCastKind, type DramaEpisodeDetail, type DramaSummary } from "@/services/api/drama";
 import { useUserStore } from "@/stores/use-user-store";
 import { MediaThumb, parseList } from "./drama-shared";
@@ -84,7 +85,7 @@ function AssetScopeSession({ summary, cast, kind, episodeId: controlledEpisodeId
                         value={episodeId}
                         onChange={setEpisodeId}
                         disabled={busy}
-                        options={[{ value: "", label: "全部资产" }, ...summary.episodes.map((item) => ({ value: item.id, label: `第 ${item.number} 集 · ${item.title}` }))]}
+                        options={[{ value: "", label: "全部资产" }, ...summary.episodes.map((item) => ({ value: item.id, label: dramaEpisodeLabel(item.number, item.title) }))]}
                     />
                     <Button aria-pressed={selecting} disabled={busy} onClick={() => setSelecting(!selecting)}>
                         {selecting ? "返回资产审阅" : "批量选择"}

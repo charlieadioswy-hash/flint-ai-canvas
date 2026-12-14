@@ -3,7 +3,7 @@ import { useMutation } from "@tanstack/react-query";
 import { App, Input, Select } from "antd";
 
 import { AppModal } from "@/components/ui/product/app-modal";
-import { createDramaCast, type DramaCast, type DramaCastKind, type DramaSettings } from "@/services/api/drama";
+import { createDramaCast, type DramaCast, type DramaCastImageOptions, type DramaCastKind, type DramaSettings } from "@/services/api/drama";
 import { CAST_KIND_LABEL } from "../drama-shared";
 import { CastImageFields, type CastImageFieldsValue } from "./cast-image-fields";
 
@@ -13,8 +13,9 @@ export function CastCreateDialog({ projectId, dramaType, initialKind, onClose, o
     const [name, setName] = useState("");
     const [appearance, setAppearance] = useState("");
     const [imageFields, setImageFields] = useState<CastImageFieldsValue>({});
+    const [styleDraft, setStyleDraft] = useState<DramaCastImageOptions["styleDraft"]>();
     const create = useMutation({
-        mutationFn: () => createDramaCast(projectId, { kind, name: name.trim(), appearance: appearance.trim(), ...imageFields }),
+        mutationFn: () => createDramaCast(projectId, { kind, name: name.trim(), appearance: appearance.trim(), ...imageFields, ...(styleDraft ? { styleDraft } : {}) }),
         onSuccess: ({ cast }) => {
             message.success("设定已保存，可上传参考图或单独生成");
             onCreated(cast);
@@ -59,7 +60,18 @@ export function CastCreateDialog({ projectId, dramaType, initialKind, onClose, o
                         placeholder="描述角色的外貌、场景环境或道具外形"
                     />
                 </label>
-                <CastImageFields projectId={projectId} dramaType={dramaType} appearance={appearance} value={imageFields} disabled={create.isPending} onChange={(patch) => setImageFields((current) => ({ ...current, ...patch }))} />
+                <CastImageFields
+                    projectId={projectId}
+                    dramaType={dramaType}
+                    appearance={appearance}
+                    value={imageFields}
+                    options={{ styleDraft, styleReferenceIds: [] }}
+                    disabled={create.isPending}
+                    onChange={(patch, style) => {
+                        setImageFields((current) => ({ ...current, ...patch }));
+                        if (style) setStyleDraft(style.styleDraft);
+                    }}
+                />
             </div>
         </AppModal>
     );

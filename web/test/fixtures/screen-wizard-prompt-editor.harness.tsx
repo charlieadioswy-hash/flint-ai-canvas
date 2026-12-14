@@ -33,7 +33,7 @@ const { ScreenWizard } = await import("../../src/pages/screen-creation/screen-wi
 const { ScreenRefinementReview } = await import("../../src/pages/screen-creation/screen-refinement-review");
 const { emptyScreenWizardFields } = await import("../../src/lib/canvas/irregular-screen-fields");
 const { screenDefaultSettings } = await import("../../src/lib/canvas/irregular-screen-model");
-const { defaultConfig } = await import("../../src/stores/use-config-store");
+const { createModelChannel, defaultConfig, normalizeConfigSnapshot } = await import("../../src/stores/use-config-store");
 
 const sourcePrompt = "圆台中央的双人木雕";
 const sourceNegative = "空圆台";
@@ -43,7 +43,15 @@ type OptimizationProps = Pick<ComponentProps<typeof ScreenWizardPromptEditor>, "
 
 function Editor(optimization: OptimizationProps) {
     const [prompts, setPrompts] = useState({ positive: sourcePrompt, negative: sourceNegative });
-    return <ScreenWizardPromptEditor sourcePrompt={sourcePrompt} prompt={prompts.positive} negativePrompt={prompts.negative} onChange={(positive, negative) => setPrompts({ positive, negative })} {...optimization} />;
+    return (
+        <ScreenWizardPromptEditor
+            restorePrompt={prompts.positive !== sourcePrompt ? sourcePrompt : undefined}
+            prompt={prompts.positive}
+            negativePrompt={prompts.negative}
+            onChange={(positive, negative) => setPrompts({ positive, negative })}
+            {...optimization}
+        />
+    );
 }
 
 let host: HTMLDivElement;
@@ -119,9 +127,77 @@ const wizardProps: Omit<ComponentProps<typeof ScreenWizard>, "step" | "fields" |
     onUploadDisplayMask: noop,
     onClearDisplayMask: noop,
     onUploadSubject: noop,
+    onUploadStyleReference: noop,
+    onClearStyleReference: noop,
     onClearSubject: noop,
     onDeliveryWidthChange: noop,
 };
+
+test("首次可手写精修提示词并切换画面调整，AI 建议不会覆盖输入", async () => {
+    const submissions: unknown[] = [];
+    await act(async () =>
+        root.render(
+            <ScreenRefinementReview
+                config={defaultConfig}
+                models={["image"]}
+                textModels={["vision"]}
+                busy={false}
+                onStart={() => submissions.push("AI")}
+                onResume={() => {}}
+                onSubmitPrompt={(prompt, selection) => submissions.push({ prompt, ...selection })}
+            />,
+        ),
+    );
+    expect(findButton("提交精修").disabled).toBe(true);
+    const prompt = "把熊猫移到前景，矫正地面透视";
+    await enterPrompt(host.querySelector("textarea")!, prompt);
+    expect(findButton("生成精修提示词").disabled).toBe(true);
+    await act(async () => host.querySelector<HTMLInputElement>('input[value="composition"]')!.click());
+    expect(host.textContent).toContain("保留屏幕边框");
+    expect(host.querySelector("textarea")!.value).toBe(prompt);
+    await act(async () => findButton("提交精修").click());
+    expect(submissions).toEqual([{ prompt, imageModel: "image", textModel: "vision", editMode: "composition" }]);
+    const base = { storageKey: "resource:base", width: 1280, height: 720 };
+    const rawImage = { storageKey: "resource:raw", width: 1824, height: 1024 };
+    const vision = createModelChannel({
+        id: "review",
+        scope: "system",
+        name: "视觉",
+        models: ["vision", "alternate"],
+        modelCosts: [
+            { model: "vision", capability: "text", displayName: "原评估模型", billingMode: "per_request", unitPriceMicrocredits: 10000 },
+            { model: "alternate", capability: "text", displayName: "新评估模型", billingMode: "per_request", unitPriceMicrocredits: 10000 },
+        ],
+    });
+    const config = normalizeConfigSnapshot({ config: { ...defaultConfig, channels: [vision] } }).config;
+    const textModels = ["review::vision", "review::alternate"];
+    await act(async () =>
+        root.render(
+            <ScreenRefinementReview
+                config={config}
+                models={[]}
+                textModels={textModels}
+                retryTextModels={textModels}
+                run={{ id: "failed", imageModel: "image", textModel: textModels[0], base, status: "failed", rounds: [{ round: 1, editPrompt: prompt, rawImage, outcome: "rejected" }] }}
+                busy={false}
+                onStart={() => submissions.push("AI")}
+                onResume={() => {}}
+                onSubmitPrompt={() => submissions.push("image")}
+                onRetryRegistration={(textModel) => submissions.push(textModel)}
+            />,
+        ),
+    );
+    expect(host.textContent).not.toContain("已校对 1 轮");
+    expect(host.textContent).toContain("评估模型校对，可能消耗积分");
+    expect(findButton("提交精修").disabled).toBe(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="评估文本模型"]')!.click());
+    const alternate = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="listbox"] button')).find((option) => option.textContent?.includes("新评估模型"));
+    await act(async () => alternate!.click());
+    await act(async () => document.querySelector<HTMLButtonElement>('[role="option"]')!.click());
+    expect(host.textContent).toContain("新评估模型");
+    await act(async () => findButton("重试上次对位与校对").click());
+    expect(submissions.slice(1)).toEqual([textModels[1]]);
+});
 
 test("同一底图只生成一次精修提示词，每次提交后继续编辑上次提示词", async () => {
     const starts: { imageModel: string; textModel: string }[] = [];
@@ -152,7 +228,7 @@ test("同一底图只生成一次精修提示词，每次提交后继续编辑�
         );
     await renderRefinement();
     await act(async () => findButton("生成精修提示词").click());
-    expect(starts).toEqual([{ imageModel: "image", textModel: "vision" }]);
+    expect(starts).toEqual([{ imageModel: "image", textModel: "vision", editMode: "detail" }]);
     expect(submissions).toEqual([]);
 
     await renderRefinement(run);
@@ -173,7 +249,7 @@ test("同一底图只生成一次精修提示词，每次提交后继续编辑�
     expect(editor.value).toBe(edited);
     expect(submissions).toEqual([]);
     await act(async () => findButton("提交精修").click());
-    expect(submissions).toEqual([{ prompt: edited, imageModel: "image", textModel: "vision" }]);
+    expect(submissions).toEqual([{ prompt: edited, imageModel: "image", textModel: "vision", editMode: "detail" }]);
 
     const submitted = { ...run, plan: undefined, rounds: [{ round: 1, editPrompt: edited }] };
     await renderRefinement({ ...submitted, status: "running" }, true);
@@ -189,8 +265,8 @@ test("同一底图只生成一次精修提示词，每次提交后继续编辑�
     await enterPrompt(editor, next);
     await act(async () => findButton("提交精修").click());
     expect(submissions).toEqual([
-        { prompt: edited, imageModel: "image", textModel: "vision" },
-        { prompt: next, imageModel: "replacement", textModel: "vision" },
+        { prompt: edited, imageModel: "image", textModel: "vision", editMode: "detail" },
+        { prompt: next, imageModel: "replacement", textModel: "vision", editMode: "detail" },
     ]);
     expect(starts).toHaveLength(1);
 });
@@ -249,7 +325,7 @@ test("光照预设仅在第二步展示，第四步保留选中的光照并允�
     await renderStep(4);
     expect(presets()).toBeNull();
     const input = lightingInput()!;
-    expect(input.getAttribute("aria-required")).toBe("true");
+    expect(input.getAttribute("aria-required")).toBe("false");
     const presetText = "Cool blue rim light from the rear with a soft frontal fill.";
     expect(input.value).toBe(presetText);
     const edited = "后墙保留冷蓝轮廓光，右侧增加柔和补光。";
@@ -405,7 +481,7 @@ test("键盘启动优化后关闭文本模型弹层，延迟的选项点击不�
         const [prompt, setPrompt] = useState(sourcePrompt);
         return (
             <ScreenWizardPromptEditor
-                sourcePrompt={sourcePrompt}
+                restorePrompt={prompt !== sourcePrompt ? sourcePrompt : undefined}
                 prompt={prompt}
                 negativePrompt={sourceNegative}
                 onChange={(positive) => setPrompt(positive)}

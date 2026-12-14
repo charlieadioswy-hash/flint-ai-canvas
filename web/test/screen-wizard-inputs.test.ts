@@ -140,6 +140,10 @@ describe("screen wizard prompt and progression", () => {
         expect(screenWizardStepIssue(1, fields, true)).toBeUndefined();
         expect(screenWizardStepIssue(2, fields, true)).toContain("场景");
         expect(screenWizardStepIssue(3, fields, true)).toBeUndefined();
-        expect(screenWizardStepIssue(4, fields, true)).toContain("光照");
+        fields.scene = "海底";
+        fields.visualStyle = "水彩";
+        expect(screenWizardStepIssue(2, fields, true)).toBeUndefined();
+        expect(screenWizardStepIssue(4, fields, true)).toBeUndefined();
+        expect(screenWizardPrompt(fields)).toBe("Scene: 海底\nVisual style: 水彩");
     });
 });

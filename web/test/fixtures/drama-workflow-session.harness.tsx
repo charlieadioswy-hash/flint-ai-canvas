@@ -2156,7 +2156,7 @@ test("保存后的剧本设定可以增删分集，并在原页面选择新集�
         expect(view.host.querySelector('[aria-label="章节正文预览"]')?.textContent).toBe("补录的分集正文");
 
         await click(button(view.host.querySelector<HTMLElement>('[aria-label="章节列表"]')!, "转折"));
-        expect(selectedScriptChapter(view.host)).toContain("第 2 集");
+        expect(selectedScriptChapter(view.host)).toContain("第2集");
         await click(button(view.host, "删除本集"));
         const deleting = view.host.querySelector<HTMLElement>('[role="dialog"][aria-label="删除第 2 集？"]')!;
         expect(deleting?.textContent).toContain("转折");
@@ -2168,7 +2168,7 @@ test("保存后的剧本设定可以增删分集，并在原页面选择新集�
         expect(view.router.state.location.pathname).toBe("/projects/project-a/guide");
         expect(new URLSearchParams(view.router.state.location.search).get("manage")).toBe("script");
         expect(selectedScriptChapter(view.host)).toContain("尾声");
-        expect(selectedScriptChapter(view.host)).toContain("第 2 集");
+        expect(selectedScriptChapter(view.host)).toContain("第2集");
         expect(view.host.querySelector('[aria-label="章节列表"]')?.textContent).not.toContain("转折");
     } finally {
         await view.close();
@@ -2218,7 +2218,7 @@ test("删除已提交但暂时读不到章节目录时，不再显示旧分集�
         await act(settle);
         expect(view.host.textContent).not.toContain("章节列表读取失败");
         expect(selectedScriptChapter(view.host)).toContain("尾声");
-        expect(selectedScriptChapter(view.host)).toContain("第 2 集");
+        expect(selectedScriptChapter(view.host)).toContain("第2集");
     } finally {
         await view.close();
     }
@@ -2252,7 +2252,7 @@ test.each([
         const list = view.host.querySelector<HTMLElement>('[aria-label="章节列表"]')!;
         expect(list.textContent).not.toContain("开篇");
         await click(button(list, "共享原文"));
-        expect(selectedScriptChapter(view.host)).toContain("第 1 集");
+        expect(selectedScriptChapter(view.host)).toContain("第1集");
         expect(view.host.querySelector('[aria-label="章节正文预览"]')?.textContent).toBe("两集共用的剧本文字");
         if (entry === "分集剧本") {
             expect(view.router.state.location.pathname).toBe("/projects/project-a/e/episode-b");

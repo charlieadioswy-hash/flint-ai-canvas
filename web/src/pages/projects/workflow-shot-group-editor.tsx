@@ -7,7 +7,7 @@ import { splitMentionText } from "@/components/canvas/canvas-mention-editable";
 import type { MentionTextPart } from "@/components/canvas/canvas-resource-mention-textarea";
 import type { CanvasResourceReference } from "@/lib/canvas/canvas-resource-references";
 import { createClientUUID } from "@/lib/client-id";
-import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoOptionFits, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
+import { dramaChoiceKey, dramaVideoDurationLimits, dramaVideoOptionFits, dramaVideoResolutionValue, snapDramaVideoSeconds } from "@/lib/drama/model-choice";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 import type { DramaShot } from "@/services/api/drama";
 import { executeDramaShotGroupMedia, getDramaShotGroupMedia, quoteDramaShotGroupMedia, type DramaShotGroupMedia, type DramaShotGroupSubmission, type DramaShotGroupVideoSettings } from "@/services/api/drama-shot-group-media";
@@ -178,17 +178,21 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
     const options = catalog.data?.options.video || [];
     const model = settings && options.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(settings.model));
     const modelReady = Boolean(model && settings && dramaVideoOptionFits(model, settings.aspectRatio) && model.videoOperations?.includes(settings.operation));
-    const validSeconds = Boolean(settings?.seconds && settings.seconds > 0 && Number.isInteger(settings.seconds));
+    const seconds = settings?.seconds ?? 0;
+    const validSeconds = seconds > 0 && Number.isInteger(seconds);
+    const duration = dramaVideoDurationLimits(model);
+    const durationLabel = duration.values.length ? `${duration.values.join("、")} 秒` : model?.videoDuration?.max || model?.maxVideoSeconds ? `${duration.min}–${duration.max} 秒${duration.step > 1 ? `，每 ${duration.step} 秒一档` : ""}` : "";
+    const durationMismatch = Boolean(modelReady && durationLabel && validSeconds && seconds !== snapDramaVideoSeconds(seconds, duration));
     const config = media.data ? { ...media.data.config, ...shotDraft?.patch } : undefined;
     const quoteInput = current && settings ? { expectedRevision: current.revision, shotIds, config: settings } : undefined;
     const quote = useQuery({
         queryKey: [...groupKey, "quote", group.dataUpdatedAt, quoteInput],
         queryFn: ({ signal }) => quoteDramaShotGroupMedia(projectId, episodeId, quoteInput!, signal),
-        enabled: Boolean(quoteInput && modelReady && validSeconds && !shotDraft && !group.isFetching && !groupFailed && !active && !busy && !uncertain && !referenceBusy),
+        enabled: Boolean(quoteInput && modelReady && validSeconds && !durationMismatch && !shotDraft && !group.isFetching && !groupFailed && !active && !busy && !uncertain && !referenceBusy),
         retry: false,
         staleTime: 15_000,
     });
-    const price = quote.isError || groupFailed || !modelReady ? undefined : quote.data;
+    const price = quote.isError || groupFailed || !modelReady || !validSeconds || durationMismatch ? undefined : quote.data;
     const controlsBusy = Boolean(busy || referenceBusy || uncertain);
     const dirty = Boolean(shotDraft);
     const frameMode = settings?.operation === "image_to_video";
@@ -323,7 +327,6 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
     };
 
     const originalMs = shots.reduce((sum, item) => sum + item.durationMs, 0);
-    const duration = dramaVideoDurationLimits(model);
     const resolutionOptions = model?.videoResolutions?.map((value) => ({ value, label: formatVideoResolutionLabel(value) })) || [];
     const ratios = model?.videoRatios || ["16:9", "9:16", "1:1"];
     const shownConfig = price?.config ?? (Object.keys(settingsChanges).length === 0 ? current?.config : undefined);
@@ -435,6 +438,16 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                                     <Switch size="small" aria-label="同步生成音频" checked={settings.generateAudio} disabled={controlsBusy || active || model?.generateAudio === false} onChange={(generateAudio) => patchSettings({ generateAudio })} />
                                 </label>
                             </div>
+                            {modelReady && durationLabel ? (
+                                <p role={durationMismatch ? "alert" : undefined}>
+                                    当前模型支持 {durationLabel}。
+                                    {durationMismatch
+                                        ? `所选 ${settings.seconds} 秒不在支持范围内，请调整秒数、更换模型或分组生成。`
+                                        : validSeconds && seconds * 1000 < originalMs
+                                          ? `将按比例把 ${secondsLabel(originalMs)} 的分镜压缩至 ${seconds} 秒。`
+                                          : null}
+                                </p>
+                            ) : null}
                         </>
                     ) : null}
                     <h4 className="drama-shot-group-shot-heading">{shot.name || `分镜 ${shot.position + 1}`}</h4>
@@ -505,7 +518,7 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                     {uncertain ? <p role="status">提交回执未确认，核对会复用本次提交。</p> : null}
                     {settings && !validSeconds ? <p role="status">请选择大于零的整秒时长。</p> : null}
                     {shotDraft ? <p role="status">保存本镜修改后会更新合成提示词与报价。</p> : null}
-                    {!active && !shotDraft && !quote.isFetching && (price ? price.reason : current?.reason) ? <p role="status">{price ? price.reason : current?.reason}</p> : null}
+                    {!active && !shotDraft && !durationMismatch && !quote.isFetching && (price ? price.reason : current?.reason) ? <p role="status">{price ? price.reason : current?.reason}</p> : null}
                     {quote.isError ? (
                         <p role="alert">
                             {quote.error.message}{" "}

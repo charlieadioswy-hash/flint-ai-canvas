@@ -734,6 +734,7 @@ export type DramaCastImageOptions = {
     resolution: string;
     subjectReferenceIds: string[];
     styleReferenceIds: string[];
+    styleDraft?: DramaCastImageStyle & { imagePrompt?: string; styleReferenceIds: string[] };
 };
 
 export function updateDramaCastImageOptions(projectId: string, castId: string, expectedRevision: number, expectedCastRevision: number, options: DramaCastImageOptions, episodeId?: string) {
@@ -950,8 +951,8 @@ export type DramaEpisodeVideoTake = {
     createdAt: string;
 };
 
-export function listDramaEpisodeVideoTakes(projectId: string, episodeId: string, beforeTakeId?: string, signal?: AbortSignal) {
-    return http.get<{ takes: DramaEpisodeVideoTake[]; nextBeforeTakeId?: string }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/video-takes`, { params: { beforeTakeId }, signal });
+export function listDramaEpisodeVideoTakes(projectId: string, episodeId: string, params: { beforeTakeId?: string; groupMemberShotId?: string }, signal?: AbortSignal) {
+    return http.get<{ takes: DramaEpisodeVideoTake[]; nextBeforeTakeId?: string }>(`${base(projectId)}/episodes/${encodeURIComponent(episodeId)}/video-takes`, { params, signal });
 }
 
 export type DramaEpisodeVideoExport = {
@@ -1109,7 +1110,7 @@ export type DramaCastPatch = Partial<Pick<DramaCast, "name" | "appearance" | "de
 
 export type DramaCastCreateInput = Pick<DramaCast, "kind" | "name"> &
     Partial<Pick<DramaCast, "appearance" | "description" | "voiceInstructions" | "imagePrompt">> &
-    DramaCastImageStyle & { aliases?: string[]; expectedRevision?: number; episodeId?: string };
+    DramaCastImageStyle & { aliases?: string[]; expectedRevision?: number; episodeId?: string; styleDraft?: DramaCastImageOptions["styleDraft"] };
 export type CreateDramaCastInput = DramaCastCreateInput;
 
 /** 新增文字资产；参考图由用户另行生成。 */
@@ -1180,7 +1181,11 @@ export function clearDramaCastVoice(projectId: string, castId: string, restyleSe
 }
 
 /** 保存造型草稿，不自动生图；imagePrompt 留空按外观描述生成，章节从 1 起，0 不限。 */
-export function addDramaCastLook(projectId: string, castId: string, input: DramaCastImageStyle & { lookName: string; appearance: string; imagePrompt?: string; fromChapter?: number; toChapter?: number; episodeId?: string }) {
+export function addDramaCastLook(
+    projectId: string,
+    castId: string,
+    input: DramaCastImageStyle & { lookName: string; appearance: string; imagePrompt?: string; fromChapter?: number; toChapter?: number; episodeId?: string; styleDraft?: DramaCastImageOptions["styleDraft"] },
+) {
     return http.post<{ look: DramaCast }>(`${base(projectId)}/cast/${encodeURIComponent(castId)}/looks`, input);
 }
 

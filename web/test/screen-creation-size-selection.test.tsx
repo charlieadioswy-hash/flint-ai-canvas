@@ -16,7 +16,16 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
     });
 } else {
     const dom = new Window({ url: "http://localhost/screen-creation" });
-    Object.assign(globalThis, { window: dom, document: dom.document, HTMLAnchorElement: dom.HTMLAnchorElement, getComputedStyle: dom.getComputedStyle.bind(dom), IS_REACT_ACT_ENVIRONMENT: true });
+    Object.assign(globalThis, {
+        window: dom,
+        document: dom.document,
+        HTMLElement: dom.HTMLElement,
+        SVGElement: dom.SVGElement,
+        ResizeObserver: dom.ResizeObserver,
+        HTMLAnchorElement: dom.HTMLAnchorElement,
+        getComputedStyle: dom.getComputedStyle.bind(dom),
+        IS_REACT_ACT_ENVIRONMENT: true,
+    });
     afterAll(() => dom.happyDOM.abort());
 
     const [{ act }, { createRoot }, { MemoryRouter, Routes, Route, useLocation }, configModule, { defaultImageCapabilityConfig }, wizardMedia, media, quote] = await Promise.all([
@@ -334,6 +343,151 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
+    test("首轮手写精修提示词直接提交，失败后从原图对位检查点继续", async () => {
+        const [{ createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, refinementTask, refinementService] = await Promise.all([
+            import("../src/lib/canvas/canvas-project-domain"),
+            import("../src/types/canvas"),
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/services/irregular-screen-refinement-task"),
+            import("../src/services/irregular-screen-refinement"),
+        ]);
+        const baseId = "direct-edit-base";
+        const uv = { width: 2026, height: 1035, storageKey: "resource:direct-edit-uv" };
+        const rawImage = { width: 1824, height: 1024, storageKey: "resource:direct-edit-raw" };
+        const draft = { ...workflow.emptyScreenWorkflow().drafts.main, step: 5 as const, size: "1280x720", model, uv };
+        const id = storage.createScreenProject("首次手写精修", draft);
+        const node = createCanvasNode(
+            CanvasNodeType.Image,
+            { x: 0, y: 0 },
+            {
+                taskId: baseId,
+                status: "success",
+                assetId: "direct-edit-asset",
+                storageKey: "resource:direct-edit-base",
+                naturalWidth: 1280,
+                naturalHeight: 720,
+                screenVersionSnapshot: { draft, prompt: "Original", modelLabel: "Base", createdAt: "2026-12-01" },
+            },
+        );
+        useCanvasStore.getState().updateProject(id, { nodes: [node] });
+        const selection = { imageModel: "screen-channel::image", textModel: "screen-channel::vision", editMode: "composition" as const };
+        const editPrompt = "把熊猫移到前景，校正地面透视";
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => useCanvasStore.getState().openProject(id)!);
+        const save = spyOn(sync, "saveRemoteUserDataNow").mockResolvedValue();
+        const alternate = "screen-channel::alternate-vision";
+        const models = spyOn(refinementTask, "pickScreenRefinementModels").mockReturnValue({ imageModels: [selection.imageModel], textModels: [selection.textModel, alternate] });
+        const refine = spyOn(refinementService, "runScreenRefinement")
+            .mockImplementationOnce(async (_config, _input, run, _signal, saveCheckpoint) => {
+                const next = { ...run, status: "failed" as const, rounds: [{ ...run.rounds[0], rawImage, outcome: "rejected" as const }] };
+                await saveCheckpoint(run, next);
+                return next;
+            })
+            .mockImplementationOnce(async (_config, _input, run) => run);
+        try {
+            await withScreen(`/screen-creation/${id}?review=1&version=${baseId}`, async (screen) => {
+                await act(async () => screen().refinement!.onSubmitPrompt(editPrompt, selection));
+                expect(refine.mock.calls[0][2]).toMatchObject({ ...selection, manual: true, status: "running", rounds: [{ round: 1, editPrompt }] });
+                await act(async () => screen().refinement!.onRetryRegistration!("unavailable"));
+                expect(screen().refinement?.run?.status).toBe("failed");
+                expect(screen().error).toContain("所选评估文本模型无法校对");
+                expect(refine).toHaveBeenCalledTimes(1);
+                await act(async () => screen().refinement!.onRetryRegistration!(alternate));
+                const retry = refine.mock.calls[1][2];
+                expect(retry).toMatchObject({ ...selection, textModel: alternate, id: refine.mock.calls[0][2].id, status: "running", rounds: [{ round: 1, editPrompt, rawImage }] });
+                expect(screen().refinement?.run?.textModel).toBe(alternate);
+                expect(retry.rounds[0].outcome).toBeUndefined();
+                expect(screen().refinement?.onRetryRegistration).toBeUndefined();
+            });
+        } finally {
+            load.mockRestore();
+            save.mockRestore();
+            models.mockRestore();
+            refine.mockRestore();
+        }
+    });
+
+    test.each([
+        { referenceMode: "multi" as const, capacity: 5, required: 6 },
+        { referenceMode: "multi" as const, capacity: 6, required: 6 },
+        { referenceMode: "multi" as const, capacity: 5, required: 5, sameAsBase: true },
+        { referenceMode: undefined, capacity: 4, required: 4 },
+    ])("历史多轮对位按已通过图和原任务的必需素材筛选评估模型 %o", async ({ referenceMode, capacity, required, sameAsBase }) => {
+        const [{ createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, task, service] = await Promise.all([
+            import("../src/lib/canvas/canvas-project-domain"),
+            import("../src/types/canvas"),
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/services/irregular-screen-refinement-task"),
+            import("../src/services/irregular-screen-refinement"),
+        ]);
+        const baseId = "retry-base";
+        const image = (name: string) => ({ width: 1280, height: 720, storageKey: "resource:" + name });
+        const base = image(baseId);
+        const original = workflow.emptyScreenWorkflow().drafts.main;
+        const draft = { ...original, step: 5 as const, size: "1280x720", model, uv: image("uv"), mask: image("mask"), subject: image("subject"), fields: { ...original.fields, useSubject: true } };
+        const id = storage.createScreenProject("历史对位", draft);
+        const node = createCanvasNode(
+            CanvasNodeType.Image,
+            { x: 0, y: 0 },
+            {
+                taskId: baseId,
+                status: "success",
+                assetId: "retry-asset",
+                storageKey: base.storageKey,
+                naturalWidth: base.width,
+                naturalHeight: base.height,
+                screenVersionSnapshot: { draft, prompt: "Original", modelLabel: "Base", createdAt: "2026-12-01" },
+            },
+        );
+        useCanvasStore.getState().updateProject(id, { nodes: [node] });
+        const rawImage = image("raw");
+        storage.updateScreenProjectRefinement(id, baseId, () => ({
+            id: "failed",
+            referenceMode,
+            imageModel: "retired",
+            textModel: "old",
+            base,
+            status: "failed",
+            bestRound: 1,
+            rounds: [
+                { round: 1, editPrompt: "First", image: sameAsBase ? base : image("accepted"), outcome: "accepted" },
+                { round: 2, editPrompt: "Second", rawImage, outcome: "rejected" },
+            ],
+        }));
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => useCanvasStore.getState().openProject(id)!);
+        const save = spyOn(sync, "saveRemoteUserDataNow").mockResolvedValue();
+        const models = spyOn(task, "pickScreenRefinementModels").mockImplementation((_config, _frame, count = 1, _bytes, minimum = count + 2) => ({ imageModels: [], textModels: minimum <= capacity ? ["vision"] : [] }));
+        const refine = spyOn(service, "runScreenRefinement").mockImplementation(async (_config, _input, run) => run);
+        try {
+            await withScreen(`/screen-creation/${id}?review=1&version=${baseId}`, async (screen) => {
+                expect(models.mock.calls.at(-1)?.[4]).toBe(required);
+                expect(screen().refinement?.textModels).toEqual(capacity >= 5 ? ["vision"] : []);
+                expect(screen().refinement?.models).toEqual([]);
+                if (capacity < required) {
+                    expect(screen().refinement?.onRetryRegistration).toBeUndefined();
+                    expect(screen().refinement?.run?.status).toBe("failed");
+                    expect(refine).not.toHaveBeenCalled();
+                    return;
+                }
+                expect(screen().refinement?.retryTextModels).toEqual(["vision"]);
+                await act(async () => screen().refinement!.onRetryRegistration!("vision"));
+                const retry = refine.mock.calls[0][2];
+                expect(retry).toMatchObject({ imageModel: "retired", textModel: "vision", bestRound: 1, status: "running" });
+                expect(retry.rounds[1]).toMatchObject({ round: 2, rawImage, editPrompt: "Second" });
+            });
+        } finally {
+            load.mockRestore();
+            save.mockRestore();
+            models.mockRestore();
+            refine.mockRestore();
+        }
+    });
+
     test("更换精修模型保留已有轮次的模型和下一轮的来源版本", async () => {
         const [{ createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, refinementTask, refinementService] = await Promise.all([
             import("../src/lib/canvas/canvas-project-domain"),
@@ -428,7 +582,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         });
     });
 
-    test("查看历史保留草稿进度，修改场景后重新编译提示词", async () => {
+    test("查看历史保留草稿进度，修改场景不覆盖手稿，恢复分步后使用新场景", async () => {
         const [{ createScreenProject }, { useCanvasStore }, sync] = await Promise.all([import("../src/pages/screen-creation/screen-project-storage"), import("../src/stores/canvas/use-canvas-store"), import("../src/services/user-data-sync")]);
         const id = createScreenProject("历史与修改");
         const project = () => useCanvasStore.getState().openProject(id)!;
@@ -443,6 +597,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             await act(async () => screen().resumeDraft!());
             expect(screen().step).toBe(2);
             await act(async () => screen().onFieldsChange({ scene: "sunlit square" }));
+            expect(screen().prompt).toBe("a city at night");
+            await act(async () => screen().onFieldsChange({ promptOverride: "", manualPrompt: false }));
             expect(screen().prompt).toContain("sunlit square");
             expect(project().creationScene!.workflow!.drafts.main.fields.promptOverride).toBe("");
         });
@@ -477,11 +633,14 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().completedSteps).toEqual([1, 2, 3]);
                 await act(async () => screen().goStep(4));
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
-                expect(screen().prompt).toContain(lighting);
+                expect(screen().prompt).toBe("A brightly lit music box");
             });
             await withScreen(path, async (screen) => {
                 expect(screen().step).toBe(4);
                 expect(screen().fields.lighting).toBe(lighting);
+                expect(screen().prompt).toBe("A brightly lit music box");
+                await act(async () => screen().onFieldsChange({ promptOverride: "", manualPrompt: false }));
+                expect(screen().prompt).toContain(lighting);
                 expect(screen().completedSteps).toEqual([1, 2, 3]);
                 await act(async () => screen().goStep(2));
                 await act(async () => screen().onFieldsChange({ frameShape: "Square" }));
@@ -715,6 +874,19 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 const subjectReferences = optimize.mock.calls[1][3];
                 expect(subjectReferences.map(({ role }) => role)).toEqual(["subject"]);
                 expect(await subjectReferences[0].prepare()).toMatchObject({ storageKey: "resource:subject.png" });
+                await act(async () => screen().uploadStyleReference(new File(["style"], "style.png", { type: "image/png" })));
+                expect(screen().promptOptimizationPicker?.requirements?.input?.imageCount).toBe(2);
+                expect(screen().promptOptimization).toBeUndefined();
+                expect(screen().promptOptimizationUnavailableReason).toContain("主体参考图和风格参考图");
+                await act(async () => screen().clearSubject());
+                await act(async () => {
+                    await screen().promptOptimization!.run({ positive: "八音盒", negative: "" }, new AbortController().signal);
+                });
+                const styleReferences = optimize.mock.calls[2][3];
+                expect(styleReferences.map(({ role }) => role)).toEqual(["style"]);
+                expect(await styleReferences[0].prepare()).toMatchObject({ storageKey: "resource:style.png" });
+                await act(async () => screen().clearStyleReference());
+                expect(screen().styleReference).toBeNull();
             });
 
             catalog.mockReturnValue({ ...config, textModel: plain, channels: [textChannel] });
@@ -920,6 +1092,80 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
+    test("手动优化与分步原文相同时沿用结果，手改不复用旧缓存，主动恢复才重新优化", async () => {
+        const { ScreenWizardGenerationPrompt } = await import("../src/pages/screen-creation/screen-wizard-generation");
+        const [{ createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync, service, promptTask] = await Promise.all([
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/services/irregular-screen-generation"),
+            import("../src/pages/screen-creation/screen-wizard-prompt-task"),
+        ]);
+        const uv = { storageKey: "resource:edited-uv", name: "edited-uv", width: 1280, height: 720 };
+        const draft = emptyScreenWorkflow().drafts.main;
+        const initial = "A single candle.";
+        const structured = "Scene: A room";
+        const id = createScreenProject("手改稿", { ...draft, model, step: 4, completedSteps: [1, 2, 3], fields: { ...draft.fields, scene: "A room", promptOverride: initial, manualPrompt: true }, uv, originalUV: uv });
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        const selection = spyOn(promptTask, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: [] });
+        const optimize = spyOn(promptTask, "optimizeScreenWizardPrompts").mockResolvedValueOnce({ positive: "Automatic result.", negative: "" }).mockResolvedValueOnce({ positive: structured, negative: "" });
+        const save = spyOn(service, "saveScreenCanvas").mockImplementation(async () => project());
+        const submit = spyOn(service, "submitScreenGeneration").mockRejectedValue(new Error("已捕获提交"));
+        const host = dom.document.createElement("div");
+        dom.document.body.append(host);
+        const root = createRoot(host as unknown as HTMLElement);
+        try {
+            await withScreen("/screen-creation/" + id, async (screen) => {
+                const renderPrompt = () => act(async () => root.render(<ScreenWizardGenerationPrompt fields={screen().fields} controls={{ ...screen(), promptOptimizationPicker: undefined }} onChange={screen().onFieldsChange} />));
+                const click = async (label: string) => {
+                    await renderPrompt();
+                    const button = Array.from(host.querySelectorAll("button")).find((item) => item.textContent.includes(label));
+                    await act(async () => button!.click());
+                };
+                await act(async () => screen().generate());
+                expectLiblibPrompt(save.mock.calls[0][1].prompt, "Automatic result.", screen().automaticPrompt!);
+                expect(screen().cachedOptimization).toEqual({ positive: "Automatic result.", negative: "" });
+                expect(screen().optimizeBeforeGeneration).toBe(false);
+                expect(screen().fields.promptOverride).toBe(initial);
+                await act(async () => screen().generate());
+                expect(optimize).toHaveBeenCalledTimes(1);
+                expectLiblibPrompt(save.mock.calls[1][1].prompt, "Automatic result.", screen().automaticPrompt!);
+                await click("AI 优化并译为英文");
+                expect(screen().prompt).toBe(structured);
+                expect(screen().optimizeBeforeGeneration).toBe(false);
+                await act(async () => screen().generate());
+                expect(optimize).toHaveBeenCalledTimes(2);
+                expectLiblibPrompt(save.mock.calls[2][1].prompt, structured, screen().automaticPrompt!);
+                await editPrompt(screen, initial);
+                expect(screen().cachedOptimization).toBeUndefined();
+                await act(async () => screen().generate());
+                expect(optimize).toHaveBeenCalledTimes(2);
+                expectLiblibPrompt(save.mock.calls[3][1].prompt, initial, screen().automaticPrompt!);
+                await renderPrompt();
+                const input = host.querySelector("textarea")!;
+                await act(async () => {
+                    Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, structured);
+                    input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+                });
+                expect(screen().prompt).toBe(structured);
+                expect(screen().optimizeBeforeGeneration).toBe(false);
+                await click("恢复分步描述");
+                expect(screen().fields.manualPrompt).toBe(false);
+                expect(screen().optimizeBeforeGeneration).toBe(true);
+            });
+        } finally {
+            await act(async () => root.unmount());
+            host.remove();
+            load.mockRestore();
+            selection.mockRestore();
+            optimize.mockRestore();
+            save.mockRestore();
+            submit.mockRestore();
+        }
+    });
+
     test("生成 Liblib 画面会等待自动优化，且复用当前输入的手动优化结果", async () => {
         const [{ createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync, service, promptTask] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),
@@ -1013,6 +1259,15 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await act(async () => screen().generate());
                 expect(submit.mock.calls[3][3]?.prompt).toBe(save.mock.calls[0][1].prompt);
                 expect(optimize).toHaveBeenCalledTimes(3);
+                await editPrompt(screen, "Carved oak with a single flame.");
+                await act(async () => screen().setAdvanced({ negativePrompt: "No smoke." }));
+                expect(screen().optimizeBeforeGeneration).toBe(false);
+                await act(async () => screen().generate());
+                expectLiblibPrompt(save.mock.calls[4][1].prompt, "Carved oak with a single flame.", screen().automaticPrompt!);
+                expect(submit.mock.calls[4][3]?.negativePrompt).toBe("No smoke.");
+                expect(optimize).toHaveBeenCalledTimes(3);
+                await editPrompt(screen, "一支蜡烛");
+                expect(screen().optimizeBeforeGeneration).toBe(true);
             });
 
             selection.mockReturnValue(undefined);
@@ -1024,8 +1279,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await editPrompt(screen, english.positive);
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 await act(async () => screen().generate());
-                expectLiblibPrompt(save.mock.calls[4][1].prompt, english.positive, screen().automaticPrompt!);
-                expect(submit).toHaveBeenCalledTimes(5);
+                expectLiblibPrompt(save.mock.calls[5][1].prompt, english.positive, screen().automaticPrompt!);
+                expect(submit).toHaveBeenCalledTimes(6);
                 expect(optimize).toHaveBeenCalledTimes(3);
             });
         } finally {
@@ -1283,6 +1538,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             originalUV: { ...uv },
             subject,
             subjectOriginal: { ...subject },
+            styleReference: { ...subject, name: "style", storageKey: "image:guest:canvas-import:i:4" },
         };
         useCanvasStore.setState({ projects: [{ ...project(), creationScene: scene }] });
         spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
@@ -1290,7 +1546,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const image = testConfig.channels[0].modelCosts![0].capabilityConfig!.image!;
         image.size = { ...image.size, values: ["1024x1024", "768x1024", "1024x768"], default: "1024x1024" };
         const catalog = spyOn(configModule, "useEffectiveConfig").mockReturnValue(testConfig);
-        const selection = spyOn(promptTask, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: ["subject"] });
+        const selection = spyOn(promptTask, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: ["subject", "style"] });
         const optimize = spyOn(promptTask, "optimizeScreenWizardPrompts").mockResolvedValue({ positive: "Two wooden dancers", negative: "" });
         const save = spyOn(service, "saveScreenCanvas").mockImplementation(async () => project());
         const submit = spyOn(service, "submitScreenGeneration").mockRejectedValue(new Error("已捕获提交"));
@@ -1303,11 +1559,13 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await act(async () => screen().generate());
                 expect(optimize.mock.calls[0][2].positive).toBe(edited);
                 const subjectReferences = optimize.mock.calls[0][3];
-                expect(subjectReferences.map(({ role }) => role)).toEqual(["subject"]);
+                expect(subjectReferences.map(({ role }) => role)).toEqual(["subject", "style"]);
                 expect(await subjectReferences[0].prepare()).toMatchObject({ storageKey: "resource:subject" });
+                expect(await subjectReferences[1].prepare()).toMatchObject({ storageKey: "resource:style" });
                 const input = save.mock.calls[0][1];
                 expect(input).toMatchObject({ size: "1024x768", sizeMode: "auto", fitScreenToFrame: true, controlParameters: { controlType: "canny" } });
                 expect(input).not.toHaveProperty("subjectReference");
+                expect(input).not.toHaveProperty("styleReference");
                 expect(input.secondaryControlParameters).toBeUndefined();
                 expectLiblibPrompt(input.prompt, "Two wooden dancers", screen().automaticPrompt!);
                 expect(input.prompt).not.toContain("Image 1");
@@ -1323,6 +1581,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                         originalUV: { storageKey: "resource:uv", width: 1280, height: 720 },
                         subject: { storageKey: "resource:subject" },
                         subjectOriginal: { storageKey: "resource:subject" },
+                        styleReference: { storageKey: "resource:style" },
                     },
                 });
             });

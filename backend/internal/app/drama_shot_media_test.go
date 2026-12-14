@@ -116,22 +116,42 @@ func TestDramaShotMediaGeneratesOverlongShotBeforeGuideConfirmation(t *testing.T
 	}
 }
 
+func submitShotVideo(t *testing.T, s *Service, op string) string {
+	t.Helper()
+	task, err := s.ExecuteDramaShotMedia("user", "drama-project", "real-shot", "video", shotMediaConfirmed(t, s, op))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return task.ID
+}
+
 func completeShotMedia(t *testing.T, s *Service, db *gorm.DB, taskID, resourceID string) {
+	t.Helper()
+	stored := persistShotVideoResult(t, s, db, taskID, resourceID)
+	if err := s.RegisterTaskOutputFromTask(*stored); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func persistShotVideoResult(t *testing.T, s *Service, db *gorm.DB, taskID, resourceID string) *model.Task {
 	t.Helper()
 	if err := db.Create(&model.Resource{ID: resourceID, UserID: "user", Kind: "video", Status: model.ResourceStatusReady, MimeType: "video/mp4", DurationMs: 5000}).Error; err != nil {
 		t.Fatal(err)
 	}
 	result, _ := json.Marshal(map[string]any{"mode": "video", "video": map[string]any{"resourceId": resourceID}})
-	if err := db.Model(&model.Task{}).Where("id = ?", taskID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "result_json": string(result)}).Error; err != nil {
-		t.Fatal(err)
-	}
 	task, err := s.repo.Task(taskID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if handled, err := s.RegisterDramaShotMediaTaskOutput(*task); !handled || err != nil {
-		t.Fatalf("completion = %v %v", handled, err)
+	// Registration runs on the compacted task, after credentials and attachments have been removed.
+	if err := s.saveTaskCompletionWithinStorageQuota(task, result, nil, false); err != nil {
+		t.Fatal(err)
 	}
+	stored, err := s.repo.Task(taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return stored
 }
 
 func TestDramaShotMediaActiveTaskBlocksEpisodeDelete(t *testing.T) {
@@ -473,6 +493,285 @@ func TestDramaShotMediaAdmissionOwnsActualShotTaskAndVersion(t *testing.T) {
 	}
 }
 
+func TestDramaShotMediaReferenceHashTracksOrderAndRoles(t *testing.T) {
+	first := map[string]any{"storageKey": "resource:first", "role": "first_frame"}
+	last := map[string]any{"storageKey": "resource:last", "role": "last_frame"}
+	refs := []any{first, last}
+	input := map[string]any{"referenceImages": refs}
+	submitted := dramaShotVideoReferenceHash(input)
+	first["name"], first["url"] = "renamed", "https://example.invalid/temporary"
+	if dramaShotVideoReferenceHash(input) != submitted {
+		t.Fatal("display data changed the reference identity")
+	}
+	slices.Reverse(refs)
+	if dramaShotVideoReferenceHash(input) == submitted {
+		t.Fatal("reference order was ignored")
+	}
+	slices.Reverse(refs)
+	first["role"] = "reference_image"
+	if dramaShotVideoReferenceHash(input) == submitted {
+		t.Fatal("reference role was ignored")
+	}
+}
+
+func TestDramaShotMediaRegenerationWaitsForAdoption(t *testing.T) {
+	s, db, saved := shotMediaFixture(t)
+	config := saved.Config
+	config.Operation, config.FirstFrameResourceID, config.LastFrameResourceID = "reference_to_video", "", ""
+	config.ReferenceResourceIDs = []string{"ref-one", "ref-two"}
+	if _, err := s.SaveDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: config}); err != nil {
+		t.Fatal(err)
+	}
+	generate := func(id string) DramaShotMediaView {
+		t.Helper()
+		task, err := s.ExecuteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", shotMediaConfirmed(t, s, id))
+		if err != nil {
+			t.Fatal(err)
+		}
+		completeShotMedia(t, s, db, task.ID, id)
+		completed, err := s.repo.Task(task.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(completed.InputJSON, `"referenceImages"`) || !strings.Contains(completed.InputJSON, `"dramaShotReferenceHash"`) {
+			t.Fatal("completed video must keep the reference digest without the original attachments")
+		}
+		return mustShotMedia(t, s)
+	}
+	first := generate("video-one")
+	if first.Status != model.DramaMediaReady || first.ResourceID != "video-one" || first.CurrentTakeID == "" {
+		t.Fatalf("first video was not adopted: %+v", first)
+	}
+	episode, err := s.repo.DramaEpisode(saved.ProjectID, saved.EpisodeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := generate("video-two")
+	if second.Status != model.DramaMediaReady || second.CurrentTakeID != first.CurrentTakeID || second.ResourceID != first.ResourceID || second.PendingTakeID != "" ||
+		len(second.Takes) != 2 || second.Takes[0].ResourceID != "video-two" || second.Takes[0].Current || !second.Takes[1].Current {
+		t.Fatalf("regeneration must retain the selected version and add to history: %+v", second)
+	}
+	unchanged, err := s.repo.DramaEpisode(saved.ProjectID, saved.EpisodeID)
+	if err != nil || unchanged.Revision != episode.Revision {
+		t.Fatalf("regeneration invalidated the selected video: %+v %v", unchanged, err)
+	}
+	selected, err := s.AdoptDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaAdoptRequest{ExpectedRevision: &second.Revision, TakeID: second.Takes[0].ID})
+	if err != nil || selected.ResourceID != "video-two" || !selected.Takes[0].Current {
+		t.Fatalf("explicit selection failed: %+v %v", selected, err)
+	}
+}
+
+func TestDramaShotMediaReplacementAfterCastDetach(t *testing.T) {
+	const user, project, episode, shot = "user", "drama-project", "episode", "real-shot"
+	for _, tc := range []struct {
+		name          string
+		inScript      bool
+		alreadyStored bool
+		readSummary   bool
+	}{
+		{name: "completion-after-detach"},
+		{name: "detached-from-script", inScript: true},
+		{name: "repair-stored-version-on-read", alreadyStored: true},
+		{name: "repair-stored-version-on-summary", alreadyStored: true, readSummary: true, inScript: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, saved := shotMediaFixture(t)
+			if err := db.AutoMigrate(&model.DramaCastView{}); err != nil {
+				t.Fatal(err)
+			}
+			cast := model.DramaCast{ID: "actor", ProjectID: project, Kind: "character", Name: "角色", ImageResourceID: "ref-one", ImageStatus: model.DramaMediaReady}
+			if err := db.Create(&cast).Error; err != nil {
+				t.Fatal(err)
+			}
+			if tc.inScript {
+				if err := db.Model(&model.DramaShot{}).Where("id = ?", shot).Update("cast_ids_json", encodeStringList([]string{cast.ID})).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			completeShotMedia(t, s, db, submitShotVideo(t, s, "original"), "video-one")
+			first := mustShotMedia(t, s)
+			config := saved.Config
+			config.Operation, config.FirstFrameResourceID, config.LastFrameResourceID = "reference_to_video", "", ""
+			config.ReferenceResourceIDs = []string{"ref-one", "ref-two"}
+			config.ReferenceSubjects = map[string]string{"ref-one": cast.ID}
+			if _, err := s.SaveDramaShotMedia(user, project, shot, "video", DramaShotMediaSaveRequest{ExpectedRevision: &first.Revision, Config: config}); err != nil {
+				t.Fatal(err)
+			}
+			task := persistShotVideoResult(t, s, db, submitShotVideo(t, s, "replacement"), "video-two")
+			impact, err := s.DramaCastImpact(user, project, cast.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DeleteDramaCast(user, project, cast.ID, DeleteDramaCastRequest{ExpectedRevision: &impact.Revision, DeleteScopeToken: impact.DeleteScopeToken}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.alreadyStored {
+				// 旧回写只保存了付费结果，媒体仍在排队。
+				if err := db.Model(&model.DramaTake{}).Where("task_id = ?", task.ID).Update("resource_id", "video-two").Error; err != nil {
+					t.Fatal(err)
+				}
+				if tc.readSummary {
+					_, err = s.DramaShotVideoSummaries(user, project, episode, 0)
+				} else {
+					mustShotMedia(t, s)
+				}
+			} else {
+				err = s.RegisterTaskOutputFromTask(*task)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := model.DramaMediaReady
+			if tc.inScript {
+				want = model.DramaMediaStale
+			}
+			row, err := s.repo.DramaShotMedia(project, shot, "video")
+			if err != nil || row.Status != want || row.PendingTakeID != "" || row.CurrentTakeID != first.CurrentTakeID || row.ScriptHash != first.ScriptHash {
+				t.Fatalf("replacement left an incorrect slot: %+v %v", row, err)
+			}
+			view := mustShotMedia(t, s)
+			if view.Status != want || view.ResourceID != "video-one" || len(view.Takes) != 2 || view.Takes[0].ResourceID != "video-two" || view.Takes[0].Current {
+				t.Fatalf("unexpected replacement history: %+v", view)
+			}
+			video, err := dramaEpisodeVideoTimeline(s.repo, user, project, episode, "9:16", false)
+			if tc.inScript {
+				if err == nil {
+					t.Fatal("detached cast changed the script but obsolete footage remained usable")
+				}
+			} else if err != nil || len(video.Timeline.Clips) != 1 || video.Timeline.Clips[0].DirectMedia.ID != "video-one" {
+				t.Fatalf("configuration change invalidated adopted footage: %+v %v", video, err)
+			}
+		})
+	}
+}
+
+func TestDramaShotMediaConfigEditsPreserveAdoptedVideo(t *testing.T) {
+	const user, project, episode, shot = "user", "drama-project", "episode", "real-shot"
+	for _, tc := range []struct {
+		name       string
+		fullConfig bool
+		editScript bool
+		readopt    bool
+	}{
+		{name: "prompt"},
+		{name: "full-config", fullConfig: true},
+		{name: "changed-script", editScript: true},
+		{name: "manual-adoption-after-script-change", editScript: true, readopt: true, fullConfig: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, db, _ := shotMediaFixture(t)
+			completeShotMedia(t, s, db, submitShotVideo(t, s, "original"), "video-one")
+			first := mustShotMedia(t, s)
+			if tc.editScript {
+				if err := db.Model(&model.DramaShot{}).Where("id = ?", shot).Update("action", "人物坐下").Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.readopt {
+				if _, err := s.AdoptDramaShotMedia(user, project, shot, "video", DramaShotMediaAdoptRequest{ExpectedRevision: &first.Revision, TakeID: first.CurrentTakeID}); err != nil {
+					t.Fatal(err)
+				}
+				if err := db.Model(&model.Task{}).Where("id = ?", submitShotVideo(t, s, "cancelled")).Update("status", model.TaskStatusCancelled).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			view := mustShotMedia(t, s)
+			prompt := "人物缓缓推门，镜头向前移动"
+			var err error
+			if tc.fullConfig {
+				manual := ""
+				config := view.Config
+				config.Prompt, config.PromptSourceHash = prompt, &manual
+				view, err = s.SaveDramaShotMedia(user, project, shot, "video", DramaShotMediaSaveRequest{ExpectedRevision: &view.Revision, Config: config})
+			} else {
+				view, err = s.SaveDramaShotVideoPrompt(user, project, shot, DramaShotVideoPromptRequest{ExpectedRevision: &view.Revision, Prompt: &prompt})
+			}
+			if err != nil || view.Config.Prompt != prompt {
+				t.Fatalf("save prompt: %q %v", view.Config.Prompt, err)
+			}
+			checkAdoption := func(view DramaShotMediaView) {
+				t.Helper()
+				if view.CurrentTakeID != first.CurrentTakeID || view.ResourceID != "video-one" || view.PendingTakeID != "" {
+					t.Fatalf("lost original selection: %+v", view)
+				}
+				timeline, err := dramaEpisodeVideoTimeline(s.repo, user, project, episode, "9:16", false)
+				if tc.editScript && !tc.readopt {
+					if view.Status != model.DramaMediaStale || err == nil {
+						t.Fatalf("obsolete footage became usable: %s %v", view.Status, err)
+					}
+					return
+				}
+				if view.Status != model.DramaMediaReady || err != nil || len(timeline.Timeline.Clips) != 1 || timeline.Timeline.Clips[0].DirectMedia.ID != "video-one" {
+					t.Fatalf("adopted footage unavailable: %s %+v %v", view.Status, timeline, err)
+				}
+			}
+			checkAdoption(view)
+			completeShotMedia(t, s, db, submitShotVideo(t, s, "replacement"), "video-two")
+			view = mustShotMedia(t, s)
+			checkAdoption(view)
+			if len(view.Takes) < 2 || view.Takes[0].ResourceID != "video-two" || view.Takes[0].Current {
+				t.Fatalf("missing replacement from history: %+v", view.Takes)
+			}
+		})
+	}
+}
+
+func TestDramaShotMediaLegacyReferenceReadRecovery(t *testing.T) {
+	for _, compact := range []bool{false, true} {
+		t.Run(map[bool]string{true: "compacted", false: "full"}[compact], func(t *testing.T) {
+			s, db, saved := shotMediaFixture(t)
+			config := saved.Config
+			config.Operation, config.FirstFrameResourceID, config.LastFrameResourceID = "reference_to_video", "", ""
+			config.ReferenceResourceIDs = []string{"ref-one", "ref-two"}
+			if _, err := s.SaveDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaSaveRequest{ExpectedRevision: &saved.Revision, Config: config}); err != nil {
+				t.Fatal(err)
+			}
+			task, err := s.ExecuteDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", shotMediaConfirmed(t, s, "legacy-references"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			stored, err := s.repo.Task(task.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var input map[string]any
+			if err := json.Unmarshal([]byte(stored.InputJSON), &input); err != nil {
+				t.Fatal(err)
+			}
+			metadata := input["metadata"].(map[string]any)
+			delete(metadata, "dramaShotReferenceHash")
+			delete(metadata, "dramaShotVideoSeconds")
+			encoded, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			raw := string(encoded)
+			if compact {
+				raw = compactTaskInputJSON(raw)
+			}
+			if err := db.Create(&model.Resource{ID: "legacy-video", UserID: "user", Kind: "video", Status: model.ResourceStatusReady, MimeType: "video/mp4"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Model(&model.Task{}).Where("id = ?", task.ID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "input_json": raw, "result_json": `{"video":{"resourceId":"legacy-video"}}`}).Error; err != nil {
+				t.Fatal(err)
+			}
+			view := mustShotMedia(t, s)
+			if len(view.Takes) != 1 || view.Takes[0].ResourceID != "legacy-video" {
+				t.Fatalf("legacy result missing from history: %+v", view)
+			}
+			if compact {
+				if view.Status != model.DramaMediaStale || view.CurrentTakeID != "" {
+					t.Fatalf("unverifiable video was automatically adopted: %+v", view)
+				}
+				view, err = s.AdoptDramaShotMedia("user", saved.ProjectID, saved.ShotID, "video", DramaShotMediaAdoptRequest{ExpectedRevision: &view.Revision, TakeID: view.Takes[0].ID})
+			}
+			if err != nil || view.Status != model.DramaMediaReady || view.ResourceID != "legacy-video" {
+				t.Fatalf("legacy video could not be adopted: %+v %v", view, err)
+			}
+		})
+	}
+}
+
 func TestDramaShotMediaCompletionAndAdoptionProtectLatePaidResult(t *testing.T) {
 	s, db, _ := shotMediaFixture(t)
 	first, err := s.ExecuteDramaShotMedia("user", "drama-project", "real-shot", "video", shotMediaConfirmed(t, s, "first"))
@@ -504,6 +803,14 @@ func TestDramaShotMediaCompletionAndAdoptionProtectLatePaidResult(t *testing.T) 
 	task, _ := s.repo.Task(second.ID)
 	if _, err := s.RegisterDramaShotMediaTaskOutput(*task); err != nil || len(mustShotMedia(t, s).Takes) != 2 {
 		t.Fatalf("completion replay = %v", err)
+	}
+	third := submitShotVideo(t, s, "third")
+	if _, err := s.RegisterDramaShotMediaTaskOutput(*task); err != nil {
+		t.Fatal(err)
+	}
+	queued := mustShotMedia(t, s)
+	if queued.TaskID != third || len(queued.Takes) != 3 || queued.PendingTakeID != queued.Takes[0].ID || queued.Status != model.DramaMediaQueued || queued.ResourceID != "video-one" {
+		t.Fatalf("late completion cleared the next submission: %+v", queued)
 	}
 }
 

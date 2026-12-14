@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
 import { CheckCircle2, Download, FileText, PencilLine, Plus, Save, Trash2, Upload } from "lucide-react";
 
+import { dramaEpisodeLabel, dramaEpisodeSubtitle } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { defaultDramaStyleForType } from "@/lib/drama/drama-styles";
 import { analyzeNovel, DRAMA_REFERENCE_SOURCE_CHARS, EPISODE_SOURCE_CHARS, MAX_CHAPTER_WORDS, sourceChars } from "@/lib/drama/novel-parse";
@@ -773,15 +774,18 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                             <p>{episodeId && episode.isPending ? "正在读取本集章节" : visibleChapters ? (episodeId ? `本集关联 ${visibleChapters.length} 章` : chapterScopeSummary) : "正在读取章节"}</p>
                             {visibleChapters?.map((chapter) => {
                                 const number = episodeNumbers.get(chapter.episodeId || "") ?? chapter.episodeNumber;
+                                const original = drafts[chapter.id]?.title || chapter.title || "未命名章节";
+                                const title = number ? dramaEpisodeSubtitle(number, original) : original;
+                                const scope = number ? dramaEpisodeLabel(number) : chapter.reserved ? "待加入制作" : "原著章节";
                                 return (
                                     <div key={chapter.id} className={`drama-source-chapter-item ${chapter.id === chapterId ? "is-selected" : ""}`}>
                                         <button type="button" role="option" aria-selected={chapter.id === chapterId} onClick={() => setSelectedId(chapter.id)}>
                                             <strong>
-                                                {drafts[chapter.id]?.title || chapter.title || "未命名章节"}
+                                                {title || scope}
                                                 {drafts[chapter.id] && isDirty(drafts[chapter.id]) ? " · 未保存" : ""}
                                             </strong>
                                             <span>
-                                                {chapter.wordCount.toLocaleString()} 字 · {number ? `第 ${number} 集` : chapter.reserved ? "待加入制作" : "原著章节"}
+                                                {chapter.wordCount.toLocaleString()} 字{title ? ` · ${scope}` : ""}
                                             </span>
                                         </button>
                                     </div>

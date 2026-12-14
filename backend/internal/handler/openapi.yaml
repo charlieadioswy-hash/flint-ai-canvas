@@ -5971,7 +5971,8 @@ paths:
       tags: [dramas]
       summary: 分页查询单镜、连续镜头组及剧情段视频版本
       parameters:
-        - { in: query, name: beforeTakeId, schema: { type: string }, description: 上一页的 nextBeforeTakeId }
+        - { in: query, name: groupMemberShotId, schema: { type: string }, description: 仅返回本集包含指定镜头的所有连续镜头组版本，先筛选再分页 }
+        - { in: query, name: beforeTakeId, schema: { type: string }, description: 同一集、同一筛选条件下上一页的 nextBeforeTakeId，游标不在结果中时返回 404 }
       responses:
         "200":
           description: 按创建时间从新到旧返回每页最多 50 条版本记录
@@ -6956,7 +6957,7 @@ paths:
       description: |
         只选择基础设定 ID，角色自动携带造型、当前图片和声音。原子事务创建独立目标记录并保存来源 ID，图片与声音资源必须归当前用户且已就绪；无图片可导入草稿，不复制生成中状态或作业、不触发生成或收费。
         目标作品须完成文字引导；活动引导拒绝导入。完成后递增目标 production.revision，使导入前的 Agent 建议失效，不重新开启引导。
-        同类型同名仅唯一匹配；已有来源优先匹配。同名命中有图且未允许替换时只关联来源并计入 skipped，原图与本季设定保留。重复导入默认保持本季编辑。显式 replaceExisting=true 可更新设定并替换已有图片，旧图保留在 takes，相关下游内容标记过期。来源无图不会清除目标已有图。
+        同类型同名仅唯一匹配，已有来源优先匹配。同名命中有图且未允许替换时只关联来源并计入 skipped，原图与本季设定保留。重复导入默认保持本季编辑。显式 replaceExisting=true 可更新设定并替换已有图片，旧图保留在 takes，相关下游内容标记过期。替换同步来源的风格参考图与独立风格草稿，保留目标的主体参考图、模型和图片规格。来源无草稿会清空目标草稿，来源无图不会清除目标已有图。
         造型 parentId 重映射到本季角色，复制的默认章节范围重置不限，每个角色最多 6 套造型。冲突、歧义或生成中的目标返回 409，reason=drama_cast_import_conflict，整个导入回滚。
       requestBody:
         required: true
@@ -7000,9 +7001,11 @@ paths:
           application/json:
             schema:
               allOf:
-                - { $ref: "#/components/schemas/DramaCastLookRequest" }
+                - { $ref: "#/components/schemas/DramaCastLookFields" }
                 - type: object
                   required: [lookName, appearance]
+                  properties:
+                    styleDraft: { $ref: "#/components/schemas/NewDramaCastStyleDraft" }
       responses:
         "200":
           description: 已创建造型草稿
@@ -7843,12 +7846,26 @@ components:
         dialogueCheck: { type: object }
     DramaCastImageSettings:
       type: object
-      description: 图片提示词与画风独立于作品；三项画风字段全空时继承作品，任一非空时覆盖作品画风和 visualRules。更新传空串清空，省略保持原值。
+      description: 三项画风字段全空时沿用本集或作品画风，任一非空时覆盖默认画风和 visualRules。更新传空串清空，省略保持原值。
       properties:
         imagePrompt: { type: string, maxLength: 12000, description: 完整自定义图片提示词；空串使用作品参考图方案重新编排 }
         imageStyleId: { type: string, maxLength: 64 }
         imageStyleName: { type: string, maxLength: 120 }
         imageStylePrompt: { type: string, maxLength: 4000 }
+    DramaCastStyleDraft:
+      description: 仅供恢复独立风格的草稿。最多引用 8 张属于当前用户的已就绪图片，不能重复。草稿不占生效参考图名额，不参与报价和生成。保存草稿不会自动清空生效字段。
+      allOf:
+        - { $ref: "#/components/schemas/DramaCastImageSettings" }
+        - type: object
+          properties:
+            styleReferenceIds: { type: array, maxItems: 8, uniqueItems: true, items: { type: string } }
+    NewDramaCastStyleDraft:
+      description: 新建资产或造型时仅允许文字草稿。传入草稿时，顶层 imagePrompt 和三项画风字段必须为空。
+      allOf:
+        - { $ref: "#/components/schemas/DramaCastStyleDraft" }
+        - type: object
+          properties:
+            styleReferenceIds: { type: array, maxItems: 0, items: { type: string } }
     DramaAssetBatchItem:
       type: object
       required: [kind, name]
@@ -7864,6 +7881,8 @@ components:
           required: [kind, name]
           properties:
             expectedRevision: {type: integer, minimum: 1, description: 活动引导必填；制作阶段可省略，提交时执行版本校验}
+            episodeId: { type: string, maxLength: 36, description: 可选的本集配置上下文 }
+            styleDraft: { $ref: "#/components/schemas/NewDramaCastStyleDraft" }
             kind: { type: string, enum: [character, scene, prop] }
             name: { type: string, minLength: 1, maxLength: 60 }
             appearance: { type: string, maxLength: 1000, description: 普通制作台必填；引导中可先保存名称和文字说明 }
@@ -8046,9 +8065,9 @@ components:
         expectedRevision: { type: integer, minimum: 0 }
         expectedEpisodeRevision: { type: integer, minimum: 0 }
         settings: { $ref: "#/components/schemas/DramaSettings" }
-    DramaCastImageOptions:
+    DramaCastImageParameters:
       type: object
-      required: [model, ratio, resolution, subjectReferenceIds, styleReferenceIds]
+      required: [model, ratio, resolution]
       properties:
         model:
           type: object
@@ -8060,8 +8079,22 @@ components:
             priceLabel: { type: string }
         ratio: { type: string }
         resolution: { type: string }
-        subjectReferenceIds: { type: array, items: { type: string } }
-        styleReferenceIds: { type: array, items: { type: string } }
+    DramaCastActiveImageOptions:
+      description: 主体和风格参考合计最多 8 张。
+      allOf:
+        - { $ref: "#/components/schemas/DramaCastImageParameters" }
+        - type: object
+          required: [subjectReferenceIds, styleReferenceIds]
+          properties:
+            subjectReferenceIds: { type: array, maxItems: 8, items: { type: string } }
+            styleReferenceIds: { type: array, maxItems: 8, items: { type: string } }
+    DramaCastImageOptions:
+      description: 提交完整配置时省略 styleDraft 可清除原有草稿。
+      allOf:
+        - { $ref: "#/components/schemas/DramaCastActiveImageOptions" }
+        - type: object
+          properties:
+            styleDraft: { $ref: "#/components/schemas/DramaCastStyleDraft" }
     UpdateDramaCastRequest:
       allOf:
         - { $ref: "#/components/schemas/DramaCastImageSettings" }
@@ -8079,19 +8112,24 @@ components:
               items: { type: string }
             voiceInstructions: { type: string, maxLength: 500 }
             locked: { type: boolean }
-    DramaCastLookRequest:
+    DramaCastLookFields:
       allOf:
         - { $ref: "#/components/schemas/DramaCastImageSettings" }
         - type: object
           properties:
             episodeId: { type: string, maxLength: 36, description: 可选本集配置上下文，必须属于当前作品；图片参数空值按本集默认校验 }
             expectedRevision: { type: integer, minimum: 0, description: 传 imageOptions 时必填 }
-            expectedCastRevision: { type: integer, minimum: 0, description: 传 imageOptions 时必填 }
-            imageOptions: { $ref: "#/components/schemas/DramaCastImageOptions" }
             lookName: { type: string, minLength: 1, maxLength: 60 }
             appearance: { type: string, minLength: 1, maxLength: 1000 }
             fromChapter: { type: integer, description: 原著章节号，从 1 起；0 或空表示不限，负数归零，起止颠倒会交换 }
             toChapter: { type: integer }
+    DramaCastLookRequest:
+      allOf:
+        - { $ref: "#/components/schemas/DramaCastLookFields" }
+        - type: object
+          properties:
+            expectedCastRevision: { type: integer, minimum: 0, description: 传 imageOptions 时必填 }
+            imageOptions: { $ref: "#/components/schemas/DramaCastImageOptions" }
             restyleSegments: { type: boolean, default: false }
     DramaStudioCastDraft:
       type: object
@@ -8103,7 +8141,7 @@ components:
         imageStyleId: { type: string, maxLength: 64 }
         imageStyleName: { type: string, maxLength: 120 }
         imageStylePrompt: { type: string, maxLength: 4000 }
-        imageOptions: { $ref: "#/components/schemas/DramaCastImageOptions" }
+        imageOptions: { $ref: "#/components/schemas/DramaCastActiveImageOptions" }
         unlock: { type: boolean, default: false, description: 仅在报价副本模拟解锁，不保存 }
     DramaStudioActionRequest:
       type: object
@@ -8369,7 +8407,14 @@ components:
             name: { type: string }
             direction: { type: string }
             prompt: { type: string }
-            imageOptions: { $ref: "#/components/schemas/DramaCastImageOptions" }
+            imageOptions:
+              description: 独立视图不接受 styleDraft。两组参考图各自省略或传 null 时继承主体生效值，传空列表时清空。
+              allOf:
+                - { $ref: "#/components/schemas/DramaCastImageParameters" }
+                - type: object
+                  properties:
+                    subjectReferenceIds: { type: array, nullable: true, maxItems: 8, items: { type: string } }
+                    styleReferenceIds: { type: array, nullable: true, maxItems: 8, items: { type: string } }
     DramaCastViewActionRequest:
       type: object
       required: [expectedRevision, viewRevision]
@@ -8434,6 +8479,7 @@ components:
             importance: { type: integer }
             imageResourceId: { type: string }
             imageTakeId: { type: string, description: 主动采用的历史参考图版本 }
+            imageOptionsJson: { type: string, description: 存储图片配置的 JSON 字符串，可包含未生效的 styleDraft }
             imageStatus: { type: string, enum: ["", draft, queued, running, ready, failed, stale, skipped] }
             imageVersion: { type: integer }
             locked: { type: boolean }

@@ -12,8 +12,8 @@ func TestDramaCastImageOptionsSavePreflightAndWorkerAgree(t *testing.T) {
 	svc, fake, projectID, _ := dramaStudioFixture(t)
 	casts, _ := svc.repo.DramaCasts(projectID)
 	cast := casts[0]
-	subject := fake.resource("usr-drama", "image", "image/png")
 	style := fake.resource("usr-drama", "image", "image/webp")
+	subject := fake.resource("usr-drama", "image", "image/png")
 	p, _ := svc.repo.DramaProduction(projectID)
 	options := DramaCastImageOptions{Model: DramaModelChoice{ChannelID: "another-channel", ModelKey: "asset-image"}, Ratio: "1:1", Resolution: "2k", SubjectReferenceIDs: []string{subject}, StyleReferenceIDs: []string{style}}
 	updated, err := svc.UpdateDramaCastImageOptions("usr-drama", projectID, cast.ID, UpdateDramaCastImageOptionsRequest{ExpectedRevision: &p.Revision, ExpectedCastRevision: &cast.Revision, Options: options})
@@ -62,6 +62,91 @@ func TestDramaCastImageOptionsSavePreflightAndWorkerAgree(t *testing.T) {
 	}
 }
 
+func TestDramaCastStyleDraftSurvivesCreation(t *testing.T) {
+	svc, _ := newDramaTestService(t)
+	projectID := newDramaMaterialProject(t, svc, "新建时关闭独立风格")
+	draft := &DramaCastStyleDraft{ImagePrompt: "旧手写要求", ImageStylePrompt: "旧独立风格"}
+	base, err := svc.CreateDramaCast("usr-drama", projectID, CreateDramaCastRequest{Kind: "character", Name: "林逸", Appearance: "短发", StyleDraft: draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	look, err := svc.AddDramaCastLook("usr-drama", projectID, base.ID, DramaCastLookRequest{LookName: "夏天", Appearance: "短袖", StyleDraft: draft})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, cast := range []model.DramaCast{base, look["look"].(model.DramaCast)} {
+		if !strings.Contains(cast.ImageOptionsJSON, draft.ImagePrompt) || cast.ImagePrompt != "" || dramaCastHasImageStyle(cast) {
+			t.Fatalf("creation dropped or activated draft: %+v", cast)
+		}
+	}
+}
+
+func TestDramaCastStyleDraftIsSavedButNeverQuotedOrSubmitted(t *testing.T) {
+	svc, fake, projectID, detail := dramaStudioFixture(t)
+	episodeID := detail.Episode.ID
+	saveDramaEpisodeStyle(t, svc, projectID, episodeID, "本集风格", "本集铅笔画")
+	casts, _ := svc.repo.DramaCasts(projectID)
+	cast := casts[0]
+	subject := fake.resource("usr-drama", "image", "image/png")
+	style := fake.resource("usr-drama", "image", "image/webp")
+	draft := &DramaCastStyleDraft{ImagePrompt: "旧手写要求", ImageStylePrompt: "旧独立风格", StyleReferenceIDs: []string{style}}
+	cast.ImagePrompt, cast.ImageStylePrompt = draft.ImagePrompt, draft.ImageStylePrompt
+	raw, _ := json.Marshal(DramaCastImageOptions{SubjectReferenceIDs: []string{subject}, StyleReferenceIDs: []string{style}})
+	cast.ImageOptionsJSON = string(raw)
+	if err := fake.db.Save(&cast).Error; err != nil {
+		t.Fatal(err)
+	}
+	empty := ""
+	options := DramaCastImageOptions{SubjectReferenceIDs: []string{subject}}
+	request := DramaStudioActionRequest{Action: "cast_image", TargetID: cast.ID, EpisodeID: episodeID}
+	request.CastDraft = &DramaStudioCastDraft{ImagePrompt: &empty, ImageStylePrompt: &empty, ImageOptions: &options}
+	quote, err := svc.PreflightDramaStudioAction("usr-drama", projectID, request)
+	if err != nil || !quote.Ready {
+		t.Fatalf("quote: %+v, %v", quote, err)
+	}
+	options.StyleDraft = draft
+	updated, err := svc.UpdateDramaCast("usr-drama", projectID, cast.ID, UpdateDramaCastRequest{
+		EpisodeID: episodeID, ExpectedRevision: &quote.BaseRevision, ExpectedCastRevision: &cast.Revision,
+		ImagePrompt: &empty, ImageStylePrompt: &empty, ImageOptions: &options,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var stored DramaCastImageOptions
+	if err := json.Unmarshal([]byte(updated.ImageOptionsJSON), &stored); err != nil || stored.StyleDraft == nil || stored.StyleDraft.ImagePrompt != draft.ImagePrompt || len(stored.StyleDraft.StyleReferenceIDs) != 1 || stored.StyleDraft.StyleReferenceIDs[0] != style {
+		t.Fatalf("style draft was lost: %s %v", updated.ImageOptionsJSON, err)
+	}
+	references, err := svc.repo.DramaResourceReferences("usr-drama", []string{subject, style})
+	if err != nil || len(references) != 2 {
+		t.Fatalf("reference protection = %+v %v", references, err)
+	}
+	request.CastDraft = nil
+	view, err := svc.PreflightDramaStudioAction("usr-drama", projectID, request)
+	if err != nil || !view.Ready || view.ScopeHash != quote.ScopeHash {
+		t.Fatalf("draft altered quote: %+v %v", view, err)
+	}
+	preview, err := svc.PreviewDramaCastImagePrompt("usr-drama", projectID, cast.ID, DramaCastImagePromptRequest{EpisodeID: episodeID})
+	if err != nil || !strings.Contains(preview, "本集铅笔画") || !strings.Contains(preview, "参考图1用于主体") || strings.Contains(preview, "参考图2") || strings.Contains(preview, draft.ImagePrompt) || strings.Contains(preview, draft.ImageStylePrompt) {
+		t.Fatalf("unexpected preview: %s %v", preview, err)
+	}
+	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(view)); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, svc, projectID, 8)
+	for _, job := range fake.requests {
+		if job.Type != "canvas_image" {
+			continue
+		}
+		refs, _ := job.Input["referenceImages"].([]any)
+		body, _ := json.Marshal(job.Input)
+		if job.Prompt != preview || len(refs) != 1 || refs[0].(map[string]any)["storageKey"] != "resource:"+subject || strings.Contains(string(body), style) || strings.Contains(string(body), draft.ImagePrompt) {
+			t.Fatalf("unexpected generation: %+v", job)
+		}
+		return
+	}
+	t.Fatal("image task missing")
+}
+
 func TestDramaCastImageOptionsRejectInvalidAndStaleWrites(t *testing.T) {
 	svc, fake, projectID, _ := dramaStudioFixture(t)
 	casts, _ := svc.repo.DramaCasts(projectID)
@@ -70,11 +155,21 @@ func TestDramaCastImageOptionsRejectInvalidAndStaleWrites(t *testing.T) {
 	foreign := fake.resource("other-user", "image", "image/png")
 	video := fake.resource("usr-drama", "video", "video/mp4")
 	image := fake.resource("usr-drama", "image", "image/png")
+	wrongMIME := fake.resource("usr-drama", "image", "video/mp4")
+	pending := fake.resource("usr-drama", "image", "image/png")
+	if err := fake.db.Model(&model.Resource{}).Where("id = ?", pending).UpdateColumn("status", model.ResourceStatusPending).Error; err != nil {
+		t.Fatal(err)
+	}
 	for _, options := range []DramaCastImageOptions{
 		{Ratio: "7:19"}, {Resolution: "8k"},
 		{Model: DramaModelChoice{ChannelID: "incomplete"}},
 		{Model: DramaModelChoice{LogicalModelID: "logical", ChannelID: "ch", ModelKey: "image"}},
 		{SubjectReferenceIDs: []string{foreign}}, {StyleReferenceIDs: []string{video}},
+		{StyleDraft: &DramaCastStyleDraft{StyleReferenceIDs: []string{foreign}}},
+		{StyleDraft: &DramaCastStyleDraft{StyleReferenceIDs: []string{video}}},
+		{StyleDraft: &DramaCastStyleDraft{StyleReferenceIDs: []string{wrongMIME}}},
+		{StyleDraft: &DramaCastStyleDraft{StyleReferenceIDs: []string{pending}}},
+		{StyleDraft: &DramaCastStyleDraft{StyleReferenceIDs: []string{image, image}}},
 		{SubjectReferenceIDs: []string{image}, StyleReferenceIDs: []string{image}},
 	} {
 		if _, err := svc.UpdateDramaCastImageOptions("usr-drama", projectID, cast.ID, UpdateDramaCastImageOptionsRequest{ExpectedRevision: &p.Revision, ExpectedCastRevision: &cast.Revision, Options: options}); err == nil {
@@ -103,6 +198,30 @@ func TestDramaCastImageOptionsRejectInvalidAndStaleWrites(t *testing.T) {
 	}
 	if _, err := svc.UpdateDramaCastImageOptions("usr-drama", projectID, cast.ID, UpdateDramaCastImageOptionsRequest{ExpectedRevision: &after.Revision, ExpectedCastRevision: &currentCast.Revision}); err == nil {
 		t.Fatal("queued image options changed")
+	}
+}
+
+func TestDramaCastStyleDraftHasSeparateReferenceLimit(t *testing.T) {
+	svc, fake, projectID, _ := dramaStudioFixture(t)
+	casts, _ := svc.repo.DramaCasts(projectID)
+	cast := casts[0]
+	p, _ := svc.repo.DramaProduction(projectID)
+	options := DramaCastImageOptions{
+		SubjectReferenceIDs: []string{fake.resource("usr-drama", "image", "image/png")},
+		StyleDraft:          &DramaCastStyleDraft{},
+	}
+	for range 8 {
+		options.StyleDraft.StyleReferenceIDs = append(options.StyleDraft.StyleReferenceIDs, fake.resource("usr-drama", "image", "image/png"))
+	}
+	updated, err := svc.UpdateDramaCast("usr-drama", projectID, cast.ID, UpdateDramaCastRequest{
+		ExpectedRevision: &p.Revision, ExpectedCastRevision: &cast.Revision, ImageOptions: &options,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := svc.dramaCastImagePlanFor(svc.repo, "usr-drama", parseDramaSettings(p.SettingsJSON), updated)
+	if err != nil || len(plan.Resources) != 1 || plan.Resources[0].ID != options.SubjectReferenceIDs[0] {
+		t.Fatalf("draft affected generation references: %+v, %v", plan.Resources, err)
 	}
 }
 

@@ -813,6 +813,9 @@ func (s *Service) AddDramaCastLook(userID, projectID, castID string, req DramaCa
 	if _, err := applyDramaCastImageFields(&look, req.ImagePrompt, req.ImageStyleID, req.ImageStyleName, req.ImageStylePrompt); err != nil {
 		return nil, err
 	}
+	if err := setNewDramaCastStyleDraft(&look, req.StyleDraft); err != nil {
+		return nil, err
+	}
 	if err := s.withDramaTextEdit(project.ID, req.ExpectedRevision, true, func(tx *repository.Repository) error {
 		current, err := tx.DramaProduction(project.ID)
 		if err != nil {

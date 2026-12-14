@@ -23,7 +23,7 @@ import { CanvasNodeType } from "@/types/canvas";
 
 const input = { storageKey: "resource:old-input", assetId: "old-input-asset", width: 1400, height: 780 };
 const workflow = emptyScreenWorkflow();
-const draft = { ...workflow.drafts.main, uv: input, originalUV: input, mask: input, subjectOriginal: input, subject: input, contentReference: input, selectedVersionId: "first" };
+const draft = { ...workflow.drafts.main, uv: input, originalUV: input, mask: input, subjectOriginal: input, subject: input, styleReference: input, contentReference: input, selectedVersionId: "first" };
 const scene: IrregularScreenScene = {
     kind: "irregular-screen",
     version: 1,
@@ -103,7 +103,7 @@ for (const prefix of ["resource:", "image:guest:canvas-import:test:"]) {
         expect(restored.workflow!.deliveryId).toBe("first");
         expect(restored.workflow!.drafts["from-first"].sourceVersionId).toBe("first");
         for (const value of [...Object.values(restored.workflow!.drafts), copy.metadata!.screenVersionSnapshot!.draft]) {
-            for (const field of ["uv", "originalUV", "mask", "subject", "subjectOriginal", "contentReference"] as const) {
+            for (const field of ["uv", "originalUV", "mask", "subject", "subjectOriginal", "styleReference", "contentReference"] as const) {
                 expect(value[field]?.storageKey).toBe(prefix + "input");
                 expect(value[field]?.assetId).toBeUndefined();
             }

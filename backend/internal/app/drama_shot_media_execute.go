@@ -35,6 +35,19 @@ func (s *Service) ExecuteDramaShotMedia(userID, projectID, shotID, kind string, 
 	})
 }
 
+// 任务完成后会清除附件和执行配置。只保留按发送顺序计算的引用摘要，忽略临时地址和展示名。
+func dramaShotVideoReferenceHash(input map[string]any) string {
+	var refs [][3]string
+	for _, key := range []string{"referenceImages", "referenceAudios"} {
+		attachments, _ := input[key].([]any)
+		for _, item := range attachments {
+			media := item.(map[string]any)
+			refs = append(refs, [3]string{key, stringValue(media["storageKey"]), stringValue(media["role"])})
+		}
+	}
+	return dramaShotMediaDigest(refs)
+}
+
 func (s *Service) executePreparedDramaShotMedia(userID, projectID, kind string, req DramaShotMediaActionRequest, submission *taskSubmission, plan dramaShotMediaPlan, refresh func(*repository.Repository) (dramaShotMediaPlan, error)) (*model.Task, error) {
 	if !plan.view.Ready || plan.view.ConfirmationToken != req.ConfirmationToken {
 		return nil, dramaGuideConflict("镜头内容、依赖或报价已改变，请重新预检")
@@ -48,6 +61,8 @@ func (s *Service) executePreparedDramaShotMedia(userID, projectID, kind string, 
 	} else if kind == "video" {
 		prompt := stringValue(plan.request.Input["prompt"])
 		metadata["dramaShotPromptHash"] = dramaShotMediaDigest(prompt)
+		metadata["dramaShotReferenceHash"] = dramaShotVideoReferenceHash(plan.request.Input)
+		metadata["dramaShotVideoSeconds"] = plan.view.Config.Seconds
 		sourceHash := plan.view.Config.PromptSourceHash
 		if production.ShotVideoPromptConfirmsDialogue(prompt, plan.shot.Speaker, plan.shot.Dialogue, sourceHash != nil && *sourceHash != "") {
 			metadata["dramaShotVerifiedDialogue"] = plan.shot.Dialogue

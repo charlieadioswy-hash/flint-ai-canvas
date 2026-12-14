@@ -128,6 +128,20 @@ test("attaches the line drawing and subject with distinct roles and readable fal
     expect(result).toEqual({ positive, negative: "" });
 });
 
+test("保留风格与主体，图片名额不足时仅允许线稿降级为实测结构", async () => {
+    const roles = ["style", "structure", "subject"] as const;
+    expect(screenPromptOptimizationModel(config, roles, vision)).toBeUndefined();
+    expect(screenPromptOptimizationModel(config, roles, visionPair)?.referenceRoles).toEqual(["subject", "style"]);
+    expect(screenPromptOptimizationModel(config, ["style", "structure"], vision)?.referenceRoles).toEqual(["style"]);
+    const references = (["style", "subject"] as const).map((role): ScreenPromptReference => ({ role, prepare: async () => ({ storageKey: "resource:" + role, url: "", width: 960, height: 720 }) }));
+    await optimizeScreenWizardPrompts(config, visionPair, { positive: "水彩木雕", negative: "", structure: "uv" }, references, new AbortController().signal, async (options) => {
+        expect(options.referenceImages?.map(({ name }) => name)).toEqual(["主体参考", "风格参考"]);
+        expect(options.prompt).toContain("Image 1 is the subject reference");
+        expect(options.prompt).toContain("Image 2 is the visual style reference");
+        return { text: JSON.stringify({ positive: "Wood in watercolor.", negative: "" }) };
+    });
+});
+
 test("resumes the original optimizer task after a lost response without preparing references again", async () => {
     const clientOperationId = "screen-prompt-resume";
     const input = { positive: "木雕舞者", negative: "", structure: "uv" as const, supportsNegative: false };

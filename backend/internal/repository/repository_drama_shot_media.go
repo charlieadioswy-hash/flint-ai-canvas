@@ -56,6 +56,12 @@ func (r *Repository) DramaEpisodeShotVideoSlots(projectID, userID, episodeID str
 	return rows, err
 }
 
+func (r *Repository) DramaShotVideoSlot(projectID, userID, shotID string) (*DramaShotVideoSlot, error) {
+	var row DramaShotVideoSlot
+	err := r.dramaShotVideoSlots(projectID, userID).Where("media.shot_id = ?", shotID).Take(&row).Error
+	return &row, err
+}
+
 type DramaSegmentShotMediaRow struct {
 	ShotID       string
 	Kind         string
@@ -69,7 +75,8 @@ func (r *Repository) DramaSegmentShotMediaRows(userID, projectID, episodeID stri
 	err := r.db.Table("drama_shots AS shot").
 		Select(`shot.id AS shot_id, COALESCE(media.kind, '') AS kind,
 			COALESCE(media.resource_id, '') AS resource_id, COALESCE(task.status, '') AS task_status,
-			CASE WHEN task.status = ? AND take.resource_id = '' THEN task.id ELSE '' END AS repair_task_id`, model.TaskStatusSucceeded).
+			CASE WHEN task.status = ? AND take.id IS NOT NULL AND (media.kind = 'video' OR take.resource_id = '')
+				THEN task.id ELSE '' END AS repair_task_id`, model.TaskStatusSucceeded).
 		Joins(`LEFT JOIN drama_shot_media AS media ON media.project_id = shot.project_id AND media.episode_id = shot.episode_id
 			AND media.shot_id = shot.id AND media.kind IN ?`, []string{"image", "video"}).
 		Joins(`LEFT JOIN tasks AS task ON task.id = media.task_id AND task.project_id = shot.project_id AND task.user_id = ?`, userID).

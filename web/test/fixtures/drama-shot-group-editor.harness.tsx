@@ -47,6 +47,7 @@ let groupPreview: Partial<DramaShotMediaConfig>;
 let quotedPreviews: Partial<Record<DramaShotMediaConfig["operation"], Partial<DramaShotMediaConfig>>>;
 let castRows: DramaCast[];
 let holdQuote: Promise<void> | undefined;
+let videoDuration: { min?: number; max?: number; values?: number[] } | undefined;
 const scopedPrompt = (ids: string[]) => ["水墨风格", ...ids.map((id) => prompts.get(id))].join("\n");
 const read = (id: string) => ({ id, revision: revisions.get(id) ?? 7, status: "idle", config: { ...base, operation: singleMode.get(id) ?? base.operation, prompt: prompts.get(id), groupReferences: alternateReferences.get(id) }, takes: [] });
 const getMedia = mock(async (_project: string, id: string) => read(id));
@@ -121,7 +122,7 @@ mock.module("antd", () => ({
 mock.module("@/stores/use-user-store", () => ({ useUserStore: create(() => ({ user: { id: "u" } })) }));
 mock.module("@/pages/projects/drama-model-picker", () => ({
     DramaModelPicker: () => null,
-    useDramaModelCatalog: () => ({ data: { options: { video: [{ choice, videoOperations: ["reference_to_video", "image_to_video", "text_to_video"], videoRatios: ["16:9"] }] } } }),
+    useDramaModelCatalog: () => ({ data: { options: { video: [{ choice, videoDuration, videoOperations: ["reference_to_video", "image_to_video", "text_to_video"], videoRatios: ["16:9"] }] } } }),
 }));
 mock.module("@/pages/projects/studio/segment-parts", () => ({ secondsLabel: (ms: number) => `${ms / 1000} 秒` }));
 mock.module("@/pages/projects/drama-shared", () => ({
@@ -210,6 +211,7 @@ beforeEach(() => {
     quotedPreviews = {};
     castRows = [];
     holdQuote = undefined;
+    videoDuration = undefined;
     for (const callback of [getMedia, getGroup, quote, submit, savePrompt, saveGroupReferences, listCast]) callback.mockClear();
 });
 afterAll(() => browser.happyDOM.abort());
@@ -258,6 +260,25 @@ async function mount(selected: DramaShot[], prefetchMedia = false) {
         },
     };
 }
+
+test.each([
+    [{ min: 4, max: 15 }, "4–15 秒", false],
+    [{ min: 4, max: 30 }, "4–30 秒", true],
+    [{ values: [6, 10] }, "6、10 秒", false],
+] as const)("20 秒的多镜头使用所选模型的时长范围判断能否报价 %j", async (limits, label, supported) => {
+    videoDuration = { ...limits, values: "values" in limits ? [...limits.values] : undefined };
+    groupPreview = { seconds: 20 };
+    const view = await mount(shots.slice(0, 2).map((shot) => ({ ...shot, durationMs: 10_000 })));
+    try {
+        expect(view.host.textContent).toContain("当前模型支持 " + label);
+        expect(view.host.textContent?.includes("所选 20 秒不在支持范围内")).toBe(!supported);
+        expect(quote.mock.calls.length > 0).toBe(supported);
+        expect(view.button("生成多镜头视频").disabled).toBe(!supported);
+        expect(submit).not.toHaveBeenCalled();
+    } finally {
+        await view.close();
+    }
+});
 
 test("合成提示词的引用标签直接显示素材缩略图，点击可预览", async () => {
     groupPreview = { prompt: "参考图1对应旧资产", referenceResourceIds: ["old"], referenceNames: { old: "旧资产" } };

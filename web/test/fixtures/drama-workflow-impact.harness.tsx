@@ -84,7 +84,7 @@ test("显示直接引用、尾帧续接的具体集段及定位链接", async ()
         expect(view.host.textContent).toContain("尾帧续接涉及后续 1 段");
         expect(view.host.textContent).toContain("涉及 1 项资产、2 段");
         const links = [...view.host.querySelectorAll("a")];
-        expect(links.map((link) => link.textContent)).toEqual(["第 2 集 · 第 2 段 · 相遇", "第 2 集 · 第 3 段 · 相遇"]);
+        expect(links.map((link) => link.textContent)).toEqual(["第2集 · 第 2 段 · 相遇", "第2集 · 第 3 段 · 相遇"]);
         expect(links[0].getAttribute("href")).toBe("/projects/project/e/ep-2?mode=simple&step=story&segment=1");
     } finally {
         await view.close();
@@ -143,8 +143,8 @@ test("切资产与账号后迟到影响不能混入当前弹窗", async () => {
             resolve(impact("cast-old", 1, 99));
             await settle();
         });
-        expect(view.host.textContent).toContain("第 2 集");
-        expect(view.host.textContent).not.toContain("第 99 集");
+        expect(view.host.textContent).toContain("第2集");
+        expect(view.host.textContent).not.toContain("第99集");
         await act(async () => {
             userStore.setState({ user: { id: "user-b" } });
             await settle();
@@ -153,8 +153,8 @@ test("切资产与账号后迟到影响不能混入当前弹窗", async () => {
             await settle();
         });
         expect(reads).toContain("user-b:cast-current");
-        expect(view.host.textContent).toContain("第 3 集");
-        expect(view.host.textContent).not.toContain("第 2 集");
+        expect(view.host.textContent).toContain("第3集");
+        expect(view.host.textContent).not.toContain("第2集");
     } finally {
         resolve(impact("cast-old"));
         await view.close();

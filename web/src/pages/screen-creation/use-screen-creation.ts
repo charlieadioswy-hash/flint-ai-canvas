@@ -67,7 +67,7 @@ import { getImageBlob } from "@/services/image-storage";
 import { persistScreenImage, screenImageFromNode, type ScreenImage } from "@/services/irregular-screen-media";
 import { saveScreenCanvas, submitScreenGeneration, recoverScreenGeneration, prepareScreenWorkingStructure, persistScreenWorkingControl, type ScreenWorkingStructure } from "@/services/irregular-screen-generation";
 import { pickScreenRefinementModels, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "@/services/irregular-screen-refinement-task";
-import { runScreenRefinement } from "@/services/irregular-screen-refinement";
+import { runScreenRefinement, screenRefinementEditTarget, screenRefinementRegistrationRetry } from "@/services/irregular-screen-refinement";
 import { screenRefinementFrameMatches } from "@/services/irregular-screen-refinement-media";
 import { GenerationPromptLimitError } from "@/services/api/generation-task";
 import { isGenerationTaskTerminalError } from "@/services/api/task-center";
@@ -181,6 +181,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const [originalUV, setOriginalUV] = useState<ScreenImage | null>(null);
     const [subject, setSubject] = useState<ScreenImage | null>(null);
     const [subjectOriginal, setSubjectOriginal] = useState<ScreenImage | null>(null);
+    const [styleReference, setStyleReference] = useState<ScreenImage | null>(null);
     const draftKey = useRef("main");
     const lastDraft = useRef<ScreenProjectDraft | null>(null);
     const lastStoredDraft = useRef<ScreenProjectDraft | undefined>(undefined);
@@ -245,6 +246,7 @@ export function useScreenCreation(): ScreenStudioProps {
         setMaskModeValue(draft.maskMode || "alpha");
         setSubject(image(draft.subject));
         setSubjectOriginal(image(draft.subjectOriginal));
+        setStyleReference(image(draft.styleReference));
         setOriginalUV(image(draft.originalUV));
         setMask(image(draft.uv));
         setOutputMask(image(draft.mask));
@@ -299,6 +301,7 @@ export function useScreenCreation(): ScreenStudioProps {
         setOriginalUV(null);
         setSubject(null);
         setSubjectOriginal(null);
+        setStyleReference(null);
         setMask(null);
         setOutputMask(null);
         setMaskModeValue("alpha");
@@ -458,7 +461,7 @@ export function useScreenCreation(): ScreenStudioProps {
         setAdvancedValue((current) => screenSettingsForModel(baseConfig, value, current));
         setError("");
     };
-    const uploadWizardFile = async (file: File, role: "uv" | "display" | "subject") => {
+    const uploadWizardFile = async (file: File, role: "uv" | "display" | "subject" | "style") => {
         const session = lifetime.current;
         if (!session?.isActive() || lock.current) return;
         const epoch = ++uploadEpoch.current;
@@ -498,16 +501,20 @@ export function useScreenCreation(): ScreenStudioProps {
                 setMaskSource("uploaded");
                 setMaskModeValue("luminance");
             } else {
-                const files = await prepareScreenSubject(file);
+                const files = await prepareScreenSubject(file, role);
                 [files.original, files.image].forEach(collect);
-                const saved = await store(files.original);
-                const control = files.image === files.original ? saved : await store(files.image);
+                const control = await store(files.image);
+                const original = role === "subject" && files.original !== files.image ? await store(files.original) : control;
                 if (!current()) return;
-                setSubjectOriginal(saved);
-                setSubject(control);
-                changeFields({ useSubject: true });
+                if (role === "style") setStyleReference(control);
+                else {
+                    setSubjectOriginal(original);
+                    setSubject(control);
+                    changeFields({ useSubject: true });
+                }
             }
-            setCompleted((done) => done.filter((n) => n !== (role === "subject" ? 3 : 1) && n !== 4 && n !== 5));
+            const changedStep = role === "subject" ? 3 : role === "style" ? 2 : 1;
+            setCompleted((done) => done.filter((n) => n !== changedStep && n !== 4 && n !== 5));
             setStorageNotice("素材已上传");
         } catch (failure) {
             if (current()) setError(errorText(failure));
@@ -577,9 +584,11 @@ export function useScreenCreation(): ScreenStudioProps {
         const images: { role: ScreenPromptReferenceRole; image: ScreenImage }[] = [];
         if (mask) images.push({ role: "structure", image: mask });
         if (subjectImage?.storageKey) images.push({ role: "subject", image: subjectImage });
+        if (styleReference?.storageKey) images.push({ role: "style", image: styleReference });
         return images;
-    }, [mask, subjectImage]);
-    const hasSubjectReference = Boolean(subjectImage?.storageKey);
+    }, [mask, subjectImage, styleReference]);
+    const referenceLabels = { structure: hasUV ? "线稿工作图" : "显示范围蒙版", subject: "主体参考图", style: "风格参考图" };
+    const creativeReferences = optimizationReferences.filter(({ role }) => role !== "structure").map(({ role }) => referenceLabels[role]);
     const optimizationChoices = useMemo(() => (isGenerationStep ? screenPromptOptimizationChoices(baseConfig) : []), [baseConfig, isGenerationStep]);
     const optimizationModel = useMemo(
         () =>
@@ -595,8 +604,9 @@ export function useScreenCreation(): ScreenStudioProps {
     let promptOptimizationIssue = workingIssue;
     if (promptTextModel && !optimizationChoices.includes(promptTextModel)) {
         promptOptimizationIssue = "所选文本模型当前不可用，请重新选择。";
-    } else if (!optimizationModel && hasSubjectReference) {
-        promptOptimizationIssue = promptTextModel ? "所选文本模型无法读取主体参考图，请选择支持图片输入的文本模型。" : "暂无可读取主体参考图的文本模型。";
+    } else if (!optimizationModel && creativeReferences.length) {
+        const names = creativeReferences.join("和");
+        promptOptimizationIssue = promptTextModel ? `所选文本模型无法读取${names}，请选择支持 ${creativeReferences.length} 张图片的文本模型。` : `暂无可读取${names}的文本模型。`;
     } else if (optimizationModel && !structureInput) {
         promptOptimizationIssue = mask ? imageModelError || sizeError || "请先选择有效的输出尺寸。" : "请先上传屏幕线稿图或透明蒙版。";
     }
@@ -635,7 +645,7 @@ export function useScreenCreation(): ScreenStudioProps {
             ? {
                   sceneContext: optimizationSceneContext,
                   context: JSON.stringify([userId, canvasId, draftKey.current, optimizationModel.model, optimizationModel.referenceRoles, optimizationSceneContext]),
-                  hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => (role === "structure" ? (hasUV ? "线稿工作图" : "显示范围蒙版") : "主体参考图")).join("、")}` : ""}优化。`,
+                  hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => referenceLabels[role]).join("、")}` : ""}优化。`,
                   run: async (input: ScreenPrompts, requestSignal: AbortSignal, automatic?: { projectId?: string }) => {
                       const signal = AbortSignal.any([requestSignal, workingSignal]);
                       signal.throwIfAborted();
@@ -689,17 +699,23 @@ export function useScreenCreation(): ScreenStudioProps {
               }
             : undefined;
     const optimizationContext = promptOptimization?.context;
-    const currentOptimization = optimizedPrompt && optimizedPrompt.context === optimizationContext && optimizedPrompt.input.positive === prompt && optimizedPrompt.input.negative === editorPrompts.negative ? optimizedPrompt : undefined;
     const manuallyOptimized = Boolean(optimizedPromptFingerprint && optimizationSceneContext && optimizedPromptFingerprint === screenPromptFingerprint(optimizationSceneContext, generationPrompts));
-    const optimizeBeforeGeneration = Boolean(!needsRecovery && promptOptimization && !currentOptimization && !manuallyOptimized);
+    const needsEnglish = protocol === "liblib-image" && (hasScreenPromptChinese(generationPrompts.positive) || hasScreenPromptChinese(generationPrompts.negative));
+    // Once the editor has applied an optimization, later edits are the user's final copy.
+    const editedResult = Boolean(optimizedPromptFingerprint && (fields.manualPrompt || fields.promptOverride) && !needsEnglish);
+    const useEditorText = manuallyOptimized || editedResult;
+    const currentOptimization = !useEditorText && optimizedPrompt && optimizedPrompt.context === optimizationContext && optimizedPrompt.input.positive === prompt && optimizedPrompt.input.negative === editorPrompts.negative ? optimizedPrompt : undefined;
+    const optimizeBeforeGeneration = Boolean(!needsRecovery && promptOptimization && !currentOptimization && !useEditorText);
     useLayoutEffect(() => () => automaticOptimization.current?.abort(), [optimizationContext, prompt, generationPrompts.negative, draftConflict]);
 
-    const translationUnavailable = !promptOptimization && protocol === "liblib-image" && (hasScreenPromptChinese(generationPrompts.positive) || hasScreenPromptChinese(generationPrompts.negative));
+    const translationUnavailable = !promptOptimization && needsEnglish;
     let promptIssue = "";
     if (optimizeBeforeGeneration) {
         if (protocol === "liblib-image") promptIssue = screenWizardLiblibTriggerError(triggerWords) || screenWizardLiblibPromptLengthError(screenWizardEffectivePrompt(automaticPrompt, triggerWords), "", 2);
     } else if (translationUnavailable) {
         promptIssue = `${promptOptimizationIssue || "暂无可用的文本模型"}。Liblib 需要英文提示词，请配置可用的文本模型，或直接填写英文。`;
+    } else if (styleReference && !promptOptimization && !useEditorText && !fields.manualPrompt && !fields.promptOverride) {
+        promptIssue = promptOptimizationIssue;
     } else {
         promptIssue = validateGenerationPrompts(currentOptimization?.output || generationPrompts);
     }
@@ -723,6 +739,7 @@ export function useScreenCreation(): ScreenStudioProps {
         uv: storedImage(mask),
         mask: storedImage(outputMask),
         subjectOriginal: storedImage(subjectOriginal),
+        styleReference: storedImage(styleReference),
         subject: storedImage(subject),
         deliveryWidth,
         sourceVersionId,
@@ -793,12 +810,13 @@ export function useScreenCreation(): ScreenStudioProps {
             transfers.set(key, transfer);
             return transfer;
         };
-        const [original, region, sourceUV, storedSubject, sourceSubject] = await Promise.all([
+        const [original, region, sourceUV, storedSubject, sourceSubject, storedStyle] = await Promise.all([
             persistImage(mask!),
             outputMask ? persistImage(outputMask) : undefined,
             originalUV && persistImage(originalUV),
             subject && persistImage(subject),
             subjectOriginal && persistImage(subjectOriginal),
+            styleReference && persistImage(styleReference),
         ]);
         session.assertActive();
         if (storedDraft) {
@@ -806,7 +824,7 @@ export function useScreenCreation(): ScreenStudioProps {
             if (live !== storedDraft) {
                 // Cloud sync may promote a ZIP resource in parallel using the same idempotency key.
                 const promotedDraft = { ...storedDraft };
-                const promoted = { uv: original, mask: region, originalUV: sourceUV, subject: storedSubject, subjectOriginal: sourceSubject };
+                const promoted = { uv: original, mask: region, originalUV: sourceUV, subject: storedSubject, subjectOriginal: sourceSubject, styleReference: storedStyle };
                 for (const key of Object.keys(promoted) as (keyof typeof promoted)[]) {
                     const image = promoted[key];
                     const before = storedDraft[key];
@@ -848,6 +866,7 @@ export function useScreenCreation(): ScreenStudioProps {
             originalUV: screenDraftImage(sourceUV),
             subject: screenDraftImage(storedSubject),
             subjectOriginal: screenDraftImage(sourceSubject),
+            styleReference: screenDraftImage(storedStyle),
         };
         return { saved, draft: savedDraft, owner };
     };
@@ -960,13 +979,19 @@ export function useScreenCreation(): ScreenStudioProps {
     const showRefinement = reviewOpen || step === 5;
     const baseModel = refinementDraft?.model;
     const runningRefinement = refinementRun?.status === "running";
-    const legacyRefinement = runningRefinement && !refinementRun.referenceMode;
+    const registrationRetry = screenRefinementRegistrationRetry(refinementRun);
+    const activeRefinement = runningRefinement ? refinementRun : registrationRetry;
+    const legacyRefinement = Boolean(activeRefinement && !activeRefinement.referenceMode);
     const supplementalReferences = [refinementDraft?.uv, refinementDraft?.mask, screenRefinementSubject(refinementDraft, false)];
-    const refinementReferenceCount = 1 + new Set(supplementalReferences.flatMap((image) => (image ? [image.storageKey] : []))).size;
-    const acceptedImage = runningRefinement ? refinementRun.rounds.find((round) => round.round === refinementRun.bestRound && round.outcome === "accepted")?.image : undefined;
+    const countImages = (images: ({ storageKey: string } | undefined)[]) => new Set(images.flatMap((image) => (image ? [image.storageKey] : []))).size;
+    const refinementReferenceCount = 1 + countImages(supplementalReferences);
+    const editTarget = activeRefinement && screenRefinementEditTarget(activeRefinement);
+    // Legacy reviews can omit mask and subject. A pending registration adds a distinct candidate to the saved comparisons.
+    const candidate = activeRefinement?.rounds.length ? activeRefinement.rounds.at(-1)?.image : activeRefinement?.base;
+    const activeReviewCount = activeRefinement && countImages([candidate, activeRefinement.base, editTarget, ...(legacyRefinement ? [refinementDraft?.uv] : supplementalReferences)]) + (candidate ? 0 : 1);
     const largestSupplementalBytes = Math.max(...supplementalReferences.map((image) => image?.bytes || 0));
     const largestStartReference = Math.max(refinementBase?.bytes || 0, largestSupplementalBytes);
-    const largestActiveReference = Math.max((acceptedImage || refinementBase)?.bytes || 0, legacyRefinement ? 0 : largestSupplementalBytes);
+    const largestActiveReference = Math.max(editTarget?.bytes || 0, legacyRefinement ? 0 : largestSupplementalBytes);
     const refinementOptions = useMemo(() => {
         if (!showRefinement || !refinementFrame) return;
         const getOptions = (referenceCount: number, largestReference: number, reviewCount?: number) => {
@@ -974,9 +999,12 @@ export function useScreenCreation(): ScreenStudioProps {
             return { ...options, imageModels: options.imageModels.filter((model) => model !== baseModel) };
         };
         const start = getOptions(refinementReferenceCount, largestStartReference, refinementReferenceCount + 1);
-        const current = legacyRefinement || acceptedImage ? getOptions(legacyRefinement ? 1 : refinementReferenceCount, largestActiveReference) : start;
+        const current =
+            activeReviewCount && (legacyRefinement || activeReviewCount !== refinementReferenceCount + 1 || largestActiveReference !== largestStartReference)
+                ? getOptions(legacyRefinement ? 1 : refinementReferenceCount, largestActiveReference, activeReviewCount)
+                : start;
         return { start, current };
-    }, [showRefinement, refinementFrame, baseConfig, baseModel, refinementReferenceCount, largestStartReference, largestActiveReference, legacyRefinement, acceptedImage]);
+    }, [showRefinement, refinementFrame, baseConfig, baseModel, refinementReferenceCount, largestStartReference, largestActiveReference, legacyRefinement, activeReviewCount]);
     const modelIssue = refinementModelIssue && refinementRun && refinementModelIssue.baseId === refinementBase?.id && canonicalize(refinementModelIssue.checkpoint) === canonicalize(refinementRun) ? refinementModelIssue : undefined;
     const replacementModels = !modelIssue
         ? []
@@ -988,8 +1016,10 @@ export function useScreenCreation(): ScreenStudioProps {
     else if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame) refinementUnavailable = "此版本缺少原始线稿图或坐标信息，无法精修";
     else if (refinementBase.width && refinementBase.height && !screenRefinementFrameMatches({ width: refinementBase.width, height: refinementBase.height }, refinementFrame)) {
         refinementUnavailable = "底图与原工作画幅不一致，请重新生成可对位的底图";
-    } else if (!runningRefinement && !refinementOptions?.start.textModels.length) refinementUnavailable = "当前没有可同时读取全部精修素材和对照图的评估文本模型";
-    else if (!runningRefinement && !refinementOptions?.start.imageModels.length) refinementUnavailable = `当前没有同时支持此画幅、${refinementReferenceCount} 张输入图片及其文件大小的精修模型`;
+    }
+    const retryTextModels = !refinementUnavailable && registrationRetry ? refinementOptions?.current.textModels : undefined;
+    if (!refinementUnavailable && !runningRefinement && !refinementOptions?.start.textModels.length) refinementUnavailable = "暂无可读取全部素材和对照图的评估文本模型，无法提交新精修";
+    if (!refinementUnavailable && !runningRefinement && !refinementOptions?.start.imageModels.length) refinementUnavailable = `暂无同时支持此画幅、${refinementReferenceCount} 张输入图片及其文件大小的精修模型，无法提交新精修`;
     const selectVersion = (id: string) => {
         if (reviewOpen) {
             const params = new URLSearchParams(searchParams);
@@ -998,10 +1028,11 @@ export function useScreenCreation(): ScreenStudioProps {
         } else setSelectedResultId(id);
     };
     type RefinementModels = Parameters<ScreenCreationRefinement["onStart"]>[0];
-    const refine = async (selection?: ({ action: "start" } & RefinementModels) | ({ action: "submit"; prompt: string } & RefinementModels) | { action: "replace"; model: string }) => {
+    const refine = async (selection?: ({ action: "start" } & RefinementModels) | ({ action: "submit"; prompt: string } & RefinementModels) | { action: "replace"; model: string } | { action: "register"; textModel: string }) => {
         const session = lifetime.current;
         if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || needsRecovery) return;
-        if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame || !refinementOptions || refinementUnavailable) return;
+        if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame || !refinementOptions) return;
+        if (selection?.action !== "register" && refinementUnavailable) return;
         if (!selection && refinementRun?.status !== "running") return;
         const baseId = refinementBase.id;
         const signal = session.signal;
@@ -1034,8 +1065,13 @@ export function useScreenCreation(): ScreenStudioProps {
             }
             const current = synced?.creationScene?.workflow?.refinements?.[baseId];
             if (current?.id !== refinementRun?.id || current?.status !== refinementRun?.status) throw new Error("精修进度已在其他位置更新，请重新打开项目后继续");
-            if (selection?.action === "start" || selection?.action === "submit") {
-                if (selection.action === "start" ? current : !current || current.status === "running") return;
+            if (selection?.action === "register") {
+                const retry = screenRefinementRegistrationRetry(current);
+                if (!retry) return;
+                if (!retryTextModels?.includes(selection.textModel)) throw new Error("所选评估文本模型无法校对上次的精修图，请重新选择");
+                await saveCheckpoint(current, { ...retry, textModel: selection.textModel });
+            } else if (selection?.action === "start" || selection?.action === "submit") {
+                if (selection.action === "start" ? current : current?.status === "running") return;
                 const { imageModel, textModel } = selection;
                 if (!refinementOptions.start.imageModels.includes(imageModel) || !refinementOptions.start.textModels.includes(textModel)) throw new Error("所选精修模型或评估文本模型已不可用，请重新选择");
                 const editPrompt = selection.action === "submit" ? selection.prompt.trim() : undefined;
@@ -1046,6 +1082,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     id: nanoid(),
                     referenceMode: "multi",
                     manual: true,
+                    editMode: selection.editMode,
                     imageModel,
                     textModel,
                     base: { storageKey: savedBase.storageKey, width: savedBase.naturalWidth || refinementFrame.width, height: savedBase.naturalHeight || refinementFrame.height, bytes: savedBase.bytes, name: "生成底图" },
@@ -1140,14 +1177,8 @@ export function useScreenCreation(): ScreenStudioProps {
         }
     };
     const changeFields = (patch: Partial<ScreenWizardFields>) => {
-        setFields((previous) => {
-            const next = { ...previous, ...patch };
-            if ((previous.manualPrompt || previous.promptOverride) && patch.promptOverride === undefined && screenWizardStructuredPrompt(previous) !== screenWizardStructuredPrompt(next)) {
-                next.promptOverride = "";
-                next.manualPrompt = false;
-            }
-            return next;
-        });
+        setFields((previous) => ({ ...previous, ...patch }));
+        if (patch.manualPrompt === false) setOptimizedPromptFingerprint(undefined);
         // A lighting preset lives in step 2, but editing it only affects the generation and delivery steps.
         const lightingOnly = patch.lighting !== undefined && Object.keys(patch).length === 1;
         setCompleted((previous) => previous.filter((s) => (lightingOnly || s !== step) && s !== 4 && s !== 5));
@@ -1160,6 +1191,12 @@ export function useScreenCreation(): ScreenStudioProps {
         onFieldsChange: changeFields,
         originalUV: previewImage(originalUV),
         subject: previewImage(subjectOriginal || subject),
+        styleReference: previewImage(styleReference),
+        uploadStyleReference: (file) => uploadWizardFile(file, "style"),
+        clearStyleReference: () => {
+            setStyleReference(null);
+            setCompleted((done) => done.filter((n) => n !== 2 && n !== 4 && n !== 5));
+        },
         maskSource,
         uploadUV: (file) => uploadWizardFile(file, "uv"),
         uploadDisplayMask: (file) => uploadWizardFile(file, "display"),
@@ -1218,6 +1255,8 @@ export function useScreenCreation(): ScreenStudioProps {
                       onStart: (models) => void refine({ action: "start", ...models }),
                       onSubmitPrompt: (prompt, models) => void refine({ action: "submit", prompt, ...models }),
                       onResume: () => void refine(),
+                      retryTextModels,
+                      onRetryRegistration: retryTextModels?.length ? (textModel) => void refine({ action: "register", textModel }) : undefined,
                       replacement: modelIssue ? { capability: modelIssue.capability, models: replacementModels, onReplace: (model) => void refine({ action: "replace", model }) } : undefined,
                   }
                 : undefined,
@@ -1274,12 +1313,13 @@ export function useScreenCreation(): ScreenStudioProps {
         prompt,
         automaticPrompt,
         optimizeBeforeGeneration,
+        cachedOptimization: needsRecovery ? undefined : currentOptimization?.output,
         promptOptimizationUnavailableReason: promptOptimizationIssue || undefined,
         promptOptimizationPicker: {
             config: baseConfig,
             value: optimizationModel?.model || "",
             choices: optimizationChoices,
-            requirements: hasSubjectReference ? screenPromptOptimizationRequirements(1) : undefined,
+            requirements: creativeReferences.length ? screenPromptOptimizationRequirements(creativeReferences.length) : undefined,
             onChange: setPromptTextModel,
         },
         promptOptimization: promptOptimization && {

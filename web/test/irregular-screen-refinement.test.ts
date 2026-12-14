@@ -1,14 +1,14 @@
 import { expect, test } from "bun:test";
 import type { ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
-import type { AiConfig } from "@/stores/use-config-store";
-import { runScreenRefinement, type ScreenRefinementInput } from "@/services/irregular-screen-refinement";
+import { defaultConfig } from "@/stores/use-config-store";
+import { runScreenRefinement, screenRefinementRegistrationRetry, type ScreenRefinementInput } from "@/services/irregular-screen-refinement";
 import { ScreenRefinementRegistrationError } from "@/services/irregular-screen-refinement-media";
 import type { ScreenRefinementAssessment } from "@/services/irregular-screen-refinement-task";
 
 const asset = (key: string) => ({ storageKey: `resource:${key}`, width: 1280, height: 720 });
 const base = asset("base");
 const input: ScreenRefinementInput = { projectId: "project", baseVersionId: "base-version", uv: asset("uv"), mask: asset("mask"), subject: asset("subject"), frame: { width: 1280, height: 720 }, brief: "Carved wooden dancers" };
-const config = {} as AiConfig;
+const config = defaultConfig;
 const initial: ScreenRefinementRun = { imageModel: "image", textModel: "text", base, rounds: [], status: "running" };
 const signal = new AbortController().signal;
 const improve: ScreenRefinementAssessment = { structure: "match", content: "improve", summary: "需要丰富木刻", editPrompt: "Refine the carved hands in place." };
@@ -191,13 +191,17 @@ test("同一底图的各次精修使用独立任务，旧检查点保留原任�
     expect(new Set([...legacy, ...first, ...second]).size).toBe(6);
 });
 
-test("画幅不匹配时保留供应商原图，底图仍用于交付", async () => {
-    const pending: ScreenRefinementRun = { ...initial, manual: true, rounds: [{ round: 1, editPrompt: improve.editPrompt! }] };
+test("首次手写的画面调整只出一张图，对位失败后复用原图校对", async () => {
+    const editPrompt = "把熊猫移到前景";
+    const pending: ScreenRefinementRun = { ...initial, id: "first-edit", referenceMode: "multi", manual: true, editMode: "composition", rounds: [{ round: 1, editPrompt }] };
     const run = await runScreenRefinement(config, input, pending, signal, async () => {}, {
         assess: async () => {
             throw new Error("未能对齐的图片不能进入评估");
         },
-        edit: async () => asset("raw"),
+        edit: async (_config, _model, input) => {
+            expect(input).toMatchObject({ editMode: "composition", editPrompt, current: base });
+            return asset("raw");
+        },
         recoverEdit: unexpected,
         register: async () => {
             throw new ScreenRefinementRegistrationError("精修画幅不匹配");
@@ -207,4 +211,21 @@ test("画幅不匹配时保留供应商原图，底图仍用于交付", async ()
     expect(run.bestRound).toBeUndefined();
     expect(run.base).toEqual(base);
     expect(run.rounds[0]).toMatchObject({ outcome: "rejected", rawImage: asset("raw"), summary: "精修画幅不匹配" });
+    expect(screenRefinementRegistrationRetry({ ...run, rounds: pending.rounds })).toBeUndefined();
+    const retry = screenRefinementRegistrationRetry(run)!;
+    expect(retry).toMatchObject({ id: "first-edit", status: "running" });
+    const result = await runScreenRefinement(config, input, retry, signal, async () => {}, {
+        edit: unexpected,
+        recoverEdit: unexpected,
+        register: async ({ candidate }) => {
+            expect(candidate).toEqual(asset("raw"));
+            return asset("aligned");
+        },
+        assess: async (_config, _model, input) => {
+            expect(input).toMatchObject({ round: 1, editMode: "composition", previousPrompt: editPrompt, current: asset("aligned") });
+            return { ...improve, content: "ready" };
+        },
+    });
+    expect(result).toMatchObject({ status: "complete", bestRound: 1, rounds: [{ editPrompt, outcome: "accepted" }] });
+    expect(screenRefinementRegistrationRetry(result)).toBeUndefined();
 });

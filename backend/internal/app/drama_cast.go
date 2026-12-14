@@ -126,6 +126,9 @@ func newDramaCastFromRequest(projectID string, req CreateDramaCastRequest) (mode
 	if _, err := applyDramaCastImageFields(&cast, &req.ImagePrompt, &req.ImageStyleID, &req.ImageStyleName, &req.ImageStylePrompt); err != nil {
 		return model.DramaCast{}, err
 	}
+	if err := setNewDramaCastStyleDraft(&cast, req.StyleDraft); err != nil {
+		return model.DramaCast{}, err
+	}
 	return cast, nil
 }
 

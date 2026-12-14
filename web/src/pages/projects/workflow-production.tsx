@@ -4,6 +4,7 @@ import { App, Button, Select } from "antd";
 import { Clapperboard, Film, Package, RefreshCw } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 
+import { dramaEpisodeLabel, dramaEpisodeSubtitle } from "@/lib/drama/drama-format";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
 import { ensureDramaEpisodeStoryboard, getDramaEpisode, retryFailedDrama, type DramaEpisodeDetail, type DramaEpisodeRow, type DramaJob, type DramaSegment, type DramaSummary } from "@/services/api/drama";
 import { useUserStore } from "@/stores/use-user-store";
@@ -94,6 +95,8 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
     const invalidate = useDramaInvalidate(projectId);
     const [castSelection, setCastSelection] = useState<{ owner: string; episodeId: string; id: string }>();
     const [exportProjectId, setExportProjectId] = useState<string>();
+    // “全部集”会同时挂载多个预览区，只有最后一次播放请求可以自动打开播放器。
+    const pendingPreview = useRef<symbol | undefined>(undefined);
     const [batchNoticeMount, setBatchNoticeMount] = useState<HTMLDivElement | null>(null);
     const [mediaEditingState, setMediaEditingState] = useState({ dirty: false, busy: false });
     const mediaEditingChanged = useCallback(
@@ -223,7 +226,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
     const selectedLabels = Object.fromEntries(
         queries.flatMap((query) => {
             const detail = query.data;
-            return detail ? detail.segments.map((segment) => [segment.id, `第 ${detail.episode.number} 集 · 第 ${segment.index + 1} 段${segment.title ? ` · ${segment.title}` : ""}`]) : [];
+            return detail ? detail.segments.map((segment) => [segment.id, `${dramaEpisodeLabel(detail.episode.number)} · 第 ${segment.index + 1} 段${segment.title ? ` · ${segment.title}` : ""}`]) : [];
         }),
     );
     const selectSegments = (ids: string[], checked: boolean) => {
@@ -367,7 +370,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                     aria-label="选择集数"
                                     disabled={busy}
                                     value={all ? "all" : activeEpisodeId}
-                                    options={[...(step === "preview" ? [{ value: "all", label: "全部集" }] : []), ...selectableEpisodes.map((episode) => ({ value: episode.id, label: `第 ${episode.number} 集 · ${episode.title || "未命名"}` }))]}
+                                    options={[...(step === "preview" ? [{ value: "all", label: "全部集" }] : []), ...selectableEpisodes.map((episode) => ({ value: episode.id, label: dramaEpisodeLabel(episode.number, episode.title) }))]}
                                     onChange={(id: string) =>
                                         replaceQuery(id === "all" ? undefined : id, (next) => {
                                             next.delete("segment");
@@ -478,7 +481,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                   const dialogueCheck = detail?.dialogueCheck;
                                   const canEnsure = detail ? needsStoryboard(detail, activeAssetStageRevision) : false;
                                   return (
-                                      <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集`}>
+                                      <section key={episode.id} className="drama-workflow-production-episode" aria-label={dramaEpisodeLabel(episode.number)}>
                                           {query?.isError ? <WorkspaceErrorState description="本集内容读取失败" onRetry={() => void query.refetch()} /> : null}
                                           {query?.isLoading ? <WorkspaceLoadingState label="正在读取本集分镜" /> : null}
                                           {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft key={`${projectId}:${detail.episode.id}`} projectId={projectId} detail={detail} onChanged={() => void refresh()} /> : null}
@@ -496,7 +499,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                           ) : null}
                                           {scriptError ? (
                                               <div className="drama-workflow-production-error" role="alert">
-                                                  <strong>第 {episode.number} 集剧本与分镜未就绪</strong>
+                                                  <strong>{dramaEpisodeLabel(episode.number)}剧本与分镜未就绪</strong>
                                                   <p>{scriptError}</p>
                                                   <Button
                                                       size="small"
@@ -589,10 +592,12 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                   const detail = query?.data;
                                   const failed = renderFailure(episode, detail);
                                   return (
-                                      <section key={episode.id} className="drama-workflow-production-episode" aria-label={`第 ${episode.number} 集预览`}>
+                                      <section key={episode.id} className="drama-workflow-production-episode" aria-label={`${dramaEpisodeLabel(episode.number)}预览`}>
                                           <header>
-                                              <span className="drama-workflow-production-number">{String(episode.number).padStart(2, "0")}</span>
-                                              <h3>{episode.title || `第 ${episode.number} 集`}</h3>
+                                              <h3>
+                                                  <span className="drama-workflow-production-number">{dramaEpisodeLabel(episode.number)}</span>
+                                                  {dramaEpisodeSubtitle(episode.number, episode.title)}
+                                              </h3>
                                               <div className="drama-workflow-production-actions">
                                                   <Button size="small" icon={<Film className="size-3.5" />} onClick={() => replaceQuery(episode.id, (next) => next.set("step", "story"))}>
                                                       回到分镜
@@ -603,13 +608,14 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                           {query?.isLoading ? <WorkspaceLoadingState label="正在读取本集视频" /> : null}
                                           {failed ? (
                                               <div className="drama-workflow-production-error" role="alert">
-                                                  <strong>第 {episode.number} 集成片合成失败</strong>
+                                                  <strong>{dramaEpisodeLabel(episode.number)}成片合成失败</strong>
                                                   <p>{failed}</p>
                                               </div>
                                           ) : null}
                                           {detail ? (
                                               <WorkflowEpisodeVideoPreview
                                                   key={`${userId}:${projectId}:${episode.id}`}
+                                                  pendingPreview={pendingPreview}
                                                   projectId={projectId}
                                                   title={summary.project.name}
                                                   detail={detail}

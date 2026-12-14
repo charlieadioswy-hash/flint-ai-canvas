@@ -18,6 +18,9 @@ export type ScreenWizardProps = {
     controls: ScreenCreationWorkspaceProps;
     originalUV?: ScreenCreationImage | null;
     subject?: ScreenCreationImage | null;
+    styleReference?: ScreenCreationImage | null;
+    onUploadStyleReference: (file: File) => void | Promise<void>;
+    onClearStyleReference: () => void;
     maskSource?: string | null;
     onUploadUV: (file: File) => void | Promise<void>;
     onUploadDisplayMask: (file: File) => void | Promise<void>;
@@ -30,7 +33,7 @@ export type ScreenWizardProps = {
 
 const stepContent = [
     { title: "确认屏幕结构", hint: "核对线稿图的外框和折角。需要限定显示范围时可添加蒙版。", preview: "结构预览", icon: ScanLine },
-    { title: "搭建屏内空间", hint: "描述折角两侧如何连接，再确定边框的材质与造型。", preview: "空间与边框预览", icon: Box },
+    { title: "搭建屏内空间", hint: "填写场景主题。可以补充画风、边框和光照，或上传一张风格参考图。", preview: "空间与边框预览", icon: Box },
     { title: "设定画面主体", hint: "可直接用文字描述主体，或上传参考图供 AI 优化提示词时提取主体特征。", preview: "结构与主体对照", icon: UserRound },
     { title: "设置光影并生成", hint: "选择本次使用的模型，核对光照、材质与生成输入。", preview: "生成输入预览", icon: Layers3 },
 ];
@@ -90,7 +93,7 @@ function ImageFigure({ image, title, children }: { image?: ScreenCreationImage |
     );
 }
 
-function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWizardProps) {
+function WizardPreview({ step, fields, controls, subject, originalUV, styleReference }: ScreenWizardProps) {
     const [view, setView] = useState<"uv" | "mask" | "overlay">("uv");
     const hasMask = Boolean(controls.effectiveMaskUrl || controls.effectiveMaskStorageKey);
     const uv = controls.mask;
@@ -121,7 +124,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                     ))}
                 </div>
             )}
-            {step <= 2 ? (
+            {step <= 2 && !(step === 2 && styleReference) ? (
                 <div className="screen-wizard-stage">
                     {source ? (
                         <div className="screen-wizard-fit">
@@ -144,7 +147,9 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
             ) : (
                 <div className="screen-wizard-image-grid">
                     <ImageFigure image={source} title="线稿图" />
-                    {step === 4 ? (
+                    {step === 2 ? (
+                        <ImageFigure image={styleReference} title="风格参考图" />
+                    ) : step === 4 ? (
                         <ImageFigure image={mask} title="显示范围蒙版">
                             本次未使用
                         </ImageFigure>
@@ -172,7 +177,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV }: ScreenWi
                     </div>
                     <div>
                         <dt>边框材质</dt>
-                        <dd>{fields.frameMaterial || "待填写"}</dd>
+                        <dd>{fields.frameMaterial || "未指定"}</dd>
                     </div>
                 </dl>
             )}
@@ -257,9 +262,22 @@ export function ScreenWizard(props: ScreenWizardProps) {
                     {step === 2 && (
                         <>
                             <WizardText label="场景主题" required value={fields.scene} setValue={(scene) => onChange({ scene })} placeholder="例如，八音盒内厅" />
-                            <WizardText label="边框材质" required value={fields.frameMaterial} setValue={(frameMaterial) => onChange({ frameMaterial })} placeholder="例如，雕花胡桃木或拉丝金属" />
-                            <WizardText label="边框造型" required value={fields.frameShape} setValue={(frameShape) => onChange({ frameShape })} placeholder="例如，双层边框沿转角连续衔接" />
-                            <WizardText label="屏内空间" multi value={fields.space} setValue={(space) => onChange({ space })} placeholder="顶面、侧壁与后墙怎样衔接" />
+                            <WizardText label="自定义风格" multi value={fields.visualStyle || ""} setValue={(visualStyle) => onChange({ visualStyle })} placeholder="例如，手绘水彩，低饱和蓝绿色，保留纸张纹理" />
+                            <ImageUpload
+                                label="风格参考图"
+                                optional
+                                hint="AI 优化提示词时提取配色、质感和光影。屏幕结构仍由第 1 步控制。"
+                                value={props.styleReference || null}
+                                disabled={disabled}
+                                onUpload={props.onUploadStyleReference}
+                                onClear={props.onClearStyleReference}
+                            />
+                            <details className="screen-wizard-details">
+                                <summary>边框与屏内空间（可选）</summary>
+                                <WizardText label="边框材质" value={fields.frameMaterial} setValue={(frameMaterial) => onChange({ frameMaterial })} placeholder="例如，雕花胡桃木或拉丝金属" />
+                                <WizardText label="边框造型" value={fields.frameShape} setValue={(frameShape) => onChange({ frameShape })} placeholder="例如，双层边框沿转角连续衔接" />
+                                <WizardText label="屏内空间" multi value={fields.space} setValue={(space) => onChange({ space })} placeholder="顶面、侧壁与后墙怎样衔接" />
+                            </details>
                             <div className="screen-creation-field">
                                 <span>光照预设</span>
                                 <div className="screen-wizard-lights" role="group" aria-label="光照预设">

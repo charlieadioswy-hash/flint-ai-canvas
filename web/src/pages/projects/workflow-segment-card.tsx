@@ -1,6 +1,7 @@
 import { Button } from "antd";
 import { Clapperboard, Film, Pencil, RefreshCw } from "lucide-react";
 
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import type { DramaSegment, DramaShot } from "@/services/api/drama";
 
 import { MediaThumb, useResourceMediaUrl } from "./drama-shared";
@@ -46,7 +47,7 @@ export function WorkflowSegmentCard({
     const prompt = segmentPromptText(segment);
     const writing = segment.promptStatus === "queued" || segment.promptStatus === "running";
     const title = segment.title || shots[0]?.scene || "未命名场景";
-    const label = `第 ${episodeNumber} 集第 ${segment.index + 1} 段`;
+    const label = `${dramaEpisodeLabel(episodeNumber)}第 ${segment.index + 1} 段`;
     return (
         <article className="drama-workflow-segment" data-segment-id={segment.id}>
             <button className="drama-workflow-segment-cover" type="button" onClick={onOpen} aria-label={`编辑${label}：${title}`}>

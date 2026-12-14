@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Select } from "antd";
 import { ArrowRight, ChevronLeft, ChevronRight, Gem, LoaderCircle, MapPinned, Plus, ScanText, UsersRound } from "lucide-react";
 
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { createDramaCast, deleteDramaCast, extractDramaCast, getDramaCastImpact, getDramaEpisodeStyle, listDramaJobs, type DramaCast, type DramaCastKind, type DramaJob, type DramaSummary } from "@/services/api/drama";
@@ -376,7 +377,7 @@ function WorkflowAssetsSession({
                                 placeholder="暂无剧集"
                                 disabled={frozen || dirty || Boolean(editingId) || !episodes.length}
                                 onChange={selectEpisode}
-                                options={episodes.map((episode) => ({ value: episode.id, label: `第${episode.number}集`, title: episode.title }))}
+                                options={episodes.map((episode) => ({ value: episode.id, label: dramaEpisodeLabel(episode.number), title: dramaEpisodeLabel(episode.number, episode.title) }))}
                             />
                             <Button
                                 type="text"

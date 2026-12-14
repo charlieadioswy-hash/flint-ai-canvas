@@ -430,7 +430,7 @@ test("人物信息与出镜只读展示已保存的字段、原文和引用，�
         const dialog = control<HTMLElement>(fixture.container, "人物信息与出镜");
         expect(Array.from(dialog.querySelectorAll("dt"), (item) => item.textContent)).toEqual(["角色定位", "年龄"]);
         expect(Array.from(dialog.querySelectorAll("dd"), (item) => item.textContent)).toEqual(["哥哥", "未知"]);
-        for (const text of ["当前剧本的原文说明", "当前外观", "当前声线", "原文人物定义\n完整保留", '"preserve": true', "实际出镜 1 镜", "第 1 集 · 第 1 段 · 镜头 3", "（不计入出镜）"]) {
+        for (const text of ["当前剧本的原文说明", "当前外观", "当前声线", "原文人物定义\n完整保留", '"preserve": true', "实际出镜 1 镜", "第1集 · 第 1 段 · 镜头 3", "（不计入出镜）"]) {
             expect(dialog.textContent).toContain(text);
         }
         expect(dialog.querySelector("input, textarea, select, footer")).toBeNull();
@@ -468,7 +468,7 @@ test("场景和道具卡片展示只读信息，并按真实资产 ID 读取出�
             await click(button(fixture.container, `查看${asset.name}信息与出镜`));
             const dialog = fixture.container.querySelector<HTMLElement>(`.drama-character-dialog[aria-label="${label}信息与出镜"]`)!;
             expect(dialog).not.toBeNull();
-            for (const text of [asset.name, asset.description, asset.appearance, asset.imagePrompt!, raw, "实际出镜 1 镜", "第 1 集 · 第 1 段 · 镜头 3"]) expect(dialog.textContent).toContain(text);
+            for (const text of [asset.name, asset.description, asset.appearance, asset.imagePrompt!, raw, "实际出镜 1 镜", "第1集 · 第 1 段 · 镜头 3"]) expect(dialog.textContent).toContain(text);
             expect(usageReads).toEqual([{ projectId: "project-a", castId: asset.id }]);
             expect(dialog.querySelectorAll("input,textarea,select")).toHaveLength(0);
             expect(dialog.querySelector('[aria-label="结构化人物信息"]')).toBeNull();
@@ -501,7 +501,7 @@ test("资产信息的迟到出镜回执不展示到已切换的账号 scope", as
             usagePending!.resolve({ hasStory: true, appearances: [{ episodeId: "other", episodeNumber: 99, episodeTitle: "旧账号内容", shotId: "private-shot", position: 0, segmentIndex: 0 }], imageReferences: [], audioReferences: [] });
             await settle();
         });
-        expect(fixture.container.textContent).not.toContain("第 99 集");
+        expect(fixture.container.textContent).not.toContain("第99集");
         expect(fixture.container.textContent).toContain("登录状态已变化");
         expect(writes).toHaveLength(0);
     } finally {

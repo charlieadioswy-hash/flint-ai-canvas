@@ -50,6 +50,9 @@ function fixture(): ScreenStudioProps {
         onFieldsChange: noop,
         originalUV: null,
         subject: null,
+        styleReference: null,
+        uploadStyleReference: async () => {},
+        clearStyleReference: noop,
         uploadUV: async () => {},
         uploadDisplayMask: async () => {},
         clearDisplayMask: noop,
@@ -175,11 +178,10 @@ test("screen setup confirms the line drawing and display area before continuing;
 test("surface finish help remains visible for a filled field and explains where frame details belong", () => {
     const document = new Window().document;
     document.body.innerHTML = render({ fields: { ...emptyScreenWizardFields(), finish: "纹理清晰，细节丰富" } });
-    const label = Array.from(document.querySelectorAll("label")).find((element) => element.textContent === "表面材质必填");
-    expect(label?.querySelector("small")?.getAttribute("aria-hidden")).toBe("true");
+    const label = Array.from(document.querySelectorAll("label")).find((element) => element.textContent === "表面材质");
     const field = document.getElementById(label!.htmlFor);
     expect(field?.getAttribute("value")).toBe("纹理清晰，细节丰富");
-    expect(field?.getAttribute("aria-required")).toBe("true");
+    expect(field?.getAttribute("aria-required")).toBe("false");
     const hint = document.getElementById(field!.getAttribute("aria-describedby")!);
     expect(hint?.textContent).toContain("屏内画面中墙面、地面或主体的材质");
     expect(hint?.textContent).toContain("边框材质与造型在第 2 步填写");
@@ -233,6 +235,14 @@ test("step four shows the editable picture prompt before the automatic structure
     expect(markup.match(/<textarea[^>]*aria-label="发送给模型的正向提示词"[^>]*>(.*?)<\/textarea>/s)?.[1]).toBe(fields.promptOverride);
     expect(markup.indexOf('aria-label="发送给模型的正向提示词"')).toBeLessThan(markup.indexOf("自动加入的结构约束"));
     expect(render({ fields })).not.toContain("自动加入的结构约束");
+    const cached = render({ fields, cachedOptimization: { positive: "Detailed walnut.", negative: "No blur." } });
+    expect(cached).toContain("生成时将复用上次 AI 优化结果");
+    expect(cached).toContain("Detailed walnut.");
+    expect(cached).toContain("No blur.");
+    expect(cached).toContain('aria-label="正向提示词草稿"');
+    expect(cached).toContain(fields.promptOverride);
+    expect(cached).not.toContain("生成时使用当前提示词");
+    expect(cached).not.toContain("发送给模型的正向提示词");
 });
 
 test("the picture prompt opens below the generation input preview in step four", () => {
@@ -308,13 +318,17 @@ test("the subject step exposes six independent composition help buttons", () => 
 test("the scene step requires its own fields and the independent subject step can be skipped", () => {
     const fields = emptyScreenWizardFields();
     expect(buttonAttributes(render({ step: 2, fields }), "保存场景并继续")).toContain("disabled");
-    Object.assign(fields, { scene: "内厅", frameMaterial: "胡桃木", frameShape: "双层内沿" });
-    const scene = render({ step: 2, fields });
+    Object.assign(fields, { scene: "内厅" });
+    const scene = render({ step: 2, fields, styleReference: { name: "水彩", url: "blob:style" } });
+    expect(scene).toContain("自定义风格");
+    expect(scene).toContain('aria-label="上传风格参考图"');
+    expect(scene).toContain('aria-label="放大风格参考图"');
     expect(buttonAttributes(scene, "保存场景并继续")).not.toContain("disabled");
     expect(scene).toContain("屏内空间");
     expect(scene).not.toContain('aria-label="上传主体参考图"');
     const subject = render({ step: 3, fields, mask: { url: "blob:screen", name: "screen.png" }, subject: { url: "blob:statue", name: "双人雕像", width: 268, height: 304 } });
     expect(subject).toContain('aria-label="上传主体参考图"');
+    expect(subject).not.toContain('aria-label="上传风格参考图"');
     expect(subject).toContain("供 AI 优化提示词时提取主体特征");
     expect(subject).toContain('aria-label="放大线稿图"');
     expect(subject).toContain('aria-label="放大主体参考图"');
@@ -479,6 +493,13 @@ test("refinement shows independent model selectors, saved round decisions and a 
     expect(rejected).toContain('aria-label="放大V01 · 精修 1 生图原图"');
     expect(rejected).toContain("<strong>第 1 轮</strong> · 未通过");
     expect(rejected).not.toContain("此版本未保存套蒙版前的原图");
+    const retry = render({ step: 5, results: [base], selectedResultId: base.id, refinement: { ...refinement, run: { ...rejectedRun, status: "failed" }, retryTextModels: [refinement.textModels[0]], onRetryRegistration: noop } });
+    expect(buttonAttributes(retry, "重试上次对位与校对")).toContain("disabled");
+    expect(retry).toContain("所选评估模型无法读取上次校对所需的全部图片");
+    expect(buttonAttributes(retry, "提交精修")).not.toContain("disabled");
+    const onlyRetry = render({ step: 5, results: [base], selectedResultId: base.id, refinement: { ...refinement, run: { ...rejectedRun, status: "failed" }, textModels: [], retryTextModels: refinement.textModels, onRetryRegistration: noop } });
+    expect(buttonAttributes(onlyRetry, "重试上次对位与校对")).not.toContain("disabled");
+    expect(buttonAttributes(onlyRetry, "提交精修")).toContain("disabled");
     const archived = render({ step: 5, results: [{ ...attempt, refinementOutcome: "rejected", refinementRawOnly: true }, base], selectedResultId: attempt.id, refinement: { ...refinement, run: { ...run, id: "retry" } } });
     expect(archived).toContain('aria-label="放大V01 · 精修 1 生图原图"');
     expect(archived).not.toContain('aria-current="true"><strong>第 1 轮</strong>');

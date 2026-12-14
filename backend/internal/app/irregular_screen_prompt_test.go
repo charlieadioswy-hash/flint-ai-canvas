@@ -113,6 +113,8 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 							for _, want := range []string{
 								screenPromptOptimizationContract,
 								"The image model generates artwork from text without a subject photo.",
+								"Use a visual style reference only to describe palette, rendering technique, textures and lighting",
+								"If no subject photo is attached, derive the subject only from the text.",
 								"The user's explicit theme and subject requirements take priority over the reference.",
 								"Return self-contained prose that never refers to a subject image, attachment label, or attachment number.",
 								"# 裸眼3D设计 Skill", "# 01｜屏幕结构与几何规范", "# 02｜空间纵深、透视与出屏规范", "# 05｜交付质量检查清单",

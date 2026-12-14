@@ -29,7 +29,23 @@ export function readCastImageOptions(value?: string): DramaCastImageOptions {
     for (const key of ["subjectReferenceIds", "styleReferenceIds"] as const) {
         if (parsed[key] != null && (!Array.isArray(parsed[key]) || parsed[key].some((id: unknown) => typeof id !== "string"))) throw new Error("参考图片配置格式错误");
     }
-    return { model: parsed.model || {}, ratio: parsed.ratio || "", resolution: parsed.resolution || "", subjectReferenceIds: parsed.subjectReferenceIds || [], styleReferenceIds: parsed.styleReferenceIds || [] };
+    const draft = parsed.styleDraft;
+    if (
+        draft !== undefined &&
+        (!draft ||
+            (draft.styleReferenceIds != null && (!Array.isArray(draft.styleReferenceIds) || draft.styleReferenceIds.some((id: unknown) => typeof id !== "string"))) ||
+            ["imageStyleId", "imageStyleName", "imageStylePrompt", "imagePrompt"].some((key) => typeof draft[key] !== "string"))
+    ) {
+        throw new Error("独立风格草稿格式错误");
+    }
+    return {
+        model: parsed.model || {},
+        ratio: parsed.ratio || "",
+        resolution: parsed.resolution || "",
+        subjectReferenceIds: parsed.subjectReferenceIds || [],
+        styleReferenceIds: parsed.styleReferenceIds || [],
+        ...(draft ? { styleDraft: { ...draft, styleReferenceIds: draft.styleReferenceIds ?? [] } } : {}),
+    };
 }
 
 export type CastImageOptionsDraft = { options: DramaCastImageOptions; corrupt: boolean };
@@ -41,34 +57,7 @@ export function castImageOptionsDraft(value?: string): CastImageOptionsDraft {
     }
 }
 
-export function mergeCastImageOptions(previous: DramaCastImageOptions, draft: DramaCastImageOptions, current: DramaCastImageOptions): DramaCastImageOptions {
-    const modelChanged = dramaChoiceKey(previous.model) !== dramaChoiceKey(draft.model);
-    const mergeReferences = (key: "subjectReferenceIds" | "styleReferenceIds") => {
-        if (current[key].length === previous[key].length && current[key].every((id, index) => id === previous[key][index])) return [...draft[key]];
-        const before = new Set(previous[key]);
-        const edited = new Set(draft[key]);
-        const retained = current[key].filter((id) => !before.has(id) || edited.has(id));
-        const shared = new Set(retained.filter((id) => before.has(id)));
-        const draftOrder = draft[key].filter((id) => shared.has(id));
-        const previousOrder = previous[key].filter((id) => shared.has(id));
-        if (draftOrder.some((id, index) => id !== previousOrder[index])) {
-            // Preserve new remote entries in place while moving references reordered locally.
-            let index = 0;
-            for (let i = 0; i < retained.length; i++) {
-                if (shared.has(retained[i])) retained[i] = draftOrder[index++];
-            }
-        }
-        const added = draft[key].filter((id) => !before.has(id));
-        return [...new Set([...retained, ...added])];
-    };
-    return {
-        model: modelChanged ? draft.model : current.model,
-        ratio: modelChanged || draft.ratio !== previous.ratio ? draft.ratio : current.ratio,
-        resolution: modelChanged || draft.resolution !== previous.resolution ? draft.resolution : current.resolution,
-        subjectReferenceIds: mergeReferences("subjectReferenceIds"),
-        styleReferenceIds: mergeReferences("styleReferenceIds"),
-    };
-}
+export { mergeCastImageOptions } from "./cast-image-edit";
 
 export function castImageReferenceError(options: DramaCastImageOptions) {
     const references = [...options.subjectReferenceIds, ...options.styleReferenceIds];
@@ -100,6 +89,7 @@ export function CastImageOptions({
     onReferenceUploadPendingChange,
     value,
     onChange,
+    renderStyleFields,
 }: {
     projectId: string;
     episodeId?: string;
@@ -110,17 +100,18 @@ export function CastImageOptions({
     onReferenceUploadPendingChange?: (pending: boolean) => void;
     value?: CastImageOptionsDraft;
     onChange?: (draft: SetStateAction<CastImageOptionsDraft>) => void;
+    renderStyleFields?: (references: ReactNode) => ReactNode;
 }) {
     const userId = useUserStore((state) => state.user?.id || "");
     return (
         <CastImageOptionsSession
             key={`${userId}:${projectId}:${episodeId || ""}:${cast.id}:${value ? "controlled" : cast.imageOptionsJson || ""}`}
-            {...{ projectId, episodeId, cast, disabled, onChanged, onDirtyChange, onReferenceUploadPendingChange, userId, value, onChange }}
+            {...{ projectId, episodeId, cast, disabled, onChanged, onDirtyChange, onReferenceUploadPendingChange, userId, value, onChange, renderStyleFields }}
         />
     );
 }
 
-function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDisabled, onChanged, onDirtyChange, onReferenceUploadPendingChange, userId, value, onChange }: Parameters<typeof CastImageOptions>[0] & { userId: string }) {
+function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDisabled, onChanged, onDirtyChange, onReferenceUploadPendingChange, userId, value, onChange, renderStyleFields }: Parameters<typeof CastImageOptions>[0] & { userId: string }) {
     const [localCorrupt, setLocalCorrupt] = useState(false);
     const [localOptions, setLocalOptions] = useState<DramaCastImageOptions>(() => {
         try {
@@ -329,7 +320,7 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
                 {(["subject", "style"] as const).map((group) => {
                     const key = group === "subject" ? "subjectReferenceIds" : "styleReferenceIds";
                     const label = referenceGroupLabels[group];
-                    return (
+                    const references = (
                         <Field key={group} label={`${label}参考`} hint={group === "subject" ? "参考身份、外形与结构；造型仍会先引用角色本体图" : "仅参考画风、材质、光照与色彩"}>
                             <div className="drama-cast-image-reference-row">
                                 {options[key].map((id, index) => (
@@ -366,6 +357,7 @@ function CastImageOptionsSession({ projectId, episodeId, cast, disabled: inputDi
                             {uploadError?.group === group ? <p role="alert">{uploadError.message}</p> : null}
                         </Field>
                     );
+                    return group === "style" && renderStyleFields ? renderStyleFields(references) : references;
                 })}
                 {summary.isError ? (
                     <p role="alert">

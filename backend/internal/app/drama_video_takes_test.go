@@ -385,14 +385,14 @@ func TestDramaEpisodeVideoTakesPageIncludesHistoryAndMediaStates(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", "")
+	first, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", "", "")
 	if err != nil || len(first.Takes) != dramaVideoTakePageSize || first.NextBeforeTakeID != first.Takes[len(first.Takes)-1].ID {
 		t.Fatalf("first page: %+v %v", first, err)
 	}
 	if group := first.Takes[0]; group.ID != "group" || group.Kind != "group" || !group.Current || !slices.Equal(group.ShotIDs, []string{"h0b", "h0a"}) {
 		t.Fatalf("group metadata: %+v", group)
 	}
-	next, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", first.NextBeforeTakeID)
+	next, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", first.NextBeforeTakeID, "")
 	if err != nil || next.NextBeforeTakeID != "" || len(first.Takes)+len(next.Takes) != len(rows)-2 {
 		t.Fatalf("next page: %+v %v", next, err)
 	}
@@ -428,9 +428,52 @@ func TestDramaEpisodeVideoTakesPageIncludesHistoryAndMediaStates(t *testing.T) {
 		t.Fatalf("media states or scope: %+v %+v %+v", byID["pending"], byID["failed"], byID["missing"])
 	}
 	for _, cursor := range []string{"wrong-episode", "wrong-kind"} {
-		if _, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", cursor); !isAppErrorStatus(err, http.StatusNotFound) {
+		if _, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", cursor, ""); !isAppErrorStatus(err, http.StatusNotFound) {
 			t.Fatalf("invalid cursor %q: %v", cursor, err)
 		}
+	}
+}
+
+func TestDramaEpisodeVideoTakesFilterGroupsBeforePaging(t *testing.T) {
+	svc, db := jianyingExportFixture(t)
+	groups := []model.DramaShotMedia{
+		{ID: "left", ProjectID: "project", EpisodeID: "episode", ShotID: "left", Kind: "video", GroupShotIDsJSON: `["h0a","h0b"]`},
+		{ID: "right", ProjectID: "project", EpisodeID: "episode", ShotID: "right", Kind: "video", GroupShotIDsJSON: `["h0b","deleted"]`},
+		{ID: "similar", ProjectID: "project", EpisodeID: "episode", ShotID: "similar", Kind: "video", GroupShotIDsJSON: `["h0b1","h0a"]`},
+		{ID: "other", ProjectID: "project", EpisodeID: "elsewhere", ShotID: "other", Kind: "video", GroupShotIDsJSON: `["h0b","h1"]`},
+	}
+	if err := db.Create(&groups).Error; err != nil {
+		t.Fatal(err)
+	}
+	var rows []model.DramaTake
+	add := func(owner string, version int) {
+		rows = append(rows, model.DramaTake{ID: fmt.Sprintf("%s-%d", owner, version), ProjectID: "project", OwnerID: owner, Kind: "shot_video", Version: version, ResourceID: "r0", CreatedAt: time.Unix(int64(len(rows)+1), 0)})
+	}
+	add("right", 1)
+	for version := 1; version <= dramaVideoTakePageSize; version++ {
+		add("left", version)
+		add("h0b", version)
+	}
+	add("similar", 1)
+	add("other", 1)
+	if err := db.Create(&rows).Error; err != nil {
+		t.Fatal(err)
+	}
+	first, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", "", "h0b")
+	if err != nil || len(first.Takes) != dramaVideoTakePageSize || first.NextBeforeTakeID != "left-1" {
+		t.Fatalf("filtered first page: %+v %v", first, err)
+	}
+	for _, take := range first.Takes {
+		if take.Kind != "group" || take.OwnerID != "left" {
+			t.Fatalf("unrelated version: %+v", take)
+		}
+	}
+	next, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", first.NextBeforeTakeID, "h0b")
+	if err != nil || len(next.Takes) != 1 || next.Takes[0].OwnerID != "right" || next.NextBeforeTakeID != "" {
+		t.Fatalf("historical group with a removed shot: %+v %v", next, err)
+	}
+	if _, err := svc.DramaEpisodeVideoTakes("owner", "project", "episode", "similar-1", "h0b"); !isAppErrorStatus(err, http.StatusNotFound) {
+		t.Fatalf("unrelated group cursor accepted: %v", err)
 	}
 }
 

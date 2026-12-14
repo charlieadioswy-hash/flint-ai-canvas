@@ -194,7 +194,7 @@ test.each([
     if (episodeId) expect(checks[0].episodeId).toBe(episodeId);
     else expect(checks[0]).not.toHaveProperty("episodeId");
     expect(ui.host.textContent).toContain("参考依据");
-    expect(ui.host.textContent).toContain(`参考范围 · ${episodeId ? "第 1 集" : "作品范围"}`);
+    expect(ui.host.textContent).toContain(`参考范围 · ${episodeId ? "第1集" : "作品范围"}`);
     expect(ui.host.querySelector("li")?.textContent).toBe(source);
     await click(ui.host, "确认生成");
     expect(executions).toHaveLength(1);
@@ -337,11 +337,11 @@ test("历史草稿分别标出来源集，服务端判为过期的草稿不可�
     });
     expect(ui.host.textContent).toContain("采用后会更新作品共享的资产外观");
     const [first, second] = ui.host.querySelectorAll("article");
-    expect(first.textContent).toContain("参考范围 · 第 1 集（生成时）");
+    expect(first.textContent).toContain("参考范围 · 第1集（生成时）");
     expect(first.textContent).toContain("第 1 集的引用已变更");
     expect(button(first, "采用为外观描述").disabled).toBe(true);
     expect(first.querySelector("textarea")?.disabled).toBe(true);
-    expect(second.textContent).toContain("参考范围 · 第 2 集（生成时）");
+    expect(second.textContent).toContain("参考范围 · 第2集（生成时）");
     await click(second, "采用为外观描述");
     expect(adoptions).toEqual([{ expectedRevision: 3, castRevision: 2, takeId: "take-episode-b", text: "本集黑色礼服。" }]);
     await ui.close();

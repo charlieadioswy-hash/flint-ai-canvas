@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
 import { VenetianMask } from "lucide-react";
 
+import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { IconButton } from "@/components/ui/base/buttons";
 import { Tooltip } from "@/components/ui/base/tooltip/tooltip";
 import { AppModal } from "@/components/ui/product/app-modal/app-modal";
@@ -458,11 +459,11 @@ function CharacterDialog({
                                     <ul className="drama-character-usage-shots thin-scrollbar">
                                         {usage.data.appearances.map((item) => (
                                             <li key={item.shotId}>
-                                                第 {item.episodeNumber} 集 · 第 {item.segmentIndex + 1} 段 · 镜头 {item.position + 1}
+                                                {dramaEpisodeLabel(item.episodeNumber)} · 第 {item.segmentIndex + 1} 段 · 镜头 {item.position + 1}
                                             </li>
                                         ))}
                                     </ul>
-                                    {usage.data.audioReferences.length ? <p>音频引用：{usage.data.audioReferences.map((item) => `第 ${item.episodeNumber} 集第 ${item.segmentIndex + 1} 段`).join("、")}（不计入出镜）</p> : null}
+                                    {usage.data.audioReferences.length ? <p>音频引用：{usage.data.audioReferences.map((item) => `${dramaEpisodeLabel(item.episodeNumber)}第 ${item.segmentIndex + 1} 段`).join("、")}（不计入出镜）</p> : null}
                                 </>
                             ) : null}
                         </section>

@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { registerScreenRefinementCandidate, screenRefinementFrameMatches, ScreenRefinementRegistrationError } from "../src/services/irregular-screen-refinement-media";
+import { screenMaskDifference } from "../src/pages/screen-creation/screen-delivery";
+import { registerScreenRefinementCandidate, screenRefinementFrameMatches, screenRefinementPresetMatches, ScreenRefinementRegistrationError } from "../src/services/irregular-screen-refinement-media";
 import * as media from "../src/services/irregular-screen-media";
 import * as storage from "../src/services/image-storage";
 
@@ -36,8 +37,13 @@ function fixture(images: Record<string, Raster>) {
                 const canvas = {
                     width: 0,
                     height: 0,
+                    get data() {
+                        return data;
+                    },
                     getContext: () => ({
                         canvas,
+                        fillRect() {},
+                        createImageData: (width: number, height: number) => ({ data: new Uint8ClampedArray(width * height * 4) }),
                         drawImage: (source: Raster, _x: number, _y: number, width = source.width, height = source.height) => {
                             data = raster(width, height, (x, y) => {
                                 const offset = (Math.floor((y * source.height) / height) * source.width + Math.floor((x * source.width) / width)) * 4;
@@ -109,6 +115,35 @@ test("centers the explicit UV-space mask, preserves holes and edges, and reuses 
     }
 });
 
+test.each([
+    { width: 1280, height: 720 },
+    { width: 1920, height: 1080 },
+])("遮挡预览只对已对位精修图按底图尺寸缩放供应商原图 %o", async (frame) => {
+    const preset = { tier: "1k", ratio: "16:9", width: 1824, height: 1024, size: "1824x1024" };
+    const original = raster(frame.width, frame.height, () => black);
+    const candidate = raster(preset.width, preset.height, (x) => (x % 2 ? copper : white));
+    const mask = raster(32, 18, (x) => (x < 16 ? white : black));
+    const signal = new AbortController().signal;
+    const run = fixture({ original, candidate, mask });
+    try {
+        await registerScreenRefinementCandidate({ original: image("original", original), candidate: image("candidate", candidate), uv: image("uv", mask), mask: image("mask", mask), frame, presets: [preset] }, signal);
+    } finally {
+        run.restore();
+    }
+    const comparison = fixture({ candidate, result: run.outputs[0] });
+    try {
+        await expect(screenMaskDifference("candidate", "result", signal)).rejects.toThrow("原图与合成图尺寸不同");
+        expect(await screenMaskDifference("candidate", "result", signal, "registered-refinement")).toBeInstanceOf(Blob);
+        const overlay = comparison.outputs[0];
+        expect([overlay.width, overlay.height]).toEqual([1280, 720]);
+        const row = 360 * overlay.width;
+        expect(overlay.data.slice((row + 5) * 4, (row + 630) * 4).some(Boolean)).toBe(false);
+        expect(overlay.data[(row + 960) * 4 + 3]).toBe(160);
+    } finally {
+        comparison.restore();
+    }
+});
+
 test("uses a closed UV outline without interpreting its black interior as excluded", async () => {
     const original = raster(11, 9, () => wooden);
     const candidate = raster(11, 9, () => copper);
@@ -163,4 +198,34 @@ test("matches only proportional raster sizes with shorter-edge pixel rounding", 
     expect(screenRefinementFrameMatches({ width: 563, height: 1000 }, { width: 1080, height: 1920 })).toBe(true);
     expect(screenRefinementFrameMatches({ width: 1920, height: 1082 }, { width: 1920, height: 1080 })).toBe(false);
     expect(screenRefinementFrameMatches({ width: 1536, height: 1024 }, { width: 1920, height: 1080 })).toBe(false);
+});
+
+test("仅对声明为相同画幅的近似像素预设做校正，保留底图边缘并拒绝错误蒙版", async () => {
+    const presets = [
+        { tier: "1k", ratio: "16:9", width: 1824, height: 1024, size: "1824x1024" },
+        { tier: "2k", ratio: "16:9", width: 2752, height: 1536, size: "2752x1536" },
+    ];
+    const frame = { width: 1280, height: 720 };
+    for (const preset of presets) expect(screenRefinementPresetMatches(preset, frame, presets)).toBe(true);
+    expect(screenRefinementPresetMatches({ width: 1920, height: 1082 }, frame, presets)).toBe(false);
+    expect(screenRefinementPresetMatches(presets[0], frame, [{ ...presets[0], ratio: "3:2" }])).toBe(false);
+    const distorted = { ...presets[1], width: 2400, size: "2400x1536" };
+    expect(screenRefinementPresetMatches(distorted, frame, [distorted])).toBe(false);
+    const original = raster(32, 18, () => wooden);
+    const candidate = raster(1824, 1024, () => copper);
+    const mask = raster(32, 18, (x) => (x < 16 ? white : black));
+    const run = fixture({ original, candidate, mask });
+    try {
+        const request = { original: image("original", original), candidate: image("candidate", candidate), uv: image("uv", mask), mask: image("mask", mask), frame };
+        const signal = new AbortController().signal;
+        await expect(registerScreenRefinementCandidate(request, signal)).rejects.toThrow("精修结果（1824×1024）与原生成画幅（1280×720）不一致");
+        await expect(registerScreenRefinementCandidate({ ...request, presets, mask: request.candidate }, signal)).rejects.toThrow("显示范围素材与原始线稿图的画幅不一致");
+        expect(await registerScreenRefinementCandidate({ ...request, presets }, signal)).toMatchObject({ width: 32, height: 18 });
+        const pixel = (x: number) => Array.from(run.outputs[0].data.slice((32 * 9 + x) * 4, (32 * 9 + x + 1) * 4));
+        expect(pixel(5)).toEqual(copper);
+        expect(pixel(15)).toEqual(wooden);
+        expect(pixel(20)).toEqual(wooden);
+    } finally {
+        run.restore();
+    }
 });
