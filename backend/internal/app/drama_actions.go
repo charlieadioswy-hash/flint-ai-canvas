@@ -449,7 +449,7 @@ func (s *Service) rescriptDramaEpisode(userID, projectID, episodeID string, prev
 			return err
 		}
 		var source dramaStoryboardSource
-		if current.Stage == model.DramaEpisodeDraft || preview || production.NormalizeSourceFormat(current.SourceFormat) == production.SourceStoryboard {
+		if current.Stage == model.DramaEpisodeDraft || preview || current.SourceWindowsJSON != "" || production.NormalizeSourceFormat(current.SourceFormat) == production.SourceStoryboard {
 			source, err = validateDramaEpisodeStoryboardSource(tx, project.ID, current)
 			if err != nil {
 				return err
@@ -1367,6 +1367,7 @@ func (s *Service) RetryFailedDramaEpisode(userID, projectID, episodeID string) (
 		return nil, err
 	}
 	count := 0
+	var runWhilePaused bool
 	err = dramaGuideError(s.repo.Transaction(func(tx *repository.Repository) error {
 		current, err := tx.DramaProductionForUpdate(projectID)
 		if err != nil {
@@ -1379,7 +1380,7 @@ func (s *Service) RetryFailedDramaEpisode(userID, projectID, episodeID string) (
 			return repository.ErrDramaGuideChanged
 		}
 		recoverableDrafts := 0
-		count, err = tx.RetryDramaEpisodeText(projectID, episodeID, keepFailedDramaStoryboardDraft(tx, current, &recoverableDrafts))
+		count, runWhilePaused, err = tx.RetryDramaEpisodeText(projectID, episodeID, keepFailedDramaStoryboardDraft(tx, current, &recoverableDrafts))
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return NewAppError(http.StatusNotFound, "剧集不存在或不属于当前短剧")
 		}
@@ -1395,7 +1396,9 @@ func (s *Service) RetryFailedDramaEpisode(userID, projectID, episodeID string) (
 	if err != nil {
 		return nil, err
 	}
-	if count > 0 {
+	if count > 0 && runWhilePaused {
+		s.wakeDramaScheduler()
+	} else if count > 0 {
 		err = s.requestDramaWork(productionRow)
 	}
 	return map[string]any{"jobs": count}, err

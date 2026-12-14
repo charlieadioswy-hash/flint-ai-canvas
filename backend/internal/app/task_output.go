@@ -373,13 +373,19 @@ func publicProviderProgress(task model.Task) *int {
 }
 
 func publicTaskInputJSON(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
 	var input map[string]any
 	if err := json.Unmarshal([]byte(raw), &input); err != nil {
 		return ""
 	}
+	public := publicTaskInput(input)
+	if len(public) == 0 {
+		return ""
+	}
+	data, _ := json.Marshal(public)
+	return string(data)
+}
+
+func publicTaskInput(input map[string]any) map[string]any {
 	public := map[string]any{}
 	// 任务完成后仍需依靠这些非敏感 ID 恢复项目产物归属；密钥等配置继续被过滤。
 	for _, key := range []string{"mode", "metadata", "workflowStepId", "domainProjectId", "assetVersionId", "resourceId", "mediaType", "role"} {
@@ -387,14 +393,14 @@ func publicTaskInputJSON(raw string) string {
 			public[key] = value
 		}
 	}
-	if len(public) == 0 {
-		return ""
+	if metadata, ok := public["metadata"].(map[string]any); ok {
+		delete(metadata, "videoDraftRouteId")
+		delete(metadata, "videoDraftProviderTaskId")
 	}
 	if workbench := publicWorkbenchInput(input); workbench != nil {
 		public["workbench"] = workbench
 	}
-	data, _ := json.Marshal(public)
-	return string(data)
+	return public
 }
 
 func publicWorkbenchInput(input map[string]any) map[string]any {

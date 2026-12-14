@@ -73,17 +73,24 @@ func (s *Service) replayTaskSubmission(userID string, submission *taskSubmission
 	return taskForOutput(*task), nil
 }
 
-// Completed tasks discard execution credentials, but keep the private receipt
-// for HTTP replays. Public task responses still use publicTaskInputJSON.
+// Keep replay receipts and draft pricing inputs private, without retaining
+// provider credentials. Public task responses still use publicTaskInputJSON.
 func compactTaskInputJSON(raw string) string {
-	public := publicTaskInputJSON(raw)
-	var input map[string]json.RawMessage
-	if json.Unmarshal([]byte(raw), &input) != nil || len(input[taskSubmissionInputKey]) == 0 {
-		return public
+	var input map[string]any
+	if json.Unmarshal([]byte(raw), &input) != nil {
+		return ""
 	}
-	retained := map[string]json.RawMessage{}
-	_ = json.Unmarshal([]byte(public), &retained)
-	retained[taskSubmissionInputKey] = input[taskSubmissionInputKey]
+	retained := publicTaskInput(input)
+	if receipt, ok := input[taskSubmissionInputKey]; ok {
+		retained[taskSubmissionInputKey] = receipt
+	}
+	metadata, _ := input["metadata"].(map[string]any)
+	if input["mode"] == "video" && metadata["videoDraft"] == true {
+		retainVideoDraftInputs(retained, input)
+	}
+	if len(retained) == 0 {
+		return ""
+	}
 	encoded, _ := json.Marshal(retained)
 	return string(encoded)
 }

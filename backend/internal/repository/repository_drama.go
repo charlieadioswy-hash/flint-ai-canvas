@@ -2334,15 +2334,15 @@ func (r *Repository) retryDramaResultJobs(projectID string, jobIDs []string, job
 type KeepDramaScriptDraft func(*model.DramaEpisode, *model.DramaJob) (bool, error)
 
 // RetryDramaEpisodeText 在持有制作行锁的事务内恢复本集最新、版本仍匹配的失败文字槽位。
-// 旧失败作业只保留为历史，不能因一次重试将同槽位的历次任务一起复活。
-func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string, keepDraft KeepDramaScriptDraft) (int, error) {
+// 第二个返回值表示本次只恢复了允许在暂停期间独立执行的本集重写。
+func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string, keepDraft KeepDramaScriptDraft) (int, bool, error) {
 	episode, err := r.DramaEpisode(projectID, episodeID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	segments, err := r.DramaSegments(episodeID)
 	if err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	failedSegments := map[string]model.DramaSegment{}
 	for _, segment := range segments {
@@ -2353,10 +2353,11 @@ func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string, keepDraf
 	var jobs []model.DramaJob
 	if err := r.db.Where("project_id = ? AND episode_id = ? AND kind IN ?", projectID, episodeID, []string{model.DramaJobScript, model.DramaJobSegmentPrompt}).
 		Order("created_at desc, id desc").Find(&jobs).Error; err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	seen := map[string]bool{}
-	var retryIDs []string
+	runWhilePaused := episode.RewriteReviewRequired
+	var retryIDs, rewriteIDs []string
 	for _, job := range jobs {
 		key := job.Kind + ":" + job.ShotID
 		if seen[key] {
@@ -2367,7 +2368,8 @@ func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string, keepDraf
 			continue
 		}
 		var payload struct {
-			Revision int64 `json:"revision"`
+			Revision int64            `json:"revision"`
+			Rewrite  *json.RawMessage `json:"rewrite"`
 		}
 		if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
 			continue
@@ -2377,33 +2379,52 @@ func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string, keepDraf
 			if episode.Stage != model.DramaEpisodeScript || episode.Error == "" || payload.Revision != episode.Revision {
 				continue
 			}
+			runWhilePaused = runWhilePaused && payload.Rewrite != nil && job.RunWhilePaused
 			if keep, err := keepDraft(episode, &job); err != nil {
-				return 0, err
+				return 0, false, err
 			} else if keep {
 				continue
 			}
 			if applied, err := r.UpdateDramaEpisodeIfRevision(episode.ID, episode.Revision, map[string]any{"error": "", "storyboard_draft_json": ""}); err != nil {
-				return 0, err
+				return 0, false, err
 			} else if !applied {
-				return 0, ErrDramaGuideChanged
+				return 0, false, ErrDramaGuideChanged
 			}
 		case model.DramaJobSegmentPrompt:
+			// 分镜重写期间保留的是旧稿，新分镜落库后才会创建对应的提示词作业。
+			if episode.RewriteReviewRequired && episode.Stage == model.DramaEpisodeScript {
+				continue
+			}
 			segment, ok := failedSegments[job.ShotID]
 			if !ok || payload.Revision != segment.Revision {
 				continue
 			}
+			runWhilePaused = runWhilePaused && payload.Rewrite != nil && job.RunWhilePaused
 			if applied, err := r.UpdateDramaSegmentRevision(segment.ID, segment.Revision, map[string]any{"prompt_status": "", "prompt_error": ""}); err != nil {
-				return 0, err
+				return 0, false, err
 			} else if !applied {
-				return 0, ErrDramaGuideChanged
+				return 0, false, ErrDramaGuideChanged
 			}
 		}
 		retryIDs = append(retryIDs, job.ID)
+		if episode.RewriteReviewRequired && payload.Rewrite != nil {
+			rewriteIDs = append(rewriteIDs, job.ID)
+		}
 	}
 	if len(retryIDs) == 0 {
-		return 0, nil
+		return 0, runWhilePaused, nil
 	}
-	return len(retryIDs), r.retryDramaResultJobs(projectID, retryIDs, "", nil)
+	if err := r.retryDramaResultJobs(projectID, retryIDs, "", nil); err != nil {
+		return 0, false, err
+	}
+	if len(rewriteIDs) > 0 {
+		// 普通调度不会重建分镜重写作业，且无法还原用户选的模型和技能。只重排未能复用原结果的重写作业。
+		if err := r.db.Model(&model.DramaJob{}).Where("project_id = ? AND id IN ? AND status = ?", projectID, rewriteIDs, model.DramaJobFailed).
+			Updates(map[string]any{"status": model.DramaJobQueued, "task_id": "", "error": "", "finished_at": nil, "started_at": nil, "attempt": 0, "updated_at": time.Now()}).Error; err != nil {
+			return 0, false, err
+		}
+	}
+	return len(retryIDs), runWhilePaused, nil
 }
 
 // RetryDramaEpisodeRender only reopens the current episode's latest matching render failure.

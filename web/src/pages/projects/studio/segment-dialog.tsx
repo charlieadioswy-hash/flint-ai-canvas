@@ -9,7 +9,7 @@ import { TRANSITION_LABEL } from "@/lib/drama/storyboard";
 import { CAMERA_PRESETS } from "@/lib/drama/director";
 import type { DramaCast, DramaEpisodeDetail, DramaModelChoice, DramaSegment, DramaSegmentReferencePatch, DramaShot, DramaShotPatch, DramaTake, DramaTransition } from "@/services/api/drama";
 import { ReferenceBoard } from "./segment-references";
-import { segmentSendPromptBody } from "@/lib/drama/segment-prompt";
+import { displaySegmentPrompt, segmentSendPromptBody } from "@/lib/drama/segment-prompt";
 import { SegmentPromptRewrite } from "./segment-prompt-rewrite";
 import { formatVideoResolutionLabel } from "@/lib/video-generation-options";
 
@@ -524,7 +524,7 @@ export function SegmentPrompt({
     onWrite,
     inline = false,
     onOpenModal,
-    highlightLabels = true,
+    showPreviews = true,
     onDraftChange,
 }: {
     segment: DramaSegment;
@@ -538,7 +538,7 @@ export function SegmentPrompt({
     onWrite: () => void;
     inline?: boolean;
     onOpenModal?: () => void;
-    highlightLabels?: boolean;
+    showPreviews?: boolean;
     onDraftChange?: (text: string) => void;
 }) {
     const [edited, setEdited] = useState<string | null>(null);
@@ -559,7 +559,7 @@ export function SegmentPrompt({
     const busy = segment.promptStatus === "queued" || segment.promptStatus === "running";
     const editingDisabled = disabled || busy || writing || saving;
     const notice = segment.custom && segment.promptStatus === "stale" ? "" : PROMPT_NOTICE[segment.promptStatus];
-    const references = useMemo(() => segmentPromptEditorReferences(segment, castById), [castById, segment]);
+    const references = useMemo(() => segmentPromptEditorReferences(segment, castById, showPreviews), [castById, segment, showPreviews]);
     const used = new Set(Array.from(draft.matchAll(/@\[segment-cast:[^\]\s]+\]|参考图[0-9]+/g), (match) => match[0]));
     const attachmentsOnly = request.referenceAttachmentsOnly;
     const unknown = attachmentsOnly ? [...new Set(Array.from(draft.matchAll(DRAMA_IMAGE_REFERENCE_TOKEN), (match) => `参考图${match[1]}`))] : dirty ? [] : (request.unknownReferences ?? []);
@@ -595,7 +595,6 @@ export function SegmentPrompt({
             onChange={setEdited}
             onSubmit={commit}
             sendOnEnter={false}
-            highlightLabels={highlightLabels}
             onContentSizeChange={inline ? undefined : setEditorHeight}
             mentionMenuLabels={{ connected: "本段资产与附件" }}
             className={`${inline ? "drama-sheet-editor-input" : "drama-sdx-editor-input"} thin-scrollbar`}
@@ -658,7 +657,7 @@ export function SegmentPrompt({
             {segment.promptStatus === "review" ? (
                 <details className="drama-sdx-prefix">
                     <summary>查看 AI 新稿</summary>
-                    <pre>{segment.generated}</pre>
+                    <pre>{displaySegmentPrompt(segment, segment.generated)}</pre>
                 </details>
             ) : null}
             {segment.promptStatus === "conflict" || segment.promptStatus === "review" || (segment.promptStatus === "stale" && !segment.custom) ? (

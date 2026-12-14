@@ -70,6 +70,27 @@ func dramaSegmentStoredLabels(segment model.DramaSegment, refs []dramaSegmentPro
 	return result
 }
 
+// AI 原稿沿用撰写时的编号，本次保存的手写稿按新附件顺序绑定。
+func captureDramaSegmentEditLabels(current model.DramaSegment, before []dramaSegmentPromptLabel, after []DramaSegmentReference, fields map[string]any) error {
+	snapshot := dramaSegmentStoredLabels(current, before)
+	if prompt, saved := fields["video_prompt_override"].(string); saved {
+		delete(snapshot, dramaSegmentOverrideLabelKey(current.VideoPromptOverride))
+		if dramaSegmentPromptHasReferences(prompt) {
+			snapshot[dramaSegmentOverrideLabelKey(prompt)] = dramaSegmentPromptLabels(after)
+		}
+	}
+	if len(snapshot) > 0 {
+		encoded, err := json.Marshal(snapshot)
+		if err != nil {
+			return err
+		}
+		fields["reference_labels_json"] = string(encoded)
+	} else if current.ReferenceLabelsJSON != "" {
+		fields["reference_labels_json"] = ""
+	}
+	return nil
+}
+
 func dramaSegmentPromptHasReferences(prompt string) bool {
 	return dramaSegmentNumberedReference.MatchString(prompt) || dramaSegmentCastToken.MatchString(prompt)
 }
@@ -233,6 +254,24 @@ func dramaSegmentEditorViewPrompt(segment model.DramaSegment, raw string, curren
 	return dramaSegmentRemapUploadReferences(dramaSegmentEditorPrompt(raw, authored), authored, labels)
 }
 
+// 文件名可能本身就是“参考图1”，降级为文字时不能让它指向新占用该编号的附件。
+func dramaSegmentReferenceText(name string) string {
+	return production.ReplaceReferenceTokens(name, func(string) string { return "参考素材" })
+}
+
+func dramaSegmentTextOnlyMentions(prompt string, names map[string]string) string {
+	return replaceDramaSegmentPromptMatches(prompt, dramaSegmentWrappedCastToken, func(before, match, after string) string {
+		name, ok := names[dramaSegmentCastToken.FindStringSubmatch(match)[1]]
+		if !ok {
+			return match
+		}
+		if dramaSegmentNameBesideReference(before, after, name) {
+			return ""
+		}
+		return dramaSegmentReferenceText(name)
+	})
+}
+
 func dramaSegmentRemapUploadReferences(prompt string, authored []dramaSegmentPromptLabel, labels map[string]string) string {
 	previous := map[string]dramaSegmentPromptLabel{}
 	for _, ref := range authored {
@@ -249,7 +288,7 @@ func dramaSegmentRemapUploadReferences(prompt string, authored []dramaSegmentPro
 			return replacement
 		}
 		if ref.Name != "" {
-			return production.ReplaceReferenceTokens(ref.Name, func(string) string { return "参考素材" })
+			return dramaSegmentReferenceText(ref.Name)
 		}
 		return "原参考素材"
 	})

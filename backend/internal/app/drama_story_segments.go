@@ -172,6 +172,15 @@ func (r *dramaRun) applyLegacyMissingDialogueDraft(episode *model.DramaEpisode) 
 
 func keepFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, recoverableDrafts *int) repository.KeepDramaScriptDraft {
 	return func(episode *model.DramaEpisode, job *model.DramaJob) (bool, error) {
+		if episode.RewriteReviewRequired {
+			keep, err := retryDramaScriptTimingJob(tx, p.UserID, episode, job)
+			if err != nil || keep {
+				if err == nil && job.Status == model.DramaJobRunning {
+					(*recoverableDrafts)++
+				}
+				return keep, err
+			}
+		}
 		draft, err := failedFirstDramaStoryboardDraft(tx, episode, job)
 		if err != nil || draft == nil {
 			return false, err
@@ -310,7 +319,7 @@ func queueDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProducti
 		return err
 	}
 	settings := dramaEpisodeSettings(parseDramaSettings(p.SettingsJSON), *episode)
-	storyMode := settings.Storyboard.SegmentMode == production.SegmentStory
+	storyMode := settings.Storyboard.SegmentMode == production.SegmentStory && !episode.Passthrough
 	if !storyMode && source.imported != nil {
 		encoded, err := json.Marshal(dramaStoryboardDraft{ID: newID(), Revision: episode.Revision, Snapshot: snapshot, Story: false, Shots: source.imported, Groups: []production.StorySegment{}, Imported: true})
 		if err != nil {
@@ -362,7 +371,12 @@ func (s *Service) dramaStoryboardDraftView(p *model.DramaProduction, episode *mo
 	if groups == nil {
 		groups = []production.StorySegment{}
 	}
-	view := &DramaStoryboardDraftView{ID: draft.ID, Story: draft.Story, Groups: groups, Shots: draft.Shots, Durations: dramaStoryboardDurations(rules, draft.Shots, imported)}
+	view := &DramaStoryboardDraftView{ID: draft.ID, Story: draft.Story, Groups: groups, Shots: draft.Shots}
+	if draft.Imported && episode.Passthrough {
+		view.Durations, _ = production.PassthroughTiming(draft.Shots)
+	} else {
+		view.Durations = dramaStoryboardDurations(rules, draft.Shots, imported)
+	}
 	if snapshot, err := dramaStoryboardSnapshot(repo, episode); err == nil && draft.Snapshot != "" && draft.Snapshot != snapshot {
 		view.Stale = true
 		view.Blocked = true

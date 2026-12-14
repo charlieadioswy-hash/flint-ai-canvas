@@ -1829,7 +1829,11 @@ func (r *dramaRun) retryScriptShots(job *model.DramaJob, sourceTaskID string, pa
 	encoded, _ := json.Marshal(payload)
 	job.PayloadJSON = string(encoded)
 	input := r.textInputWithSettings(job, "你负责重拆超时分镜。只返回指定格式的 JSON。", DramaStepScript, settings)
-	task, err := r.createTaskWith(job, settings.Models.textFor(DramaStepScript), "text", "text", prompt, input)
+	choice := settings.Models.textFor(DramaStepScript)
+	if payload.Rewrite != nil {
+		choice = payload.Rewrite.Script.Model
+	}
+	task, err := r.createTaskWith(job, choice, "text", "text", prompt, input)
 	if err != nil {
 		job.PayloadJSON = previousPayload
 		if errors.Is(err, repository.ErrDramaJobChanged) {
@@ -3055,7 +3059,7 @@ func (r *dramaRun) submitScript(job *model.DramaJob, reading *dramaSkillReading)
 		}
 		if scripted != nil {
 			prompt := production.StoryGroupingPrompt(scripted, dramaStoryboardDurations(settings.Storyboard, scripted, true))
-			task, err := r.createTaskWith(job, settings.Models.textFor(DramaStepScript), "text", "text", prompt, r.textInputWithSettings(job, "你按剧情给已定稿分镜分组。只返回符合指定结构的 JSON。", DramaStepScript, settings))
+			task, err := r.createTaskWith(job, modelChoice, "text", "text", prompt, r.textInputWithSettings(job, "你按剧情给已定稿分镜分组。只返回符合指定结构的 JSON。", DramaStepScript, settings))
 			return task, false, err
 		}
 	} else {

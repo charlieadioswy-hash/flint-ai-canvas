@@ -1,6 +1,7 @@
 import { Button, Input } from "antd";
 import { PenLine } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
+import { displaySegmentPrompt } from "@/lib/drama/segment-prompt";
 import type { DramaModelChoice, DramaSegment } from "@/services/api/drama";
 import { rewriteDramaVideoPrompt } from "@/services/drama-prompt-rewrite";
 import { useEffectiveConfig } from "@/stores/use-config-store";
@@ -133,7 +134,7 @@ export function SegmentPromptRewrite({
                     onChange={(event) => setInstruction(event.target.value)}
                     placeholder="例如，把打斗改为对峙，用人物反应和镜头切换表现冲突，保留原台词。"
                 />
-                {candidate ? <Input.TextArea aria-label="AI 修改候选" value={candidate} readOnly rows={8} /> : null}
+                {candidate ? <Input.TextArea aria-label="AI 修改候选" value={displaySegmentPrompt(segment, candidate)} readOnly rows={8} /> : null}
                 {stale ? (
                     <p role="status" className="text-sm text-muted-foreground">
                         本段内容已变化，请基于最新提示词、镜头脚本和参考素材重新修改。

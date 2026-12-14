@@ -4,7 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
@@ -274,16 +276,30 @@ func validateDramaEpisodeStoryboardSource(tx *repository.Repository, projectID s
 	if len(chapters) == 0 {
 		return dramaStoryboardSource{}, BadAuthRequest("本集没有来源正文，请先补充原文")
 	}
-	sourceRunes := 0
-	for _, chapter := range chapters {
-		if chapter.WordCount > production.ScriptSourceChapterRunes {
-			return dramaStoryboardSource{}, BadAuthRequest(fmt.Sprintf("第 %d 章原文 %d 字，单章不超过 %d 字，请先拆分原文", chapter.Position+1, chapter.WordCount, production.ScriptSourceChapterRunes))
+	// 取材必须在清空现有分镜或排队前校验。新稿快照仍以完整章节为准。
+	sources := chapters
+	if episode.SourceWindowsJSON != "" {
+		sources = slices.Clone(chapters)
+		if _, err := applyEpisodeSourceWindows(episode, sources); err != nil {
+			return dramaStoryboardSource{}, BadAuthRequest(err.Error())
 		}
-		sourceRunes += chapter.WordCount
 	}
-	if sourceRunes > dramaEpisodeSourceRunes {
-		return dramaStoryboardSource{}, BadAuthRequest(fmt.Sprintf("本集原文合计 %d 字，每集原文不超过 %d 字，请先拆分原文", sourceRunes, dramaEpisodeSourceRunes))
+	chapterLimit, episodeLimit := production.ScriptSourceChapterRunes, dramaEpisodeSourceRunes
+	if episode.Passthrough && production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceStoryboard {
+		// 保真分镜表由本地解析，不经过剧本模型的原文截断。
+		chapterLimit, episodeLimit = dramaMaxChapterRunes, dramaMaxChapterRunes
 	}
-	imported, err := readDramaStoryboardSource(episode, dramaSourceChapters(chapters))
+	sourceRunes := 0
+	for _, chapter := range sources {
+		size := utf8.RuneCountInString(chapter.SourceText)
+		if size > chapterLimit {
+			return dramaStoryboardSource{}, BadAuthRequest(fmt.Sprintf("第 %d 章原文 %d 字，单章不超过 %d 字，请先拆分原文", chapter.Position+1, size, chapterLimit))
+		}
+		sourceRunes += size
+	}
+	if sourceRunes > episodeLimit {
+		return dramaStoryboardSource{}, BadAuthRequest(fmt.Sprintf("本集原文合计 %d 字，每集原文不超过 %d 字，请先拆分原文", sourceRunes, episodeLimit))
+	}
+	imported, err := readDramaStoryboardSource(episode, dramaSourceChapters(sources))
 	return dramaStoryboardSource{chapters: chapters, imported: imported}, err
 }

@@ -12,7 +12,7 @@ import (
 
 func TestDramaSourceExcerptAcrossPlanningWritingAndReview(t *testing.T) {
 	const owner, first, later = "usr-drama", "她把门关上。窗边安静了。", "汽笛响了。渡船离岸。"
-	service, _ := newDramaTestService(t)
+	service, upstream := newDramaTestService(t)
 	settings := DramaSettings{EpisodeMode: DramaEpisodeModeAuto, Models: fakeDramaModels, MediaMode: DramaMediaManual}
 	settings.EpisodeSeconds, settings.NovelDialogueMode = 60, production.NovelDialogueAdapted
 	settings.Storyboard.SegmentMode, settings.Storyboard.SegmentSeconds = production.SegmentFixed, 5
@@ -98,6 +98,9 @@ func TestDramaSourceExcerptAcrossPlanningWritingAndReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	changed := "原文替换。" + later
+	if err := upstream.db.Create(&model.DramaCast{ID: "next-episode-boat", ProjectID: project.ID, Kind: "prop", Name: "渡船"}).Error; err != nil {
+		t.Fatal(err)
+	}
 	if _, err := service.UpdateDramaChapter(owner, project.ID, chapterID, UpdateDramaChapterRequest{Text: &changed}); err != nil {
 		t.Fatal(err)
 	}
@@ -107,6 +110,18 @@ func TestDramaSourceExcerptAcrossPlanningWritingAndReview(t *testing.T) {
 	detail, err = service.DramaEpisodeDetail(owner, project.ID, episode.ID)
 	if err != nil || detail.SourceIssue == "" || detail.DialogueCheck == nil || detail.DialogueCheck.Issue != detail.SourceIssue || len(detail.Shots) != 1 {
 		t.Fatalf("edited chapter should expose stale source while preserving the board: %q, %v", detail.SourceIssue, err)
+	}
+	if len(detail.SourceAssetIDs) != 0 {
+		t.Fatalf("invalid excerpt inferred assets from another episode: %v", detail.SourceAssetIDs)
+	}
+	for _, rescript := range []func(string, string, string) (DramaEpisodeDetail, error){service.PreviewDramaEpisodeStoryboard, service.RescriptDramaEpisode} {
+		if _, err := rescript(owner, project.ID, episode.ID); !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), detail.SourceIssue) {
+			t.Fatalf("stale excerpt should fail before queueing or resetting the board: %v", err)
+		}
+	}
+	kept, err := service.DramaEpisodeDetail(owner, project.ID, episode.ID)
+	if err != nil || len(kept.Shots) != 1 || kept.Shots[0].ID != detail.Shots[0].ID || kept.StoryboardPreview != nil {
+		t.Fatalf("invalid excerpt changed existing board: shots=%d, preview=%+v, err=%v", len(kept.Shots), kept.StoryboardPreview, err)
 	}
 }
 

@@ -191,6 +191,87 @@ test("空结果、超长结果、越界引用和模型不可用明确失败", as
     }
 });
 
+test("快速润色按资产身份保护原引用，手工候选可主动移除", async () => {
+    const references = [{ castId: "cast-1", label: "参考图1", name: "林夏", kind: "character" as const, sent: true }];
+    const current = { ...segment, request: { ...segment.request, references } };
+    const input = { projectId: "project-1", episodeId: "episode-1", segment: current, prompt: "@[segment-cast:cast-1]侧身。", instruction: "改为近景", model, config, signal: new AbortController().signal };
+    const upstream = spyOn(generation, "runBackendGenerationTask").mockResolvedValue({ text: "林夏侧身，切近景。" });
+    try {
+        await expect(rewriteDramaVideoPrompt({ ...input, preserveMentions: true })).rejects.toThrow("林夏");
+        await expect(rewriteDramaVideoPrompt(input)).resolves.toBe("林夏侧身，切近景。");
+        upstream.mockResolvedValue({ text: "@[segment-cast:cast-1]侧身，切近景。" });
+        await expect(rewriteDramaVideoPrompt({ ...input, preserveMentions: true })).resolves.toContain("@[segment-cast:cast-1]");
+        upstream.mockResolvedValue({ text: "参考图1侧身，切近景。" });
+        await expect(rewriteDramaVideoPrompt({ ...input, preserveMentions: true })).resolves.toBe("@[segment-cast:cast-1]侧身，切近景。");
+    } finally {
+        upstream.mockRestore();
+    }
+});
+
+test("快速润色逐次核对同一资产的多处引用", async () => {
+    const actor = "@[segment-cast:cast-1]";
+    const references = [{ castId: "cast-1", label: "参考图1", name: "林夏", kind: "character" as const, sent: true }];
+    const current = { ...segment, request: { ...segment.request, references } };
+    const input = { projectId: "project-1", episodeId: "episode-1", segment: current, prompt: actor + "开门。" + actor + "转身。", instruction: "近景", model, config, signal: new AbortController().signal, preserveMentions: true };
+    const upstream = spyOn(generation, "runBackendGenerationTask").mockResolvedValue({ text: actor + "开门。林夏转身。" });
+    try {
+        await expect(rewriteDramaVideoPrompt(input)).rejects.toThrow("林夏");
+        upstream.mockResolvedValue({ text: actor + "开门。参考图1转身。" });
+        await expect(rewriteDramaVideoPrompt(input)).resolves.toBe(input.prompt);
+        upstream.mockResolvedValue({ text: "参考图1开门。林夏转身。" });
+        await expect(rewriteDramaVideoPrompt({ ...input, prompt: "参考图1开门。@图片 1转身。" })).rejects.toThrow("参考图1");
+        await expect(rewriteDramaVideoPrompt({ ...input, prompt: actor + "开门。参考图1转身。" })).rejects.toThrow("林夏");
+    } finally {
+        upstream.mockRestore();
+    }
+});
+
+test("润色和手动候选都不能引入当前段不存在的隐藏标记", async () => {
+    const input = { projectId: "project-1", episodeId: "episode-1", segment, prompt: "参考图1开门。", instruction: "近景", model, config, signal: new AbortController().signal };
+    const upstream = spyOn(generation, "runBackendGenerationTask").mockResolvedValue({ text: "参考图1开门。@[segment-cast:invented]转身。" });
+    try {
+        for (const preserveMentions of [true, false]) await expect(rewriteDramaVideoPrompt({ ...input, preserveMentions })).rejects.toThrow("不存在");
+    } finally {
+        upstream.mockRestore();
+    }
+});
+
+test("自动润色原稿保留已选附件与缺图引用，未选作附件的主体仍按文字发送", async () => {
+    const actor = "@[segment-cast:cast-1]";
+    const other = "@[segment-cast:cast-2]";
+    const generated = actor + "开门。林夏（" + other + "）转头。" + other + "走远。";
+    const subject = { castId: "cast-2", label: "", name: "林夏", kind: "character" as const, sent: false };
+    const references = [{ ...subject, castId: "cast-1", label: "参考图1", sent: true }];
+    const current = { ...segment, generated, videoPrompt: generated, custom: false, promptSubjects: [subject], request: { ...segment.request, references } };
+    const input = { projectId: "project-1", episodeId: "episode-1", segment: current, prompt: generated, instruction: "近景", model, config, signal: new AbortController().signal, preserveMentions: true };
+    const upstream = spyOn(generation, "runBackendGenerationTask").mockResolvedValue({ text: "近景，" + generated });
+    try {
+        await expect(rewriteDramaVideoPrompt(input)).resolves.toBe("近景，" + actor + "开门。林夏转头。林夏走远。");
+        await expect(rewriteDramaVideoPrompt({ ...input, segment: { ...current, custom: true } })).resolves.toBe("近景，" + generated);
+        await expect(rewriteDramaVideoPrompt({ ...input, prompt: "手改，" + generated })).resolves.toBe("近景，" + generated);
+        await expect(rewriteDramaVideoPrompt({ ...input, segment: { ...current, request: { ...current.request, references: [...references, { ...subject, label: "参考图2" }] } } })).resolves.toBe("近景，" + generated);
+    } finally {
+        upstream.mockRestore();
+    }
+});
+
+test("视频模型的字数上限按实际正文计算，保存的资产标记仍受存储上限约束", async () => {
+    const actor = "@[segment-cast:cast-1]";
+    const references = [{ castId: "cast-1", label: "参考图1", name: "林夏", kind: "character" as const, sent: true }];
+    const current = { ...segment, request: { ...segment.request, header: "", promptMaxChars: 10, references } };
+    const input = { projectId: "project-1", episodeId: "episode-1", segment: current, prompt: actor + "开门。", instruction: "近景", model, config, signal: new AbortController().signal, preserveMentions: true };
+    const upstream = spyOn(generation, "runBackendGenerationTask").mockResolvedValue({ text: "林夏" + actor + "开门" });
+    try {
+        await expect(rewriteDramaVideoPrompt(input)).resolves.toBe("林夏" + actor + "开门");
+        upstream.mockResolvedValue({ text: "林夏" + actor + "开门。" });
+        await expect(rewriteDramaVideoPrompt(input)).rejects.toThrow("超过本段 10 字");
+        upstream.mockResolvedValue({ text: "参考图1".repeat(600) });
+        await expect(rewriteDramaVideoPrompt({ ...input, segment: { ...current, request: { ...current.request, promptMaxChars: 12000 } } })).rejects.toThrow("12000");
+    } finally {
+        upstream.mockRestore();
+    }
+});
+
 test("按附件发送图片时只向改写模型提供名称和发送状态，拒绝候选中的编号", async () => {
     const references = [{ castId: "cast-1", label: "参考图1", name: "雨衣造型", kind: "character" as const, sent: true }];
     const current = { ...segment, request: { ...segment.request, referenceAttachmentsOnly: true, header: "随附参考图：雨衣造型", references } };

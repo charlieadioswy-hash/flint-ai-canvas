@@ -133,6 +133,32 @@ func TestDramaScriptTimingReplayUsesPaidStoryboard(t *testing.T) {
 	}
 }
 
+func TestDramaEpisodeTextRetryReusesPaidRewriteTiming(t *testing.T) {
+	service, backend, episode, job, taskID := seedFailedDramaScriptTiming(t, boundScriptTimingError, true)
+	if err := backend.db.Model(&episode).Update("rewrite_review_required", true).Error; err != nil {
+		t.Fatal(err)
+	}
+	steps := &dramaRewriteSteps{Script: &DramaRewriteStep{Model: fakeDramaModels.textFor(DramaStepScript)}, Prompt: &DramaRewriteStep{Model: fakeDramaModels.textFor(DramaStepPrompt)}}
+	payload, err := json.Marshal(dramaRevisionPayload{Revision: episode.Revision, Rewrite: steps, TimingFailed: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := backend.db.Model(&job).Update("payload_json", string(payload)).Error; err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []int{1, 0} {
+		result, err := service.RetryFailedDramaEpisode(rewriteTestOwner, episode.ProjectID, episode.ID)
+		if err != nil || result["jobs"] != want {
+			t.Fatalf("retry = %v, %v, want %d jobs", result, err, want)
+		}
+	}
+	runDramaTicks(t, service, episode.ProjectID, 3)
+	replayed, err := service.repo.DramaJob(episode.ProjectID, job.ID)
+	if err != nil || replayed.Status != model.DramaJobSucceeded || replayed.TaskID != taskID || replayed.AttemptsJSON != job.AttemptsJSON || backend.byKind["script"] != 0 {
+		t.Fatalf("expected the paid script to be applied once without regeneration: %+v, %v, calls=%v", replayed, err, backend.byKind)
+	}
+}
+
 func TestDramaScriptTimingReplayGuardsCurrentDraft(t *testing.T) {
 	for _, change := range []string{"source changed", "source changed after retry", "revision changed", "metadata mismatch", "still exceeds target"} {
 		t.Run(change, func(t *testing.T) {

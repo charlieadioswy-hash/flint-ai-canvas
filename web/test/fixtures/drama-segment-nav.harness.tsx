@@ -298,6 +298,58 @@ test("普通附图用资产名显示，编辑器只对正文里实际出现的�
     expect(editor.querySelector('[role="alert"]')?.textContent).toContain("参考图1 改为对应的人物、造型或素材名称");
 });
 
+test("非选中行和检查器隐藏资产标记，首次聚焦保留编辑器，润色遗漏同名资产时不自动保存", async () => {
+    const previous = useConfigStore.getState().config;
+    const channel = createModelChannel({ id: "rewrite-channel", scope: "system", models: ["text-model"], modelCosts: [{ model: "text-model", capability: "text", billingMode: "fixed_request", unitPriceMicrocredits: 0 }] });
+    const first = detail.segments[0];
+    const second: DramaSegment = {
+        ...detail.segments[1],
+        videoPrompt: "@[segment-cast:actor-a]推开门，@[segment-cast:actor-b]回头。",
+        promptSubjects: [{ castId: "actor-b", kind: "character", name: "林夏", label: "", sent: false }],
+        request: { ...first.request, references: [{ castId: "actor-a", kind: "character", name: "林夏", label: "参考图1", sent: true }] },
+    };
+    const segments = [first, second];
+    const upstream = spyOn(generation, "runBackendGenerationTask").mockResolvedValue({ text: "@[segment-cast:actor-a]打开门，林夏回头。" });
+    const save = mock(async () => {});
+    useConfigStore.setState({ config: { ...previous, channels: [channel] } });
+    try {
+        await act(async () =>
+            root.render(
+                <QueryClientProvider client={client}>
+                    <App>
+                        <StudioSegmentFocus episodeId="ep1">
+                            <PipelineBoard
+                                detail={{ ...detail, segments, shots: segments.map(shotForSegment) }}
+                                settings={{ aspectRatio: "9:16", models: { text: { channelId: channel.id, modelKey: "text-model" } } } as DramaSettings}
+                                castById={new Map()}
+                                busy={false}
+                                actions={{ onSave: save } as never}
+                                onSettings={() => {}}
+                                viewControl={null}
+                            />
+                        </StudioSegmentFocus>
+                    </App>
+                </QueryClientProvider>,
+            ),
+        );
+        const row = host.querySelectorAll<HTMLElement>(".drama-sheet-row")[1];
+        const editor = row.querySelector<HTMLElement>('[aria-label="完整视频提示词"]')!;
+        expect(editor.textContent).toContain("林夏");
+        expect(editor.textContent).not.toContain("segment-cast:");
+        await act(async () => editor.focus());
+        expect(row.querySelector('[aria-label="完整视频提示词"]')).toBe(editor);
+        expect(serializeEditableValue(editor)).toBe(second.videoPrompt);
+        await act(async () => [...row.querySelectorAll("button")].find((button) => button.textContent?.trim() === "润色")!.click());
+        expect(upstream).toHaveBeenCalledTimes(1);
+        expect(save).not.toHaveBeenCalled();
+        expect(row.querySelector('[role="alert"]')?.textContent).toContain("林夏");
+        await showStoryboard(segments, { inspector: true, openIndex: 1 });
+        expect(host.querySelector(".drama-inspector-prompt")?.textContent).toBe("@ 林夏推开门，@ 林夏回头。");
+    } finally {
+        useConfigStore.setState({ config: previous });
+    }
+});
+
 test("流水线润色按制作设置选择文本模型，空覆盖继承默认，显式覆盖优先", async () => {
     const previous = useConfigStore.getState().config;
     const names = ["default-text", "prompt-text"];

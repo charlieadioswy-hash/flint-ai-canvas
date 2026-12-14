@@ -112,6 +112,102 @@ func TestDramaSegmentOverrideRebindsEditedNumberWithoutChangingGeneratedDraft(t 
 	}
 }
 
+func TestDramaPipelineQuickReferencePreservesGeneratedUploadIdentity(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	first := model.DramaReferenceImage{ResourceID: f.fake.resource("usr-drama", "image", "image/png"), Name: "楼梯间"}
+	second := model.DramaReferenceImage{ResourceID: f.fake.resource("usr-drama", "image", "image/png"), Name: "窗台"}
+	initial, _ := json.Marshal([]model.DramaReferenceImage{first, second})
+	if err := f.fake.db.Model(&f.segment).Updates(map[string]any{
+		"reference_images_json": string(initial), "video_prompt": "走向参考图1", "video_prompt_override": "",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	update := func(patch UpdateDramaSegmentRequest) DramaSegmentView {
+		t.Helper()
+		if err := f.svc.UpdateDramaSegment("usr-drama", f.shot.ProjectID, f.shot.EpisodeID, 0, patch); err != nil {
+			t.Fatal(err)
+		}
+		detail, err := f.svc.DramaEpisodeDetail("usr-drama", f.shot.ProjectID, f.shot.EpisodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return detail.Segments[0]
+	}
+	key := "resource:" + second.ResourceID
+	segment := update(UpdateDramaSegmentRequest{PrioritizeReference: key, ExpectedRevision: &f.segment.Revision})
+	if segment.Generated != "走向参考图2" || segment.VideoPrompt != segment.Generated {
+		t.Errorf("promotion changed the original upload: generated=%q override=%q", segment.Generated, segment.VideoPrompt)
+	}
+	clear := ""
+	segment = update(UpdateDramaSegmentRequest{VideoPromptOverride: &clear})
+	segment = update(UpdateDramaSegmentRequest{MentionReference: key, ExpectedRevision: &segment.Revision})
+	if segment.VideoPrompt != "走向参考图2 参考图1" {
+		t.Fatalf("quick mention reinterpreted the original reference: %q", segment.VideoPrompt)
+	}
+	segment = update(UpdateDramaSegmentRequest{ReferenceImages: &[]model.DramaReferenceImage{first, second}})
+	if segment.Request.References[0].ResourceID != first.ResourceID || segment.Generated != "走向参考图1" || segment.VideoPrompt != "走向参考图1 参考图2" {
+		t.Fatalf("manual reorder after promotion: first=%q generated=%q override=%q", segment.Request.References[0].ResourceID, segment.Generated, segment.VideoPrompt)
+	}
+}
+
+func TestDramaPipelinePromotionRemapsEditorMentions(t *testing.T) {
+	f := newDramaGuideRevisionFixture(t, model.DramaGuideCompleted)
+	profile := dramaVideoFixture()
+	profile.References.MaxImages = 2
+	setDramaVideoCapability(t, f.svc, f.fake, profile)
+	image := func() string { return f.fake.resource("usr-drama", "image", "image/png") }
+	for id, name := range map[string]string{"a": "甲", "b": "乙", "c": "丙"} {
+		if err := f.fake.db.Create(&model.DramaCast{ID: id, ProjectID: f.shot.ProjectID, Kind: "character", Name: name, ImageStatus: model.DramaMediaReady, ImageResourceID: image()}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	upload := model.DramaReferenceImage{ResourceID: image(), Name: "楼梯间"}
+	extra := model.DramaReferenceImage{ResourceID: image(), Name: "窗台参考图1"}
+	images, _ := json.Marshal([]model.DramaReferenceImage{upload, extra})
+	if err := f.fake.db.Model(&f.segment).Updates(map[string]any{
+		"reference_images_json": string(images), "reference_cast_ids_json": `["a","b"]`,
+		"video_prompt": "甲（参考图1）和乙（参考图2）看向丙@[segment-cast:c]。", "video_prompt_override": "",
+	}).Error; err != nil {
+		t.Fatal(err)
+	}
+	detail := func() DramaSegmentView {
+		t.Helper()
+		d, err := f.svc.DramaEpisodeDetail("usr-drama", f.shot.ProjectID, f.shot.EpisodeID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d.Segments[0]
+	}
+	segment := detail()
+	draft := "清晨，" + segment.VideoPrompt + "@[segment-cast:b]回头。"
+	if err := f.svc.UpdateDramaSegment("usr-drama", f.shot.ProjectID, f.shot.EpisodeID, 0, UpdateDramaSegmentRequest{
+		PrioritizeReference: "resource:" + upload.ResourceID, ExpectedRevision: &segment.Revision, ReferencePrompt: &draft,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got := detail()
+	if got.VideoPrompt != "清晨，甲（@[segment-cast:a]）和乙看向丙。乙回头。" || strings.Contains(got.Request.Warning, "提示词引用的") || got.Generated != segment.Generated {
+		t.Fatalf("editor promotion produced an unsent mention: %q, original=%q warning=%q", got.VideoPrompt, got.Generated, got.Request.Warning)
+	}
+	manual := "手工指定@[segment-cast:c]"
+	if err := f.svc.UpdateDramaSegment("usr-drama", f.shot.ProjectID, f.shot.EpisodeID, 0, UpdateDramaSegmentRequest{
+		MentionReference: "resource:" + extra.ResourceID, ExpectedRevision: &got.Revision, ReferencePrompt: &manual,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	got = detail()
+	if got.VideoPrompt != manual+" 窗台参考素材" || !strings.Contains(got.Request.Warning, "丙 未附图") {
+		t.Fatalf("manual mention or filename was rebound: %q warning=%q", got.VideoPrompt, got.Request.Warning)
+	}
+	if err := f.svc.UpdateDramaSegment("usr-drama", f.shot.ProjectID, f.shot.EpisodeID, 0, UpdateDramaSegmentRequest{ReferenceCastIDs: &[]string{"b", "a"}}); err != nil {
+		t.Fatal(err)
+	}
+	refs := detail().Request.References
+	if refs[0].ResourceID != upload.ResourceID || refs[1].CastID != "b" || refs[2].CastID != "a" {
+		t.Fatalf("reordering cast should keep the promoted upload first: %+v", refs)
+	}
+}
+
 func TestDramaSegmentAuthoringIncludesUnselectedShotCast(t *testing.T) {
 	cast := model.DramaCast{ID: "actor", Name: "甲", Kind: "character"}
 	casts := map[string]model.DramaCast{cast.ID: cast}

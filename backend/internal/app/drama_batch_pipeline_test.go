@@ -23,7 +23,8 @@ func TestDramaBatchPassthroughLongEpisode(t *testing.T) {
 	svc, upstream := newDramaTestService(t)
 	var text strings.Builder
 	text.WriteString("镜号,段号,时长,画面,说话人,旁白,对白\n03A,开场,4.5s,窗边,阿青,雨停了,\"回来, 好吗？\"\n03B,开场,1.25s,抬手,,,\n")
-	for i := 2; i < 154; i++ {
+	text.WriteString("03C,,0.375s,闪回,,,\n")
+	for i := 3; i < 154; i++ {
 		fmt.Fprintf(&text, "%03d,,2.375s,镜头 %d%s,,,\n", i+1, i+1, strings.Repeat("。", 90))
 	}
 	summary := createBatchStoryboard(t, svc, text.String(), DramaMediaManual)
@@ -36,8 +37,25 @@ func TestDramaBatchPassthroughLongEpisode(t *testing.T) {
 		t.Fatalf("episodes=%v shots=%d segments=%d tasks=%v", detail.Episode.Passthrough, len(detail.Shots), len(detail.Segments), upstream.byKind)
 	}
 	first := detail.Shots[0]
-	if first.SourceNumber != "03A" || first.DurationMs != 4500 || first.Dialogue != "回来, 好吗？\n旁白：雨停了" || detail.Shots[153].DurationMs != 2375 || detail.Segments[0].DurationMs != 5750 || !strings.Contains(detail.Segments[0].VideoPrompt, first.Dialogue) {
+	if first.SourceNumber != "03A" || first.DurationMs != 4500 || first.Dialogue != "回来, 好吗？\n旁白：雨停了" || detail.Shots[2].DurationMs != 375 || detail.Shots[153].DurationMs != 2375 || detail.Segments[0].DurationMs != 5750 || !strings.Contains(detail.Segments[0].VideoPrompt, first.Dialogue) {
 		t.Fatalf("first=%+v segment=%+v", first, detail.Segments[0])
+	}
+	preview, err := svc.PreviewDramaEpisodeStoryboard("usr-drama", summary.Project.ID, detail.Episode.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft := preview.StoryboardDraft
+	if draft == nil || draft.Story || draft.Blocked || len(draft.Shots) != len(detail.Shots) || len(draft.Durations) != len(detail.Shots) {
+		t.Fatalf("passthrough preview should use the imported rows directly, queued job = %+v", preview.StoryboardPreview)
+	}
+	for i, shot := range detail.Shots {
+		if draft.Durations[i] != shot.DurationMs || draft.Shots[i].SourceNumber != shot.SourceNumber {
+			t.Fatalf("preview changed shot %s: duration = %d, expected %d", shot.SourceNumber, draft.Durations[i], shot.DurationMs)
+		}
+	}
+	applied, err := svc.ApplyDramaStoryboardDraft("usr-drama", summary.Project.ID, detail.Episode.ID, DramaStoryboardDraftRequest{ID: draft.ID})
+	if err != nil || len(applied.Segments) != len(detail.Segments) || applied.Segments[0].DurationMs != 5750 || len(applied.Shots) != 154 || applied.Shots[0].Dialogue != first.Dialogue {
+		t.Fatalf("applying the preview changed the author's grouping or dialogue: %v", err)
 	}
 }
 

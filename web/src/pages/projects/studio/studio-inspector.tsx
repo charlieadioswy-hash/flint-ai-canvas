@@ -2,6 +2,7 @@ import { Button } from "antd";
 import { Check, CircleAlert, FileText, Image, PenLine, RotateCcw, Sparkles, Video } from "lucide-react";
 import { useCallback, useState } from "react";
 
+import { displaySegmentPrompt } from "@/lib/drama/segment-prompt";
 import type { DramaEpisodeDetail, DramaMediaStatus, DramaSegment } from "@/services/api/drama";
 
 import { CAST_KIND_LABEL } from "../drama-shared";
@@ -40,6 +41,7 @@ function InspectorReferences({ references, onOpenAssets }: { references: DramaSe
 export function StudioInspector({ detail, onEditPrompt, onOpenAssets }: { detail: DramaEpisodeDetail; onEditPrompt: (segment: DramaSegment) => void; onOpenAssets: (castId?: string) => void }) {
     const { focused } = useStudioSegmentFocus();
     const segment = detail.segments.find((segment) => segment.index === focused) || detail.segments[0];
+    const prompt = segment ? displaySegmentPrompt(segment, segment.videoPrompt) : "";
     const shot = segment ? detail.shots.find((shot) => shot.id === segment.shotIds[0]) : undefined;
     const references = segment?.request.references.filter((reference) => reference.sent || reference.castId) ?? [];
 
@@ -69,12 +71,12 @@ export function StudioInspector({ detail, onEditPrompt, onOpenAssets }: { detail
                         <div className="drama-inspector-block-head">
                             <FileText className="size-3.5" />
                             <span>视频提示词</span>
-                            <span>{segment.videoPrompt.length} 字</span>
+                            <span>{prompt.length} 字</span>
                             <Button type="primary" size="small" className="ml-auto" icon={<PenLine className="size-3.5" />} onClick={() => onEditPrompt(segment)}>
                                 编辑提示词
                             </Button>
                         </div>
-                        <p className="drama-inspector-prompt">{segment.videoPrompt || "还没有提示词，系统会根据镜头自动撰写。"}</p>
+                        <p className="drama-inspector-prompt">{prompt || "还没有提示词，系统会根据镜头自动撰写。"}</p>
                         {segment.promptError ? (
                             <div className="drama-inspector-error">
                                 <CircleAlert className="size-3.5" />

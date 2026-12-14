@@ -202,6 +202,122 @@ async function mount(content = <Studio />) {
     await settle();
 }
 
+test("剧本对照只展示本集取材，取材失效时不会回退到整章或误报台词已逐字保留", async () => {
+    const { ScriptView } = await import("../../src/pages/projects/studio/script-view");
+    const { DEFAULT_STORYBOARD } = await import("../../src/lib/drama/storyboard");
+    const chapter = { id: "shared", title: "渡口", wordCount: 12, position: 0 };
+    const fullText = "汽笛响了。渡船离岸。";
+    client.setQueryData(["drama", "p1", "chapter", chapter.id], { chapter: { ...chapter, sourceText: fullText } });
+    const renderSource = (sourceIssue?: string) => {
+        const detail = {
+            episode: episodes[0],
+            sourceIssue,
+            chapters: [sourceIssue ? chapter : { ...chapter, sourceExcerpt: "渡船离岸。", revisitReason: "从船上回看" }],
+            shots: [],
+            dialogueCheck: sourceIssue ? { issue: sourceIssue, sourceLines: 0 } : { mode: "adapted", sourceLines: 1, missingCount: 0, missing: [] },
+        } as DramaEpisodeDetail;
+        const noop = () => {};
+        return mount(
+            <ScriptView
+                projectId="p1"
+                detail={detail}
+                storyboard={DEFAULT_STORYBOARD}
+                currentId=""
+                busy={false}
+                onCurrent={noop}
+                onRescript={noop}
+                onPatchShot={noop}
+                onInsertShot={noop}
+                onDeleteShot={noop}
+                onDiscussShot={noop}
+                onSourceSaved={noop}
+                empty={{ title: "", text: "", active: false }}
+            />,
+        );
+    };
+    await renderSource();
+    expect(host.querySelector(".drama-source-text")?.textContent).toBe("渡船离岸。");
+    expect(host.textContent).toContain("从船上回看");
+    expect(host.textContent).toContain("改编台词");
+    expect(host.textContent).not.toContain("逐字保留");
+    await act(async () => button("编辑原文").click());
+    expect(document.querySelector<HTMLTextAreaElement>(".drama-composer-text")?.value).toBe(fullText);
+    expect(document.querySelector(".drama-composer-head")?.textContent).toContain("编辑整章原文");
+    await act(async () => button("取消").click());
+    await renderSource("取材首尾引句已失效");
+    expect(host.querySelector(".drama-source [role=alert]")?.textContent).toContain("取材首尾引句已失效");
+    expect(host.textContent).not.toContain("汽笛响了");
+    expect(host.querySelector(".drama-source-foot.is-hit")).toBeNull();
+});
+
+test("整章读取失败时禁止覆盖原文，重试后保留手改并在保存期间锁定表单", async () => {
+    const { SourceEditModal } = await import("../../src/pages/projects/studio/episode-source");
+    const chapter = { id: "shared", title: "渡口", wordCount: 10, position: 0, sourceExcerpt: "渡船离岸。" };
+    const fullText = "汽笛响了。渡船离岸。";
+    const path = "/dramas/p1/chapters/shared";
+    const read = Promise.withResolvers<void>();
+    const get = spyOn(http, "get")
+        .mockRejectedValueOnce(new Error("章节暂不可用"))
+        .mockImplementation(async () => {
+            await read.promise;
+            return { chapter: { ...chapter, sourceText: fullText } } as never;
+        });
+    const saved = mock(() => {});
+    await mount(<SourceEditModal open projectId="p1" episodeId="ep1" episodeFormat="novel" chapter={chapter} onClose={() => {}} onSaved={saved} />);
+    const textarea = document.querySelector<HTMLTextAreaElement>(".drama-composer-text")!;
+    expect(document.querySelector(".drama-composer [role=alert]")?.textContent).toContain("章节暂不可用");
+    expect(textarea.disabled).toBe(true);
+    expect(button("从文件导入").disabled).toBe(true);
+    expect(button("保存并重新改编").disabled).toBe(true);
+    expect(button("取消").disabled).toBe(false);
+    await act(async () => button("重试").click());
+    await settle();
+    expect(get.mock.calls.map(([url]) => url)).toEqual([path, path]);
+    expect(textarea.disabled).toBe(true);
+    expect(button("从文件导入").disabled).toBe(true);
+    expect(patch).not.toHaveBeenCalled();
+    await act(async () => read.resolve());
+    await settle();
+    expect(textarea.disabled).toBe(false);
+    expect(textarea.value).toBe(fullText);
+    const edited = "汽笛响了。渡船慢慢离岸。";
+    await act(async () => {
+        Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(textarea, edited);
+        textarea.dispatchEvent(new dom.Event("input", { bubbles: true }));
+        document.querySelector<HTMLInputElement>('.drama-composer-foot input[type="checkbox"]')!.click();
+    });
+    await act(async () => {
+        client.setQueryData(["drama", "p1", "chapter", chapter.id], { chapter: { ...chapter, sourceText: "后台刷新后的原文" } });
+    });
+    await settle();
+    expect(textarea.value).toBe(edited);
+    const writing = Promise.withResolvers<void>();
+    pendingSave = writing.promise;
+    failure = new Error("保存失败，请重试");
+    await act(async () => {
+        button("保存原文").click();
+        button("保存原文").click();
+    });
+    await settle();
+    expect(patch).toHaveBeenCalledWith(path, { text: edited });
+    expect(textarea.disabled).toBe(true);
+    expect(button("从文件导入").disabled).toBe(true);
+    expect(button("取消").disabled).toBe(true);
+    expect(button("保存原文").disabled).toBe(true);
+    await act(async () => button("保存原文").click());
+    expect(patch).toHaveBeenCalledTimes(1);
+    await act(async () => writing.resolve());
+    await settle();
+    expect(saved).not.toHaveBeenCalled();
+    expect(textarea.value).toBe(edited);
+    expect(button("保存原文").disabled).toBe(false);
+    failure = undefined;
+    await act(async () => button("保存原文").click());
+    await settle();
+    expect(patch).toHaveBeenCalledTimes(2);
+    expect(saved).toHaveBeenCalledWith(false);
+});
+
 function button(text: string) {
     const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.replace(/\s/g, "").includes(text.replace(/\s/g, "")));
     expect(found).toBeDefined();

@@ -18,39 +18,41 @@ func retryDramaScriptTiming(repo *repository.Repository, userID, projectID strin
 	}
 	var keepEpisodes []string
 	for _, episode := range episodes {
-		legacyTiming := strings.Contains(episode.Error, "场内镜头不足以支撑所选时长档位") || strings.Contains(episode.Error, "按场景分段并计入模型档位后至少需")
 		job, err := repo.LatestDramaJob(projectID, model.DramaJobScript, episode.ID)
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			if legacyTiming {
-				keepEpisodes = append(keepEpisodes, episode.ID)
-			}
-			continue
-		}
-		if err != nil {
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, err
 		}
-		var payload dramaRevisionPayload
-		if job.PayloadJSON != "" {
-			if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
-				return nil, err
-			}
+		keep, err := retryDramaScriptTimingJob(repo, userID, &episode, job)
+		if keep {
+			keepEpisodes = append(keepEpisodes, episode.ID)
 		}
-		if !legacyTiming && !payload.TimingFailed {
-			continue
-		}
-		keepEpisodes = append(keepEpisodes, episode.ID)
-		if job.Status != model.DramaJobFailed || episode.Error != truncateRunes(job.Error, 300) || job.PayloadJSON == "" || episode.Revision != payload.Revision ||
-			episode.RewriteReviewRequired != (payload.Rewrite != nil) {
-			continue
-		}
-		err = repo.WithDramaEpisodeRevision(projectID, episode.ID, episode.Revision, func(locked *repository.Repository) error {
-			return replayDramaScriptTiming(locked, userID, job, payload)
-		})
 		if err != nil && !errors.Is(err, repository.ErrDramaEpisodeRevisionConflict) && !errors.Is(err, repository.ErrDramaJobChanged) {
 			return nil, err
 		}
 	}
 	return keepEpisodes, nil
+}
+
+// 时长档位不匹配时只允许重放已结算的分镜。无法核实原任务时保留失败，不重新收费。
+func retryDramaScriptTimingJob(repo *repository.Repository, userID string, episode *model.DramaEpisode, job *model.DramaJob) (bool, error) {
+	legacyTiming := strings.Contains(episode.Error, "场内镜头不足以支撑所选时长档位") || strings.Contains(episode.Error, "按场景分段并计入模型档位后至少需")
+	if job == nil || job.PayloadJSON == "" {
+		return legacyTiming, nil
+	}
+	var payload dramaRevisionPayload
+	if err := json.Unmarshal([]byte(job.PayloadJSON), &payload); err != nil {
+		return false, err
+	}
+	if !legacyTiming && !payload.TimingFailed {
+		return false, nil
+	}
+	if job.Status != model.DramaJobFailed || episode.Error != truncateRunes(job.Error, 300) || episode.Revision != payload.Revision ||
+		episode.RewriteReviewRequired != (payload.Rewrite != nil) {
+		return true, nil
+	}
+	return true, repo.WithDramaEpisodeRevision(job.ProjectID, episode.ID, episode.Revision, func(locked *repository.Repository) error {
+		return replayDramaScriptTiming(locked, userID, job, payload)
+	})
 }
 
 func replayDramaScriptTiming(repo *repository.Repository, userID string, job *model.DramaJob, payload dramaRevisionPayload) error {

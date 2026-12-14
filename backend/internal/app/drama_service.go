@@ -738,7 +738,10 @@ func (s *Service) DramaEpisodeDetail(userID string, projectID string, episodeID 
 	if err != nil {
 		return DramaEpisodeDetail{}, err
 	}
-	detail.SourceAssetIDs = dramaSourceAssetIDs(chapters, casts)
+	// 取材失效时，整章可能包含同章其他集的资产。保留已有分镜，暂停从原文推断资产。
+	if sourceIssue == "" {
+		detail.SourceAssetIDs = dramaSourceAssetIDs(chapters, casts)
+	}
 	if err := s.fillDramaSegmentViews(project.ID, productionRow, &detail, casts); err != nil {
 		return DramaEpisodeDetail{}, err
 	}
@@ -1622,13 +1625,18 @@ func (s *Service) UpdateDramaSegment(userID string, projectID string, episodeID 
 		if req.ExpectedRevision != nil && *req.ExpectedRevision != current.Revision {
 			return NewAppError(409, "本段已被更新，请刷新后再保存")
 		}
-		return s.editPipelineReference(project, productionRow, episode.Passthrough, shots, rows, current, req)
+		return s.editPipelineReference(project, productionRow, *episode, shots, rows, current, req)
 	}
 	fields := map[string]any{}
+	var imageIDs []string
 	if req.ReferenceImages != nil {
 		images, err := s.dramaReferenceImages(userID, *req.ReferenceImages)
 		if err != nil {
 			return err
+		}
+		imageIDs = make([]string, 0, len(images))
+		for _, image := range images {
+			imageIDs = append(imageIDs, image.ResourceID)
 		}
 		encoded, err := json.Marshal(images)
 		if err != nil {
@@ -1645,6 +1653,7 @@ func (s *Service) UpdateDramaSegment(userID string, projectID string, episodeID 
 	}
 	if err := s.withDramaTextEdit(projectID, req.ExpectedRevision, false, func(tx *repository.Repository) error {
 		// Resolve cast IDs under the same production lock as deletion.
+		var castIDs []string
 		if req.AutoReferences {
 			fields["reference_cast_ids_json"] = ""
 		} else if req.ReferenceCastIDs != nil {
@@ -1652,7 +1661,8 @@ func (s *Service) UpdateDramaSegment(userID string, projectID string, episodeID 
 			if err != nil {
 				return err
 			}
-			fields["reference_cast_ids_json"] = encodeStringList(ids)
+			castIDs = ids
+			fields["reference_cast_ids_json"] = encodeStringList(castIDs)
 		}
 		if req.AutoAudioReferences {
 			fields["audio_cast_ids_json"] = ""
@@ -1669,6 +1679,9 @@ func (s *Service) UpdateDramaSegment(userID string, projectID string, episodeID 
 		}
 		for _, current := range rows {
 			if current.SegmentIndex == index {
+				if current.ReferenceOrderJSON != "" && (imageIDs != nil || castIDs != nil) {
+					fields["reference_order_json"] = reorderDramaSegmentReferences(current.ReferenceOrderJSON, castIDs, imageIDs)
+				}
 				return saveDramaSegmentEdits(tx, current, fields, req.VideoPromptOverride != nil, prompt)
 			}
 		}
@@ -1690,7 +1703,8 @@ func saveDramaSegmentEdits(tx *repository.Repository, current model.DramaSegment
 		return present && after != before
 	}
 	imagesChanged := referenceChanged("reference_cast_ids_json", current.ReferenceCastIDsJSON) ||
-		referenceChanged("reference_images_json", current.ReferenceImagesJSON)
+		referenceChanged("reference_images_json", current.ReferenceImagesJSON) ||
+		referenceChanged("reference_order_json", current.ReferenceOrderJSON)
 	audioChanged := referenceChanged("audio_cast_ids_json", current.AudioCastIDsJSON)
 	if !imagesChanged && !audioChanged && !editedPrompt {
 		return nil
@@ -1717,13 +1731,15 @@ func saveDramaSegmentEdits(tx *repository.Repository, current model.DramaSegment
 			return nil
 		}
 		before := dramaSegmentPromptLabels(references(current))
-		snapshot := dramaSegmentStoredLabels(current, before)
 		next := current
 		if v, ok := fields["reference_cast_ids_json"].(string); ok {
 			next.ReferenceCastIDsJSON = v
 		}
 		if v, ok := fields["reference_images_json"].(string); ok {
 			next.ReferenceImagesJSON = v
+		}
+		if v, ok := fields["reference_order_json"].(string); ok {
+			next.ReferenceOrderJSON = v
 		}
 		after := references(next)
 		if imagesChanged && !editedPrompt && dramaSegmentPromptHasReferences(current.VideoPromptOverride) {
@@ -1747,20 +1763,8 @@ func saveDramaSegmentEdits(tx *repository.Repository, current model.DramaSegment
 		if editedPrompt {
 			fields["video_prompt_override"] = prompt
 		}
-		if _, saved := fields["video_prompt_override"]; saved {
-			delete(snapshot, dramaSegmentOverrideLabelKey(current.VideoPromptOverride))
-			if dramaSegmentPromptHasReferences(prompt) {
-				snapshot[dramaSegmentOverrideLabelKey(prompt)] = dramaSegmentPromptLabels(after)
-			}
-		}
-		if len(snapshot) > 0 {
-			encoded, err := json.Marshal(snapshot)
-			if err != nil {
-				return err
-			}
-			fields["reference_labels_json"] = string(encoded)
-		} else if current.ReferenceLabelsJSON != "" {
-			fields["reference_labels_json"] = ""
+		if err := captureDramaSegmentEditLabels(current, before, after, fields); err != nil {
+			return err
 		}
 		// Asset descriptions and provider reference numbering are compiled again at submission.
 		if imagesChanged && !audioChanged && current.PromptStatus == model.DramaMediaReady && current.VideoPrompt != "" {

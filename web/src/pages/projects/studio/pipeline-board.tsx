@@ -311,8 +311,8 @@ function PipelineRow({
                 onWrite={() => actions.onWrite([segment.index])}
                 onDraftChange={onDraft}
                 onOpenModal={() => actions.onOpen(segment.index, undefined, "prompt")}
-                // 长提示词很多时只让当前聚焦行创建 contentEditable 和引用胶囊，其他行使用轻量 textarea。
-                highlightLabels={active}
+                // 非聚焦行仍需显示资产名；只延迟图片加载，避免首次聚焦时替换编辑器。
+                showPreviews={active}
             />
             <div className="drama-sheet-script">
                 <button type="button" className="drama-sheet-dialogue" aria-label={`编辑镜 ${shotNumber(shot)} 的动作与对白`} onClick={() => onEditShot(shot)}>

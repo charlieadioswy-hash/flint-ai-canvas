@@ -13,7 +13,7 @@ import (
 )
 
 // 置顶和插入引用按资产身份一次性更新编号、正文和参考顺序。被挤出配额的编号改用资产名。
-func (s *Service) editPipelineReference(project *model.Project, p *model.DramaProduction, passthrough bool, shots []model.DramaShot, rows []model.DramaSegment, current model.DramaSegment, req UpdateDramaSegmentRequest) error {
+func (s *Service) editPipelineReference(project *model.Project, p *model.DramaProduction, episode model.DramaEpisode, shots []model.DramaShot, rows []model.DramaSegment, current model.DramaSegment, req UpdateDramaSegmentRequest) error {
 	casts, err := s.repo.DramaCasts(project.ID)
 	if err != nil {
 		return err
@@ -22,16 +22,18 @@ func (s *Service) editPipelineReference(project *model.Project, p *model.DramaPr
 	for _, cast := range casts {
 		byID[cast.ID] = cast
 	}
-	settings, meta := parseDramaSettings(p.SettingsJSON), parseDramaBibleMeta(p.BibleJSON)
+	settings, meta := dramaEpisodeStyleSettings(parseDramaSettings(p.SettingsJSON), parseDramaBibleMeta(p.BibleJSON), episode)
 	getDraft := func(row model.DramaSegment) dramaSegmentDraft {
 		for _, draft := range buildDramaSegmentDrafts(settings, meta, shots, byID, []model.DramaSegment{row}) {
 			if draft.view.Index == row.SegmentIndex {
+				draft.passthrough = episode.Passthrough
 				return draft
 			}
 		}
 		return dramaSegmentDraft{}
 	}
-	before := getDraft(current).view.Request.References
+	original := getDraft(current)
+	before := original.view.Request.References
 	next := current
 	key := req.PrioritizeReference
 	fields := map[string]any{}
@@ -68,39 +70,68 @@ func (s *Service) editPipelineReference(project *model.Project, p *model.DramaPr
 	draft := getDraft(next)
 	var previous *model.DramaSegment
 	for i := range rows {
-		if i > 0 && rows[i].ID == current.ID {
+		if i > 0 && rows[i].ID == current.ID && (rows[i-1].VideoStatus != "" || rows[i-1].VideoResourceID != "") {
 			previous = &rows[i-1]
 			break
 		}
 	}
 	// 正文仍是旧编号，先只解析新附件布局，再按资源身份改写正文。
-	draft.passthrough = passthrough
 	prepare := dramaSegmentPreparation{videoProfile: s.dramaVideoProfile, resource: s.repo.Resource, referencesOnly: true}
 	preview, _, _, err := prepare.prepare(settings, draft, next, previous, byID)
 	if err != nil {
 		return BadAuthRequest(err.Error())
 	}
 	labels := map[string]string{}
-	for _, ref := range draft.view.Request.References {
-		labels[dramaReferenceMediaID(ref)] = ref.Name
-	}
+	sent := map[string]bool{}
 	for _, ref := range preview.References {
+		id := dramaReferenceMediaID(ref)
+		sent[id] = ref.Sent
 		if ref.Sent && !preview.ReferenceAttachmentsOnly {
-			labels[dramaReferenceMediaID(ref)] = ref.Label
+			labels[id] = ref.Label
+		} else {
+			labels[id] = dramaSegmentReferenceText(ref.Name)
 		}
 	}
 	body := firstNonEmpty(current.VideoPromptOverride, current.VideoPrompt)
+	currentLabels := dramaSegmentPromptLabels(before)
+	authored := currentLabels
 	if req.ReferencePrompt != nil {
 		body = strings.TrimSpace(*req.ReferencePrompt)
+	} else {
+		authored = dramaSegmentAuthoredLabels(current, body, currentLabels, strings.TrimSpace(current.VideoPromptOverride) != "")
 	}
-	if len(production.UnknownReferenceTokens(body, len(before))) != 0 {
+	if len(production.UnknownReferenceTokens(body, len(authored))) != 0 {
 		return BadAuthRequest("请先修正正文中的无效参考编号")
 	}
 	replacements := map[string]string{}
-	for _, ref := range before {
-		replacements[ref.Label] = labels[dramaReferenceMediaID(ref)]
+	for _, ref := range authored {
+		replacements[ref.Label] = firstNonEmpty(labels[ref.Identity], dramaSegmentReferenceText(ref.Name))
 	}
 	body = production.RewriteReferenceTokens(body, replacements)
+	if dramaSegmentCastToken.MatchString(body) {
+		// 编辑器提交的是主体标记。仅把被置顶挤出的附图和原稿中未选作附件的主体改成文字。
+		textOnly := map[string]string{}
+		if req.PrioritizeReference != "" {
+			prior, _, _, err := prepare.prepare(settings, original, current, previous, byID)
+			if err != nil {
+				return BadAuthRequest(err.Error())
+			}
+			for _, ref := range prior.References {
+				if ref.CastID != "" && ref.Sent && !sent[dramaReferenceMediaID(ref)] {
+					textOnly[ref.CastID] = ref.Name
+				}
+			}
+		}
+		if strings.TrimSpace(current.VideoPromptOverride) == "" {
+			generated := dramaSegmentEditorViewPrompt(current, strings.TrimSpace(current.VideoPrompt), before, false)
+			for _, ref := range dramaSegmentPromptSubjects(byID, generated) {
+				if _, selected := sent[dramaReferenceMediaID(ref)]; !selected {
+					textOnly[ref.CastID] = ref.Name
+				}
+			}
+		}
+		body = dramaSegmentTextOnlyMentions(body, textOnly)
+	}
 	if req.MentionReference != "" {
 		body = strings.TrimSpace(body + " " + labels[key])
 	}
@@ -113,6 +144,9 @@ func (s *Service) editPipelineReference(project *model.Project, p *model.DramaPr
 			fields["prompt_status"], fields["prompt_error"] = model.DramaMediaReady, ""
 		}
 	}
+	if err := captureDramaSegmentEditLabels(current, currentLabels, draft.view.Request.References, fields); err != nil {
+		return err
+	}
 	if err := s.repo.SaveDramaSegmentEdits(current, fields); err != nil {
 		if errors.Is(err, repository.ErrDramaSegmentEditConflict) {
 			return NewAppError(409, "本段已被更新，请刷新后再保存")
@@ -121,6 +155,37 @@ func (s *Service) editPipelineReference(project *model.Project, p *model.DramaPr
 	}
 	s.wakeDramaScheduler()
 	return nil
+}
+
+// 详情页按类型提交顺序。未编辑的类型保留置顶位置；空列表则移除该类全部选择。
+func reorderDramaSegmentReferences(raw string, castIDs, imageIDs []string) string {
+	order := decodeStringList(raw)
+	reorder := func(prefix string, ids []string) {
+		if ids == nil {
+			return
+		}
+		next := make([]string, 0, len(order))
+		n := 0
+		for _, key := range order {
+			id, sameKind := strings.CutPrefix(key, prefix)
+			if !sameKind {
+				next = append(next, key)
+			} else if slices.Contains(ids, id) {
+				next = append(next, prefix+ids[n])
+				n++
+			}
+		}
+		for _, id := range ids[n:] {
+			next = append(next, prefix+id)
+		}
+		order = next
+	}
+	reorder("cast:", castIDs)
+	reorder("resource:", imageIDs)
+	if len(order) == 0 {
+		return ""
+	}
+	return encodeStringList(order)
 }
 
 // remapDramaSegmentPromptReferences 按设定/资源身份保持手写正文的引用对象，不按名称或旧序号猜测。

@@ -64,7 +64,7 @@ func (r *Repository) RetryDramaProjectText(p *model.DramaProduction, keepDraft K
 		return 0, err
 	}
 	for _, episode := range episodes {
-		retried, err := r.RetryDramaEpisodeText(p.ProjectID, episode.ID, keepDraft)
+		retried, _, err := r.RetryDramaEpisodeText(p.ProjectID, episode.ID, keepDraft)
 		if err != nil {
 			return 0, err
 		}

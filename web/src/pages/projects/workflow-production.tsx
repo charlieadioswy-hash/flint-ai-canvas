@@ -485,9 +485,13 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                           {query?.isError ? <WorkspaceErrorState description="本集内容读取失败" onRetry={() => void query.refetch()} /> : null}
                                           {query?.isLoading ? <WorkspaceLoadingState label="正在读取本集分镜" /> : null}
                                           {detail?.storyboardDraft || detail?.storyboardPreview ? <WorkflowStoryboardDraft key={`${projectId}:${detail.episode.id}`} projectId={projectId} detail={detail} onChanged={() => void refresh()} /> : null}
-                                          {detail && detail.shots.length > 0 && dialogueCheck && dialogueCheck.missingCount > 0 ? (
+                                          {detail?.sourceIssue || dialogueCheck?.issue ? (
+                                              <div className="drama-workflow-production-notice" role="status">
+                                                  暂时无法核对台词。{detail?.sourceIssue || dialogueCheck?.issue}
+                                              </div>
+                                          ) : detail && detail.shots.length > 0 && dialogueCheck && dialogueCheck.missingCount > 0 ? (
                                               <details className="drama-workflow-production-notice">
-                                                  <summary>本集有 {dialogueCheck.missingCount} 句原文台词未识别，可在镜头编辑器中补录</summary>
+                                                  <summary>{dialogueCheck.mode === "adapted" ? `本集有 ${dialogueCheck.missingCount} 句改编台词无法定位原文出处` : `本集有 ${dialogueCheck.missingCount} 句台词未匹配，可在镜头编辑器中核对`}</summary>
                                                   {dialogueCheck.missing.length ? (
                                                       <ul>
                                                           {dialogueCheck.missing.map((line, index) => (

@@ -338,45 +338,38 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
     );
 }
 
-export function SourceEditModal({
-    passthrough,
-    open,
-    projectId,
-    episodeId,
-    episodeFormat,
-    chapter,
-    onClose,
-    onSaved,
-}: {
-    open: boolean;
+type SourceEditProps = {
     projectId: string;
     episodeId: string;
     episodeFormat: DramaSourceFormat;
     passthrough?: boolean;
-    chapter?: DramaChapterRef;
     onClose: () => void;
     onSaved: (rescript: boolean) => void;
-}) {
+};
+
+export function SourceEditModal({ open, chapter, ...props }: SourceEditProps & { open: boolean; chapter?: DramaChapterRef }) {
+    return open && chapter ? <SourceEditSession key={`${props.projectId}:${props.episodeId}:${chapter.id}`} {...props} chapter={chapter} /> : null;
+}
+
+function SourceEditSession({ passthrough, projectId, episodeId, episodeFormat, chapter, onClose, onSaved }: SourceEditProps & { chapter: DramaChapterRef }) {
     const { message } = App.useApp();
     const queryClient = useQueryClient();
-    const queryKey = ["drama", projectId, "chapter", chapter?.id || ""];
-    const query = useQuery({ queryKey, queryFn: ({ signal }) => getDramaChapter(projectId, chapter!.id, signal), enabled: open && Boolean(chapter), staleTime: 300_000 });
-    const original = query.data?.chapter.sourceText || "";
-    const [text, setText] = useState("");
-    const [format, setFormat] = useState<DramaSourceFormat>(episodeFormat);
+    const queryKey = ["drama", projectId, "chapter", chapter.id];
+    const query = useQuery({ queryKey, queryFn: ({ signal }) => getDramaChapter(projectId, chapter.id, signal), staleTime: 300_000 });
+    const original = query.data?.chapter?.id === chapter.id ? query.data.chapter.sourceText : undefined;
+    const loaded = query.isSuccess && typeof original === "string";
+    const [editedText, setText] = useState<string>();
+    const [editedFormat, setFormat] = useState<DramaSourceFormat>();
     const [rescript, setRescript] = useState(true);
-    useEffect(() => {
-        if (!open) return;
-        setText(original);
-        setFormat(episodeFormat);
-        setRescript(true);
-    }, [episodeFormat, open, original]);
-    const limit = passthrough && format === "storyboard" ? MAX_CHAPTER_WORDS : Math.max(EPISODE_SOURCE_CHARS, sourceChars(original));
+    const text = editedText ?? original ?? "";
+    const format = editedFormat ?? episodeFormat;
+    const limit = passthrough && format === "storyboard" ? MAX_CHAPTER_WORDS : Math.max(EPISODE_SOURCE_CHARS, sourceChars(original ?? ""));
     const chars = sourceChars(text);
     const changed = text !== original || format !== episodeFormat;
+    const submitting = useRef(false);
     const save = useMutation({
         mutationFn: async () => {
-            if (chapter && text !== original) await updateDramaChapter(projectId, chapter.id, { text });
+            if (text !== original) await updateDramaChapter(projectId, chapter.id, { text });
             if (format !== episodeFormat) await updateDramaEpisode(projectId, episodeId, { sourceFormat: format });
         },
         onSuccess: () => {
@@ -384,28 +377,58 @@ export function SourceEditModal({
             message.success(rescript ? "原文已保存，正在按新原文重新改编" : "原文已保存，点“重新改编”后生效");
             onSaved(rescript);
         },
-        onError: (error) => message.error(error instanceof Error ? error.message : "保存失败"),
+        onError: (error) => {
+            message.error(error instanceof Error ? error.message : "保存失败");
+        },
+        onSettled: () => {
+            submitting.current = false;
+        },
     });
+    const busy = !loaded || query.isFetching || save.isPending;
+    const canSave = !busy && changed && chars > 0 && chars <= limit;
+    const submit = () => {
+        if (!canSave || submitting.current) return;
+        submitting.current = true;
+        save.mutate();
+    };
+    const close = () => {
+        if (!submitting.current) onClose();
+    };
     return (
         <SourceComposer
-            open={open}
-            title={chapter ? `编辑原文 · ${chapter.title}` : "编辑原文"}
-            subtitle="改的是这一章的原文；已写好的剧本保持不变，重新改编后才按新原文重写"
+            open
+            title={`编辑原文 · ${chapter.title}`}
+            subtitle={chapter.sourceExcerpt !== undefined ? "本集对照只显示节选。这里编辑整章原文，保存会影响所有引用本章的分集。已有剧本需重新改编才会更新。" : "修改本章原文后，已有剧本需重新改编才会更新。"}
             format={format}
             onFormat={setFormat}
             text={text}
-            onText={(value) => setText(value)}
-            loading={query.isLoading}
-            onClose={onClose}
+            onText={(value) => setText(value === original ? undefined : value)}
+            loading={query.isPending}
+            busy={busy}
+            submitting={save.isPending}
+            notice={
+                !query.isPending && !loaded ? (
+                    <div className="drama-composer-notice" role="alert">
+                        <AlertTriangle className="size-4 shrink-0" />
+                        读取整章原文失败。{query.error?.message}
+                        <Button size="small" loading={query.isFetching} onClick={() => void query.refetch()}>
+                            重试
+                        </Button>
+                    </div>
+                ) : null
+            }
+            onClose={close}
             footer={
                 <>
-                    <Checkbox checked={rescript} onChange={(event) => setRescript(event.target.checked)}>
+                    <Checkbox disabled={busy} checked={rescript} onChange={(event) => setRescript(event.target.checked)}>
                         保存后重新改编本集
                     </Checkbox>
                     <CharCounter chars={chars} limit={limit} />
                     <span className="flex-1" />
-                    <Button onClick={onClose}>取消</Button>
-                    <Button type="primary" loading={save.isPending} disabled={!changed || !chars || chars > limit || query.isLoading} onClick={() => save.mutate()}>
+                    <Button disabled={save.isPending} onClick={close}>
+                        取消
+                    </Button>
+                    <Button type="primary" loading={save.isPending} disabled={!canSave} onClick={submit}>
                         {rescript ? "保存并重新改编" : "保存原文"}
                     </Button>
                 </>

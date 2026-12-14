@@ -11,6 +11,45 @@ import (
 	"gorm.io/gorm"
 )
 
+var videoDraftConfigKeys = [...]string{"size", "videoSeconds", "videoGenerateAudio", "videoWatermark"}
+var videoDraftReferenceKeys = [...]string{"referenceImages", "referenceVideos", "referenceAudios"}
+
+// 成片仍按原样片的规格和参考数量选价。按秒计费还需从资源库实测参考视频，
+// 但升级请求不再发送素材，无需保留供应商配置或带签名的 URL。
+func retainVideoDraftInputs(retained, input map[string]any) {
+	config, ok := input["config"].(map[string]any)
+	if !ok {
+		return
+	}
+	spec := map[string]any{}
+	for _, key := range videoDraftConfigKeys {
+		if value, exists := config[key]; exists {
+			spec[key] = value
+		}
+	}
+	retained["config"] = spec
+	for _, key := range videoDraftReferenceKeys {
+		items, _ := input[key].([]any)
+		if len(items) == 0 {
+			continue
+		}
+		references := make([]map[string]any, len(items))
+		for i, raw := range items {
+			media, _ := raw.(map[string]any)
+			references[i] = map[string]any{}
+			if key == "referenceVideos" {
+				if duration, ok := media["durationMs"]; ok {
+					references[i]["durationMs"] = duration
+				}
+				if id := referenceVideoResourceID(media); id != "" {
+					references[i]["storageKey"] = "resource:" + id
+				}
+			}
+		}
+		retained[key] = references
+	}
+}
+
 func (s *Service) prepareVideoDraftTask(userID string, req *CreateTaskRequest, input map[string]any) (*taskProtocolBinding, error) {
 	metadata, _ := input["metadata"].(map[string]any)
 	delete(metadata, "videoDraftProviderTaskId")
@@ -55,17 +94,20 @@ func (s *Service) prepareVideoDraftTask(userID string, req *CreateTaskRequest, i
 	// 使用原样片的规格和参考素材参与选价，供应商请求只携带样片 ID 和成片规格。
 	config, _ := input["config"].(map[string]any)
 	originalConfig, _ := originalFields["config"].(map[string]any)
-	if config == nil || originalConfig == nil {
+	if originalConfig == nil {
+		return nil, BadAuthRequest("原样片缺少生成规格，请重新生成样片")
+	}
+	if config == nil {
 		return nil, InvalidModelSelection("缺少模型配置")
 	}
-	for _, key := range []string{"size", "videoSeconds", "videoGenerateAudio", "videoWatermark"} {
+	for _, key := range videoDraftConfigKeys {
 		delete(config, key)
 		if value, ok := originalConfig[key]; ok {
 			config[key] = value
 		}
 	}
 	delete(input, "capabilityOptions")
-	for _, key := range []string{"referenceImages", "referenceVideos", "referenceAudios"} {
+	for _, key := range videoDraftReferenceKeys {
 		delete(input, key)
 		if items, exists := originalFields[key]; exists {
 			input[key] = items

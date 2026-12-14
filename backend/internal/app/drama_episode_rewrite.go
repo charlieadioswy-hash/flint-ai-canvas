@@ -118,6 +118,11 @@ func (s *Service) RewriteDramaEpisode(userID, projectID, episodeID string, req R
 			if len(decodeStringList(episode.ChapterIDsJSON)) == 0 {
 				return BadAuthRequest("本集没有可重新拆镜的原文")
 			}
+			if episode.SourceWindowsJSON != "" {
+				if _, err := validateDramaEpisodeStoryboardSource(repo, project.ID, episode); err != nil {
+					return err
+				}
+			}
 			if steps.runWhilePaused {
 				if err := withdrawEpisodeSegmentQueue(repo, segments); err != nil {
 					return err

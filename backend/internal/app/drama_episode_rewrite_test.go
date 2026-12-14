@@ -98,6 +98,29 @@ func (fixture episodeRewriteFixture) detail(t *testing.T, episodeID string) Dram
 	return detail
 }
 
+func TestDramaEpisodeRewriteChecksExcerptBeforeChangingStatus(t *testing.T) {
+	f := newEpisodeRewriteFixture(t)
+	episode := f.episode.Episode
+	chapter := f.episode.Chapters[0]
+	windows, err := json.Marshal(map[string]production.SourceWindow{chapter.ID: {StartQuote: "已删除的首句", EndQuote: "已删除的尾句"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.backend.db.Model(&model.DramaEpisode{}).Where("id = ?", episode.ID).Update("source_windows_json", string(windows)).Error; err != nil {
+		t.Fatal(err)
+	}
+	_, err = f.service.RewriteDramaEpisode(rewriteTestOwner, f.project, episode.ID, RewriteDramaEpisodeRequest{
+		Scope: "storyboard_and_prompts", Revision: &episode.Revision, Script: f.script, Prompt: f.prompt,
+	})
+	if !isAppErrorStatus(err, 400) || !strings.Contains(err.Error(), "取材") {
+		t.Fatalf("expected an invalid excerpt error, got %v", err)
+	}
+	after := f.detail(t, episode.ID)
+	if after.Episode.RewriteReviewRequired || after.Episode.Revision != episode.Revision || len(after.Shots) != len(f.episode.Shots) {
+		t.Fatal("failed preflight changed the episode")
+	}
+}
+
 func TestDramaEpisodeRewriteUsesSelectedModelsAndSkills(t *testing.T) {
 	for _, scope := range []string{"storyboard_and_prompts", "prompts"} {
 		t.Run(scope, func(t *testing.T) {
@@ -370,6 +393,139 @@ func TestDramaEpisodeRewriteFailedScriptKeepsPreviousBoard(t *testing.T) {
 	}
 	if !reflect.DeepEqual(after.Shots, original.Shots) || !reflect.DeepEqual(after.Segments, original.Segments) || len(fixture.backend.requests) != beforeRequests {
 		t.Fatal("failed script replaced the existing storyboard, media or submitted follow-up tasks")
+	}
+}
+
+func TestDramaEpisodeTextRetryRestoresRejectedRewrite(t *testing.T) {
+	for _, scope := range []string{"storyboard_and_prompts", "prompts"} {
+		t.Run(scope, func(t *testing.T) {
+			f := newEpisodeRewriteFixture(t)
+			episode := f.episode.Episode
+			req := RewriteDramaEpisodeRequest{Scope: scope, Revision: &episode.Revision, Prompt: f.prompt}
+			want := len(f.episode.Segments)
+			if scope == "storyboard_and_prompts" {
+				req.Script, want = f.script, 1
+			}
+			f.backend.fail = func(task CreateTaskRequest) bool { return task.Type == "canvas_text" }
+			if _, err := f.service.RewriteDramaEpisode(rewriteTestOwner, f.project, episode.ID, req); err != nil {
+				t.Fatal(err)
+			}
+			runDramaTicks(t, f.service, f.project, 4)
+			f.backend.fail = nil
+			start := len(f.backend.requests)
+			for _, count := range []int{want, 0} {
+				result, err := f.service.RetryFailedDramaEpisode(rewriteTestOwner, f.project, episode.ID)
+				if err != nil || result["jobs"] != count {
+					t.Fatalf("retry = %v, %v, want %d jobs", result, err, count)
+				}
+			}
+			runDramaTicks(t, f.service, f.project, 12)
+			after := f.detail(t, episode.ID)
+			if after.Episode.Stage != model.DramaEpisodeReview || after.Episode.Error != "" {
+				t.Fatalf("rewrite did not finish after retry: stage=%s error=%q", after.Episode.Stage, after.Episode.Error)
+			}
+			scripts, prompts := 0, 0
+			for _, task := range f.backend.requests[start:] {
+				switch task.Model {
+				case f.script.Model.ModelKey:
+					scripts++
+				case f.prompt.Model.ModelKey:
+					prompts++
+				default:
+					t.Fatalf("unexpected model after retry: %s", task.Model)
+				}
+			}
+			if (req.Script == nil && scripts != 0) || (req.Script != nil && scripts != 1) || prompts != len(after.Segments) {
+				t.Fatalf("retry calls: %d scripts, %d prompts for %d segments", scripts, prompts, len(after.Segments))
+			}
+		})
+	}
+}
+
+func TestDramaEpisodeTextRetrySkipsSupersededPromptsAndKeepsPause(t *testing.T) {
+	f := newEpisodeRewriteFixture(t)
+	episode := f.episode.Episode
+	if err := f.service.repo.UpdateDramaProduction(f.project, map[string]any{"status": model.DramaStatusPaused}); err != nil {
+		t.Fatal(err)
+	}
+	other := model.DramaJob{ID: newID(), ProjectID: f.project, EpisodeID: f.sibling.Episode.ID, ShotID: f.sibling.Segments[0].ID, Kind: model.DramaJobSegmentPrompt, Status: model.DramaJobQueued}
+	if err := f.service.repo.UpdateDramaSegmentFields(other.ShotID, map[string]any{"prompt_status": ""}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.service.repo.CreateDramaJobs([]model.DramaJob{other}); err != nil {
+		t.Fatal(err)
+	}
+	// 旧稿的提示词失败后，用户改为重写整套分镜，模型又返回了不可解析的新稿。
+	f.backend.fail = func(req CreateTaskRequest) bool { return req.Model == f.prompt.Model.ModelKey }
+	if _, err := f.service.RewriteDramaEpisode(rewriteTestOwner, f.project, episode.ID, RewriteDramaEpisodeRequest{
+		Scope: "prompts", Revision: &episode.Revision, Prompt: f.prompt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.service, f.project, 4)
+	before := f.detail(t, episode.ID)
+	if before.Segments[0].PromptStatus != model.DramaMediaFailed {
+		t.Fatal("expected a failed prompt on the previous storyboard")
+	}
+	f.backend.fail = nil
+	f.service.dramaTaskHook = func(userID string, req CreateTaskRequest, timeline *renderProject) (*model.Task, error) {
+		task, err := f.backend.submit(userID, req, timeline)
+		if err != nil || req.Model != f.script.Model.ModelKey {
+			return task, err
+		}
+		return task, f.backend.db.Model(task).Update("result_json", `{"text":"{bad json"}`).Error
+	}
+	if _, err := f.service.RewriteDramaEpisode(rewriteTestOwner, f.project, episode.ID, RewriteDramaEpisodeRequest{
+		Scope: "storyboard_and_prompts", Revision: &before.Episode.Revision, Script: f.script, Prompt: f.prompt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.service, f.project, 4)
+	f.service.dramaTaskHook = f.backend.submit
+	start := len(f.backend.requests)
+	result, err := f.service.RetryFailedDramaEpisode(rewriteTestOwner, f.project, episode.ID)
+	if err != nil || result["jobs"] != 1 {
+		t.Fatalf("only the new script should retry: %v, %v", result, err)
+	}
+	runDramaTicks(t, f.service, f.project, 10)
+	after := f.detail(t, episode.ID)
+	if after.Episode.Stage != model.DramaEpisodeReview || len(f.backend.requests)-start != 1+len(after.Segments) || f.backend.requests[start].Model != f.script.Model.ModelKey {
+		t.Fatalf("expected one fresh script and only its own prompts: stage=%s, calls=%d", after.Episode.Stage, len(f.backend.requests)-start)
+	}
+	sibling, err := f.service.repo.DramaJob(f.project, other.ID)
+	if err != nil || sibling.Status != model.DramaJobQueued || mustDramaProduction(t, f.service, f.project).Status != model.DramaStatusPaused {
+		t.Fatalf("scoped retry resumed unrelated work: %+v, %v", sibling, err)
+	}
+}
+
+func TestDramaEpisodeRewriteLongShotRetryKeepsSelectedModel(t *testing.T) {
+	f := newEpisodeRewriteFixture(t)
+	episode := f.episode.Episode
+	scriptCalls := 0
+	f.service.dramaTaskHook = func(userID string, req CreateTaskRequest, timeline *renderProject) (*model.Task, error) {
+		task, err := f.backend.submit(userID, req, timeline)
+		if err != nil || req.Model == f.prompt.Model.ModelKey {
+			return task, err
+		}
+		scriptCalls++
+		if req.Model != f.script.Model.ModelKey {
+			t.Fatalf("script call %d used model %q instead of %q", scriptCalls, req.Model, f.script.Model.ModelKey)
+		}
+		if scriptCalls == 1 {
+			raw, _ := json.Marshal(map[string]string{"mode": "text", "text": `{"shots":[{"scene":"后山","action":"少年跑向山顶","durationSeconds":14}]}`})
+			task.ResultJSON = string(raw)
+			return task, f.backend.db.Save(task).Error
+		}
+		return task, nil
+	}
+	if _, err := f.service.RewriteDramaEpisode(rewriteTestOwner, f.project, episode.ID, RewriteDramaEpisodeRequest{
+		Scope: "storyboard_and_prompts", Revision: &episode.Revision, Script: f.script, Prompt: f.prompt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, f.service, f.project, 8)
+	if scriptCalls != 2 {
+		t.Fatalf("expected one rewrite and one long shot split, got %d calls", scriptCalls)
 	}
 }
 
