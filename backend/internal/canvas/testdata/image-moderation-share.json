@@ -6,7 +6,7 @@
     "updatedAt": null,
     "backgroundMode": null,
     "showImageInfo": null,
-    "viewport": null,
+    "viewport": { "x": 0, "y": 0, "k": 1 },
     "connections": [],
     "chatSessions": [],
     "activeChatId": null,

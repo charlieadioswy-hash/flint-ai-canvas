@@ -45,7 +45,6 @@ const catalog: DramaAssetSchemeCatalog = {
 let activeCatalog = catalog;
 const confirmations: Array<{ onOk: () => void }> = [];
 mock.module("@/services/api/drama", () => ({ getDramaAssetSchemes: async () => activeCatalog }));
-mock.module("@/services/api/skills", () => ({ listAddedSkills: async () => ({ skills: [] }), listSkillFiles: async () => ({ files: [] }), getSkillFile: async () => ({ file: { content: "" } }) }));
 mock.module("antd", () => ({
     App: { useApp: () => ({ modal: { confirm: (options: { onOk: () => void }) => confirmations.push(options) }, message: { info: () => {}, warning: () => {} } }) },
     Button: ({ children, icon, type: _type, size: _size, ...props }: { children?: ReactNode; icon?: ReactNode; type?: string; size?: string } & Record<string, unknown>) => createElement("button", { type: "button", ...props }, icon, children),

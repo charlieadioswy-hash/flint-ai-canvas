@@ -76,7 +76,7 @@ func buildDramaCastImagePrompt(settings DramaSettings, meta dramaBibleMeta, cast
 		style, rules = firstNonEmpty(cast.ImageStylePrompt, cast.ImageStyleName, "写实电影感"), ""
 		direction = dramaVisualDirection(settings, cast.ImageStyleName, style)
 	}
-	style, rules = production.StripFrameDirectives(style), production.StripFrameDirectives(rules)
+	style, rules = production.StripFrameDirectives(production.RenderStylePrompt(style)), production.StripFrameDirectives(production.RenderStylePrompt(rules))
 	if direction != "" {
 		style = "以剧集画风为准"
 	}
@@ -101,6 +101,12 @@ func buildDramaCastImagePrompt(settings DramaSettings, meta dramaBibleMeta, cast
 	}
 	if cast.Kind == "character" || cast.Kind == "scene" {
 		prompt = production.WithAssetImageOutputContract(prompt)
+	}
+	if direction := settings.worldDirection(meta); direction != "" {
+		world := "【作品世界锚卡】\n" + direction
+		if !strings.Contains(prompt, world) {
+			prompt = world + "\n" + prompt
+		}
 	}
 	ratio := production.AssetImageRatio
 	if cast.Kind == "character" {

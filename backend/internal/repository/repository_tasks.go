@@ -270,10 +270,12 @@ func (r *Repository) SaveTaskCompletionWithRegistration(task *model.Task, expect
 			}
 			// 版本化资产绑定可能补充结果状态；与任务终态在同一事务保存。
 			if task.ResultJSON != storedResultJSON {
-				return tx.Model(&model.Task{}).Where("id = ?", task.ID).Update("result_json", task.ResultJSON).Error
+				if err := tx.Model(&model.Task{}).Where("id = ?", task.ID).Update("result_json", task.ResultJSON).Error; err != nil {
+					return err
+				}
 			}
 		}
-		return nil
+		return repo.syncTaskResourceReferences(task, true)
 	})
 }
 
@@ -319,6 +321,13 @@ func (r *Repository) CancelTaskIfStatus(userID string, id string, expected model
 	return cancelTaskIfStatus(r.db.Model(&model.Task{}), userID, id, expected, now, intents...)
 }
 
+func (r *Repository) CancelQueuedTaskIfCurrent(task *model.Task, now time.Time, intent model.TaskCancellationIntent) (bool, error) {
+	if task.Status != model.TaskStatusQueued {
+		return false, nil
+	}
+	return r.CancelTaskAndRefund(task, now, intent, "任务取消且尚未提交上游；来源："+intent.Source)
+}
+
 func cancelTaskIfStatus(query *gorm.DB, userID string, id string, expected model.TaskStatus, now time.Time, intents ...model.TaskCancellationIntent) (bool, error) {
 	updates := map[string]any{
 		"status": model.TaskStatusCancelled, "stage": "任务已取消", "error": "任务已取消", "completed_at": &now,
@@ -346,6 +355,9 @@ func (r *Repository) CancelTaskAndRefund(task *model.Task, now time.Time, intent
 	cancel := func(tx *gorm.DB) (bool, error) {
 		query := tx.Model(&model.Task{}).
 			Where("COALESCE(provider_request_id, '') = '' AND COALESCE(media_stage, '') = '' AND COALESCE(billing_order_id, '') = ?", task.BillingOrderID)
+		if task.Status == model.TaskStatusQueued {
+			query = query.Where("updated_at = ?", task.UpdatedAt)
+		}
 		return cancelTaskIfStatus(query, task.UserID, task.ID, task.Status, now, intent)
 	}
 	if task.BillingOrderID == "" {
@@ -460,7 +472,7 @@ func (r *Repository) TasksWithFilters(userID string, limit int, projectID string
 	if limit <= 0 || limit > 100 {
 		limit = 50
 	}
-	query := r.db.Select("id", "project_id", "type", "workbench_kind", "status", "stage", "media_stage", "media_recovery_json", "progress", "provider_progress", "prompt", "operation", "provider", "model", "input_json", "result_json", "billing_order_id", "provider_request_id", "provider_cancel_status", "provider_cancel_error", "provider_cancel_attempts", "provider_cancel_requested_at", "provider_cancelled_at", "provider_cancel_next_check_at", "attempts", "started_at", "completed_at", "created_at", "updated_at", "agent_run_id", "generation_id", "approval_id", "authorized_charge_microcredits", "execution_diagnostic_json", "cancellation_source", "cancellation_actor_id", "cancellation_requested_at").
+	query := r.db.Select("id", "project_id", "type", "workbench_kind", "status", "stage", "media_stage", "media_recovery_json", "progress", "provider_progress", "prompt", "operation", "provider", "model", "input_json", "result_json", "error", "billing_order_id", "provider_request_id", "provider_cancel_status", "provider_cancel_error", "provider_cancel_attempts", "provider_cancel_requested_at", "provider_cancelled_at", "provider_cancel_next_check_at", "attempts", "started_at", "completed_at", "created_at", "updated_at", "agent_run_id", "generation_id", "approval_id", "authorized_charge_microcredits", "execution_diagnostic_json", "cancellation_source", "cancellation_actor_id", "cancellation_requested_at").
 		Where("user_id = ?", userID)
 	if taskID != "" {
 		query = query.Where("id = ?", taskID)

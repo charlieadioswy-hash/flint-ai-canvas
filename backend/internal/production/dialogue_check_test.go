@@ -28,7 +28,7 @@ func TestSourceDialogueOccurrences(t *testing.T) {
 		{"imported repetitions", SourceStoryboard, "动作\t角色台词\n他开门\t小林：快回家！\n她招手\t小兰：快回家！", []string{"快回家！", "快回家！"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := SourceDialogueLines(tc.source, tc.format); !slices.Equal(got, tc.want) {
+			if got := SourceDialogueText(tc.source, tc.format); !slices.Equal(got, tc.want) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
@@ -49,7 +49,7 @@ func TestMissingDialogueUsesEachSpokenOccurrenceOnce(t *testing.T) {
 		{"complete takes beside missing line", []string{"好，哥！", "哥、哥、哥！", "我回来了。"}, []string{"好，哥！", "哥！", "哥、哥！"}, []string{"我回来了。"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := MissingDialogue(tc.source, tc.shots); !slices.Equal(got, tc.want) {
+			if got := MissingDialogueText(tc.source, tc.shots); !slices.Equal(got, tc.want) {
 				t.Errorf("missing %q, want %q", got, tc.want)
 			}
 		})

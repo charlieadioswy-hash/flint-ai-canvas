@@ -19,7 +19,7 @@ type DramaEpisodeVideoTakeRow struct {
 }
 
 func (r *Repository) dramaEpisodeVideoTakes(userID, projectID, episodeID string, withTaskInput bool) *gorm.DB {
-	columns := `take.id, take.owner_id, take.kind, take.version, take.resource_id, take.task_id, take.duration_ms, take.created_at,
+	columns := `take.id, take.owner_id, take.kind, take.version, take.resource_id, take.task_id, take.duration_ms, take.content_duration_ms, take.created_at,
 		CASE WHEN COALESCE(media.group_shot_ids_json, '') = '' THEN COALESCE(shot.id, media.shot_id, '') ELSE '' END AS shot_id,
 		COALESCE(shot.segment_index, segment.segment_index) AS segment_index,
 		COALESCE(media.group_shot_ids_json, '') AS group_shot_ids_json,

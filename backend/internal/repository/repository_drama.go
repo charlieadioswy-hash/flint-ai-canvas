@@ -33,8 +33,8 @@ func (r *Repository) DramaProduction(projectID string) (*model.DramaProduction, 
 // 含“上游已成功、本地保存失败且仍有恢复检查点”的失败作业，避免暂停后项目掉出调度、已出图无法落库。
 func (r *Repository) RunningDramaProductions(limit int) ([]model.DramaProduction, error) {
 	var productions []model.DramaProduction
-	pending := r.db.Model(&model.DramaJob{}).Select("project_id").Where("status = ? OR (status = ? AND (kind IN ? OR (kind = ? AND COALESCE(task_id, '') = '' AND payload_json <> '') OR (kind = ? AND payload_json LIKE ?)))",
-		model.DramaJobRunning, model.DramaJobQueued, []string{model.DramaJobCompose, model.DramaJobVideoExport}, model.DramaJobRender, model.DramaJobBible, dramaAssetExtractionPayloadLike)
+	pending := r.db.Model(&model.DramaJob{}).Select("project_id").Where("status = ? OR (status = ? AND (run_while_paused = ? OR kind IN ? OR (kind = ? AND COALESCE(task_id, '') = '' AND payload_json <> '') OR (kind = ? AND payload_json LIKE ?)))",
+		model.DramaJobRunning, model.DramaJobQueued, true, []string{model.DramaJobCompose, model.DramaJobVideoExport}, model.DramaJobRender, model.DramaJobBible, dramaAssetExtractionPayloadLike)
 	recoverable := r.db.Model(&model.DramaJob{}).Select("project_id").Where(
 		"status = ? AND updated_at > ? AND task_id IN (?)",
 		model.DramaJobFailed,
@@ -462,17 +462,86 @@ func (r *Repository) InsertDramaShot(shot model.DramaShot) error {
 	})
 }
 
-// DeleteDramaShot 删除镜头并前移后续镜头；调用方保证本段还剩其他镜头。
+// DeleteDramaShot also removes an empty segment. Existing version and job identities remain stable for later segments.
 func (r *Repository) DeleteDramaShot(shot model.DramaShot) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("id = ? AND project_id = ?", shot.ID, shot.ProjectID).Delete(&model.DramaShot{}).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&shot, "id = ? AND project_id = ?", shot.ID, shot.ProjectID).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&shot).Error; err != nil {
 			return err
 		}
 		if err := tx.Model(&model.DramaShot{}).Where("episode_id = ? AND position > ?", shot.EpisodeID, shot.Position).
 			Update("position", gorm.Expr("position - 1")).Error; err != nil {
 			return err
 		}
-		return refreshDramaSegmentAfterShotChange(tx, shot)
+		var remaining int64
+		if err := tx.Model(&model.DramaShot{}).Where("episode_id = ? AND segment_index = ?", shot.EpisodeID, shot.SegmentIndex).Count(&remaining).Error; err != nil {
+			return err
+		}
+		if remaining != 0 {
+			return refreshDramaSegmentAfterShotChange(tx, shot)
+		}
+		var segment model.DramaSegment
+		if err := tx.First(&segment, "episode_id = ? AND segment_index = ?", shot.EpisodeID, shot.SegmentIndex).Error; err != nil {
+			return err
+		}
+		var running int64
+		if err := tx.Model(&model.DramaJob{}).Where("shot_id = ? AND status = ?", segment.ID, model.DramaJobRunning).Count(&running).Error; err != nil {
+			return err
+		}
+		if running > 0 {
+			return ErrDramaSegmentRunning
+		}
+		if err := invalidateDramaSegment(tx, segment, map[string]any{}, true); err != nil {
+			return err
+		}
+		if err := tx.Delete(&segment).Error; err != nil {
+			return err
+		}
+		if err := shiftDramaSegments(tx, shot.EpisodeID, shot.SegmentIndex+1, -1); err != nil {
+			return err
+		}
+		return updateDramaShotTotals(tx, shot.EpisodeID)
+	})
+}
+
+var ErrDramaSegmentRunning = errors.New("drama segment is running")
+
+func shiftDramaSegments(tx *gorm.DB, episodeID string, start, delta int) error {
+	// Two passes avoid colliding with the unique episode/index key mid-update on SQLite and PostgreSQL.
+	segments := func() *gorm.DB { return tx.Model(&model.DramaSegment{}).Where("episode_id = ?", episodeID) }
+	if err := segments().Where("segment_index >= ?", start).UpdateColumn("segment_index", gorm.Expr("-segment_index - 1")).Error; err != nil {
+		return err
+	}
+	if err := segments().Where("segment_index < 0").UpdateColumn("segment_index", gorm.Expr("-segment_index - 1 + ?", delta)).Error; err != nil {
+		return err
+	}
+	return tx.Model(&model.DramaShot{}).Where("episode_id = ? AND segment_index >= ?", episodeID, start).UpdateColumn("segment_index", gorm.Expr("segment_index + ?", delta)).Error
+}
+
+func (r *Repository) InsertDramaSegmentShot(shot model.DramaShot) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		if err := shiftDramaSegments(tx, shot.EpisodeID, shot.SegmentIndex, 1); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.DramaShot{}).Where("episode_id = ? AND position >= ?", shot.EpisodeID, shot.Position).UpdateColumn("position", gorm.Expr("position + 1")).Error; err != nil {
+			return err
+		}
+		if err := tx.Create(&shot).Error; err != nil {
+			return err
+		}
+		segment := model.DramaSegment{ID: kernel.NewID(), ProjectID: shot.ProjectID, EpisodeID: shot.EpisodeID, SegmentIndex: shot.SegmentIndex, PromptStatus: model.DramaMediaDraft}
+		if err := tx.Create(&segment).Error; err != nil {
+			return err
+		}
+		if _, err := markLaterSegmentsStale(tx, shot.EpisodeID, shot.SegmentIndex, true); err != nil {
+			return err
+		}
+		if err := updateDramaEpisodeAfterSegmentEdit(tx, shot.EpisodeID, true); err != nil {
+			return err
+		}
+		return updateDramaShotTotals(tx, shot.EpisodeID)
 	})
 }
 
@@ -490,10 +559,18 @@ func refreshDramaSegmentAfterShotChange(tx *gorm.DB, shot model.DramaShot) error
 
 		return err
 	}
-	if err := tx.Model(&model.DramaEpisode{}).Where("id = ?", shot.EpisodeID).Update("duration_ms", tx.Model(&model.DramaShot{}).Select("COALESCE(SUM(duration_ms),0)").Where("episode_id = ?", shot.EpisodeID)).Error; err != nil {
+	return updateDramaShotTotals(tx, shot.EpisodeID)
+}
+
+func updateDramaShotTotals(tx *gorm.DB, episodeID string) error {
+	if err := tx.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(map[string]any{
+		"duration_ms": tx.Model(&model.DramaShot{}).Select("COALESCE(SUM(duration_ms),0)").Where("episode_id = ?", episodeID),
+		"shot_count":  tx.Model(&model.DramaShot{}).Select("COUNT(*)").Where("episode_id = ?", episodeID),
+	}).Error; err != nil {
 		return err
 	}
-	return tx.Model(&model.DramaEpisode{}).Where("id = ?", shot.EpisodeID).Update("shot_count", tx.Model(&model.DramaShot{}).Select("COUNT(*)").Where("episode_id = ?", shot.EpisodeID)).Error
+	project := tx.Model(&model.DramaEpisode{}).Select("project_id").Where("id = ?", episodeID)
+	return tx.Model(&model.DramaProduction{}).Where("project_id IN (?) AND status = ?", project, model.DramaStatusCompleted).Updates(map[string]any{"status": model.DramaStatusRunning, "stage": model.DramaStageProduce}).Error
 }
 
 // DramaChapters 返回已加入制作的章节（不含预留章节），供资产提取与分集规划读取原文。
@@ -587,6 +664,15 @@ func (r *Repository) DramaSourceReference(projectID string) (*model.ProjectUnit,
 	return &unit, nil
 }
 
+func (r *Repository) DramaChaptersUnchangedSince(projectID string, ids []string, since time.Time) (bool, error) {
+	if len(ids) == 0 {
+		return false, nil
+	}
+	var count int64
+	err := r.db.Model(&model.ProjectUnit{}).Where("project_id = ? AND kind = ? AND id IN ? AND updated_at <= ?", projectID, model.ProjectUnitKindChapter, ids, since).Count(&count).Error
+	return count == int64(len(ids)), err
+}
+
 func (r *Repository) DramaCasts(projectID string) ([]model.DramaCast, error) {
 	var casts []model.DramaCast
 	err := r.db.Where("project_id = ?", projectID).Order("kind asc, position asc").Find(&casts).Error
@@ -628,12 +714,68 @@ func (r *Repository) DramaEpisodeChapterRefs(projectID string) ([]DramaEpisodeCh
 	return refs, err
 }
 
+func (r *Repository) FailedDramaScriptEpisodes(projectID string) ([]model.DramaEpisode, error) {
+	var episodes []model.DramaEpisode
+	err := r.db.Select("id", "error", "revision", "rewrite_review_required").
+		Where("project_id = ? AND stage = ? AND error <> ''", projectID, model.DramaEpisodeScript).Find(&episodes).Error
+	return episodes, err
+}
+
 func (r *Repository) DramaEpisode(projectID string, id string) (*model.DramaEpisode, error) {
 	var episode model.DramaEpisode
 	if err := r.db.First(&episode, "id = ? AND project_id = ?", id, projectID).Error; err != nil {
 		return nil, err
 	}
 	return &episode, nil
+}
+
+type DramaVideoWaitState struct {
+	Episode  *model.DramaEpisode
+	Segments []model.DramaSegment
+	Shots    []model.DramaShot
+}
+
+func (r *Repository) DramaVideoWaitStates(projectID string, episodeIDs []string) (map[string]*DramaVideoWaitState, error) {
+	states := make(map[string]*DramaVideoWaitState, len(episodeIDs))
+	if len(episodeIDs) == 0 {
+		return states, nil
+	}
+	var episodes []model.DramaEpisode
+	if err := r.db.Select("id", "number", "stage", "media_released", "rewrite_review_required").
+		Where("project_id = ? AND id IN ?", projectID, episodeIDs).Find(&episodes).Error; err != nil {
+		return nil, err
+	}
+	if len(episodes) != len(episodeIDs) {
+		return nil, gorm.ErrRecordNotFound
+	}
+	for index := range episodes {
+		states[episodes[index].ID] = &DramaVideoWaitState{Episode: &episodes[index]}
+	}
+	var segments []model.DramaSegment
+	if err := r.db.Select("id", "episode_id", "segment_index", "prompt_status", "video_prompt", "video_prompt_override", "video_status", "video_resource_id", "tail_frame_resource_id").
+		Where("project_id = ? AND episode_id IN ?", projectID, episodeIDs).Order("episode_id asc, segment_index asc").Find(&segments).Error; err != nil {
+		return nil, err
+	}
+	for _, segment := range segments {
+		state := states[segment.EpisodeID]
+		state.Segments = append(state.Segments, segment)
+	}
+	var shots []model.DramaShot
+	if err := r.db.Select("episode_id", "segment_index", "scene", "scene_cast_id", "transition", "cast_ids_json", "prop_ids_json", "look_cast_ids_json").
+		Where("project_id = ? AND episode_id IN ?", projectID, episodeIDs).Order("episode_id asc, position asc").Find(&shots).Error; err != nil {
+		return nil, err
+	}
+	for _, shot := range shots {
+		state := states[shot.EpisodeID]
+		state.Shots = append(state.Shots, shot)
+	}
+	return states, nil
+}
+
+func (r *Repository) DramaEpisodeByNumber(projectID string, number int) (*model.DramaEpisode, error) {
+	var episode model.DramaEpisode
+	err := r.db.Where("project_id = ? AND number = ?", projectID, number).First(&episode).Error
+	return &episode, err
 }
 
 func (r *Repository) MaxDramaEpisodeNumber(projectID string) (int, error) {
@@ -690,7 +832,11 @@ func (r *Repository) CreateDramaTake(take *model.DramaTake) error {
 	// 同一次生成只入库一次。拖入视图的历史记录按原始版本区分，任务 ID 只记录来源。
 	if take.TaskID != "" && take.OriginTakeID == "" {
 		var existing model.DramaTake
-		err := r.db.Where("project_id = ? AND task_id = ? AND owner_id = ? AND kind = ? AND COALESCE(origin_take_id, '') = ''", take.ProjectID, take.TaskID, take.OwnerID, take.Kind).Take(&existing).Error
+		query := r.db.Where("project_id = ? AND task_id = ? AND owner_id = ? AND kind = ? AND COALESCE(origin_take_id, '') = ''", take.ProjectID, take.TaskID, take.OwnerID, take.Kind)
+		if take.Kind == "video" {
+			query = query.Where("resource_id = ? AND COALESCE(content_duration_ms, 0) = ?", take.ResourceID, take.ContentDurationMs)
+		}
+		err := query.Take(&existing).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}
@@ -721,6 +867,12 @@ func (r *Repository) DramaTake(projectID, id string) (*model.DramaTake, error) {
 func (r *Repository) DramaJobsByStatus(projectID string, statuses ...string) ([]model.DramaJob, error) {
 	var jobs []model.DramaJob
 	err := r.db.Where("project_id = ? AND status IN ?", projectID, statuses).Order("priority desc, created_at asc").Find(&jobs).Error
+	return jobs, err
+}
+
+func (r *Repository) ActiveDramaEpisodeJobs(projectID, episodeID string, limit int) ([]model.DramaJob, error) {
+	var jobs []model.DramaJob
+	err := r.db.Where("project_id = ? AND episode_id = ? AND status IN ?", projectID, episodeID, []string{model.DramaJobQueued, model.DramaJobRunning}).Order("priority desc, created_at asc").Limit(limit).Find(&jobs).Error
 	return jobs, err
 }
 
@@ -759,7 +911,11 @@ func (r *Repository) RecentDramaJobs(projectID string, limit int) ([]model.Drama
 
 func (r *Repository) RecentDramaJobsFiltered(projectID string, limit int, filter DramaQueueFilter) ([]model.DramaJob, error) {
 	var jobs []model.DramaJob
-	err := filter.apply(r.db.Model(&model.DramaJob{}).Where("project_id = ?", projectID), "drama_jobs", "drama_jobs.kind").Order("updated_at desc, id desc").Limit(limit).Find(&jobs).Error
+	order := clause.OrderBy{Expression: clause.Expr{
+		SQL:  "CASE status WHEN ? THEN 0 WHEN ? THEN 1 ELSE 2 END, CASE WHEN status = ? THEN created_at END ASC, updated_at DESC, id DESC",
+		Vars: []any{model.DramaJobRunning, model.DramaJobQueued, model.DramaJobQueued},
+	}}
+	err := filter.apply(r.db.Model(&model.DramaJob{}).Where("project_id = ?", projectID), "drama_jobs", "drama_jobs.kind").Order(order).Limit(limit).Find(&jobs).Error
 	return jobs, err
 }
 
@@ -935,6 +1091,19 @@ func (r *Repository) FailedDramaCastErrors(projectID string) (map[string]string,
 	return errors, err
 }
 
+func (r *Repository) FailedDramaCastIDs(projectID string) ([]string, error) {
+	var ids []string
+	err := r.db.Model(&model.DramaCast{}).Where("project_id = ? AND image_status = ?", projectID, model.DramaMediaFailed).Order("id").Pluck("id", &ids).Error
+	return ids, err
+}
+
+func (r *Repository) LatestFailedDramaCastImageJob(projectID, castID string) (*model.DramaJob, error) {
+	var job model.DramaJob
+	err := r.db.Where("project_id = ? AND cast_id = ? AND kind = ? AND status = ? AND task_id <> ''", projectID, castID, model.DramaJobCastImage, model.DramaJobFailed).
+		Order("created_at desc").Take(&job).Error
+	return &job, err
+}
+
 // AttentionDramaShots 返回需要人工处理的失败镜头，供“待处理”收件箱使用。
 
 func (r *Repository) DramaProjectsPage(userID string, search string, status string, page int, pageSize int) ([]model.Project, int64, error) {
@@ -1000,7 +1169,7 @@ func (r *Repository) DramaEpisodeCounts(projectIDs []string) (map[string][2]int6
 	if len(projectIDs) == 0 {
 		return result, nil
 	}
-	err := r.db.Model(&model.DramaEpisode{}).Select("project_id, COUNT(*) AS total, SUM(CASE WHEN stage = 'done' THEN 1 ELSE 0 END) AS done").
+	err := r.db.Model(&model.DramaEpisode{}).Select("project_id, COUNT(*) AS total, SUM(CASE WHEN stage = 'done' AND NOT final_stale THEN 1 ELSE 0 END) AS done").
 		Where("project_id IN ?", projectIDs).Group("project_id").Scan(&rows).Error
 	for _, row := range rows {
 		result[row.ProjectID] = [2]int64{row.Total, row.Done}
@@ -1079,6 +1248,14 @@ func (r *Repository) UpdateDramaEpisodeUser(id string, fields map[string]any) er
 	return r.db.Model(&model.DramaEpisode{}).Where("id = ?", id).Updates(fields).Error
 }
 
+func (r *Repository) ClearDramaEpisodeErrors(projectID string, keepEpisodes []string) error {
+	episodes := r.db.Model(&model.DramaEpisode{}).Where("project_id = ? AND error <> ''", projectID)
+	if len(keepEpisodes) > 0 {
+		episodes = episodes.Where("id NOT IN ?", keepEpisodes)
+	}
+	return episodes.Updates(map[string]any{"error": "", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()}).Error
+}
+
 // UpdateDramaShotIf 只在槽位状态仍为 allowed 之一时写入，防止旧任务结果覆盖用户刚发起的重做。
 
 func (r *Repository) UpdateDramaCastIf(id string, allowed []string, fields map[string]any) (bool, error) {
@@ -1136,6 +1313,9 @@ func (r *Repository) ApplyDramaScript(episodeID string, revision *int64, fields 
 }
 
 func (r *Repository) UpdateDramaCastFields(id string, fields map[string]any) error {
+	if category, ok := fields["category"]; ok && len(fields) == 1 {
+		return r.db.Model(&model.DramaCast{}).Where("id = ?", id).Update("category", category).Error
+	}
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		var cast model.DramaCast
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&cast, "id = ?", id).Error; err != nil {
@@ -1291,7 +1471,7 @@ func invalidateDramaSegmentAssetVideo(tx *gorm.DB, segment model.DramaSegment, s
 }
 
 func invalidateDramaAssetVideoRows(tx *gorm.DB, episodeID string, ids []string, staleReady, marked bool) error {
-	staleStatuses := []string{model.DramaMediaRunning}
+	staleStatuses := []string{model.DramaMediaRunning, model.DramaMediaQueued}
 	if staleReady {
 		staleStatuses = append(staleStatuses, model.DramaMediaReady)
 	}
@@ -1381,12 +1561,12 @@ func (r *Repository) SaveDramaSegmentEdits(segment model.DramaSegment, fields ma
 		if current.Revision != segment.Revision {
 			return ErrDramaSegmentEditConflict
 		}
-		values := map[string]string{"reference_cast_ids_json": current.ReferenceCastIDsJSON, "reference_images_json": current.ReferenceImagesJSON, "audio_cast_ids_json": current.AudioCastIDsJSON, "video_prompt_override": current.VideoPromptOverride, "prompt_status": current.PromptStatus, "prompt_error": current.PromptError, "reference_labels_json": current.ReferenceLabelsJSON}
+		values := map[string]string{"reference_order_json": current.ReferenceOrderJSON, "reference_cast_ids_json": current.ReferenceCastIDsJSON, "reference_images_json": current.ReferenceImagesJSON, "audio_cast_ids_json": current.AudioCastIDsJSON, "video_prompt_override": current.VideoPromptOverride, "prompt_status": current.PromptStatus, "prompt_error": current.PromptError, "reference_labels_json": current.ReferenceLabelsJSON}
 		changed, referencesChanged := false, false
 		for key, value := range fields {
 			if values[key] != value {
 				changed = true
-				if key == "reference_cast_ids_json" || key == "reference_images_json" || key == "audio_cast_ids_json" {
+				if key == "reference_cast_ids_json" || key == "reference_images_json" || key == "audio_cast_ids_json" || key == "reference_order_json" {
 					referencesChanged = true
 				}
 			}
@@ -1458,7 +1638,7 @@ func (r *Repository) DramaSegment(projectID string, id string) (*model.DramaSegm
 }
 
 // MarkDramaSegmentVideoStale 在参考图重做后让该段已生成或生成中的视频过期。提示词只引用参考图编号，
-// 不含图片内容，因此保持不变；尚未生成的视频提交时会读取新参考图，无需处理。返回是否有视频被标记。
+// 不含图片内容，因此保持不变；如有排队的重做请求，保留请求并更新版本。返回是否有视频被标记。
 func (r *Repository) MarkDramaSegmentVideoStale(episodeID string, index int) (bool, error) {
 	marked := false
 	err := r.db.Transaction(func(tx *gorm.DB) error {
@@ -1639,13 +1819,16 @@ func dramaCastSpeakerKey(value string) string {
 
 // DramaSegmentStat 是集列表进度使用的剧情段聚合计数；PromptSucceeded 排除提示词或视频失败的已就绪提示词；VideoGenerated 是持有视频的段（含已过期的旧视频）。
 type DramaSegmentStat struct {
-	EpisodeID       string
-	Total           int64
-	PromptReady     int64
-	PromptSucceeded int64
-	VideoReady      int64
-	VideoGenerated  int64
-	Failed          int64
+	EpisodeID         string
+	Total             int64
+	PromptReady       int64
+	FirstPromptReview *int
+	VideoRequestable  int64
+	VideoReady        int64
+	VideoGenerated    int64
+	Failed            int64
+	FailedVideos      int64
+	PromptSucceeded   int64
 }
 
 func (r *Repository) DramaSegmentStats(projectID string) (map[string]DramaSegmentStat, error) {
@@ -1658,9 +1841,12 @@ func (r *Repository) DramaSegmentStats(projectID string) (map[string]DramaSegmen
 		COUNT(*) AS total,
 		SUM(CASE WHEN `+promptReady+` THEN 1 ELSE 0 END) AS prompt_ready,
 		SUM(CASE WHEN COALESCE(video_status, '') <> 'failed' AND `+promptReady+` THEN 1 ELSE 0 END) AS prompt_succeeded,
+		MIN(CASE WHEN prompt_status IN ('review','conflict') THEN segment_index END) AS first_prompt_review,
+		SUM(CASE WHEN video_status IN ('','draft','stale') AND COALESCE(video_resource_id, '') = '' AND `+promptReady+` THEN 1 ELSE 0 END) AS video_requestable,
 		SUM(CASE WHEN video_status = 'ready' THEN 1 ELSE 0 END) AS video_ready,
 		SUM(CASE WHEN video_resource_id <> '' THEN 1 ELSE 0 END) AS video_generated,
-		SUM(CASE WHEN prompt_status = 'failed' OR video_status = 'failed' THEN 1 ELSE 0 END) AS failed`, whitespace, whitespace, whitespace, whitespace).
+		SUM(CASE WHEN video_status = 'failed' THEN 1 ELSE 0 END) AS failed_videos,
+		SUM(CASE WHEN prompt_status = 'failed' OR video_status = 'failed' THEN 1 ELSE 0 END) AS failed`, whitespace, whitespace, whitespace, whitespace, whitespace, whitespace).
 		Where("project_id = ?", projectID).Group("episode_id").Scan(&rows).Error
 	if err != nil {
 		return nil, err
@@ -1684,12 +1870,22 @@ func (r *Repository) FailedDramaSegments(projectID string, limit int) ([]model.D
 	return segments, err
 }
 
-func (r *Repository) CountFailedDramaSegments(projectID string) (int, error) {
-	var total int64
-	err := r.db.Model(&model.DramaSegment{}).
-		Where("project_id = ? AND (prompt_status = ? OR video_status = ?)", projectID, model.DramaMediaFailed, model.DramaMediaFailed).
-		Count(&total).Error
-	return int(total), err
+func (r *Repository) RetryFailedDramaSegments(projectID string, includePrompts bool) (int, error) {
+	failed := model.DramaMediaFailed
+	query := r.db.Model(&model.DramaSegment{}).Where("project_id = ?", projectID)
+	// 只重放已付费且版本匹配的历史视频结果。失败的段视频不能重新进入生成队列。
+	replay := r.db.Model(&model.DramaJob{}).Select("shot_id").Where("project_id = ? AND kind = ? AND status = ? AND task_id <> ''", projectID, model.DramaJobSegmentVideo, model.DramaJobRunning)
+	paid := "video_status = ? AND id IN (?)"
+	fields := map[string]any{"video_status": gorm.Expr("CASE WHEN "+paid+" THEN ? ELSE video_status END", failed, replay, model.DramaMediaRunning), "video_error": gorm.Expr("CASE WHEN "+paid+" THEN '' ELSE video_error END", failed, replay), "updated_at": time.Now()}
+	if includePrompts {
+		query = query.Where("(prompt_status = ? OR ("+paid+"))", failed, failed, replay)
+		fields["prompt_status"] = gorm.Expr("CASE WHEN prompt_status = ? THEN '' ELSE prompt_status END", failed)
+		fields["prompt_error"] = gorm.Expr("CASE WHEN prompt_status = ? THEN '' ELSE prompt_error END", failed)
+	} else {
+		query = query.Where(paid, failed, replay)
+	}
+	result := query.Updates(fields)
+	return int(result.RowsAffected), result.Error
 }
 
 func (r *Repository) UpdateDramaSegmentFields(id string, fields map[string]any) error {
@@ -1700,6 +1896,14 @@ func (r *Repository) UpdateDramaSegmentFields(id string, fields map[string]any) 
 func (r *Repository) UpdateDramaSegmentRevision(id string, revision int64, fields map[string]any) (bool, error) {
 	fields["updated_at"] = time.Now()
 	result := r.db.Model(&model.DramaSegment{}).Where("id = ? AND revision = ?", id, revision).Updates(fields)
+	return result.RowsAffected > 0, result.Error
+}
+
+func (r *Repository) UpdateDramaSegmentTail(source model.DramaSegment, fields map[string]any) (bool, error) {
+	fields["updated_at"] = time.Now()
+	result := r.db.Model(&model.DramaSegment{}).
+		Where("id = ? AND revision = ? AND video_revision = ? AND video_resource_id = ? AND COALESCE(video_content_duration_ms, 0) = ? AND tail_frame_resource_id = ''", source.ID, source.Revision, source.VideoRevision, source.VideoResourceID, source.VideoContentDurationMs).
+		Updates(fields)
 	return result.RowsAffected > 0, result.Error
 }
 
@@ -1776,19 +1980,15 @@ func invalidateDramaSegment(tx *gorm.DB, segment model.DramaSegment, fields map[
 	if err := tx.Model(&model.DramaSegment{}).Where("id = ?", segment.ID).Updates(fields).Error; err != nil {
 		return err
 	}
-	cascade, err := markLaterSegmentsStale(tx, segment.EpisodeID, segment.SegmentIndex, true)
+	replanSiblings, err := markLaterSegmentsStale(tx, segment.EpisodeID, segment.SegmentIndex, true)
 	if err != nil {
 		return err
 	}
-	stage := "video"
-	if prompts {
-		stage = "prompts"
-	}
-	if err := tx.Model(&model.DramaEpisode{}).Where("id = ?", segment.EpisodeID).Updates(map[string]any{"stage": stage, "approved": false, "final_stale": true, "error": "", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()}).Error; err != nil {
+	if err := updateDramaEpisodeAfterSegmentEdit(tx, segment.EpisodeID, prompts); err != nil {
 		return err
 	}
 	jobs := tx.Model(&model.DramaJob{}).Where("episode_id = ? AND status = ? AND kind IN ?", segment.EpisodeID, "queued", []string{"segment_prompt", "segment_video", model.DramaJobRender, model.DramaJobCompose})
-	if !cascade {
+	if !replanSiblings {
 		jobs = jobs.Where("shot_id = ? OR kind IN ?", segment.ID, []string{model.DramaJobRender, model.DramaJobCompose})
 	}
 	return jobs.Updates(map[string]any{"status": "canceled", "updated_at": time.Now()}).Error
@@ -1803,6 +2003,16 @@ func (r *Repository) RenameDramaShot(projectID, shotID, name string) error {
 		return gorm.ErrRecordNotFound
 	}
 	return nil
+}
+
+func updateDramaEpisodeAfterSegmentEdit(tx *gorm.DB, episodeID string, prompts bool) error {
+	episodeFields := map[string]any{"final_stale": true, "error": "", "revision": gorm.Expr("revision + 1"), "updated_at": time.Now()}
+	if prompts {
+		episodeFields["stage"], episodeFields["approved"] = model.DramaEpisodePrompts, false
+	} else {
+		episodeFields["stage"] = gorm.Expr("CASE WHEN stage IN ? THEN ? ELSE stage END", []string{model.DramaEpisodeRender, model.DramaEpisodeDone}, model.DramaEpisodeVideo)
+	}
+	return tx.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(episodeFields).Error
 }
 
 var ErrDramaSegmentChanged = errors.New("drama segment changed")
@@ -1926,44 +2136,141 @@ func requestDramaSegmentExact(tx *gorm.DB, segment model.DramaSegment, fields, e
 	return tx.Model(&model.DramaJob{}).Where("episode_id = ? AND status = ? AND (shot_id = ? OR kind = ?)", segment.EpisodeID, model.DramaJobQueued, segment.ID, model.DramaJobRender).Updates(map[string]any{"status": model.DramaJobCanceled, "updated_at": time.Now()}).Error
 }
 
-func (r *Repository) RequestDramaSegmentVideos(projectID, episodeID string, indexes []int, modelJSON *string) error {
-	return r.db.Transaction(func(tx *gorm.DB) error {
-		var episode model.DramaEpisode
-		if err := tx.Select("approved").Where("id = ? AND project_id = ?", episodeID, projectID).First(&episode).Error; err != nil {
-			return err
-		}
+func (r *Repository) RequestDramaSegmentWork(projectID, episodeID string, indexes []int, kind string, modelJSON *string) ([]model.DramaSegment, error) {
+	var requested []model.DramaSegment
+	err := r.db.Transaction(func(tx *gorm.DB) error {
 		for _, index := range indexes {
 			var segment model.DramaSegment
-			if err := tx.Where("project_id = ? AND episode_id = ? AND segment_index = ?", projectID, episodeID, index).First(&segment).Error; err != nil {
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("project_id = ? AND episode_id = ? AND segment_index = ?", projectID, episodeID, index).First(&segment).Error; err != nil {
 				return err
 			}
-			if segment.VideoStatus == "running" {
-				return errors.New("剧情段视频正在生成")
+			var fields map[string]any
+			switch kind {
+			case model.DramaJobSegmentVideo:
+				if segment.VideoStatus == model.DramaMediaQueued || segment.VideoStatus == model.DramaMediaRunning {
+					return ErrDramaSegmentChanged
+				}
+				fields = map[string]any{"video_status": model.DramaMediaQueued, "video_error": ""}
+				if modelJSON != nil {
+					fields["video_model_json"] = *modelJSON
+				}
+			case model.DramaJobSegmentPrompt:
+				if segment.PromptStatus == model.DramaMediaRunning {
+					continue
+				}
+				fields = map[string]any{"prompt_status": "", "prompt_error": ""}
+			default:
+				return fmt.Errorf("未知的剧情段作业类型 %q", kind)
 			}
-			fields := map[string]any{"video_status": "queued", "video_error": ""}
-			if modelJSON != nil {
-				fields["video_model_json"] = *modelJSON
-			}
-			if err := invalidateDramaSegment(tx, segment, fields, false); err != nil {
+			firstVideo := kind == model.DramaJobSegmentVideo && segment.VideoResourceID == "" && (modelJSON == nil || *modelJSON == segment.VideoModelJSON)
+			if firstVideo {
+				fields["revision"], fields["updated_at"] = gorm.Expr("revision + 1"), time.Now()
+				if err := tx.Model(&model.DramaSegment{}).Where("id = ?", segment.ID).Updates(fields).Error; err != nil {
+					return err
+				}
+				if err := updateDramaEpisodeAfterSegmentEdit(tx, segment.EpisodeID, false); err != nil {
+					return err
+				}
+				if err := (&Repository{db: tx}).CancelQueuedDramaJobs(projectID, func(query *gorm.DB) *gorm.DB {
+					return query.Where("kind = ? AND shot_id = ?", kind, segment.ID)
+				}); err != nil {
+					return err
+				}
+			} else if err := invalidateDramaSegment(tx, segment, fields, kind == model.DramaJobSegmentPrompt); err != nil {
 				return err
 			}
+			requested = append(requested, segment)
 		}
-		// 显式生成剧情段只放行本集素材，整集确认状态保持原样：未确认的集不因点了一段就被确认
-		// （否则调度会把其余未生成的段一起排队），已确认的集重做一段也不必重新确认。
-		return tx.Model(&model.DramaEpisode{}).Where("id = ?", episodeID).Updates(map[string]any{"media_released": true, "approved": episode.Approved, "video_requests_only": !episode.Approved}).Error
+		return nil
+	})
+	return requested, err
+}
+
+// RequeueDramaJobForNewTask drops the old task binding so a later scheduler tick
+// submits the job with the currently selected model. The previous task and its
+// attempt record remain available for audit and billing reconciliation.
+func (r *Repository) RequeueDramaJobForNewTask(projectID, jobID, taskID string) (bool, error) {
+	return r.RequeueDramaJobForNewTaskWithPayload(projectID, jobID, taskID, "", false)
+}
+
+// RequeueDramaJobForNewTaskWithPayload drops the old task binding and can
+// replace an embedded rewrite model in the same conditional update.
+func (r *Repository) RequeueDramaJobForNewTaskWithPayload(projectID, jobID, taskID, payload string, replacePayload bool) (bool, error) {
+	fields := map[string]any{
+		"status": model.DramaJobQueued, "task_id": "", "error": "", "started_at": nil,
+		"finished_at": nil, "next_retry_at": nil, "cost_microcredits": 0, "updated_at": time.Now(),
+	}
+	if replacePayload {
+		fields["payload_json"] = payload
+	}
+	result := r.db.Model(&model.DramaJob{}).
+		Where("project_id = ? AND id = ? AND status = ? AND COALESCE(task_id, '') = ?", projectID, jobID, model.DramaJobFailed, taskID).
+		Updates(fields)
+	if result.Error != nil {
+		return false, result.Error
+	}
+	return result.RowsAffected == 1, nil
+}
+
+func (r *Repository) ResolveInvalidDramaPrompt(next *model.DramaJob, taskID string, revision int64) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		now := time.Now()
+		job := tx.Model(&model.DramaJob{}).
+			Where("id = ? AND project_id = ? AND shot_id = ? AND task_id = ? AND kind = ? AND status = ?", next.ID, next.ProjectID, next.ShotID, taskID, model.DramaJobSegmentPrompt, model.DramaJobRunning).
+			Updates(map[string]any{
+				"status": next.Status, "task_id": "", "attempt": next.Attempt, "error": next.Error, "started_at": next.StartedAt, "finished_at": next.FinishedAt,
+				"attempts_json": next.AttemptsJSON, "updated_at": now,
+			})
+		if job.Error != nil {
+			return job.Error
+		}
+		if job.RowsAffected == 0 {
+			return ErrDramaJobChanged
+		}
+		promptStatus := ""
+		if next.Status == model.DramaJobFailed {
+			promptStatus = model.DramaMediaFailed
+		}
+		segment := tx.Model(&model.DramaSegment{}).
+			Where("id = ? AND project_id = ? AND revision = ? AND prompt_status = ?", next.ShotID, next.ProjectID, revision, model.DramaMediaRunning).
+			Updates(map[string]any{"prompt_status": promptStatus, "prompt_error": next.Error, "updated_at": now})
+		if segment.Error != nil {
+			return segment.Error
+		}
+		if segment.RowsAffected == 0 {
+			return ErrDramaSegmentChanged
+		}
+		return nil
 	})
 }
 
 func (r *Repository) RetryDramaResultJobs(projectID string) error {
-	return r.retryDramaResultJobs(projectID, nil)
+	return r.retryDramaResultJobs(projectID, nil, "", nil)
 }
 
-func (r *Repository) retryDramaResultJobs(projectID string, jobIDs []string) error {
+func (r *Repository) RetryScopedDramaResultJobs(projectID, jobKind string, skipScriptEpisodes []string) error {
+	return r.retryDramaResultJobs(projectID, nil, jobKind, skipScriptEpisodes)
+}
+
+func (r *Repository) retryDramaResultJobs(projectID string, jobIDs []string, jobKind string, skipScriptEpisodes []string) error {
 	return r.db.Transaction(func(tx *gorm.DB) error {
 		jobs := func() *gorm.DB {
 			query := tx.Model(&model.DramaJob{}).Where("project_id = ? AND status = ?", projectID, model.DramaJobFailed)
 			if jobIDs != nil {
 				query = query.Where("id IN ?", jobIDs)
+			}
+			if len(skipScriptEpisodes) > 0 {
+				query = query.Where("(kind <> ? OR episode_id NOT IN ?)", model.DramaJobScript, skipScriptEpisodes)
+			}
+			switch jobKind {
+			case model.DramaJobCastImage:
+				casts := tx.Model(&model.DramaCast{}).Select("id").Where("project_id = ? AND image_status = ?", projectID, model.DramaMediaFailed)
+				query = query.Where("kind = ? AND cast_id IN (?)", jobKind, casts)
+			case model.DramaJobSegmentVideo:
+				segments := tx.Model(&model.DramaSegment{}).Select("id").Where("project_id = ? AND video_status = ?", projectID, model.DramaMediaFailed)
+				query = query.Where("kind = ? AND shot_id IN (?)", jobKind, segments)
+			case "":
+				query = query.Where("(kind <> ? OR COALESCE(payload_json, '') NOT LIKE ?)", model.DramaJobScript, `%"timingFailed":true%`)
 			}
 			return query
 		}
@@ -2096,7 +2403,7 @@ func (r *Repository) RetryDramaEpisodeText(projectID, episodeID string, keepDraf
 	if len(retryIDs) == 0 {
 		return 0, nil
 	}
-	return len(retryIDs), r.retryDramaResultJobs(projectID, retryIDs)
+	return len(retryIDs), r.retryDramaResultJobs(projectID, retryIDs, "", nil)
 }
 
 // RetryDramaEpisodeRender only reopens the current episode's latest matching render failure.
@@ -2129,7 +2436,7 @@ func (r *Repository) RetryDramaEpisodeRender(projectID, episodeID string) (int, 
 	} else if !applied {
 		return 0, ErrDramaGuideChanged
 	}
-	return 1, r.retryDramaResultJobs(projectID, []string{job.ID})
+	return 1, r.retryDramaResultJobs(projectID, []string{job.ID}, "", nil)
 }
 
 // ReopenDramaSegmentVideoJob 把生成任务已成功、回写失败的段视频作业重新置为运行中，

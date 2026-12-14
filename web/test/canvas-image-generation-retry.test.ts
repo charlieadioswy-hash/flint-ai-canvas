@@ -11,15 +11,16 @@ import type { GenerationTask } from "../src/services/api/task-center";
 import type { CanvasNodeData } from "../src/types/canvas";
 import type { ReferenceImage } from "../src/types/image";
 
+const entrypoint = new URL("../src/pages/canvas/use-canvas-generation-retry.ts", import.meta.url);
 const build = await Bun.build({
-    entrypoints: [new URL("../src/pages/canvas/use-canvas-generation-retry.ts", import.meta.url).pathname],
+    entrypoints: [entrypoint.pathname],
     target: "node",
     format: "cjs",
     external: ["*"],
 });
 if (!build.success) throw new Error(build.logs.map(String).join("\n"));
 const source = await build.outputs[0].text();
-const require = createRequire(import.meta.url);
+const require = createRequire(entrypoint);
 
 async function retryOriginal(
     status: GenerationTask["status"],

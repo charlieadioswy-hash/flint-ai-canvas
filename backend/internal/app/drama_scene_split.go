@@ -179,7 +179,7 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 	if req.Model.Empty() {
 		return blocked("请选择可用文字模型")
 	}
-	skill, err := s.dramaWritingSkill(userID, settings.ScriptSkill, "分镜拆分")
+	skill, err := s.dramaWritingSkillForStep(userID, settings.ScriptSkill, DramaStepScript, "分镜拆分", nil)
 	if err != nil {
 		return plan, err
 	}

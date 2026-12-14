@@ -40,7 +40,7 @@ RUN --mount=type=bind,from=go-modules,source=/opt/go-modules,target=/go/pkg/mod,
     PAYMENT_PLUGIN_GOARCH="$TARGETARCH" \
     PAYMENT_PLUGIN_CGO_ENABLED=0 \
       ./plugin-packages/build-packages.sh --payments-only; \
-    sh ./plugin-packages/verify-payment-packages.sh "$TARGETOS" "$TARGETARCH"
+    sh ./plugin-packages/verify-payment-packages.sh --compare-build "$TARGETOS" "$TARGETARCH"
 
 FROM ${ALPINE_IMAGE} AS payment-package-smoke
 
@@ -50,7 +50,7 @@ ARG TARGETARCH
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     sed -i "s#https\?://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR%/}#g" /etc/apk/repositories \
     && apk --cache-dir /var/cache/apk --update-cache add unzip
-COPY --from=payment-package-build /src/plugin-packages /app/plugin-packages
+COPY --from=payment-package-build /src/plugin-packages/*.yingce-plugin /src/plugin-packages/verify-payment-packages.sh /app/plugin-packages/
 RUN PAYMENT_PLUGIN_SMOKE_TEST=1 \
     sh /app/plugin-packages/verify-payment-packages.sh "$TARGETOS" "$TARGETARCH"
 
@@ -93,7 +93,7 @@ FROM ${NODE_IMAGE}
 ARG ALPINE_MIRROR=https://mirrors.tuna.tsinghua.edu.cn/alpine
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     sed -i "s#https\?://dl-cdn.alpinelinux.org/alpine#${ALPINE_MIRROR%/}#g" /etc/apk/repositories \
-    && apk --cache-dir /var/cache/apk --update-cache add ca-certificates tzdata wget ffmpeg blender-headless py3-numpy \
+    && apk --cache-dir /var/cache/apk --update-cache add ca-certificates tzdata wget ffmpeg postgresql17-client blender-headless py3-numpy \
     && ln -s /usr/bin/blender-headless /usr/local/bin/blender \
     && blender --background --factory-startup --disable-autoexec --python-exit-code 1 \
       --python-expr "import bpy, addon_utils; addon_utils.enable('io_scene_fbx'); addon_utils.enable('io_scene_gltf2'); assert bpy.app.build_options.alembic; bpy.ops.export_scene.fbx.get_rna_type(); bpy.ops.import_scene.gltf.get_rna_type(); bpy.ops.wm.alembic_export.get_rna_type()" \
@@ -109,7 +109,7 @@ RUN mkdir -p /data && chown -R app:app /data
 COPY --from=backend-build /out/yingce-backend /usr/local/bin/yingce-backend
 COPY --from=backend-build /out/migrate-schema /usr/local/bin/migrate-schema
 COPY --from=backend-build /out/migrate-sqlite-postgres /usr/local/bin/migrate-sqlite-postgres
-COPY --from=payment-package-smoke /app/plugin-packages /app/plugin-packages
+COPY --from=payment-package-smoke /app/plugin-packages/*.yingce-plugin /app/plugin-packages/
 COPY --from=pi-runtime-deps /app/backend/agent-runtime/pi/node_modules /app/backend/agent-runtime/pi/node_modules
 COPY backend/agent-runtime/pi/package.json backend/agent-runtime/pi/package-lock.json /app/backend/agent-runtime/pi/
 COPY backend/agent-runtime/pi/agent-runtime.mjs /app/backend/agent-runtime/pi/agent-runtime.mjs

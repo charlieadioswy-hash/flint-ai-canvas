@@ -13,9 +13,13 @@ docs2
 data
 backend/data
 backend/*.db
-backend/cmd/server/server
 backend/server
+backend/cmd/server/server
 **/node_modules
+plugin-packages/official-payment-*/backend/provider
+plugin-packages/official-payment-*/backend/provider-linux-*
+plugin-packages/official-payment-*/backend/provider-darwin-*
+plugin-packages/official-payment-*/backend/provider-windows-*.exe
 .serena
 .local
 web/.next

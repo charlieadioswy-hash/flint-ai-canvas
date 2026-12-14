@@ -57,12 +57,15 @@ func withoutProviderAnalytics(ctx context.Context) context.Context {
 
 func (s *Service) prepareArkPrivateAssetReferences(ctx context.Context, userID string, input *canvasGenerationInput) error {
 	// 可信素材 asset:// 仅方舟视频协议支持；Agent Plan Seedream 等图片渠道不能上传或改写。
-	if input == nil || input.Mode != "video" || !isArkPrivateAssetVideoConfig(input.Config) || !parseBool(input.Config.ArkPrivateAssetUpload, true) {
+	if input == nil || input.Mode != "video" || !isArkPrivateAssetVideoConfig(input.Config) {
+		return nil
+	}
+	if _, isTeam := model.TeamIDFromContentKey(userID); isTeam {
 		return nil
 	}
 	hasOwnedReference := false
 	for _, reference := range input.ReferenceImages {
-		if arkPrivateAssetResourceID(reference) != "" {
+		if !strings.HasPrefix(strings.TrimSpace(reference.URL), "asset://") && arkPrivateAssetResourceID(reference) != "" {
 			hasOwnedReference = true
 			break
 		}
@@ -73,6 +76,31 @@ func (s *Service) prepareArkPrivateAssetReferences(ctx context.Context, userID s
 	_, setting, err := s.readArkPrivateAssetSetting()
 	if err != nil {
 		return err
+	}
+	now := time.Now()
+	hasUnsyncedReference := false
+	for index := range input.ReferenceImages {
+		reference := &input.ReferenceImages[index]
+		if strings.HasPrefix(strings.TrimSpace(reference.URL), "asset://") {
+			continue
+		}
+		resourceID := arkPrivateAssetResourceID(*reference)
+		if resourceID == "" {
+			continue
+		}
+		arkAssetID, err := s.resolveCertifiedArkAssetID(userID, resourceID, setting, now)
+		if err != nil {
+			return err
+		}
+		if arkAssetID != "" {
+			reference.URL = "asset://" + arkAssetID
+			reference.DataURL = ""
+			continue
+		}
+		hasUnsyncedReference = true
+	}
+	if !hasUnsyncedReference || !parseBool(input.Config.ArkPrivateAssetUpload, true) {
+		return nil
 	}
 	automaticSyncEnabled, err := arkPrivateAssetAutomaticSyncEnabled(setting)
 	if err != nil {
@@ -119,13 +147,58 @@ func (s *Service) prepareArkPrivateAssetReferences(ctx context.Context, userID s
 	return nil
 }
 
+// resolveCertifiedArkAssetID 优先复用当前用户已认证通过或获平台授权的方舟素材 ID，
+// 让快速创作、短剧工作台与 Agent 在仅携带 resource:<id> 时也能直传 asset://，避免已认证真人图回退走 AIGC 组被拒审。
+func (s *Service) resolveCertifiedArkAssetID(userID, resourceID string, setting arkPrivateAssetSettingValue, now time.Time) (string, error) {
+	if s == nil || s.repo == nil || userID == "" || resourceID == "" {
+		return "", nil
+	}
+	if setting.credentialsReady() {
+		arkAssetID, err := s.repo.ActiveArkPortraitAssetIDForResource(userID, resourceID, setting.Site, setting.Region, setting.ProjectName, now)
+		if err != nil {
+			return "", err
+		}
+		if arkAssetID != "" {
+			return arkAssetID, nil
+		}
+	}
+	payloads, err := s.repo.UserImageAssetPayloadsForResource(userID, resourceID)
+	if err != nil || len(payloads) == 0 {
+		return "", err
+	}
+	expectedKey := "resource:" + resourceID
+	var firstErr error
+	for _, raw := range payloads {
+		var payload map[string]any
+		if json.Unmarshal([]byte(raw), &payload) != nil || payload == nil {
+			continue
+		}
+		data, _ := payload["data"].(map[string]any)
+		storageKey, _ := data["storageKey"].(string)
+		arkAssetID, _ := payload["arkAssetId"].(string)
+		arkAssetID = strings.TrimSpace(arkAssetID)
+		if strings.TrimSpace(storageKey) != expectedKey || !strings.HasPrefix(arkAssetID, "asset-") {
+			continue
+		}
+		check := canvasGenerationInput{Mode: "video", ReferenceImages: []providerMedia{{URL: "asset://" + arkAssetID}}}
+		if err := s.validateArkPortraitReferences(userID, &check); err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			continue
+		}
+		return arkAssetID, nil
+	}
+	return "", firstErr
+}
+
 func isArkPrivateAssetVideoConfig(config providerConfig) bool {
-	iface := strings.TrimSpace(config.InterfaceType)
+	protocol := model.ChannelInterfaceType(strings.TrimSpace(config.InterfaceType))
 	// Agent Plan 图片与视频共用 /api/plan/v3；图片协议不得进入可信素材同步。
-	if iface == string(model.ChannelInterfaceVolcengineArkImage) || iface == "volcengine-ark-agent-plan-image" {
+	if model.IsVolcengineArkImageProtocol(protocol) {
 		return false
 	}
-	return iface == string(model.ChannelInterfaceVolcengineArkVideo) || iface == "volcengine-ark-agent-plan-video" || isArkPlanVideoConfig(config)
+	return model.IsVolcengineArkVideoProtocol(protocol) || isArkPlanVideoConfig(config)
 }
 
 func arkPrivateAssetAutomaticSyncEnabled(setting arkPrivateAssetSettingValue) (bool, error) {
@@ -422,7 +495,7 @@ func (s *Service) waitForArkPrivateAsset(ctx context.Context, binding *model.Ark
 			if binding.ArkAssetID == "" && strings.TrimSpace(binding.Error) != "" {
 				return "", errors.New(binding.Error)
 			}
-			return "", fmt.Errorf("方舟可信素材审核失败：%s", defaultString(binding.Error, "请更换拥有使用权的虚拟人物素材后重试"))
+			return "", fmt.Errorf("方舟可信素材审核失败：%s（若为真人肖像，请先前往「设置 → 方舟素材库」完成真人认证）", defaultString(binding.Error, "请更换拥有使用权的虚拟人物素材后重试"))
 		case arkPrivateAssetStatusNew:
 			if time.Since(binding.UpdatedAt) >= providerHTTPTimeout {
 				return "", arkPrivateAssetUploadStateError{err: errors.New("方舟可信素材提交结果未确认，请核对方舟素材库")}

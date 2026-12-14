@@ -1,4 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { Window } from "happy-dom";
 import { createElement, type ReactNode } from "react";
 import { create } from "zustand";
@@ -428,8 +429,8 @@ test("收到任务回执立即显示排队并更新底部队列，无需等待�
     const view = await mount();
     try {
         await click(view.host, "生成图片 - 2积分");
-        const summaryKey = ["drama", "project-a"];
-        const jobsKey = [...summaryKey, "jobs", { status: "active" }];
+        const summaryKey = dramaKeys.summary("project-a");
+        const jobsKey = dramaKeys.jobList("project-a", { status: "active" });
         view.client.setQueryData(summaryKey, {});
         view.client.setQueryData(jobsKey, { jobs: [] });
         delayedRead = deferred<DramaStoryboard>();

@@ -1,4 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { readFileSync } from "node:fs";
 import { Window } from "happy-dom";
 import { createElement, StrictMode, useEffect, useRef, useState, type ReactNode } from "react";
@@ -218,11 +219,7 @@ mock.module("@/pages/projects/drama-shared", () => ({
 }));
 mock.module("@/pages/projects/studio/use-studio", () => ({
     useDramaInvalidate: () => async () => undefined,
-    dramaKeys: {
-        summary: (projectId: string) => ["drama", projectId] as const,
-        episode: (projectId: string, episodeId: string) => ["drama", projectId, "episode", episodeId] as const,
-        chapters: (projectId: string) => ["drama", projectId, "chapters"] as const,
-    },
+    dramaKeys,
 }));
 mock.module("@/pages/projects/drama-source-file", () => ({
     DRAMA_SOURCE_FILE_MAX_BYTES: 30 * 1024 * 1024,
@@ -1196,7 +1193,7 @@ test("新建单集保留全部原文章节，类型比例备注真实写入且�
         initial,
     );
     try {
-        view.client.setQueryDefaults(["drama", "project-a"], { gcTime: Infinity });
+        view.client.setQueryDefaults(dramaKeys.summary("project-a"), { gcTime: Infinity });
         await act(async () => {
             options(view.container)[1].click();
             await settle();
@@ -1223,8 +1220,8 @@ test("新建单集保留全部原文章节，类型比例备注真实写入且�
         expect(settingsWrites[0]?.input.expectedRevision).toBe(5);
         expect(settingsWrites[0]?.input.settings).toMatchObject({ dramaType: "live_action", styleSelection: { mode: "preset", presetId: "live-family" }, aspectRatio: "16:9", episodeMode: "auto", chaptersPerEpisode: 3 });
         expect(projectWrites).toEqual([{ projectId: "project-a", input: { name: "雨夜单集", description: "以解说推进剧情", aspectRatio: "16:9" } }]);
-        expect(view.client.getQueryData<DramaSummary>(["drama", "project-a"])?.production.revision).toBe(6);
-        expect(view.client.getQueryData<DramaSummary>(["drama", "project-a"])?.project.name).toBe("雨夜单集");
+        expect(view.client.getQueryData<DramaSummary>(dramaKeys.summary("project-a"))?.production.revision).toBe(6);
+        expect(view.client.getQueryData<DramaSummary>(dramaKeys.summary("project-a"))?.project.name).toBe("雨夜单集");
         expect(continued).toBe(1);
         expect(view.container.querySelector('[role="dialog"]')).toBeNull();
     } finally {
@@ -1243,7 +1240,7 @@ for (const [action, selectedTypes] of [
         projectSettings.set("project-a", initial.production.settings);
         const view = await mount((props) => createElement(WorkflowSourceReview, props), initial);
         try {
-            view.client.setQueryDefaults(["drama", "project-a"], { gcTime: Infinity });
+            view.client.setQueryDefaults(dramaKeys.summary("project-a"), { gcTime: Infinity });
             await tap(view.container, "创建剧集");
             expect(view.container.querySelector<HTMLInputElement>('input[type="radio"][value="comic"]')?.checked).toBe(true);
             for (const type of selectedTypes) {
@@ -1277,7 +1274,7 @@ test("新建剧集的后续设置失败保留表单与已保存版本，重试�
         summaryOf("project-a", 4),
     );
     try {
-        view.client.setQueryDefaults(["drama", "project-a"], { gcTime: Infinity });
+        view.client.setQueryDefaults(dramaKeys.summary("project-a"), { gcTime: Infinity });
         await tap(view.container, "创建剧集");
         await edit(field(view.container, "剧集名称"), "失败后保留的名称");
         await tap(creationDialog(view.container), "新建");
@@ -1285,12 +1282,12 @@ test("新建剧集的后续设置失败保留表单与已保存版本，重试�
         expect(view.container.querySelector('[role="dialog"]')).not.toBeNull();
         expect(view.container.querySelector('[role="alert"]')?.textContent).toContain("设置暂时无法保存");
         expect(field(view.container, "剧集名称").value).toBe("失败后保留的名称");
-        expect(view.client.getQueryData<DramaSummary>(["drama", "project-a"])?.production.revision).toBe(5);
+        expect(view.client.getQueryData<DramaSummary>(dramaKeys.summary("project-a"))?.production.revision).toBe(5);
         await tap(creationDialog(view.container), "新建");
         expect(sourceWrites.map(({ input }) => input.expectedRevision)).toEqual([4, 5]);
         expect(settingsWrites.map(({ input }) => input.expectedRevision)).toEqual([5, 6]);
         expect(continued).toBe(1);
-        expect(view.client.getQueryData<DramaSummary>(["drama", "project-a"])?.production.revision).toBe(7);
+        expect(view.client.getQueryData<DramaSummary>(dramaKeys.summary("project-a"))?.production.revision).toBe(7);
     } finally {
         await view.dispose();
     }

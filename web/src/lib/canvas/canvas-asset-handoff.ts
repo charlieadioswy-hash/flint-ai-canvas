@@ -220,6 +220,11 @@ export function creationHandoffImageTurns(sessions: readonly CanvasAssistantSess
     return turns;
 }
 
+/** 已经写入素材库的结果仍可作为消息恢复依据，即使任务快照暂时没有返回 resultJson。 */
+export function creationResultStorageKeysForMessage(assets: Asset[], input: { messageId: string; taskIds: string[] }) {
+    return creationMessageResultAssets(indexCreationResultAssets(assets), input.messageId, input.taskIds).flatMap((asset) => (asset.data.storageKey ? [asset.data.storageKey] : []));
+}
+
 export function creationResultStorageKeys(assets: Asset[], input: { messageId: string; taskIds: string[]; resultUrls: string[]; resultStorageKeys?: string[] }) {
     return creationResultAssetIds(assets, input).flatMap((assetId) => {
         const asset = assets.find((candidate) => candidate.id === assetId);

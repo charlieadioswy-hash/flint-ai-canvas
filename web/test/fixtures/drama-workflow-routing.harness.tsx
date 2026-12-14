@@ -121,16 +121,6 @@ mock.module("@/components/layout/collection-toolbar", () => ({ CollectionToolbar
 mock.module("@/components/layout/workspace-state", () => ({ WorkspaceState: Box, WorkspaceLoadingState: () => <p>加载中</p>, WorkspaceErrorState: () => <p>读取失败</p>, WorkspaceNoResultsState: () => null }));
 mock.module("@/components/ui/product/relative-time", () => ({ RelativeTime: () => null }));
 mock.module("@/components/ui/base/segmented-control", () => ({ SegmentedControl: () => null }));
-mock.module("@/pages/projects/drama-shared", () => ({
-    STATUS_LABEL: { draft: "未开始", running: "制作中", paused: "已暂停", completed: "已完成" },
-    STAGE_LABEL: {},
-    formatCredits: String,
-    formatCount: String,
-    formatDuration: String,
-    sourceFormatOf: () => "novel",
-    MediaThumb: () => null,
-    StagePips: () => null,
-}));
 mock.module("@/pages/projects/studio/use-studio", () => ({
     dramaKeys: { summary: (id: string) => ["summary", id] },
     isTypingTarget: () => false,

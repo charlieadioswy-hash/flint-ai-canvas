@@ -135,6 +135,10 @@ func (w *taskLifecycleCoordinator) retryTask(userID string, id string) (*model.T
 	if errors.Is(err, repository.ErrTaskBillingReview) {
 		return nil, BadAuthRequest("上一次调用费用仍在核对中，处理完成前不能重复提交")
 	}
+	var poolErr *repository.InsufficientPoolCreditsError
+	if errors.As(err, &poolErr) {
+		return nil, BadAuthRequest(poolErr.Error())
+	}
 	if errors.Is(err, repository.ErrInsufficientCredits) {
 		return nil, BadAuthRequest("积分不足，请先使用兑换码充值")
 	}
@@ -184,6 +188,10 @@ func (w *taskLifecycleCoordinator) cancelTask(ctx context.Context, userID string
 }
 
 func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userID string, id string, intent model.TaskCancellationIntent) (*model.Task, error) {
+	return w.cancelTaskWithCommit(userID, id, intent, nil)
+}
+
+func (w *taskLifecycleCoordinator) cancelTaskWithCommit(userID, id string, intent model.TaskCancellationIntent, onQueuedCancel func(*repository.Repository) error) (*model.Task, error) {
 	s := w.service
 	switch intent.Source {
 	case model.TaskCancellationUserRequest, model.TaskCancellationParentCancelled, model.TaskCancellationParentFailed, model.TaskCancellationWorkerContext:
@@ -193,6 +201,9 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 	task, err := s.repo.TaskForUser(userID, id)
 	if err != nil {
 		return nil, err
+	}
+	if onQueuedCancel != nil && task.Status != model.TaskStatusQueued {
+		return nil, repository.ErrTaskStateConflict
 	}
 	if task.Status != model.TaskStatusQueued && task.Status != model.TaskStatusRunning {
 		if task.Status == model.TaskStatusCancelled {
@@ -227,6 +238,9 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 	// 也必须按“可能已经产生上游费用”处理。父任务失败和 worker context 属于
 	// 内部协调，仍需继续走下面的上游取消/对账流程，不能被这条 UI 规则截断。
 	if intent.Source == model.TaskCancellationUserRequest && taskUpstreamSubmitted(task) {
+		if onQueuedCancel != nil {
+			return nil, repository.ErrTaskStateConflict
+		}
 		return nil, BadAuthRequest("第三方请求已提交，任务不可取消")
 	}
 	originalStatus := task.Status
@@ -244,7 +258,19 @@ func (w *taskLifecycleCoordinator) cancelTaskWithIntent(_ context.Context, userI
 	recordTaskDiagnostic(task, "cancellation", "task_cancelled", taskSubmissionOutcome(task, notSubmitted), "reconcile_cancellation", nil)
 	intent.Diagnostic = *task.Diagnostic
 	var cancelled bool
-	if notSubmitted {
+	if onQueuedCancel != nil {
+		err = s.repo.Transaction(func(repo *repository.Repository) error {
+			applied, err := repo.CancelQueuedTaskIfCurrent(task, now, intent)
+			if err != nil {
+				return err
+			}
+			if !applied {
+				return repository.ErrTaskStateConflict
+			}
+			cancelled = true
+			return onQueuedCancel(repo)
+		})
+	} else if notSubmitted {
 		cancelled, err = s.repo.CancelTaskAndRefund(task, now, intent, "任务取消且尚未提交上游；来源："+intent.Source)
 	} else {
 		cancelled, err = s.repo.CancelTaskIfStatus(userID, id, task.Status, now, intent)

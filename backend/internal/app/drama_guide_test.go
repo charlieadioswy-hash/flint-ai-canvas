@@ -207,7 +207,7 @@ func TestDramaGuideTextEditsRejectBusyAndStaleVersions(t *testing.T) {
 	if _, err := svc.ReleaseDramaMedia("usr-drama", draft.Project.ID, ReleaseDramaMediaRequest{Target: "all"}); err == nil {
 		t.Fatal("media release cannot bypass guide confirmation")
 	}
-	if _, err := svc.ApproveDramaEpisode("usr-drama", draft.Project.ID, after.Episodes[0].ID); err == nil {
+	if _, err := svc.ApproveDramaEpisode("usr-drama", draft.Project.ID, after.Episodes[0].ID, ApproveDramaEpisodeRequest{}); err == nil {
 		t.Fatal("legacy approval cannot bypass guide confirmation")
 	}
 }
@@ -419,7 +419,7 @@ func TestDramaGuideOldImageResultOnlyEntersTakeHistory(t *testing.T) {
 	if _, err := svc.RegenerateDramaCast("usr-drama", draft.Project.ID, cast.ID, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := run.markRunning(job); err != nil {
+	if err := markDramaJobRunning(run.s.repo, job); err != nil {
 		t.Fatal(err)
 	}
 	if err := run.applyCastImage(job, &model.Task{ID: "old-image", ResultJSON: string(result)}); err != nil {
@@ -430,7 +430,7 @@ func TestDramaGuideOldImageResultOnlyEntersTakeHistory(t *testing.T) {
 		t.Fatalf("old result must not claim the new image request: %+v %v", after, err)
 	}
 	job.PayloadJSON = encodeDramaRevision(after.Revision)
-	if err := run.markRunning(job); err != nil {
+	if err := markDramaJobRunning(run.s.repo, job); err != nil {
 		t.Fatal(err)
 	}
 	after, err = svc.repo.DramaCast(draft.Project.ID, cast.ID)

@@ -4,8 +4,8 @@ import { App, Button, Checkbox, Input } from "antd";
 import { AlertTriangle, FileUp, X } from "lucide-react";
 
 import { AppModal } from "@/components/ui/product/app-modal";
-import { decodeNovelText } from "@/lib/canvas/canvas-document";
-import { EPISODE_SOURCE_CHARS, sourceChars } from "@/lib/drama/novel-parse";
+import { readDramaSourceFile } from "@/lib/drama/storyboard-file";
+import { EPISODE_SOURCE_CHARS, MAX_CHAPTER_WORDS, sourceChars } from "@/lib/drama/novel-parse";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { addDramaEpisode, getDramaChapter, updateDramaChapter, updateDramaEpisode, type DramaChapterRef, type DramaEpisodeDetail, type DramaSourceFormat } from "@/services/api/drama";
 import { useUserStore } from "@/stores/use-user-store";
@@ -16,7 +16,7 @@ import { useDramaOperationScope } from "./use-drama-operation-scope";
 // 逐集制作：在作品末尾追加一集、插到某一集前后，或修改某一集的原文与素材类型。原文修改后需要重新改编才会重写剧本。
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
-const TEXT_FILE = /\.(txt|md|markdown|csv|tsv)$/i;
+const TEXT_FILE = /\.(txt|md|markdown|csv|tsv|xlsx|json)$/i;
 
 function useTextFile(onText: (text: string, fileName: string) => void, disabled = false) {
     const { message } = App.useApp();
@@ -35,7 +35,7 @@ function useTextFile(onText: (text: string, fileName: string) => void, disabled 
         if (current.current.disabled) return;
         const request = ++generation.current;
         if (!TEXT_FILE.test(file.name)) {
-            message.warning("支持 TXT、Markdown、CSV、TSV 文本文件");
+            message.warning("支持 TXT、Markdown、Excel (.xlsx)、CSV、TSV 和分镜 JSON");
             return;
         }
         if (file.size > MAX_FILE_BYTES) {
@@ -43,7 +43,7 @@ function useTextFile(onText: (text: string, fileName: string) => void, disabled 
             return;
         }
         try {
-            const text = decodeNovelText(await file.arrayBuffer());
+            const text = await readDramaSourceFile(file, true);
             if (request === generation.current && current.current.mounted && !current.current.disabled) current.current.onText(text, file.name);
         } catch {
             if (request === generation.current && current.current.mounted) message.warning("文件读取失败，请重新选择文件");
@@ -53,7 +53,7 @@ function useTextFile(onText: (text: string, fileName: string) => void, disabled 
         <input
             ref={inputRef}
             type="file"
-            accept=".txt,.md,.markdown,.csv,.tsv,text/plain,text/markdown"
+            accept=".txt,.md,.markdown,.csv,.tsv,.xlsx,.json,text/plain,text/markdown"
             className="hidden"
             disabled={disabled}
             onChange={(event) => {
@@ -187,6 +187,7 @@ type AddEpisodeProps = {
     /** 不传时追加到末尾。 */
     placement?: EpisodePlacement;
     defaultFormat: DramaSourceFormat;
+    defaultPassthrough?: boolean;
     blockedReason?: string;
     onClose: () => void;
     onAdded: (episodeId: string, detail: DramaEpisodeDetail) => void | Promise<void>;
@@ -206,6 +207,8 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
     const [format, setFormat] = useState<DramaSourceFormat>(defaultFormat);
     const [text, setText] = useState("");
     const [revision] = useState(expectedRevision);
+    const [passthrough, setPassthrough] = useState(false);
+    const limit = format === "storyboard" && passthrough ? MAX_CHAPTER_WORDS : EPISODE_SOURCE_CHARS;
     const [submitting, setSubmitting] = useState(false);
     const [error, setError] = useState("");
     const [needsReview, setNeedsReview] = useState(false);
@@ -235,7 +238,7 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
     }, [submitting]);
     const chars = sourceChars(text);
     const add = async () => {
-        if (lock.current || formLocked || problem || !chars || chars > EPISODE_SOURCE_CHARS) return;
+        if (lock.current || formLocked || problem || !chars || chars > limit) return;
         lock.current = true;
         setSubmitting(true);
         setError("");
@@ -246,6 +249,7 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
                 text,
                 sourceFormat: format,
                 expectedRevision: revision,
+                ...(format === "storyboard" ? { passthrough } : {}),
                 ...(createDraft ? { createDraft } : {}),
                 ...(placement ? { anchorEpisodeId: placement.anchorId, position: placement.position } : {}),
             });
@@ -289,6 +293,10 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
             text={text}
             onText={(value, fileName) => {
                 setText(value);
+                if (fileName && /\.(xlsx|csv|tsv|json)$/i.test(fileName)) {
+                    setFormat("storyboard");
+                    setPassthrough(true);
+                }
                 if (fileName && !title) setTitle(fileName.replace(/\.[^.]+$/, "").slice(0, 60));
             }}
             onClose={close}
@@ -300,6 +308,11 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
             }
             notice={
                 <>
+                    {format === "storyboard" && (
+                        <Checkbox disabled={formLocked} checked={passthrough} onChange={(event) => setPassthrough(event.target.checked)}>
+                            按原分镜导入，保留镜头划分
+                        </Checkbox>
+                    )}
                     {problem ? (
                         <div className="drama-composer-notice" role="alert">
                             <AlertTriangle className="size-4 shrink-0" />
@@ -311,12 +324,12 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
             }
             footer={
                 <>
-                    <CharCounter chars={chars} limit={EPISODE_SOURCE_CHARS} />
+                    <CharCounter chars={chars} limit={limit} />
                     <span className="flex-1" />
                     <Button disabled={submitting} onClick={close}>
                         取消
                     </Button>
-                    <Button type="primary" loading={submitting} disabled={formLocked || Boolean(problem) || !chars || chars > EPISODE_SOURCE_CHARS} onClick={() => void add()}>
+                    <Button type="primary" loading={submitting} disabled={formLocked || Boolean(problem) || !chars || chars > limit} onClick={() => void add()}>
                         {placement ? "插入分集" : "新建分集"}
                     </Button>
                 </>
@@ -326,6 +339,7 @@ function AddEpisodeSession({ projectId, expectedRevision, nextNumber, createDraf
 }
 
 export function SourceEditModal({
+    passthrough,
     open,
     projectId,
     episodeId,
@@ -338,6 +352,7 @@ export function SourceEditModal({
     projectId: string;
     episodeId: string;
     episodeFormat: DramaSourceFormat;
+    passthrough?: boolean;
     chapter?: DramaChapterRef;
     onClose: () => void;
     onSaved: (rescript: boolean) => void;
@@ -356,7 +371,7 @@ export function SourceEditModal({
         setFormat(episodeFormat);
         setRescript(true);
     }, [episodeFormat, open, original]);
-    const limit = Math.max(EPISODE_SOURCE_CHARS, sourceChars(original));
+    const limit = passthrough && format === "storyboard" ? MAX_CHAPTER_WORDS : Math.max(EPISODE_SOURCE_CHARS, sourceChars(original));
     const chars = sourceChars(text);
     const changed = text !== original || format !== episodeFormat;
     const save = useMutation({

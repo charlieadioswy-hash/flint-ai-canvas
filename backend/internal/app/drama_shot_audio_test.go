@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"strings"
@@ -55,6 +56,47 @@ func saveShotAudioTestResult(t *testing.T, db *gorm.DB, taskID, resourceID strin
 	}
 	encoded, _ := json.Marshal(map[string]any{"mode": "audio", "audio": map[string]any{"resourceId": resourceID, "storageKey": "resource:" + resourceID}})
 	if err := db.Model(&model.Task{}).Where("id = ?", taskID).Updates(map[string]any{"status": model.TaskStatusSucceeded, "result_json": string(encoded)}).Error; err != nil {
+		t.Fatal(err)
+	}
+}
+
+func shotAudioTestWAV(samples []int16) []byte {
+	data := make([]byte, 44+len(samples)*2)
+	copy(data, "RIFF")
+	binary.LittleEndian.PutUint32(data[4:8], uint32(len(data)-8))
+	copy(data[8:16], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(data[16:20], 16)
+	binary.LittleEndian.PutUint16(data[20:22], 1)
+	binary.LittleEndian.PutUint16(data[22:24], 1)
+	binary.LittleEndian.PutUint32(data[24:28], 8000)
+	binary.LittleEndian.PutUint32(data[28:32], 16000)
+	binary.LittleEndian.PutUint16(data[32:34], 2)
+	binary.LittleEndian.PutUint16(data[34:36], 16)
+	copy(data[36:40], "data")
+	binary.LittleEndian.PutUint32(data[40:44], uint32(len(samples)*2))
+	for i, sample := range samples {
+		binary.LittleEndian.PutUint16(data[44+i*2:], uint16(sample))
+	}
+	return data
+}
+
+func saveMeasuredShotAudioTestResult(t *testing.T, s *Service, db *gorm.DB, taskID, resourceID string, durationMs int64) {
+	t.Helper()
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg unavailable")
+	}
+	saveShotAudioTestResult(t, db, taskID, resourceID)
+	data := shotAudioTestWAV(make([]int16, 8*durationMs))
+	dir := filepath.Join(s.dataDir, "resources")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, resourceID), data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Model(&model.Resource{}).Where("id = ?", resourceID).Updates(map[string]any{
+		"provider": "local", "object_key": resourceID, "size": len(data), "mime_type": "audio/wav", "duration_ms": durationMs,
+	}).Error; err != nil {
 		t.Fatal(err)
 	}
 }
@@ -192,7 +234,7 @@ func TestDramaAudioPerSecondQuotesAndSettlesMeasuredDuration(t *testing.T) {
 				if err != nil || !order.ChargeLimitSet || order.ChargeLimitMicrocredits != quoted || order.ReservedAmountMicrocredits != quoted {
 					t.Fatalf("reserved order = %+v, %v", order, err)
 				}
-				saveShotAudioTestResult(t, db, task.ID, "tts-output")
+				saveMeasuredShotAudioTestResult(t, s, db, task.ID, "tts-output", 2200)
 				if err := s.terminalCoordinator().handleSuccess(task); err != nil {
 					t.Fatal(err)
 				}
@@ -226,10 +268,7 @@ func TestDramaAudioReviewSettlesWithinOriginalAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	saveShotAudioTestResult(t, db, task.ID, "long-audio")
-	if err := db.Model(&model.Resource{}).Where("id = ?", "long-audio").Update("duration_ms", 12000).Error; err != nil {
-		t.Fatal(err)
-	}
+	saveMeasuredShotAudioTestResult(t, s, db, task.ID, "long-audio", 12000)
 	if err := s.terminalCoordinator().handleSuccess(task); err == nil {
 		t.Fatal("over-limit audio should require review")
 	}
@@ -261,7 +300,7 @@ func TestDramaRefundedAudioRecoveryUsesMeasuredDuration(t *testing.T) {
 	if err := s.repo.RefundBillingOrder(task.BillingOrderID, "failed"); err != nil {
 		t.Fatal(err)
 	}
-	saveShotAudioTestResult(t, db, task.ID, "recovered-audio")
+	saveMeasuredShotAudioTestResult(t, s, db, task.ID, "recovered-audio", 2200)
 	task, err = s.repo.Task(task.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -470,25 +509,7 @@ func TestDramaShotAudioAssetPackageStreamsRealSelectedEpisodeAudio(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	wave := func(samples []int16) []byte {
-		data := make([]byte, 44+len(samples)*2)
-		copy(data, "RIFF")
-		binary.LittleEndian.PutUint32(data[4:8], uint32(len(data)-8))
-		copy(data[8:16], "WAVEfmt ")
-		binary.LittleEndian.PutUint32(data[16:20], 16)
-		binary.LittleEndian.PutUint16(data[20:22], 1)
-		binary.LittleEndian.PutUint16(data[22:24], 1)
-		binary.LittleEndian.PutUint32(data[24:28], 8000)
-		binary.LittleEndian.PutUint32(data[28:32], 16000)
-		binary.LittleEndian.PutUint16(data[32:34], 2)
-		binary.LittleEndian.PutUint16(data[34:36], 16)
-		copy(data[36:40], "data")
-		binary.LittleEndian.PutUint32(data[40:44], uint32(len(samples)*2))
-		for i, sample := range samples {
-			binary.LittleEndian.PutUint16(data[44+i*2:], uint16(sample))
-		}
-		return data
-	}
+	wave := shotAudioTestWAV
 	firstBytes, secondBytes := wave([]int16{0, 1000, -1000, 2000, -2000, 0}), wave([]int16{0, 3000, -3000, 4000, -4000, 0})
 	upload := func(identity string, data []byte) *model.Resource {
 		t.Helper()

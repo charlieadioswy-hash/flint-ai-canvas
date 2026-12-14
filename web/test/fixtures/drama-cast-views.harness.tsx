@@ -1,4 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { Window } from "happy-dom";
 import { createElement, type ReactNode } from "react";
 import { create } from "zustand";
@@ -364,7 +365,7 @@ test("版本更新后旧报价迟到不会启用生成，必须展示当前版�
     rows = [view({ revision: 2 })];
     revision = 4;
     await act(async () => {
-        await Promise.all([ui.client.refetchQueries({ queryKey: ["drama-cast-views"] }), ui.client.refetchQueries({ queryKey: ["drama", "project-a"] })]);
+        await Promise.all([ui.client.refetchQueries({ queryKey: ["drama-cast-views"] }), ui.client.refetchQueries({ queryKey: dramaKeys.summary("project-a") })]);
         await settle();
     });
     await act(async () => {

@@ -63,7 +63,7 @@ func TestDramaBiblePreservesDefinedCharacterAndExtractsOthers(t *testing.T) {
 		t.Fatalf("ordinary source extraction must remain available: %+v", extracted)
 	}
 	run.casts = casts
-	summary := run.castSummary("character", 30)
+	summary := run.castSummary("character", 30, nil)
 	if !strings.Contains(summary, definition) || !strings.Contains(summary, "蓝色校服") {
 		t.Fatalf("later script context must receive full character definitions: %s", summary)
 	}
@@ -134,7 +134,7 @@ func TestDramaBiblePreservesImportedTitleDefinitionWithoutHostMarkers(t *testing
 				t.Fatalf("saved definition must retain the original title and reject invented fields: %+v", cast)
 			}
 			run.casts = casts
-			if summary := run.castSummary("character", 30); !strings.Contains(summary, definition) || strings.Contains(summary, "## [1]") {
+			if summary := run.castSummary("character", 30, nil); !strings.Contains(summary, definition) || strings.Contains(summary, "## [1]") {
 				t.Fatalf("later script context must receive the original definition without host markers: %s", summary)
 			}
 			return

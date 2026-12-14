@@ -89,6 +89,10 @@ func TestChannelWebsiteMigrationUpgradesPreviousVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sqlDB.Close() })
+	if err := db.AutoMigrate(&model.DramaEpisode{}, &model.DramaShot{}, &model.DramaJob{}, &model.DramaSegment{}, &model.DramaTake{}, &model.ApiCallLog{}); err != nil {
+		t.Fatal(err)
+	}
+	createPreMembershipTables(t, db)
 	if err := db.AutoMigrate(&schemaMigration{}, &model.ModelChannel{}); err != nil {
 		t.Fatal(err)
 	}

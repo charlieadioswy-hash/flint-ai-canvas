@@ -11,6 +11,43 @@ import (
 	"yingce/backend/internal/production"
 )
 
+func TestDramaTextCatalogReturnsEachModelsConfiguredIcon(t *testing.T) {
+	service, db, _, _ := creationTestService(t)
+	features := defaultFeatureAvailability()
+	features.FrontendModelsEnabled = true
+	saveAdmissionFeatures(t, service, features)
+	if err := db.Model(&model.ChannelModel{}).Where("id = ?", "cm").Update("icon", "openai").Error; err != nil {
+		t.Fatal(err)
+	}
+	spec, err := CapabilitySpecFromModelCapabilityConfig(DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceChatCompletion), "text-test"), "text")
+	if err != nil {
+		t.Fatal(err)
+	}
+	logical, err := service.SaveAdminLogicalModel(&model.User{ID: "admin", Role: model.UserRoleAdmin}, "", LogicalModelRequest{
+		Code: "studio-text", Name: "制作文本", Icon: "gemini", Capability: "text", Enabled: true, PricePolicy: "channel",
+		CapabilitySpec: spec, Routes: []LogicalRouteRequest{{ChannelModelID: "cm", Enabled: true, Weight: 1}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := service.DramaModelCatalog("user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var directIcon, logicalIcon string
+	for _, option := range catalog.Options["text"] {
+		switch {
+		case option.Choice.ChannelID == "channel" && option.Choice.ModelKey == "text-test":
+			directIcon = option.Icon
+		case option.Choice.LogicalModelID == logical.ID:
+			logicalIcon = option.Icon
+		}
+	}
+	if directIcon != "openai" || logicalIcon != "gemini" {
+		t.Fatalf("channel icon = %q, logical model icon = %q", directIcon, logicalIcon)
+	}
+}
+
 func TestDramaCatalogAcceptsRequiredReference(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	video := dramaVideoFixture()
@@ -273,7 +310,7 @@ func TestEstimateDramaPricesOneVideoPerShot(t *testing.T) {
 		estimate, err := svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 2, WordCount: 4000, Settings: settings})
 		// Only video is priced. Each episode has 18 requests at 10 microcredits
 		// per second. The usual estimate uses 5s, and the budget covers 10s.
-		if err != nil || estimate.Episodes != 2 || estimate.Shots != 36 || estimate.Videos != 36 || estimate.TextCalls != 22 ||
+		if err != nil || estimate.Episodes != 2 || estimate.Shots != 36 || estimate.Videos != 36 || estimate.TextCalls != 21 ||
 			!estimate.Priced || estimate.MinMicrocredits != 1620 || estimate.SampleMicrocredit != 900 || estimate.MaxMicrocredits != 5040 {
 			t.Fatalf("mode %q estimate: %+v, error: %v", mode, estimate, err)
 		}
@@ -281,7 +318,7 @@ func TestEstimateDramaPricesOneVideoPerShot(t *testing.T) {
 	video.Duration.Values, video.Duration.Default = []int{8, 12}, 8
 	setDramaVideoCapability(t, svc, fake, video)
 	estimate, err := svc.EstimateDrama("usr-drama", DramaEstimateRequest{ChapterCount: 2, WordCount: 4000, Settings: settings})
-	if err != nil || estimate.Videos != 36 || estimate.TextCalls != 22 || estimate.SampleMicrocredit != 1440 || estimate.MaxMicrocredits != 6048 {
+	if err != nil || estimate.Videos != 36 || estimate.TextCalls != 21 || estimate.SampleMicrocredit != 1440 || estimate.MaxMicrocredits != 6048 {
 		t.Fatalf("estimate with eight- and twelve-second model options: %+v, error: %v", estimate, err)
 	}
 	settings.Storyboard.Pacing = production.PacingSlow

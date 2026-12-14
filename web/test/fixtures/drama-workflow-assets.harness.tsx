@@ -1570,6 +1570,9 @@ test("批量录入标记作品已有资产，移除候选后只保存勾选的�
         expect(view.changed).toEqual(["project-a"]);
 
         assetImportSaveConflict = false;
+        // 冲突后作品版本更新，本集配置重新读取完成才能再次提交。
+        await act(settle);
+        expect(button(dialog, "确认新增").disabled).toBe(false);
         await click(button(dialog, "确认新增"));
         expect(assetImportSaves.at(-1)?.input).toEqual({ kind: "character", assets: [included], episodeId: "episode-1", expectedRevision: 5 });
         expect(createCalls).toHaveLength(0);

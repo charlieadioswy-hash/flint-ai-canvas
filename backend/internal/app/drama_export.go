@@ -364,6 +364,7 @@ type dramaAssetIncludes struct {
 
 type dramaAssetCast struct {
 	Kind              string   `json:"kind"`
+	Category          string   `json:"category,omitempty"`
 	Name              string   `json:"name"`
 	Aliases           []string `json:"aliases,omitempty"`
 	Role              string   `json:"role,omitempty"`
@@ -499,7 +500,7 @@ func (s *Service) packDramaCasts(userID, projectID, root string, casts []model.D
 			continue
 		}
 		item := dramaAssetCast{
-			Kind: cast.Kind, Name: cast.Name, Aliases: decodeStringList(cast.AliasesJSON), Role: cast.Role,
+			Kind: cast.Kind, Category: cast.Category, Name: cast.Name, Aliases: decodeStringList(cast.AliasesJSON), Role: cast.Role,
 			Description: cast.Description, Appearance: cast.Appearance, VoiceInstructions: cast.VoiceInstructions,
 		}
 		label := cast.Name

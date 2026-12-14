@@ -165,11 +165,12 @@ describe("workspace wallet entry", () => {
     test("limits topbar credit controls to team workspaces", () => {
         const topBar = source("../src/components/layout/workspace-top-bar.tsx");
 
-        expect(topBar).toContain("const showTeamWallet = creditsEnabled && teamsEnabled && user && teamId;");
+        expect(topBar).toContain("const showTeamWallet = creditsEnabled && teamsEnabled && user && teamId && !compact;");
         expect(topBar).toMatch(/\{showTeamWallet && \(\s*<div className="app-workspace-topbar-wallet">/);
         expect(topBar).toContain("onClick={openSpaceDirectory}");
         expect(topBar).toContain("to={`/teams/${encodeURIComponent(teamId)}/wallet`}");
-        expect(topBar).toContain("onClick={openTeamInvitations}");
+        expect(topBar).toContain("<TeamInvitationTrigger userId={user.id} />");
+        expect(source("../src/components/layout/team-invitation-center.tsx")).toContain("onClick={openTeamInvitations}");
         expect(topBar).not.toContain("openWorkspaceWallet");
     });
 });

@@ -77,6 +77,7 @@ export function applyAgentEvent(
                       spentCredits: Number(payload.spentCredits || 0),
                       step: Number(payload.step || 0),
                       approval: snapshotApproval,
+                      pendingPageObservation: payload.pendingPageObservation as AgentRun["pendingPageObservation"],
                   }
                 : current,
         );
@@ -121,6 +122,12 @@ export function applyAgentEvent(
                 }),
             );
         }
+        if (payload.decision === "approve") {
+            const preview = payload.preview as { kind?: string; title?: string } | undefined;
+            if (preview?.title && ["workspace_form", "workspace_canvas", "admin_channel", "drama_settings", "drama_shot"].includes(preview.kind || "")) {
+                setMessages((current) => appendUniqueMessage(current, { id: event.eventId, role: "system", text: `已同意${preview.title}` }));
+            }
+        }
         return;
     }
     if (event.type === "progress_summary") {
@@ -163,6 +170,19 @@ export function applyAgentEvent(
             next[index] = message;
             return next;
         });
+        return;
+    }
+    if (event.type === "page_observation_requested") {
+        setMessages((current) => appendUniqueMessage(current, { id: event.eventId, role: "system", text: text || "等待浏览器页面回执" }));
+        return;
+    }
+    if (event.type === "page_observation") {
+        const message: CloudAgentChatMessage = { id: event.eventId, role: "tool", title: String(payload.toolName || "workspace_page_control"), text, detail: { ...payload, eventType: event.type } };
+        setMessages((current) => appendUniqueMessage(current, message));
+        return;
+    }
+    if (event.type === "page_observation_timeout") {
+        setMessages((current) => appendUniqueMessage(current, { id: event.eventId, role: "error", title: "页面操作未确认", text: text || "页面没有及时回传结果，操作是否完成无法确认" }));
         return;
     }
     if (event.type === "user_interjection") {
@@ -355,6 +375,7 @@ export function applyAgentEvent(
     }
     // 这两个工具成功时已有专门的记忆卡片和安装卡片，不再重复渲染通用工具行；失败仍按工具行展示。
     if (event.type === "tool_completed" && (payload.toolName === "memory_update" || payload.toolName === "skill_recommend")) return;
+    if (event.type === "tool_completed" && toolDetailRecord(payload.result).cacheReplay === true) return;
     if (event.type === "canvas_undone") {
         setMessages((current) =>
             current.map((item) => {

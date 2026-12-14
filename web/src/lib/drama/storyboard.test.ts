@@ -20,14 +20,14 @@ test("storyboard rules mirror the backend", () => {
     const fast = normalizeStoryboard({ pacing: "fast", dialogue: "dense", segmentMode: "fixed", segmentSeconds: 10 });
     assert.equal(shotTarget(fast, 300), 60);
     assert.equal(lineTarget(fast, 300), 60);
-    assert.deepEqual(segmentLimits(fast, 15), { mode: "fixed", min: 10, max: 10 });
-    assert.deepEqual(segmentLimits(normalizeStoryboard({ segmentMode: "fixed", segmentSeconds: 30 }), 15), { mode: "fixed", min: 15, max: 15 });
+    assert.deepEqual(segmentLimits(fast, 15), { mode: "fixed", min: 10, max: 10, targetSeconds: 10 });
+    assert.deepEqual(segmentLimits(normalizeStoryboard({ segmentMode: "fixed", segmentSeconds: 30 }), 15), { mode: "fixed", min: 15, max: 15, targetSeconds: 15 });
     const defaults = normalizeStoryboard({});
-    assert.deepEqual(segmentLimits(defaults, 15), { mode: "story", min: 10, max: 0 });
+    assert.deepEqual(segmentLimits(defaults, 15), { mode: "story", min: 10, max: 0, targetSeconds: 0 });
     assert.equal(shotTarget(defaults, 90), 18);
     const range = normalizeStoryboard({ segmentMode: "range", segmentMinSeconds: 20, segmentMaxSeconds: 8 });
     assert.deepEqual([range.segmentMinSeconds, range.segmentMaxSeconds], [8, 20]);
-    assert.deepEqual(segmentLimits(range, 15), { mode: "range", min: 8, max: 15 });
+    assert.deepEqual(segmentLimits(range, 15), { mode: "range", min: 8, max: 15, targetSeconds: 11 });
     assert.equal(segmentTargetSeconds(segmentLimits(range, 15)), 11);
     assert.equal(normalizeStoryboard({ segmentSeconds: 2 }).segmentSeconds, 4);
     assert.equal(normalizeStoryboard({ segmentSeconds: 600 }).segmentSeconds, 60);

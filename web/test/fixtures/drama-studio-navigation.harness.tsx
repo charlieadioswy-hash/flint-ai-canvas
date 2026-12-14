@@ -2,7 +2,7 @@ import { afterAll, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { ButtonHTMLAttributes, ReactNode } from "react";
-import type { DramaCast, DramaEpisodeDetail, DramaJob, DramaShot, DramaSummary } from "@/services/api/drama";
+import type { DramaCast, DramaEpisodeDetail, DramaJob, DramaSegment, DramaShot, DramaSummary } from "@/services/api/drama";
 import type { CastEditorDialogProps } from "@/pages/projects/studio/cast-editor-dialog";
 import type { EpisodeEmpty } from "@/pages/projects/studio/storyboard";
 import { dramaKeys } from "@/lib/drama/drama-query-keys";
@@ -17,7 +17,9 @@ const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { MemoryRouter, Route, Routes, useLocation, useNavigate } = await import("react-router");
 type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> & { type?: string; size?: string; shape?: string; icon?: ReactNode; loading?: boolean };
+const antd = await import("antd");
 mock.module("antd", () => ({
+    ...antd,
     App: { useApp: () => ({ message: { success() {}, error() {} }, modal: { confirm() {} } }) },
     Button: ({ type: _type, size: _size, shape: _shape, loading, icon, children, ...props }: ButtonProps) => (
         <button {...props} type="button" disabled={loading || props.disabled}>
@@ -35,17 +37,10 @@ mock.module("@/pages/projects/workflow-batch", () => ({ WorkflowBatch: () => nul
 mock.module("@/pages/projects/workflow-storyboard-draft", () => ({ WorkflowStoryboardDraft: () => null }));
 mock.module("@/pages/projects/studio/drama-media-action-dialog", () => ({ DramaMediaActionDialog: () => null }));
 mock.module("@/pages/projects/studio/use-drama-media-action", () => ({ useDramaMediaAction: () => ({ state: { submitting: false }, requestVideo() {} }) }));
-mock.module("@/pages/projects/drama-shared", () => ({
-    formatCount: (value: number) => String(value),
-    formatDuration: (value: number) => String(value),
-    sourceFormatOf: () => "novel",
-    StagePips: () => null,
-    STAGE_LABEL: { review: "待审阅" },
-    STATUS_LABEL: { running: "运行中" },
-}));
 for (const [path, names] of [
     ["panels", ["CastPanel", "InboxPanel", "SettingsPanel"]],
     ["episode-delete-modal", ["EpisodeDeleteModal"]],
+    ["episode-rewrite-modal", ["EpisodeRewriteModal"]],
     ["episode-rail", ["EpisodeRail"]],
     ["episode-source", ["AddEpisodeModal"]],
     ["asset-transfer", ["AssetImportModal", "AssetPackageModal"]],
@@ -99,7 +94,7 @@ const approvals: string[] = [];
 mock.module("@/services/api/drama", () => ({
     approveDramaEpisode: async (_projectId: string, episodeId: string) => {
         approvals.push(episodeId);
-        return {};
+        return { ...detail, episode: { ...detail.episode, approved: true } };
     },
     composeDramaEpisode: noopRequest,
     formatDramaInboxCount: String,
@@ -126,7 +121,7 @@ mock.module("@/services/api/drama", () => ({
 const episode = { id: "episode", projectId: "project", number: 1, title: "序章", stage: "review", stats: { segments: 1 }, shotCount: 1 };
 const summary = {
     project: { id: "project", name: "真实制作台导航" },
-    production: { status: "running", guideStep: "completed", planDone: true, settings: { assets: { characterRatio: "9:16" }, models: { video: {} }, reviewMode: "auto" } },
+    production: { status: "running", chapterCount: 1, guideStep: "completed", planDone: true, settings: { assets: { characterRatio: "9:16" }, models: { video: {} }, reviewMode: "auto" } },
     episodes: [episode],
     inbox: [],
     jobCounts: {},
@@ -225,6 +220,7 @@ for (const search of ["tab=script", "tab=final", "view=cast", "view=inbox", "vie
 
 test("确认本集后进入分镜，提示用户逐镜生成", async () => {
     summary.production.settings.reviewMode = "every";
+    detail.segments = [{ index: 0, videoPrompt: "镜头推进", promptStatus: "ready" } as DramaSegment];
     const view = await fixture("tab=script");
     try {
         await act(() => clickLabel(view.host, "确认并进入分镜"));
@@ -235,6 +231,7 @@ test("确认本集后进入分镜，提示用户逐镜生成", async () => {
         expect(view.host.textContent).toContain("进入分镜逐镜生成视频");
     } finally {
         summary.production.settings.reviewMode = "auto";
+        detail.segments = [];
         await view.close();
     }
 });

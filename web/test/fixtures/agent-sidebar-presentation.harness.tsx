@@ -59,7 +59,7 @@ const { canvasThemes } = await import("@/lib/canvas-theme");
 const theme = canvasThemes.light;
 const initialDock = { ...useGlobalAgentStore.getState().dock };
 const noop = () => {};
-const canvas = { canvasId: "sidebar-canvas", nodeCount: 1, selectedNodeIds: [], references: [] };
+const canvas = { canvasId: "sidebar-canvas", hasCloudRevision: true, nodeCount: 1, selectedNodeIds: [], references: [] };
 const preset: SkillPreset = { presetId: "story", name: "短片起步组合", scene: "film", skillIds: ["story-skill"], rationale: "先梳理短片结构", source: "test", evidence: "fixture", upgrade: "" };
 const presetBuckets = [{ key: "film", label: "影视创作", presets: [preset], skills: [] }];
 const curationState = { curation: null, error: "", retry: noop };
@@ -564,7 +564,7 @@ test("历史按本地日期分组，搜索人类可读的标题和摘要，保�
     expect(host.querySelector('[aria-current="page"]')?.textContent).toContain("留白用 CUT 转场");
     expect(host.textContent).toContain("草稿 · 改用长镜头");
     expect(host.textContent).not.toContain("不显示的推理");
-    expect(host.querySelectorAll(".canvas-agent-history-delete")).toHaveLength(1);
+    expect(host.querySelectorAll(".canvas-agent-history-delete")).toHaveLength(2);
     const search = host.querySelector<HTMLInputElement>('[aria-label="搜索标题或摘要"]')!;
     const filter = async (value: string) =>
         act(async () => {

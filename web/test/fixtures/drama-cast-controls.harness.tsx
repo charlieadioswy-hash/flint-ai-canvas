@@ -27,7 +27,7 @@ for (const [key, value] of Object.entries({
 const { act } = await import("react");
 const { createRoot } = await import("react-dom/client");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
-const { App } = await import("antd");
+const { App, ConfigProvider } = await import("antd");
 const { CastLooks } = await import("../../src/pages/projects/studio/cast-looks");
 const { CastVoicePreview } = await import("../../src/pages/projects/studio/cast-voice");
 const { ReferenceBoard } = await import("../../src/pages/projects/studio/segment-references");
@@ -584,9 +584,11 @@ async function renderReferences(onSave: (patch: DramaSegmentReferencePatch) => P
     await act(async () =>
         root.render(
             <QueryClientProvider client={client}>
-                <App>
-                    <ReferenceBoard projectId="project" segment={currentSegment} shots={[]} castById={castById} busy={false} onSave={onSave} onOpenCast={onOpenCast} onOpenAssets={onOpenAssets} />
-                </App>
+                <ConfigProvider theme={{ token: { motion: false } }}>
+                    <App>
+                        <ReferenceBoard projectId="project" segment={currentSegment} shots={[]} castById={castById} busy={false} onSave={onSave} onOpenCast={onOpenCast} onOpenAssets={onOpenAssets} />
+                    </App>
+                </ConfigProvider>
             </QueryClientProvider>,
         ),
     );
@@ -709,15 +711,15 @@ async function selectReferenceKind(kind: string, menu: ParentNode) {
     expect(filter?.getAttribute("aria-checked")).toBe("true");
 }
 
-test("asset drawer keeps failed additions and removals uncommitted", async () => {
+test("asset modal keeps failed additions and removals uncommitted", async () => {
     const save = mock(async () => {
         throw new Error("保存失败");
     });
     await renderReferences(save);
     await click("项目资产窗口");
-    const drawer = document.querySelector(".drama-asset-drawer")!;
-    const menu = drawer.querySelector('[aria-label="搜索参考资产"]')!;
-    expect(drawer.textContent).toContain("项目资产 · 选择本段参考");
+    const modal = document.querySelector(".drama-asset-drawer")!;
+    const menu = modal.querySelector('[aria-label="搜索参考资产"]')!;
+    expect(modal.textContent).toContain("项目资产 · 选择本段参考");
     await click("添加参考图王府大厅", menu);
     expect(save).toHaveBeenLastCalledWith({ referenceCastIds: ["hero", "hall"] });
     expect(menu.querySelector('[aria-label="添加参考图王府大厅"]')?.getAttribute("aria-pressed")).toBe("false");
@@ -729,13 +731,13 @@ test("asset drawer keeps failed additions and removals uncommitted", async () =>
     expect(host.querySelector('[aria-label="参考资产缩略图"]')?.textContent).toContain("主角");
 });
 
-test("asset drawer links to the project episode audit without changing references", async () => {
+test("asset modal links to the project episode audit without changing references", async () => {
     const save = mock(async () => {});
     const openAssets = mock(() => {});
     await renderReferences(save, segment, undefined, openAssets);
     await click("项目资产窗口");
-    const drawer = document.querySelector(".drama-asset-drawer")!;
-    await click("按集核查", drawer);
+    const modal = document.querySelector(".drama-asset-drawer")!;
+    await click("按集核查", modal);
     expect(openAssets).toHaveBeenCalledTimes(1);
     expect(save).not.toHaveBeenCalled();
     expect(host.querySelector('[aria-expanded="false"]')?.textContent).toContain("项目资产窗口");

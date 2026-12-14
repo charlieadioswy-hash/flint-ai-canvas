@@ -103,6 +103,7 @@ func (s *Service) dramaVideoAssetInstructions(repo *repository.Repository, userI
 	audioLabels := map[string]string{}
 	if generateAudio && config.Operation == "reference_to_video" && len(config.ReferenceResourceIDs) > 0 && profile.MaxAudios > 0 {
 		sampleLabels := map[string]string{}
+		var totalAudioMs int64
 		for _, speakerID := range speakers {
 			cast := byID[speakerID]
 			if cast.VoiceSampleResourceID == "" {
@@ -119,7 +120,7 @@ func (s *Service) dramaVideoAssetInstructions(repo *repository.Repository, userI
 			if resourceErr != nil && !errors.Is(resourceErr, gorm.ErrRecordNotFound) {
 				return "", nil, resourceErr
 			}
-			if resourceErr == nil && resource.Kind == "audio" && resource.Status == model.ResourceStatusReady && (profile.MaxAudioSeconds <= 0 || resource.DurationMs <= int64(profile.MaxAudioSeconds)*1000) {
+			if resourceErr == nil && resource.Kind == "audio" && resource.Status == model.ResourceStatusReady && addReferenceDuration(&totalAudioMs, resource.DurationMs, profile.MaxTotalAudioDuration) {
 				label := fmt.Sprintf("参考音频%d", len(audios)+1)
 				audioLabels[speakerID], sampleLabels[resource.ID] = label, label
 				audios = append(audios, map[string]any{"id": label, "name": label, "type": resource.MimeType, "mimeType": resource.MimeType, "storageKey": "resource:" + resource.ID, "bytes": resource.Size, "durationMs": resource.DurationMs})

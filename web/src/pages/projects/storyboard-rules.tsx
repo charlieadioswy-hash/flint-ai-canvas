@@ -240,6 +240,7 @@ export function StoryboardRules({
     episodeSeconds,
     onEpisodeSecondsChange,
     maxVideoSeconds,
+    videoDuration,
     videoModelLabel,
     bare,
 }: {
@@ -248,6 +249,7 @@ export function StoryboardRules({
     episodeSeconds: number;
     onEpisodeSecondsChange?: (seconds: number) => void;
     maxVideoSeconds?: number;
+    videoDuration?: import("@/services/api/drama").DramaModelOption["videoDuration"];
     videoModelLabel?: string;
     bare?: boolean;
 }) {
@@ -283,7 +285,7 @@ export function StoryboardRules({
             }}
         />
     );
-    const limits = segmentLimits(rules, maxVideoSeconds);
+    const limits = segmentLimits(rules, maxVideoSeconds, videoDuration);
     const target = segmentTargetSeconds(limits);
     const modelName = videoModelLabel || "视频模型";
     // 用户填的秒数超过模型单次上限时按上限执行，明确告诉用户而不是静默改值。

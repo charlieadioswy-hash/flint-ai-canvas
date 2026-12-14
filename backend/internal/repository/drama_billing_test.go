@@ -127,7 +127,7 @@ func TestDramaBillingTotalsGroupPipelineAndCanvasPerProject(t *testing.T) {
 func TestDramaBillingTotalsRetainPaidAttemptsAfterRetry(t *testing.T) {
 	repo, db := newDramaBillingRepository(t)
 	const user, drama = "user-1", "drama-1"
-	if err := db.AutoMigrate(&model.TaskTextDelta{}); err != nil {
+	if err := db.AutoMigrate(&model.TaskTextDelta{}, &model.TaskResourceReference{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Create(&model.CreditAccount{UserID: user, AvailableMicrocredits: 1_000_000}).Error; err != nil {

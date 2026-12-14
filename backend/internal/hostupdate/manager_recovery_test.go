@@ -191,6 +191,12 @@ func TestUpdateSuccessRequiresPersistedState(t *testing.T) {
 
 func TestRollbackCanRetryAfterDatabaseRestoreFailure(t *testing.T) {
 	m := updateTestManager(t)
+	if err := replaceFile(m.composePath(), m.previousComposePath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceFile(m.envPath(), m.previousEnvPath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	backup, err := m.createBackup("v1.0.0")
 	if err != nil {
 		t.Fatal(err)
@@ -253,6 +259,12 @@ func useRestoreTestDocker(t *testing.T, m *Manager) {
 
 func TestRollbackPublicStartupAndCompletionRequirePersistedState(t *testing.T) {
 	m := updateTestManager(t)
+	if err := replaceFile(m.composePath(), m.previousComposePath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := replaceFile(m.envPath(), m.previousEnvPath(), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	backup, err := m.createBackup("v1.0.0")
 	if err != nil {
 		t.Fatal(err)

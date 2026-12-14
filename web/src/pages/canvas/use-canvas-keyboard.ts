@@ -30,6 +30,7 @@ type UseCanvasKeyboardOptions = {
     deleteNodes: (ids: Set<string>) => void;
     deleteConnection: (connectionId: string) => void;
     deselectCanvas: () => void;
+    onExitReferencePick?: () => void;
     zoomCanvasIn: () => void;
     zoomCanvasOut: () => void;
     focusMode: boolean;
@@ -77,6 +78,7 @@ export function useCanvasKeyboard({
     deleteNodes,
     deleteConnection,
     deselectCanvas,
+    onExitReferencePick,
     zoomCanvasIn,
     zoomCanvasOut,
     focusMode,
@@ -117,8 +119,10 @@ export function useCanvasKeyboard({
                 if (!event.repeat) void saveCanvasProject({ requireRemote: false });
                 return;
             }
-            if (isModifierShortcut && !event.altKey && key === "f") {
-                if (target?.closest(".ant-modal-wrap, .ant-popover")) return;
+            // Ctrl/Cmd+F is the normal shortcut; Ctrl/Cmd+F5 is also accepted
+            // for canvas users whose browser or desktop maps search to F5.
+            if (isModifierShortcut && !event.altKey && (key === "f" || event.code === "F5")) {
+                if (target?.closest(".ant-modal-wrap, .ant-dropdown, .ant-popover")) return;
                 event.preventDefault();
                 event.stopPropagation();
                 if (!event.repeat) {
@@ -127,9 +131,10 @@ export function useCanvasKeyboard({
                 }
                 return;
             }
-            if (isTextEditingTarget) return;
+            const isReferencePickEscape = event.key === "Escape" && Boolean(onExitReferencePick);
+            if (isTextEditingTarget && !isReferencePickEscape) return;
             const isCanvasControlTarget = Boolean(target?.closest("[data-canvas-no-zoom]"));
-            if (isCanvasControlTarget && !(isModifierShortcut && !event.altKey && (key === "c" || key === "v"))) return;
+            if (isCanvasControlTarget && !isReferencePickEscape && !(isModifierShortcut && !event.altKey && (key === "c" || key === "v"))) return;
             if (event.altKey && !isModifierShortcut && key === "l") {
                 event.preventDefault();
                 if (!event.repeat && selectedNodeIdsRef.current.size > 0) beginBatchConnection();
@@ -197,6 +202,13 @@ export function useCanvasKeyboard({
                     (overlay) => overlay.getClientRects().length > 0 && window.getComputedStyle(overlay).visibility !== "hidden" && !overlay.closest('[hidden], [aria-hidden="true"], [inert]'),
                 );
                 if (hasFocusOverlay) return;
+                if (onExitReferencePick) {
+                    if (document.querySelector("[data-canvas-resource-mention-menu]")) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onExitReferencePick();
+                    return;
+                }
                 if (focusMode && !selectedNodeIdsRef.current.size) {
                     event.stopPropagation();
                     exitFocusMode();
@@ -243,6 +255,7 @@ export function useCanvasKeyboard({
         fitCanvasSelection,
         focusMode,
         nodesRef,
+        onExitReferencePick,
         onOpenSearch,
         pasteCopiedNodes,
         pasteSystemClipboard,

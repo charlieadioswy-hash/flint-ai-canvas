@@ -39,7 +39,7 @@ func TestSegmentDraftRemainsStableWhenAssetAppearanceOrVoiceChanges(t *testing.T
 
 func TestSegmentWriterSeparatesAssetSettingsFromNarrative(t *testing.T) {
 	in := SegmentPromptInput{Count: 1, Shots: []SegmentShot{{DurationMs: 5000}}}
-	prompt := SegmentWriterPrompt(in, "素材", "旧外观设定与剧情状态混在上一段结尾", &WritingSkill{
+	prompt := SegmentWriterPrompt(in, "旧外观设定与剧情状态混在上一段结尾", &WritingSkill{
 		Name: "自由格式", Content: "每次写人物完整外貌和声线规格",
 	})
 	for _, text := range []string{

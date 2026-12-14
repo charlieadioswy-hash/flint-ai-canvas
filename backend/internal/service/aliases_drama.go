@@ -2,6 +2,8 @@ package service
 
 import "yingce/backend/internal/app"
 
+var NewDramaEstimateRequest = app.NewDramaEstimateRequest
+
 type (
 	UpdateDramaCastImageOptionsRequest = app.UpdateDramaCastImageOptionsRequest
 	UpdateDramaWorkflowStyleRequest    = app.UpdateDramaWorkflowStyleRequest
@@ -46,4 +48,8 @@ type (
 	DramaJianyingDraftPreview          = app.DramaJianyingDraftPreview
 	DramaAssetPackageRequest           = app.DramaAssetPackageRequest
 	RestoreDramaSegmentTakeRequest     = app.RestoreDramaSegmentTakeRequest
+	CreateDramaSettingsPresetRequest   = app.CreateDramaSettingsPresetRequest
+	ApproveDramaEpisodeRequest         = app.ApproveDramaEpisodeRequest
+	RewriteDramaEpisodeRequest         = app.RewriteDramaEpisodeRequest
+	SaveDramaFinalRequest              = app.SaveDramaFinalRequest
 )

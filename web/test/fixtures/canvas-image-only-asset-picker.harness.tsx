@@ -233,6 +233,8 @@ test("single-kind picker keeps uncached remote character cards and hides officia
         );
         await settle();
         expect(document.querySelector('[title="未缓存远端角色卡"]')).not.toBeNull();
+        expect(officialQueries).toEqual([{ mediaType: "image", category: undefined, page: 1 }]);
+        officialQueries.length = 0;
 
         await act(async () =>
             root.render(

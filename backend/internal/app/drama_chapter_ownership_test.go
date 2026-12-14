@@ -50,7 +50,7 @@ func TestDramaScriptDispatchReusesChapterOwnership(t *testing.T) {
 			for _, episode := range summary.Episodes {
 				payload, _ := json.Marshal(dramaRevisionPayload{Preview: true, Revision: episode.Revision})
 				job := model.DramaJob{ID: newID(), Kind: model.DramaJobScript, ProjectID: p.ProjectID, EpisodeID: episode.ID, PayloadJSON: string(payload)}
-				if _, skipped, err := run.submitScript(&job); skipped || err != nil {
+				if _, skipped, err := run.submitScript(&job, nil); skipped || err != nil {
 					t.Fatalf("submit episode %d: skipped=%t, err=%v", episode.Number, skipped, err)
 				}
 			}

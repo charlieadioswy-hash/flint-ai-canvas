@@ -67,6 +67,8 @@ type CanvasNodeToolbarProps = {
     onViewImage: (node: CanvasNodeData) => void;
     onExtractVideoFrames: (node: CanvasNodeData) => void;
     onExtractAudioFromVideo: (node: CanvasNodeData) => void;
+    onSeparateAudio?: (node: CanvasNodeData) => void;
+    onUpgradeVideoDraft?: (node: CanvasNodeData) => void;
     onRemakeVideo?: (node: CanvasNodeData) => void;
     onTrimVideoSegments: (node: CanvasNodeData) => void;
     onEnhanceVideo?: (node: CanvasNodeData) => void;
@@ -144,6 +146,8 @@ export function CanvasNodeToolbar({
     onViewImage,
     onExtractVideoFrames,
     onExtractAudioFromVideo,
+    onSeparateAudio,
+    onUpgradeVideoDraft,
     onRemakeVideo,
     onTrimVideoSegments,
     onEnhanceVideo,
@@ -344,6 +348,8 @@ export function CanvasNodeToolbar({
         onNodeViewImage: onViewImage,
         onNodeExtractVideoFrames: onExtractVideoFrames,
         onNodeExtractAudioFromVideo: onExtractAudioFromVideo,
+        onNodeSeparateAudio: onSeparateAudio,
+        onNodeUpgradeVideoDraft: onUpgradeVideoDraft,
         onNodeRemakeVideo: onRemakeVideo,
         onNodeTrimVideoSegments: onTrimVideoSegments,
         onNodeEnhanceVideo: onEnhanceVideo,

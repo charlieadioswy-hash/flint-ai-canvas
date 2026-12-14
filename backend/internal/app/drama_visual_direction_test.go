@@ -95,7 +95,7 @@ func TestDramaVisualDirectionSegmentPreviewBudgetAndSubmission(t *testing.T) {
 		byID[cast.ID] = cast
 	}
 	draft := buildDramaSegmentDrafts(settings, dramaBibleMeta{}, shots, byID, nil)[0]
-	writer := production.SegmentWriterPrompt(draft.input, production.SegmentVideoPrompt(draft.input), "", nil)
+	writer := production.SegmentWriterPrompt(draft.input, "", nil)
 	if strings.Count(writer, settings.StylePrompt) != 1 {
 		t.Fatalf("撰写任务画风应在素材稿中提供一次: %s", writer)
 	}

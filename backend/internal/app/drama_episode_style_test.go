@@ -355,14 +355,14 @@ func TestDramaEpisodeStyleReachesExplicitScriptAndSegmentPromptWriting(t *testin
 			if err := run.loadCasts(); err != nil {
 				t.Fatal(err)
 			}
-			script, skip, err := run.submitScript(&model.DramaJob{ID: "style-script", ProjectID: projectID, EpisodeID: detail.Episode.ID, Kind: model.DramaJobScript})
+			script, skip, err := run.submitScript(&model.DramaJob{ID: "style-script", ProjectID: projectID, EpisodeID: detail.Episode.ID, Kind: model.DramaJobScript}, nil)
 			if err != nil || skip || script == nil {
 				t.Fatalf("script submission: %+v %v %v", script, skip, err)
 			}
 			if err := fake.db.Model(&model.DramaSegment{}).Where("id = ?", detail.Segments[0].ID).Update("prompt_status", "").Error; err != nil {
 				t.Fatal(err)
 			}
-			prompt, skip, err := run.submitSegmentPrompt(&model.DramaJob{ID: "style-segment-prompt", ProjectID: projectID, EpisodeID: detail.Episode.ID, ShotID: detail.Segments[0].ID, Kind: model.DramaJobSegmentPrompt})
+			prompt, skip, err := run.submitSegmentPrompt(&model.DramaJob{ID: "style-segment-prompt", ProjectID: projectID, EpisodeID: detail.Episode.ID, ShotID: detail.Segments[0].ID, Kind: model.DramaJobSegmentPrompt}, nil)
 			if err != nil || skip || prompt == nil {
 				t.Fatalf("segment prompt submission: %+v %v %v", prompt, skip, err)
 			}

@@ -1,12 +1,12 @@
 // label 是中文源文案（用于搜索与兜底），界面显示用 labelKey 经 i18n 翻译。
-import { Blocks, CircleDollarSign, Clapperboard, Images, LibraryBig, ListTodo, PanelsTopLeft, Settings, PenTool, GalleryVerticalEnd } from "lucide-react";
+import { CircleDollarSign, Component, Film, GalleryVerticalEnd, Layers, ListTodo, Settings, Sparkles, WandSparkles, Workflow } from "lucide-react";
 
 export const navigationTools = [
     {
         slug: "create",
         label: "创作",
         labelKey: "nav.tools.create",
-        icon: PenTool,
+        icon: Sparkles,
         section: "创作空间",
     },
     {
@@ -20,14 +20,14 @@ export const navigationTools = [
         slug: "projects",
         label: "短剧创作",
         labelKey: "nav.tools.projects",
-        icon: Clapperboard,
+        icon: Film,
         section: "创作空间",
     },
     {
         slug: "canvas",
         label: "画布",
         labelKey: "nav.tools.canvas",
-        icon: PanelsTopLeft,
+        icon: Workflow,
         section: "创作空间",
     },
     {
@@ -41,21 +41,21 @@ export const navigationTools = [
         slug: "assets",
         label: "素材",
         labelKey: "nav.tools.assets",
-        icon: Images,
+        icon: Layers,
         section: "创作空间",
     },
     {
         slug: "skills",
         label: "技能库",
         labelKey: "nav.tools.skills",
-        icon: LibraryBig,
+        icon: WandSparkles,
         section: "工作台管理",
     },
     {
         slug: "plugins",
         label: "插件中心",
         labelKey: "nav.tools.plugins",
-        icon: Blocks,
+        icon: Component,
         section: "工作台管理",
     },
     {

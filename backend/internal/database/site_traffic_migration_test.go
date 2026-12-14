@@ -34,6 +34,8 @@ func testSiteTrafficMigration(t *testing.T, version int64, upstream bool) {
 	}
 	connection.SetMaxOpenConns(1)
 	t.Cleanup(func() { _ = connection.Close() })
+	createUnrelatedUpgradeTables(t, db)
+	createPreMembershipTables(t, db)
 	if err := db.AutoMigrate(&schemaMigration{}); err != nil {
 		t.Fatal(err)
 	}

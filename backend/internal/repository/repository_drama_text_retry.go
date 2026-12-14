@@ -47,7 +47,7 @@ func (r *Repository) RetryDramaProjectText(p *model.DramaProduction, keepDraft K
 	}
 	if len(retryIDs) > 0 {
 		// Recover an already paid, usable result before allowing another model call.
-		if err := r.retryDramaResultJobs(p.ProjectID, retryIDs); err != nil {
+		if err := r.retryDramaResultJobs(p.ProjectID, retryIDs, "", nil); err != nil {
 			return 0, err
 		}
 		if err := r.db.Model(&model.DramaJob{}).Where("id IN ? AND status = ?", retryIDs, model.DramaJobFailed).

@@ -26,6 +26,8 @@
 
 - [画布 3D 模型生成](design/model3d-generation.mdx)：文本、单图与多视图节点、后台配置、异步任务恢复与模型预览设计；[API 与行业调研](design/model3d-api-research.mdx) 记录官方协议、计费边界和 FBX / ABC 导出可行性。
 
+- Nano Banana 3 原生分层生成、已有图片拆分、渠道开关与画布交互（调研方案）。 [Nano Banana 3 画布分层设计](design/nano-banana-3-layering.md)
+
 - [短剧拆镜与段间连续性调研](design/short-drama-shot-continuity-research.md)：对照制作台、同类产品和公开 Skill，区分同镜续拍、同场换镜与换场，附真实样片回查方法（调研建议，未实施）。
 
 - [团队空间、积分划拨与素材共享](design/team-workspace-design.md)：自由画布、创作页和素材库在个人与团队之间复用，按空间隔离作品与费用。使用入口见[功能清单](content/docs/overview/features.mdx)。

@@ -270,7 +270,7 @@ test("sidebar keeps assets in primary navigation and gates bottom tools and skil
             { enabled: false, user: activeUser },
             { enabled: true, user: null },
         ]) {
-            await act(async () => useUserStore.setState({ hydrated: true, user, features: { ...defaultFeatureAvailability, taskCenterEnabled: enabled, imageWorkbenchEnabled: enabled, videoWorkbenchEnabled: enabled } }));
+            await act(async () => useUserStore.setState({ hydrated: true, user, features: { ...defaultFeatureAvailability, taskCenterEnabled: enabled, pluginCenterEnabled: enabled, imageWorkbenchEnabled: enabled, videoWorkbenchEnabled: enabled } }));
             await f.render(
                 <QueryClientProvider client={queryClient}>
                     <MemoryRouter initialEntries={["/skills"]}>
@@ -286,7 +286,7 @@ test("sidebar keeps assets in primary navigation and gates bottom tools and skil
             expect(group.classList.contains("mt-auto")).toBe(true);
             expect(f.host.querySelector('[data-nav-id="assets"]')).not.toBeNull();
             expect(group.querySelector('[data-nav-id="assets"]')).toBeNull();
-            expect([...group.querySelectorAll("[data-nav-id]")].map((item) => item.getAttribute("data-nav-id"))).toEqual([...(enabled ? ["toolbox-image", "toolbox-video"] : []), ...(user ? ["skills"] : []), ...(enabled ? ["tasks"] : [])]);
+            expect([...group.querySelectorAll("[data-nav-id]")].map((item) => item.getAttribute("data-nav-id"))).toEqual([...(enabled ? ["toolbox-image", "toolbox-video"] : []), ...(user ? ["skills"] : []), ...(enabled ? ["plugins", "tasks"] : [])]);
             expect(f.host.querySelector('[data-nav-group-heading="资源与工具"]')).toBeNull();
             expect(f.host.querySelector('[data-nav-group-heading="资产与历史"]')).toBeNull();
             expect(Boolean(group.querySelector('[data-nav-id="skills"].is-active'))).toBe(Boolean(user));

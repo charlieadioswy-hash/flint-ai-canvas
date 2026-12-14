@@ -60,8 +60,15 @@ func TestScriptPromptKeepsEpisodeAndShotsInOneOutputSchema(t *testing.T) {
 	}
 }
 
+func TestAdaptedNovelAllowsSpokenDialogueWithVerbatimSources(t *testing.T) {
+	prompt := ScriptPrompt(ScriptContext{SourceFormat: SourceNovel, Settings: Settings{NovelDialogueMode: NovelDialogueAdapted}})
+	if !strings.Contains(prompt, "只在 sourceQuote 中逐字摘录原文") || strings.Contains(prompt, "台词与旁白逐字取自原文") || strings.Contains(prompt, "按顺序拼接须与原文逐字一致") {
+		t.Fatal("adapted dialogue received conflicting transcription rules")
+	}
+}
+
 func TestScriptSystemPromptKeepsSingleRootAndOriginalSourceRules(t *testing.T) {
-	prompt := ScriptSystemPrompt()
+	prompt := ScriptSystemPrompt(SourceScript, NovelDialogueVerbatim)
 	for _, want := range []string{
 		"一个根对象和一个 shots 数组",
 		"需要的 episode、cast 与 shots 放在同一根对象内",

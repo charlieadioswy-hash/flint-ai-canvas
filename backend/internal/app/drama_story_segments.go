@@ -67,8 +67,15 @@ func readDramaStoryboardSource(episode *model.DramaEpisode, chapters []productio
 	for _, chapter := range chapters {
 		texts = append(texts, chapter.Text)
 	}
-	shots, ok := production.ParseStoryboardSource(strings.Join(texts, "\n"))
-	if !ok {
+	parse := production.ParseStoryboardSource
+	if episode.Passthrough {
+		parse = production.ParsePassthroughStoryboard
+	}
+	shots, err := parse(strings.Join(texts, "\n"))
+	if err != nil {
+		return nil, BadAuthRequest(err.Error())
+	}
+	if shots == nil {
 		return nil, nil
 	}
 	if err := production.ValidateScriptShotLimit(len(shots)); err != nil {
@@ -160,7 +167,7 @@ func (r *dramaRun) applyLegacyMissingDialogueDraft(episode *model.DramaEpisode) 
 		durations := dramaStoryboardDurations(rules, draft.Shots, imported)
 		groups = production.CompleteStorySegmentTail(draft.Groups, draft.Shots, durations)
 	}
-	return r.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, draft)
+	return r.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, draft, nil)
 }
 
 func keepFailedDramaStoryboardDraft(tx *repository.Repository, p *model.DramaProduction, recoverableDrafts *int) repository.KeepDramaScriptDraft {
@@ -446,7 +453,7 @@ func (s *Service) ApplyDramaStoryboardDraft(userID, projectID, episodeID string,
 		}
 	}
 	run := &dramaRun{s: s, project: project, production: p, settings: settings}
-	if err := run.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, &draft); err != nil {
+	if err := run.applyScriptShotsWithDraft(episode, draft.Shots, draft.Hints, draft.Info, draft.Imported, groups, &draft, nil); err != nil {
 		if issue, ok := err.(*dramaResultIssue); ok {
 			return DramaEpisodeDetail{}, BadAuthRequest(issue.Error())
 		}

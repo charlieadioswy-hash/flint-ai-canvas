@@ -1,5 +1,5 @@
 import { Button } from "antd";
-import { Gift, LogOut, Settings, ShieldCheck } from "lucide-react";
+import { ChevronRight, Coins, Gift, LogOut, Settings, ShieldCheck } from "lucide-react";
 import { Link } from "react-router";
 import { useTranslation } from "react-i18next";
 import { useWorkspaceLogout } from "@/hooks/use-workspace-logout";
@@ -9,7 +9,7 @@ import { UserGroupAvatarRing, UserGroupBadge } from "./user-group-badge";
 import "./workspace-account-card.css";
 
 /** 同一账户卡片用于顶部和侧栏；余额与退出均复用真实服务。 */
-export function WorkspaceAccountCard({ onNavigate }: { onWallet: () => void; onNavigate: () => void }) {
+export function WorkspaceAccountCard({ onNavigate, onSpaceCredits }: { onWallet: () => void; onNavigate: () => void; onSpaceCredits?: () => void }) {
     const user = useUserStore((state) => state.user);
     const referralAvailable = useUserStore((state) => state.referralAvailable);
     const { handleLogout, loggingOut } = useWorkspaceLogout();
@@ -33,6 +33,15 @@ export function WorkspaceAccountCard({ onNavigate }: { onWallet: () => void; onN
                     </span>
                 </div>
             </header>
+            {onSpaceCredits ? (
+                <div className="workspace-account-card-wallet">
+                    <button type="button" className="workspace-topbar-account-space-credits" onClick={onSpaceCredits}>
+                        <Coins aria-hidden />
+                        <span className="workspace-account-card-copy">查看各空间额度</span>
+                        <ChevronRight aria-hidden />
+                    </button>
+                </div>
+            ) : null}
             <nav className="workspace-account-card-actions" aria-label={t("shell.account.actions")}>
                 <Link to="/settings?section=profile" onClick={onNavigate}>
                     <Settings aria-hidden />

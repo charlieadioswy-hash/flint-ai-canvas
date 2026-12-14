@@ -204,6 +204,10 @@ func (s *Service) loadRouteCatalog() (*routeCatalogSnapshot, error) {
 // 否则会出现“目录显示可用、任务实际走另一条线路”的配置漂移。
 // access 为 nil 时不按用户分组过滤线路，只允许内部能力探测和离线迁移工具使用。
 func (s *Service) ResolveLogicalModel(access *userGroupAccess, logicalModelID string, intent ModelRequestIntent) (*RoutedModel, error) {
+	return s.resolveLogicalModel(access, logicalModelID, intent, "")
+}
+
+func (s *Service) resolveLogicalModel(access *userGroupAccess, logicalModelID string, intent ModelRequestIntent, requiredRouteID string) (*RoutedModel, error) {
 	snapshot, err := s.routeCatalogSnapshot()
 	if err != nil {
 		return nil, err
@@ -213,6 +217,16 @@ func (s *Service) ResolveLogicalModel(access *userGroupAccess, logicalModelID st
 		unavailable := BadAuthRequest("所选模型不可用")
 		unavailable.Cause = errTaskModelUnavailable
 		return nil, unavailable
+	}
+	if requiredRouteID != "" {
+		var routes []cachedLogicalRoute
+		for _, route := range cached.Routes {
+			if route.Route.ID == requiredRouteID {
+				routes = append(routes, route)
+				break
+			}
+		}
+		cached.Routes = routes
 	}
 	intent, eligible, err := s.logicalModelRoutesForIntent(access, cached, intent)
 	if err != nil {
@@ -238,7 +252,7 @@ func routedLogicalModel(cached cachedLogicalModel, selected cachedLogicalRoute, 
 func (s *Service) logicalModelRoutesForIntent(access *userGroupAccess, cached cachedLogicalModel, intent ModelRequestIntent) (ModelRequestIntent, []cachedLogicalRoute, error) {
 	intent = resolveModelRequestIntent(cached.ProductSpec, intent, cached.Defaults)
 	if parameters := cached.ProductSpec.ImageParameters; parameters != nil {
-		if _, err := resolveImageParameterValues(parameters, intent.Options); err != nil {
+		if _, err := resolveImageParameterValues(parameters, imageProtocolParameterValues(intent.Options)); err != nil {
 			return intent, nil, err
 		}
 	}
@@ -414,7 +428,9 @@ func skuSelectorForIntent(intent ModelRequestIntent) map[string]string {
 				selector[name] = fmt.Sprint(value)
 			}
 		}
-		if intent.Inputs["image"] > 0 {
+		if intent.Operation == ImageOperationLayeredGeneration || intent.Operation == ImageOperationDecomposition {
+			selector["operation"] = intent.Operation
+		} else if intent.Inputs["image"] > 0 {
 			selector["operation"] = "image_to_image"
 		} else {
 			selector["operation"] = "text_to_image"

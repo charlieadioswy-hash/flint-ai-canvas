@@ -162,6 +162,7 @@ mock.module("@/pages/projects/workflow-shot-references", () => ({
         );
     },
 }));
+mock.module("@/components/canvas/canvas-image-preview", () => ({ CanvasImagePreview: () => null }));
 mock.module("@/components/canvas/canvas-resource-mention-textarea", () => ({
     CanvasResourceMentionTextarea: ({ value, onChange, references }: { value: string; onChange: (next: string) => void; references: CanvasResourceReference[] }) => (
         <>

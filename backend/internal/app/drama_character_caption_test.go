@@ -61,7 +61,7 @@ func TestDramaBibleCharacterCaptionKeepsExtractedFieldsAndImagePrompt(t *testing
 		t.Fatalf("image prompt must use saved appearance instead of the caption: %s", prompt)
 	}
 	run.casts = casts
-	if summary := run.castSummary("character", 30); !strings.Contains(summary, dramaCaptionDescription) || !strings.Contains(summary, dramaCaptionAppearance) {
+	if summary := run.castSummary("character", 30, nil); !strings.Contains(summary, dramaCaptionDescription) || !strings.Contains(summary, dramaCaptionAppearance) {
 		t.Fatalf("later script context must receive extracted fields: %s", summary)
 	}
 	if len(fake.requests) != 0 {

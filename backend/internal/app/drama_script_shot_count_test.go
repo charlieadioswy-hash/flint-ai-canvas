@@ -44,7 +44,7 @@ func TestDramaStoryboardSubmitsWhenSpeakerTurnsExceedShotBudget(t *testing.T) {
 				t.Fatal(err)
 			}
 			run := &dramaRun{s: f.svc, project: project, production: p, settings: settings}
-			_, _, err = run.submitScript(&model.DramaJob{ID: newID(), EpisodeID: episodeID, Kind: model.DramaJobScript})
+			_, _, err = run.submitScript(&model.DramaJob{ID: newID(), EpisodeID: episodeID, Kind: model.DramaJobScript}, nil)
 			if err != nil || f.fake.byKind["script"] != 1 {
 				t.Fatalf("the source must be submitted: tasks=%v err=%v", f.fake.byKind, err)
 			}

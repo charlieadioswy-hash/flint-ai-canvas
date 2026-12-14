@@ -44,6 +44,9 @@ var storageReadOnlyExemptRoutes = map[string]struct{}{
 	"/tasks/:id/text-replay-complete":           {},
 	"/agent/runs/:id/cancel":                    {},
 	"/dramas/:id/pause":                         {},
+	"/canvas-transfers/exports":                 {},
+	"/canvas-transfers/imports/:id/cancel":      {},
+	"/agent/conversations/:id/compact":          {},
 	// 导出只读取已有资源，超容量只读时仍允许用户把作品带走。
 	"/dramas/:id/episodes/:episodeId/jianying-draft": {},
 	"/dramas/:id/asset-package":                      {},
@@ -57,6 +60,10 @@ func storageReadOnlyExempt(method, fullPath string) bool {
 		return true
 	}
 	route := strings.TrimPrefix(fullPath, "/api")
+	// 团队迁移由 service 对目标空间执行配额校验，不使用当前成员的个人容量阻断请求。
+	if strings.HasPrefix(route, "/teams/:teamId/workspace/canvas-transfers/") {
+		return true
+	}
 	if route == "" {
 		// 未匹配路由交给 404 处理。
 		return true

@@ -78,10 +78,10 @@ export function wangsuVideoCapability(protocol: string | undefined, model: strin
             // start with one and let administrators declare a larger limit.
             maxVideos: v25 ? 3 : 1,
             maxVideoBytes: v25 ? 50 * 1024 * 1024 : 0,
-            maxVideoDurationSeconds: v25 ? 15 : 0,
+            maxTotalVideoDurationSeconds: v25 ? 15 : 0,
             maxAudios: 3,
             maxAudioBytes: 15 * 1024 * 1024,
-            maxAudioDurationSeconds: 15,
+            maxTotalAudioDurationSeconds: 15,
         };
         video.duration = { selection: "range", min: 4, max: v25 ? 30 : 15, step: 1, default: 5 };
         video.ratios = ["16:9", "4:3", "1:1", "3:4", "9:16", "21:9", "adaptive"];

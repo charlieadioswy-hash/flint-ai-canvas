@@ -3,7 +3,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { packageDirectories } from "./package-directories.mjs";
+import { dashscopeHappywanVideoSpec } from "./dashscope-happywan-video/protocol.mjs";
 import { klingV4Spec } from "./kling-v4-official/protocol.mjs";
+import { manchuangSeedanceSpec } from "./manchuang-seedance/protocol.mjs";
+import { videoOrderSpec } from "./video-order-v1/protocol.mjs";
+import { naonaoVideoSpec } from "./naonao/protocol.mjs";
 
 const root = dirname(fileURLToPath(import.meta.url));
 const scopes = ["admin.system-channel", "user.custom-channel", "canvas", "creation", "agent"];
@@ -95,6 +99,12 @@ function add(spec) {
 }
 
 add(klingV4Spec({ ref, omit, coalesce, addNumbers, multiply, map, filter, eq, ne, gt, gte, lte, and, len, trim, at, conditional, first, sorted }));
+add(dashscopeHappywanVideoSpec({ ref, omit, coalesce, map, filter, eq, ne, gt, gte, lte, and, len, trim, lower, at, conditional, sorted, bearer, jsonCreate, asyncResponse }));
+add(manchuangSeedanceSpec({ ref, omit, coalesce, map, filter, eq, gt, len, trim, sorted, bearer, jsonCreate, asyncResponse }));
+add(videoOrderSpec({ ref, omit, coalesce, map, filter, eq, gt, gte, lte, and, len, trim, conditional, sorted, bearer, jsonCreate }));
+add(naonaoVideoSpec({ ref, omit, coalesce, map, filter, eq, gt, lte, len, conditional, sorted, bearer, jsonCreate, asyncResponse }));
+
+const geminiLayeredGeneration = eq(ref("request.operation"), "layered_generation");
 
 add({
   id: "openai-images", providerId: "openai-image", name: "OpenAI Images", vendor: "OpenAI", capability: "image",
@@ -265,7 +275,7 @@ add({
 });
 
 add({
-  id: "volcengine-ark-agent-plan-seedream", providerId: "volcengine-ark-agent-plan-image", name: "火山方舟 Seedream Agent Plan 图片接口", vendor: "Volcengine", capability: "image", version: "2.0.1",
+  id: "volcengine-ark-agent-plan-seedream", version: "2.0.1", providerId: "volcengine-ark-agent-plan-image", name: "火山方舟 Seedream Agent Plan 图片接口", vendor: "Volcengine", capability: "image",
   description: "火山方舟 Agent Plan 专用 Seedream /api/plan/v3 图片生成接口，需要专用 API Key 和 AFP 额度；与普通 /api/v3 分开配置。",
   readmeIntro: "火山方舟 Agent Plan 专用声明式图片协议插件，使用 `/api/plan/v3` 图片生成接口。需要 Agent Plan 专用 API Key 和 AFP 额度，不能与普通 `/api/v3` 方舟接口混用。",
 
@@ -275,33 +285,43 @@ add({
   response: { status: "succeeded", images: ref("response.data"), usage: ref("response.usage"), errorPaths: ["error.code"], messagePaths: ["error.message"] }
 });
 
-const arkSeedanceValidations = [
+const arkSeedanceValidations = (optionNamespace) => [
+  { assert: { $or: [gt(len(trim(ref("request.prompt"))), 0), gt(addNumbers(len(ref("request.images")), len(ref("request.videos")), len(ref("request.audios"))), 0)] }, message: "Seedance 至少需要提供提示词或参考媒体" },
   { assert: { $lte: [len(ref("request.images")), 9] }, message: "Seedance 最多支持 9 张参考图片" },
   { assert: { $lte: [len(ref("request.videos")), 3] }, message: "Seedance 最多支持 3 个参考视频" },
   { assert: { $lte: [len(ref("request.audios")), 3] }, message: "Seedance 最多支持 3 个参考音频" },
-  { assert: { $or: [eq(len(ref("request.audios")), 0), gt({ $add: [len(ref("request.images")), len(ref("request.videos"))] }, 0)] }, message: "Seedance 不支持纯音频或文本+音频，请同时添加参考图片或参考视频" }
+  { assert: { $or: [eq(len(ref("request.audios")), 0), gt({ $add: [len(ref("request.images")), len(ref("request.videos"))] }, 0)] }, message: "Seedance 不支持纯音频或文本+音频，请同时添加参考图片或参考视频" },
+  { assert: { $in: [lower(coalesce(ref(`request.providerOptions.${optionNamespace}.service_tier`), "default")), ["default", "flex"]] }, message: "Seedance service_tier 仅支持 default 或 flex" }
 ];
 
-const arkSeedanceParams = [
+const arkSeedanceParams = (optionNamespace) => [
   ["model", "string", true, "model", "Ark endpoint/model ID。"],
-  ["prompt", "string", true, "content[type=text].text", "视频提示词。"],
+  ["prompt", "string", false, "content[type=text].text", "视频提示词；纯图生视频或纯参考素材任务可省略。"],
   ["images", "media[]", false, "content[type=image_url]", "first_frame、last_frame、reference_image 等 role 原样映射。"],
   ["videos", "media[]", false, "content[type=video_url]", "reference_video。"],
   ["audios", "media[]", false, "content[type=audio_url]", "reference_audio/reference_voice。"],
-  ["aspectRatio", "string", false, "ratio", "输出画幅。"],
-  ["resolution", "string", false, "resolution", "输出分辨率档位。"],
-  ["duration", "integer", false, "duration", "输出时长秒数。"],
+  ["aspectRatio", "string", false, "ratio", "输出画幅，缺省使用 adaptive。"],
+  ["resolution", "string", false, "resolution", "输出分辨率档位，缺省使用 720p。"],
+  ["duration", "integer", false, "duration", "输出时长秒数，支持 -1 智能时长，缺省使用 5。"],
   ["generateAudio", "boolean", false, "generate_audio", "是否生成音频。"],
   ["watermark", "boolean", false, "watermark", "是否带水印。"],
-  ["seed", "integer", false, "seed", "providerOptions seed。"],
-  ["camera_fixed", "boolean", false, "camera_fixed", "providerOptions camera_fixed。"]
+  ["seed", "integer", false, `providerOptions.${optionNamespace}.seed`, "随机种子（-1 或正整数）。"],
+  ["camera_fixed", "boolean", false, `providerOptions.${optionNamespace}.camera_fixed`, "是否固定机位。"],
+  ["frames", "integer", false, `providerOptions.${optionNamespace}.frames`, "输出总帧数（满足 25 + 4n，传入时优先于默认时长）。"],
+  ["return_last_frame", "boolean", false, `providerOptions.${optionNamespace}.return_last_frame`, "是否返回生成视频的无水印尾帧图。"],
+  ["web_search", "boolean", false, `providerOptions.${optionNamespace}.web_search`, "是否启用联网搜索工具（映射为 tools=[{type:\"web_search\"}]）。"],
+  ["tools", "array", false, `providerOptions.${optionNamespace}.tools`, "火山方舟工具列表（如 [{type:\"web_search\"}]）。"],
+  ["service_tier", "string", false, `providerOptions.${optionNamespace}.service_tier`, "推理服务等级：default（在线实时）或 flex（离线闲时）。"],
+  ["execution_expires_after", "integer", false, `providerOptions.${optionNamespace}.execution_expires_after`, "任务排队超时阈值，单位秒。"],
+  ["priority", "integer", false, `providerOptions.${optionNamespace}.priority`, "同一 Endpoint 内的任务优先级。"],
+  ["safety_identifier", "string", false, `providerOptions.${optionNamespace}.safety_identifier`, "终端用户安全标识哈希。"]
 ];
 
 const arkSeedanceBody = (optionNamespace) => ({
   model: ref("request.model"),
   content: {
     $concatArrays: [
-      [{ type: "text", text: ref("request.prompt") }],
+      conditional(gt(len(trim(ref("request.prompt"))), 0), [{ type: "text", text: ref("request.prompt") }], []),
       map(sorted(ref("request.images")), "media", {
         type: "image_url",
         image_url: { url: ref("media.value") },
@@ -319,33 +339,60 @@ const arkSeedanceBody = (optionNamespace) => ({
       })
     ]
   },
-  ratio: coalesce(ref("request.aspectRatio"), "16:9"),
-  resolution: coalesce(ref("request.resolution"), "720p"),
-  duration: conditional(gt(ref("request.duration"), 0), ref("request.duration"), 5),
+  ratio: coalesce(ref("request.aspectRatio"), "adaptive"),
+  resolution: lower(coalesce(ref("request.resolution"), "720p")),
+  duration: omit(conditional(
+    { $or: [
+      eq(ref("request.duration"), -1),
+      eq(trim(ref("request.extra.videoSeconds")), "-1"),
+      eq(toInt(ref(`request.providerOptions.${optionNamespace}.duration`)), -1)
+    ] },
+    -1,
+    conditional(
+      gt(ref("request.duration"), 0),
+      ref("request.duration"),
+      conditional(
+        gt(toInt(ref(`request.providerOptions.${optionNamespace}.duration`)), 0),
+        toInt(ref(`request.providerOptions.${optionNamespace}.duration`)),
+        conditional(gt(toInt(ref(`request.providerOptions.${optionNamespace}.frames`)), 0), null, 5)
+      )
+    )
+  )),
+  frames: omit(ref(`request.providerOptions.${optionNamespace}.frames`)),
   generate_audio: ref("request.generateAudio"),
   watermark: ref("request.watermark"),
   seed: omit(ref(`request.providerOptions.${optionNamespace}.seed`)),
-  camera_fixed: omit(ref(`request.providerOptions.${optionNamespace}.camera_fixed`))
+  camera_fixed: omit(ref(`request.providerOptions.${optionNamespace}.camera_fixed`)),
+  return_last_frame: omit(ref(`request.providerOptions.${optionNamespace}.return_last_frame`)),
+  tools: omit(coalesce(
+    ref(`request.providerOptions.${optionNamespace}.tools`),
+    conditional(eq(ref(`request.providerOptions.${optionNamespace}.web_search`), true), [{ type: "web_search" }], null)
+  )),
+  service_tier: omit(lower(ref(`request.providerOptions.${optionNamespace}.service_tier`))),
+  execution_expires_after: omit(ref(`request.providerOptions.${optionNamespace}.execution_expires_after`)),
+  priority: omit(ref(`request.providerOptions.${optionNamespace}.priority`)),
+  safety_identifier: omit(ref(`request.providerOptions.${optionNamespace}.safety_identifier`))
 });
 
 const arkSeedanceResponse = {
   taskId: coalesce(ref("response.id"), ref("response.task_id"), ref("response.data.id"), ref("taskId")),
   status: coalesce(ref("response.status"), ref("response.data.status"), "pending"),
   message: coalesce(ref("response.error.message"), ref("response.message"), ref("response.fail_reason")),
-  videos: coalesce(ref("response.content.video_url"), ref("response.video_url"), ref("response.output.video_url"), ref("response.data.video_url")),
+  videos: coalesce(ref("response.content.video_url"), ref("response.content.file_url"), ref("response.video_url"), ref("response.output.video_url"), ref("response.data.video_url"), ref("response.url")),
+  images: coalesce(ref("response.content.last_frame_url"), ref("response.last_frame_url")),
   usage: ref("response.usage"),
   errorPaths: ["error.code"],
   resultEphemeral: true
 };
 
 add({
-  id: "volcengine-ark-seedance", providerId: "volcengine-ark-video", name: "火山方舟 Seedance 官方视频生成", vendor: "Volcengine", capability: "video", version: "2.0.1",
+  id: "volcengine-ark-seedance", version: "2.0.2", providerId: "volcengine-ark-video", name: "火山方舟 Seedance 官方视频生成", vendor: "Volcengine", capability: "video",
   videoReferences: numberedImages("content"),
   description: "火山方舟官方 Seedance 视频生成接口，使用普通 /api/v3 Contents Generations Tasks 和方舟推理 API Key；不是 Agent Plan 专用线路。",
   readmeIntro: "火山方舟官方声明式协议插件，面向普通 `/api/v3` Contents Generations Tasks 视频生成接口。使用普通方舟 API Key 和 Endpoint，可接入 Seedance 视频模型。",
 
-  baseUrl: "https://ark.cn-beijing.volces.com", auth: bearer, params: arkSeedanceParams, requiresPublicMediaUrls: true,
-  validations: arkSeedanceValidations,
+  baseUrl: "https://ark.cn-beijing.volces.com", auth: bearer, params: arkSeedanceParams("volcengine-ark-video"), requiresPublicMediaUrls: true,
+  validations: arkSeedanceValidations("volcengine-ark-video"),
   notes: "官方 Ark 推理接入：创建/查询/取消走 /api/v3/contents/generations/tasks；插件不根据图片下标推断首尾帧，role 由业务层确定。API Key 来自方舟推理接入控制台。",
   create: jsonCreate("/api/v3/contents/generations/tasks", arkSeedanceBody("volcengine-ark-video")),
   poll: { method: "GET", path: "/api/v3/contents/generations/tasks/{{taskId}}" },
@@ -354,13 +401,13 @@ add({
 });
 
 add({
-  id: "volcengine-ark-agent-plan-seedance", providerId: "volcengine-ark-agent-plan-video", name: "火山方舟 Seedance Agent Plan 视频接口", vendor: "Volcengine", capability: "video", version: "2.0.1",
+  id: "volcengine-ark-agent-plan-seedance", version: "2.0.2", providerId: "volcengine-ark-agent-plan-video", name: "火山方舟 Seedance Agent Plan 视频接口", vendor: "Volcengine", capability: "video",
   videoReferences: numberedImages("content"),
   description: "火山方舟 Agent Plan 专用 Seedance /api/plan/v3 视频生成接口，需要专用 API Key 和 AFP 额度；与普通 /api/v3 分开配置。",
   readmeIntro: "火山方舟 Agent Plan 专用声明式协议插件，使用 `/api/plan/v3` 视频生成接口。需要 Agent Plan 专用 API Key 和 AFP 额度，不能与普通 `/api/v3` 方舟接口混用。",
 
-  baseUrl: "https://ark.cn-beijing.volces.com", auth: bearer, params: arkSeedanceParams, requiresPublicMediaUrls: true,
-  validations: arkSeedanceValidations,
+  baseUrl: "https://ark.cn-beijing.volces.com", auth: bearer, params: arkSeedanceParams("volcengine-ark-agent-plan-video"), requiresPublicMediaUrls: true,
+  validations: arkSeedanceValidations("volcengine-ark-agent-plan-video"),
   notes: "Agent Plan 专属接入：创建/查询/取消走 /api/plan/v3/contents/generations/tasks；请求体与官方 Seedance 协议一致，但必须使用 Agent Plan 专属 API Key 与 AFP 额度，不能与 /api/v3 官方 Key 混用。",
   create: jsonCreate("/api/plan/v3/contents/generations/tasks", arkSeedanceBody("volcengine-ark-agent-plan-video")),
   poll: { method: "GET", path: "/api/plan/v3/contents/generations/tasks/{{taskId}}" },
@@ -395,7 +442,7 @@ const geminiImageSize = omit({
 });
 
 add({
-  id: "google-gemini-image", version: "2.1.1", providerId: "gemini-image", name: "Google Gemini Image", vendor: "Google", capability: "image",
+  id: "google-gemini-image", version: "2.1.2", providerId: "gemini-image", name: "Google Gemini Image", vendor: "Google", capability: "image",
   baseUrl: "https://generativelanguage.googleapis.com", auth: { type: "google-api-key", field: "apiKey" }, params: imageParams,
   imageParameters: [
     { name: "size", label: "画幅比例", type: "string", binding: "aspectRatio", encoding: "ratio", values: ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"], default: "1:1" },
@@ -412,7 +459,12 @@ add({
     ] } }],
     generationConfig: {
       responseModalities: coalesce(ref("request.providerOptions.gemini-image.responseModalities"), ["TEXT", "IMAGE"]),
-      imageConfig: { aspectRatio: omit(ref("request.aspectRatio")), imageSize: geminiImageSize },
+      imageConfig: {
+        aspectRatio: omit(ref("request.aspectRatio")),
+        imageSize: geminiImageSize,
+        imageOutputOptions: omit(conditional(geminiLayeredGeneration, { mimeType: "image/png" }))
+      },
+      thinkingConfig: omit(conditional(geminiLayeredGeneration, { thinkingLevel: "HIGH", includeThoughts: false })),
       temperature: omit(ref("request.providerOptions.gemini-image.temperature")), topP: omit(ref("request.providerOptions.gemini-image.topP")), topK: omit(ref("request.providerOptions.gemini-image.topK")), seed: omit(ref("request.providerOptions.gemini-image.seed"))
     },
     safetySettings: omit(ref("request.providerOptions.gemini-image.safetySettings")),
@@ -423,7 +475,7 @@ add({
     images: map(ref("response.candidates"), "candidate", map(filter(ref("candidate.content.parts"), "part", and(ne(ref("part.thought"), true), { $or: [ref("part.inlineData"), ref("part.inline_data")] })), "part", {
       dataUrl: { $concat: ["data:", coalesce(ref("part.inlineData.mimeType"), ref("part.inline_data.mime_type"), "image/png"), ";base64,", coalesce(ref("part.inlineData.data"), ref("part.inline_data.data"))] }
     })),
-    text: map(filter(ref("response.candidates.0.content.parts"), "part", ref("part.text")), "part", ref("part.text")),
+    text: map(filter(ref("response.candidates.0.content.parts"), "part", and(ref("part.text"), ne(ref("part.thought"), true))), "part", ref("part.text")),
     usage: ref("response.usageMetadata"), errorPaths: ["error.code"], messagePaths: ["error.message"]
   }
 });
@@ -444,7 +496,7 @@ const jimengResponse = (kind, results) => asyncResponse(kind, {
 });
 
 add({
-  id: "volcengine-jimeng-image", providerId: "volcengine-jimeng-image", name: "火山即梦 官方图片生成", vendor: "Volcengine", capability: "image", version: "2.0.1",
+  id: "volcengine-jimeng-image", version: "2.0.1", providerId: "volcengine-jimeng-image", name: "火山即梦 官方图片生成", vendor: "Volcengine", capability: "image",
   description: "火山即梦 Visual API 图片生成接口，使用 API Key 与 Secret Key；协议和凭证不同于火山方舟 Seedream。",
   readmeIntro: "火山即梦 Visual API 官方声明式图片协议插件，使用 API Key 与 Secret Key。它与火山方舟 Seedream 使用不同的接口协议和凭证。",
 
@@ -465,7 +517,7 @@ add({
 });
 
 add({
-  id: "doubao-streaming-tts", providerId: "doubao-streaming-tts", name: "豆包音频生成", vendor: "Volcengine", capability: "audio", version: "2.0.1",
+  id: "doubao-streaming-tts", version: "2.0.1", providerId: "doubao-streaming-tts", name: "豆包音频生成", vendor: "Volcengine", capability: "audio",
   baseUrl: "https://openspeech.bytedance.com", auth: { type: "header", field: "apiKey", header: "X-Api-Key" }, params: audioParams,
   notes: "火山引擎 seed-audio-1.0 非流式音频生成。POST /api/v3/tts/create。不传 references 为纯文本生成；连接音频时写入 references 的 audio_url 或 audio_data，最多 3 段，参考音频少于 3 段且指定了音色时再追加一个 speaker；连接图片时写入 image_url 或 image_data，最多 1 张。图片和音频不能同时使用。没有参考素材时，speaker 只在用户明确指定音色时发送，且官方仅接受语音合成 2.0 音色或复刻音色。text_prompt 引用参考音频时使用 @Audio1、@Audio2。响应是单个 JSON，audio 为 Base64，url 两小时过期。",
   create: jsonCreate("/api/v3/tts/create", {
@@ -513,6 +565,48 @@ add({
         mimeType: conditional(eq(ref("request.extra.audioFormat"), "wav"), "audio/wav", conditional(eq(ref("request.extra.audioFormat"), "pcm"), "audio/pcm", conditional(eq(ref("request.extra.audioFormat"), "ogg_opus"), "audio/ogg", "audio/mpeg")))
       })
     )
+  }
+});
+
+add({
+  id: "volcengine-ark-audio", version: "1.0.0", providerId: "volcengine-ark-audio", name: "火山方舟音频生成", vendor: "Volcengine", capability: "audio",
+  description: "火山方舟 Seed-Audio 1.5 同步音频生成接口，使用 Ark API Key。",
+  readmeIntro: "火山方舟 Seed-Audio 音频生成官方声明式协议插件；接口和凭证与 openspeech 豆包音频生成不同。",
+  baseUrl: "https://ark.cn-beijing.volces.com", auth: bearer, params: audioParams,
+  notes: "同步 POST /api/v3/contents/generations。content 第一项为 text；连接参考音频时追加 audio_url 内容块并标记 role=reference_audio，URL 和 data URL 都放在 audio_url.url。输出从 content.audios[0].url 读取，链接 24 小时有效；usage.final_duration_ms 只用于排查，不替代宿主实测时长。",
+  create: jsonCreate("/api/v3/contents/generations", {
+    model: ref("request.model"),
+    content: {
+      $concatArrays: [
+        [{ type: "text", text: ref("request.prompt") }],
+        map(ref("request.audios"), "media", {
+          type: "audio_url",
+          audio_url: { url: ref("media.value") },
+          role: "reference_audio"
+        })
+      ]
+    },
+    output_format: conditional(
+      eq(ref("request.extra.audioFormat"), "mp3"),
+      "mp3",
+      conditional(
+        eq(ref("request.extra.audioFormat"), "pcm"),
+        "pcm",
+        conditional({ $or: [eq(ref("request.extra.audioFormat"), "opus"), eq(ref("request.extra.audioFormat"), "ogg_opus")] }, "ogg_opus", "wav")
+      )
+    ),
+    audio_config: omit({
+      speech_rate: conditional(and(ref("request.extra.audioSpeed"), ne(toFloat(ref("request.extra.audioSpeed")), 0)), addNumbers(multiply(toFloat(ref("request.extra.audioSpeed")), 100), -100))
+    })
+  }),
+  response: {
+    errorPaths: ["error.code"],
+    messagePaths: ["error.message"],
+    status: "succeeded",
+    resultKind: "audio",
+    resultEphemeral: true,
+    audios: coalesce(ref("response.content.audios.0.url")),
+    usage: ref("response.usage")
   }
 });
 
@@ -661,8 +755,8 @@ const newAPITaskMessage = coalesce(
 );
 
 add({
-  id: "newapi-media-task-v1", providerId: "newapi-channel-1", name: "NewAPI Media Task Channel 1", vendor: "NewAPI", capability: "video", version: "2.0.1",
-  videoReferences: numberedImages("input-media"),
+  id: "newapi-media-task-v1", version: "2.0.2", providerId: "newapi-channel-1", name: "NewAPI Media Task Channel 1", vendor: "NewAPI", capability: "video",
+  videoReferences: { ...numberedImages("input-media"), dramaTailFrame: "reference-image" },
   baseUrl: "http://127.0.0.1:3000", auth: bearer, params: videoParams, requiresPublicMediaUrls: true,
   create: jsonCreate("/v1/videos", {
     model: ref("request.model"),
@@ -684,7 +778,7 @@ add({
 });
 
 add({
-  id: "newapi-video-generations-v1", providerId: "newapi-channel-2", name: "NewAPI Video Generations Channel 2", vendor: "NewAPI", capability: "video", version: "2.0.1",
+  id: "newapi-video-generations-v1", version: "2.0.1", providerId: "newapi-channel-2", name: "NewAPI Video Generations Channel 2", vendor: "NewAPI", capability: "video",
   videoReferences: numberedImages("image-urls"),
   baseUrl: "http://127.0.0.1:3000", auth: bearer, params: videoParams, requiresPublicMediaUrls: true,
   create: jsonCreate("/v1/video/generations", {
@@ -708,7 +802,7 @@ add({
 });
 
 add({
-  id: "rolldek-wan-video", providerId: "rolldek-wan-video", name: "RollDek WAN 3.0 Video", vendor: "RollDek", capability: "video", version: "2.0.1",
+  id: "rolldek-wan-video", version: "2.0.1", providerId: "rolldek-wan-video", name: "RollDek WAN 3.0 Video", vendor: "RollDek", capability: "video",
   videoReferences: numberedImages("role-reference-images"),
   baseUrl: "https://rolldek.com", auth: bearer, params: videoParams, requiresPublicMediaUrls: true,
   notes: "该协议严格对应 RollDek WAN 3.0 的 JSON /v1/videos 合同。RollDek 同时暴露的其他兼容创建入口不共享任务查询路径，不能与 NewAPI Video Generations Channel 2 混用。",
@@ -790,8 +884,48 @@ add({
   })
 });
 
+// Atlas Cloud 图片/视频共用异步任务接口：POST 创建、GET /api/v1/model/prediction/{id} 查询，成功后 data.outputs 为结果 URL 数组。
+// 各模型的专属字段（如 ratio、reference_videos）通过 providerOptions.<id>.body 合并进请求体。
+const atlascloudResponse = (kind) => asyncResponse(kind, {
+  taskId: coalesce(ref("response.data.id"), ref("taskId")),
+  status: coalesce(ref("response.data.status"), "pending"),
+  message: coalesce(ref("response.data.error"), ref("response.message")),
+  [kind + "s"]: ref("response.data.outputs")
+});
+
 add({
-  id: "volcengine-jimeng-video", providerId: "volcengine-jimeng-video", name: "火山即梦 官方视频生成", vendor: "Volcengine", capability: "video", version: "2.0.1",
+  id: "atlascloud-video", providerId: "atlascloud-video", name: "Atlas Cloud Video", vendor: "Atlas Cloud", capability: "video",
+  baseUrl: "https://api.atlascloud.ai", auth: bearer, params: videoParams, requiresPublicMediaUrls: true,
+  create: jsonCreate("/api/v1/model/generateVideo", {
+    $merge: [{
+      model: ref("request.model"), prompt: ref("request.prompt"),
+      image: omit(firstMediaFieldWithRoles("request.images", ["first_frame", ""], "value")),
+      last_image: omit(firstMediaFieldWithRoles("request.images", ["last_frame"], "value")),
+      reference_images: omit(map(mediaWithRoles("request.images", ["reference_image"]), "media", ref("media.value"))),
+      duration: omit(ref("request.duration")), aspect_ratio: omit(ref("request.aspectRatio")), resolution: omit(ref("request.resolution")),
+      generate_audio: omit(ref("request.generateAudio"))
+    }, coalesce(ref("request.providerOptions.atlascloud-video.body"), {})]
+  }),
+  poll: { method: "GET", path: "/api/v1/model/prediction/{{taskId}}" },
+  response: atlascloudResponse("video")
+});
+
+add({
+  id: "atlascloud-image", providerId: "atlascloud-image", name: "Atlas Cloud Image", vendor: "Atlas Cloud", capability: "image",
+  baseUrl: "https://api.atlascloud.ai", auth: bearer, params: imageParams, requiresPublicMediaUrls: true,
+  create: jsonCreate("/api/v1/model/generateImage", {
+    $merge: [{
+      model: ref("request.model"), prompt: ref("request.prompt"),
+      images: omit(map(sorted(ref("request.images")), "media", ref("media.value"))),
+      aspect_ratio: omit(ref("request.aspectRatio")), resolution: omit(ref("request.resolution")), quality: omit(ref("request.quality"))
+    }, coalesce(ref("request.providerOptions.atlascloud-image.body"), {})]
+  }),
+  poll: { method: "GET", path: "/api/v1/model/prediction/{{taskId}}" },
+  response: atlascloudResponse("image")
+});
+
+add({
+  id: "volcengine-jimeng-video", version: "2.0.1", providerId: "volcengine-jimeng-video", name: "火山即梦 官方视频生成", vendor: "Volcengine", capability: "video",
   videoReferences: numberedImages("image-urls"),
   description: "火山即梦 Visual API 视频生成接口，使用 API Key 与 Secret Key；协议和凭证不同于火山方舟 Seedance。",
   readmeIntro: "火山即梦 Visual API 官方声明式视频协议插件，使用 API Key 与 Secret Key。它与火山方舟 Seedance 使用不同的接口协议和凭证。",
@@ -812,7 +946,7 @@ const agnesReferenceImages = mediaWithRoles("request.images", ["reference_image"
 const agnesReferenceMode = { $or: [gt(len(agnesReferenceImages), 0), gt(len(ref("request.videos")), 0), gt(len(ref("request.audios")), 0)] };
 
 add({
-  id: "agnes-video-25", providerId: "agnes-video", name: "Agnes Video 2.5 / 2.5 Flash", vendor: "Agnes AI", capability: "video", version: "2.0.1",
+  id: "agnes-video-25", version: "2.0.1", providerId: "agnes-video", name: "Agnes Video 2.5 / 2.5 Flash", vendor: "Agnes AI", capability: "video",
   videoReferences: numberedImages("images"),
   baseUrl: "https://apihub.agnes-ai.com/v1", auth: bearer, params: videoParams, requiresPublicMediaUrls: true,
   validations: [
@@ -1214,7 +1348,7 @@ add({
 });
 
 add({
-  id: "dashscope-wan-video", providerId: "dashscope-wan-video", name: "DashScope Wan Video", vendor: "Alibaba Cloud", capability: "video", version: "2.0.1",
+  id: "dashscope-wan-video", version: "2.0.1", providerId: "dashscope-wan-video", name: "DashScope Wan Video", vendor: "Alibaba Cloud", capability: "video",
   videoReferences: numberedImages("input-reference-images"),
   baseUrl: "https://dashscope.aliyuncs.com", auth: bearer, params: videoParams, requiresPublicMediaUrls: true,
   validations: [
@@ -1373,7 +1507,7 @@ add({
   })
 });
 
-for (const [id, name, vendor, capability, baseUrl, createPath, pollPath, requestShape] of [
+for (const [id, name, vendor, capability, baseUrl, createPath, pollPath, requestShape, version] of [
   ["vertex-imagen", "Vertex Imagen", "Google Cloud", "image", "https://{location}-aiplatform.googleapis.com", "/v1/projects/{{request.providerOptions.vertex-imagen.project}}/locations/{{request.providerOptions.vertex-imagen.location}}/publishers/google/models/{{model}}:predict", null, "instances+parameters"],
   ["minimax-image", "MiniMax Image", "MiniMax", "image", "https://api.minimax.io", "/v1/image_generation", null, "model-specific image body"],
   ["kling-image", "Kling Image", "Kuaishou", "image", "https://api.klingai.com", "/v1/images/generations", "/v1/images/generations/{{taskId}}", "task JSON"],
@@ -1381,11 +1515,11 @@ for (const [id, name, vendor, capability, baseUrl, createPath, pollPath, request
   ["bfl-flux", "Black Forest Labs FLUX", "Black Forest Labs", "image", "https://api.bfl.ai", "/v1/{{model}}", "/v1/get_result", "async model schema"],
   ["recraft-image", "Recraft Image", "Recraft", "image", "https://external.api.recraft.ai", "/v1/images/generations", null, "raster/vector image JSON"],
   ["adobe-firefly", "Adobe Firefly", "Adobe", "image", "https://firefly-api.adobe.io", "/v3/images/generate", null, "versioned Firefly request"],
-  ["runway-image", "Runway Image", "Runway", "image", "https://api.dev.runwayml.com", "/v1/text_to_image", "/v1/tasks/{{taskId}}", "async Runway image schema"],
+  ["runway-image", "Runway Image", "Runway", "image", "https://api.dev.runwayml.com", "/v1/text_to_image", "/v1/tasks/{{taskId}}", "async Runway image schema", "2.0.1"],
   ["vertex-veo", "Vertex AI Veo", "Google Cloud", "video", "https://{location}-aiplatform.googleapis.com", "/v1/projects/{{request.providerOptions.vertex-veo.project}}/locations/{{request.providerOptions.vertex-veo.location}}/publishers/google/models/{{model}}:predictLongRunning", "/v1/{{taskId}}", "Vertex long-running operation"],
-  ["seedance-videos-compatible", "Seedance Compatible /videos", "Gateway profile", "video", "http://127.0.0.1:3000", "/v1/videos", "/v1/videos/{{taskId}}", "gateway-specific videos JSON"],
+  ["seedance-videos-compatible", "Seedance Compatible /videos", "Gateway profile", "video", "http://127.0.0.1:3000", "/v1/videos", "/v1/videos/{{taskId}}", "gateway-specific videos JSON", "2.0.2"],
   ["kling-video", "Kling Video", "Kuaishou", "video", "https://api.klingai.com", "/v1/videos/generations", "/v1/videos/generations/{{taskId}}", "text/image/multi-image task"],
-  ["runway-video", "Runway Video", "Runway", "video", "https://api.dev.runwayml.com", "/v1/image_to_video", "/v1/tasks/{{taskId}}", "promptImage+promptText+ratio+duration"],
+  ["runway-video", "Runway Video", "Runway", "video", "https://api.dev.runwayml.com", "/v1/image_to_video", "/v1/tasks/{{taskId}}", "promptImage+promptText+ratio+duration", "2.0.1"],
   ["luma-dream-machine", "Luma Dream Machine", "Luma AI", "video", "https://api.lumalabs.ai", "/dream-machine/v1/generations", "/dream-machine/v1/generations/{{taskId}}", "prompt+keyframes"],
   ["vidu-video", "Vidu Video", "Vidu", "video", "https://api.vidu.com", "/v1/videos", "/v1/tasks/{{taskId}}", "text/image/reference video task"],
   ["pixverse-video", "PixVerse Video", "PixVerse", "video", "https://app-api.pixverse.ai", "/openapi/v2/video/text/generate", "/openapi/v2/video/result/{{taskId}}", "model+duration+quality+effect"],
@@ -1410,12 +1544,20 @@ for (const [id, name, vendor, capability, baseUrl, createPath, pollPath, request
     operationExtra = { headers: { "X-TC-Action": ref(`${optionPath}.action`), "X-TC-Version": ref(`${optionPath}.version`) } };
   }
   add({
-    id, version: id.startsWith("runway-") ? "2.0.1" : undefined, providerId: id, name, vendor, capability, baseUrl, auth, params, configuration,
+    id, version, providerId: id, name, vendor, capability, baseUrl, auth, params, configuration,
     videoReferences: id === "seedance-videos-compatible" ? numberedImages("images") : undefined,
     notes: `该协议的模型级字段变化快或依赖云资源配置。插件固定线协议入口和统一字段，完整厂商对象通过 providerOptions.${id} 的 parameters/input/extra_body 传入；${requestShape}。云签名型入口在未配置对应鉴权驱动时会明确失败，不会伪装成 Bearer 成功。`,
     create: jsonCreate(createPath, standard, operationExtra),
     poll: pollPath ? { method: "GET", path: pollPath } : undefined,
-    response: pollPath ? asyncResponse(capability, id.startsWith("runway-") ? { progress: { path: "progress", scale: 1 }, [capability + "s"]: coalesce(ref("response.output"), ...asyncResponse(capability)[capability + "s"].$coalesce), message: coalesce(ref("response.failure"), ...asyncResponse(capability).message.$coalesce) } : {}) : { status: "succeeded", [capability + "s"]: coalesce(ref("response.data"), ref("response.output"), ref("response.url")), errorPaths: ["error.code", "code"], messagePaths: ["error.message", "message"] }
+    response: pollPath
+      ? asyncResponse(capability, id === "seedance-videos-compatible" ? {
+        videos: coalesce(ref("response.metadata.url"), ref("response.data.metadata.url"), ref("response.video_url"), ref("response.videoUrl"), ref("response.result_url"), ref("response.url"), ref("response.data.video_url"), ref("response.output.url"))
+      } : id.startsWith("runway-") ? {
+        progress: { path: "progress", scale: 1 },
+        [capability + "s"]: coalesce(ref("response.output"), ...asyncResponse(capability)[capability + "s"].$coalesce),
+        message: coalesce(ref("response.failure"), ...asyncResponse(capability).message.$coalesce)
+      } : {})
+      : { status: "succeeded", [capability + "s"]: coalesce(ref("response.data"), ref("response.output"), ref("response.url")), errorPaths: ["error.code", "code"], messagePaths: ["error.message", "message"] }
   });
 }
 
@@ -1465,6 +1607,7 @@ function manifestFor(spec, existingVersion = "") {
         baseUrl: provider.baseUrl,
         requiresPublicMediaUrls: provider.requiresPublicMediaUrls === true,
         ...(provider.detachedPolling ? { detachedPolling: true } : {}),
+        ...(provider.idempotentCreate ? { idempotentCreate: true } : {}),
         auth: provider.auth,
         ...(provider.imageParameters ? { imageParameters: provider.imageParameters } : {}),
         ...(provider.videoReferences ? { videoReferences: provider.videoReferences } : {}),
@@ -1476,6 +1619,7 @@ function manifestFor(spec, existingVersion = "") {
         create: provider.create,
         ...(provider.agent ? { agent: provider.agent } : {}),
         ...(provider.upload ? { upload: provider.upload } : {}),
+        ...(provider.receipt ? { receipt: provider.receipt } : {}),
         ...(provider.poll ? { poll: provider.poll } : {}),
         ...(provider.cancel ? { cancel: provider.cancel } : {}),
         ...(provider.result ? { result: provider.result } : {}),
@@ -1519,6 +1663,7 @@ function docsFor(spec) {
   const operationRows = [
     ...operationFieldRows(spec.create, "create"),
     ...operationFieldRows(spec.agent, "agent"),
+    ...operationFieldRows(spec.receipt, "receipt"),
     ...operationFieldRows(spec.poll, "poll"),
     ...operationFieldRows(spec.cancel, "cancel"),
     ...operationFieldRows(spec.result, "result")
@@ -1527,11 +1672,13 @@ function docsFor(spec) {
   collectTemplateFields(spec.response, "response", responseRows);
   collectTemplateFields(spec.agentResponse, "agentResponse", responseRows);
   const mappedResponseRows = responseRows.map(([path, expression]) => `| \`${path}\` | \`${String(expression).replaceAll("|", "\\|")}\` |`).join("\n");
-  const manifestJSON = JSON.stringify({ create: spec.create, agent: spec.agent, poll: spec.poll, cancel: spec.cancel, result: spec.result, response: spec.response, agentResponse: spec.agentResponse });
+  const manifestJSON = JSON.stringify({ create: spec.create, agent: spec.agent, receipt: spec.receipt, poll: spec.poll, cancel: spec.cancel, result: spec.result, response: spec.response, agentResponse: spec.agentResponse });
   const optionRefs = [...new Set([...manifestJSON.matchAll(new RegExp(`request\\.providerOptions\\.${spec.providerId.replaceAll("-", "\\-")}\\.([A-Za-z0-9_.-]+)`, "g"))].map((match) => match[1]))].sort();
   const optionRows = optionRefs.length ? optionRefs.map((name) => `- \`providerOptions.${spec.providerId}.${name}\``).join("\n") : "- 无额外扩展键。";
   const configRows = (spec.configuration || config()).fields.map((field) => `| \`${field.name}\` | ${field.type} | ${field.required ? "是" : "否"} | ${field.label || ""} |`).join("\n");
-  return `# ${spec.name} 接口字段\n\n## 协议身份\n\n- 插件 ID：\`${spec.id}\`。\n- Provider ID：\`${spec.providerId}\`。\n- 能力：\`${spec.capability}\`。\n- 默认 Base URL：\`${spec.baseUrl}\`。\n- 鉴权驱动：\`${spec.auth?.type || "默认"}\`。\n- 创建：\`${spec.create.method} ${spec.create.path || "动态路径"}\`。\n${spec.agent ? `- Agent：\`${spec.agent.method} ${spec.agent.path || "动态路径"}\`。\n` : ""}${spec.poll ? `- 查询：\`${spec.poll.method} ${spec.poll.path}\`。\n` : "- 生命周期：同步响应。\n"}${spec.cancel ? `- 取消：\`${spec.cancel.method} ${spec.cancel.path}\`。\n` : ""}\n## 配置字段\n\n| 字段 | 类型 | 必填 | 含义 |\n| --- | --- | --- | --- |\n${configRows}\n\n## 统一字段映射\n\n| 统一字段 | 类型 | 必填 | 上游映射 | 说明 |\n| --- | --- | --- | --- | --- |\n${rows}\n\n## 上游请求模板逐字段清单\n\n下表由插件请求模板生成，覆盖 body、query、headers 和 multipart 文件声明中的每个字段。\n\n| 上游位置 | 值或转换表达式 |\n| --- | --- |\n${operationRows || "| `create` | 无请求字段 |"}\n\n## Provider 扩展键\n\n${optionRows}\n\n动态模型或工作流允许使用文档声明的完整 \`parameters/input/extra_body\` 对象；该对象是协议本身的开放 schema，不会被宿主裁剪。\n\n## 响应映射逐字段清单\n\n| 映射位置 | 上游路径或转换表达式 |\n| --- | --- |\n${mappedResponseRows || "| `response` | 无显式映射 |"}\n\n## 响应与错误\n\n插件把上游 task/status/text/media/usage 映射为统一结果。临时媒体 URL 标记为 ephemeral，由宿主立即下载持久化。HTTP 错误、业务 code 和 error object 保持失败语义，不包装成成功。\n\n## 兼容边界\n\n${spec.notes || "该包只代表上述线协议 profile；同一品牌的其他 endpoint、云区域或网关包装必须使用独立插件，不能根据模型名猜测。"}\n`;
+  const baseUrlLine = spec.baseUrl === undefined ? "服务地址由渠道连接指定。" : `默认 Base URL：\`${spec.baseUrl}\`。`;
+  const receiptLine = spec.receipt ? `- 查回执：\`${spec.receipt.method} ${spec.receipt.path}\`。\n` : "";
+  return `# ${spec.name} 接口字段\n\n## 协议身份\n\n- 插件 ID：\`${spec.id}\`。\n- Provider ID：\`${spec.providerId}\`。\n- 能力：\`${spec.capability}\`。\n- ${baseUrlLine}\n- 鉴权驱动：\`${spec.auth?.type || "默认"}\`。\n- 创建：\`${spec.create.method} ${spec.create.path || "动态路径"}\`。\n${spec.agent ? `- Agent：\`${spec.agent.method} ${spec.agent.path || "动态路径"}\`。\n` : ""}${receiptLine}${spec.poll ? `- 查询：\`${spec.poll.method} ${spec.poll.path}\`。\n` : "- 生命周期：同步响应。\n"}${spec.cancel ? `- 取消：\`${spec.cancel.method} ${spec.cancel.path}\`。\n` : ""}\n## 配置字段\n\n| 字段 | 类型 | 必填 | 含义 |\n| --- | --- | --- | --- |\n${configRows}\n\n## 统一字段映射\n\n| 统一字段 | 类型 | 必填 | 上游映射 | 说明 |\n| --- | --- | --- | --- | --- |\n${rows}\n\n## 上游请求模板逐字段清单\n\n下表由插件请求模板生成，覆盖 body、query、headers 和 multipart 文件声明中的每个字段。\n\n| 上游位置 | 值或转换表达式 |\n| --- | --- |\n${operationRows || "| `create` | 无请求字段 |"}\n\n## Provider 扩展键\n\n${optionRows}\n\n动态模型或工作流允许使用文档声明的完整 \`parameters/input/extra_body\` 对象；该对象是协议本身的开放 schema，不会被宿主裁剪。\n\n## 响应映射逐字段清单\n\n| 映射位置 | 上游路径或转换表达式 |\n| --- | --- |\n${mappedResponseRows || "| `response` | 无显式映射 |"}\n\n## 响应与错误\n\n插件把上游 task/status/text/media/usage 映射为统一结果。临时媒体 URL 标记为 ephemeral，由宿主立即下载持久化。HTTP 错误、业务 code 和 error object 保持失败语义，不包装成成功。\n\n## 兼容边界\n\n${spec.notes || "该包只代表上述线协议 profile；同一品牌的其他 endpoint、云区域或网关包装必须使用独立插件，不能根据模型名猜测。"}\n`;
 }
 
 // Manifests own text policies; do not keep a second
@@ -1603,7 +1750,7 @@ for (const spec of selectedSpecs) {
   await writeFile(join(dir, "manifest.json"), JSON.stringify(manifestFor(spec, existingVersion), null, 2) + "\n");
   const readmeIntro = spec.readmeIntro || "该目录是独立官方协议插件源码。";
   await writeFile(join(dir, "README.md"), `# ${spec.name}\n\n${readmeIntro}\n\n后端从生成的 \`${spec.id}.yingce-plugin\` 包加载，不依赖系统内置 \`host:\` 适配器。\n\n完整接口见 [docs/interface.md](docs/interface.md)。\n`);
-  await writeFile(join(dir, "docs", "interface.md"), docsFor(spec));
+  await writeFile(join(dir, "docs", "interface.md"), docsFor({ baseUrl: "由渠道配置", ...spec }));
 }
 
 console.log(`generated ${selectedSpecs.length} protocol packages`);

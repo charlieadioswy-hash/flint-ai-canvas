@@ -23,7 +23,7 @@ export type DramaStyle = {
     sampleImages?: string[];
     palette: [string, string, string];
     prompt: string;
-    /** 拆开的美术基线，供详情弹窗分项展示；prompt 由这些字段拼成。 */
+    /** 详情展示题材示例；生产提示词只取媒介和色彩光影。 */
     detail: { medium: string; world: string; look: string; wardrobe: string; forbid: string };
 };
 
@@ -298,7 +298,7 @@ const SPECS: Spec[] = [
         sampleImages: sampleImages("live-apocalypse"),
         palette: ["#2a2620", "#6b5d45", "#c2a36b"],
         world: "坍塌城市、废弃商场、临时营地、地下仓库",
-        look: "灰黄褪色主色，尘埃与烟雾中的体积光，粗粝材质与污渍",
+        look: "灰黄褪色主色，低对比体积光突出粗粝材质",
         wardrobe: "破损实用的户外装备、改装武器与物资",
     },
     {
@@ -338,7 +338,7 @@ const SPECS: Spec[] = [
         cover: cover("retro-hong-kong"),
         palette: ["#2a0f12", "#b91c1c", "#facc15"],
         world: "霓虹街道、茶餐厅、旧式公寓、码头",
-        look: "暖红与霓虹绿交织，明显胶片颗粒与轻微晕光，夜景为主",
+        look: "暖红与霓虹绿交织，明显胶片颗粒与轻微晕光",
         wardrobe: "垫肩西装、花衬衫、复古连衣裙",
     },
     {
@@ -449,7 +449,7 @@ const SPECS: Spec[] = [
         cover: cover("fantasy-3d"),
         palette: ["#1c1917", "#57534e", "#d6b97b"],
         world: "中世纪古堡、王座大厅、迷雾森林、山巅要塞",
-        look: "体积光穿过薄雾，暖金烛光对比冷蓝夜色，史诗广角与人物近景交替",
+        look: "体积光层次柔和，暖金高光对比冷蓝暗部",
         wardrobe: "铠甲、披风、宫廷礼服与皮革装束，细节做旧",
     },
 
@@ -465,7 +465,7 @@ const SPECS: Spec[] = [
         palette: ["#0c1e2e", "#2c6e8f", "#f0c674"],
         medium: "高品质国产 3D 动画 CG 渲染，次世代建模，角色面部精致、保持东方审美，皮肤与布料有次表面散射",
         world: "云海仙山、宗门殿宇、秘境古林",
-        look: "冷青与金色主色，体积光与粒子法术光效华丽但不过曝",
+        look: "冷青与金色主色，体积光层次丰富，高光华丽但不过曝",
         wardrobe: "多层飘逸古装与精致发冠",
     },
     {
@@ -637,7 +637,7 @@ const SPECS: Spec[] = [
         palette: ["#1e1b4b", "#6366f1", "#fda4af"],
         medium: "日式 TV 动画风格，赛璐璐两到三阶硬阴影，角色大眼高光、发丝分组清晰",
         world: "精细手绘动画背景",
-        look: "色彩鲜明，天空通透，光影对比清晰",
+        look: "色彩鲜明通透，光影对比清晰",
         wardrobe: "日系动画风格服装",
     },
     {
@@ -692,7 +692,7 @@ const SPECS: Spec[] = [
         palette: ["#ecfccb", "#86efac", "#7dd3fc"],
         medium: "日系手绘动画电影风格，柔和水彩质感背景，角色线条柔和",
         world: "蓝天白云、繁茂植被、小镇与乡间",
-        look: "温暖午后阳光与斑驳光影，色彩清新明亮",
+        look: "温暖自然光与斑驳光影，色彩清新明亮",
         wardrobe: "朴素日常服装",
         forbid: "阴暗压抑",
     },
@@ -789,7 +789,7 @@ const SPECS: Spec[] = [
         cover: cover("fantasy-adventure"),
         palette: ["#0c4a6e", "#f59e0b", "#fef3c7"],
         world: "浮空岛、龙巢、魔法学院、异世界王都",
-        look: "高饱和天空蓝与金色阳光，云层与光束层次丰富，大场面纵深",
+        look: "高饱和天空蓝与金色高光，光束层次丰富，空间纵深分明",
         wardrobe: "冒险者皮甲、法袍、骑士铠甲",
     },
     {
@@ -1088,7 +1088,7 @@ function compile(spec: Spec): DramaStyle {
     const existingSamples = style.sampleImages ?? (coverImage ? [coverImage] : []);
     const gallery = generatedCount ? [...existingSamples, ...Array.from({ length: generatedCount }, (_, index) => cover(`generated/${style.id}-${index + 1}`))] : style.sampleImages;
     const detail = { medium: medium || MEDIUM[spec.category], world, look, wardrobe, forbid: `${FORBID[spec.category]}${forbid ? `、${forbid}` : ""}` };
-    const prompt = [detail.medium, `色彩光影：${look}`, `场景：${world}`, `服化道：${wardrobe}`, `禁止：${detail.forbid}`].join("。");
+    const prompt = `${detail.medium}。色彩光影：${detail.look}`;
     const genreLabels = PRESET_GENRES.filter(({ key }) => presetHasGenre(style.id, key)).map(({ label }) => label);
     const tags = [...new Set([...genreLabels, ...style.tags])];
     return { ...style, tags, cover: coverImage, sampleImages: gallery, prompt, detail };

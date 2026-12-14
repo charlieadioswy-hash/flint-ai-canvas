@@ -29,7 +29,7 @@ export function AssetPackageModal({ open, projectId, episodes, onClose }: { open
     };
     const submit = () => {
         exportDramaAssetPackage(projectId, { episodeIds: chosen.map((episode) => episode.id), media, prompts }, (text) => message.error(text));
-        message.info(media ? "正在打包，浏览器会开始下载；包含视频时文件较大，请留意下载进度" : "正在打包提示词，浏览器会开始下载");
+        message.info("已提交打包请求，可在浏览器下载列表查看进度");
         onClose();
     };
     return (
@@ -223,7 +223,7 @@ export function AssetImportModal({ open, projectId, onClose }: { open: boolean; 
                         <>
                             <div className="drama-transfer-options">
                                 <Checkbox {...option("castImages")}>设定参考图：替换同名设定的当前参考图（旧图保留在版本记录里）</Checkbox>
-                                <Checkbox {...option("castText")}>设定外观与简介：覆盖同名设定的文字</Checkbox>
+                                <Checkbox {...option("castText")}>导入同名设定的创作分类、外观与简介</Checkbox>
                                 <Checkbox {...option("segmentPrompts")} disabled={!prompts || importing || Boolean(result)}>
                                     剧情段视频提示词：写入为同集同段的自定义提示词
                                 </Checkbox>

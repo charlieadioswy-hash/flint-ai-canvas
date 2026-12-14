@@ -190,7 +190,7 @@ func TestDramaCastVideoInvalidationPreservesJobsAndContinuity(t *testing.T) {
 					t.Fatal(err)
 				}
 				wantVideo := before.VideoStatus
-				if (before.SegmentIndex == 0 || tc.cascade) && (wantVideo == model.DramaMediaReady || wantVideo == model.DramaMediaRunning) {
+				if (before.SegmentIndex == 0 || tc.cascade) && (wantVideo == model.DramaMediaReady || wantVideo == model.DramaMediaRunning || wantVideo == model.DramaMediaQueued) {
 					wantVideo = model.DramaMediaStale
 				}
 				wantVideoRevision := before.VideoRevision

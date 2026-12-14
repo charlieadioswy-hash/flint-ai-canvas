@@ -102,6 +102,7 @@ func newDramaCastFromRequest(projectID string, req CreateDramaCastRequest) (mode
 		required     bool
 	}{
 		{strings.TrimSpace(req.Appearance), "外观描述", 1000, false},
+		{strings.TrimSpace(req.Category), "创作分类", 32, false},
 		{strings.TrimSpace(req.Description), "说明", 1000, false},
 		{strings.TrimSpace(req.VoiceInstructions), "声音说明", 500, false},
 	} {
@@ -118,6 +119,7 @@ func newDramaCastFromRequest(projectID string, req CreateDramaCastRequest) (mode
 	encoded, _ := json.Marshal(aliases)
 	cast := model.DramaCast{
 		ID: newID(), ProjectID: projectID, Kind: kind, Name: name, AliasesJSON: string(encoded),
+		Category:          strings.TrimSpace(req.Category),
 		Appearance:        truncateRunes(strings.TrimSpace(req.Appearance), 1000),
 		Description:       truncateRunes(strings.TrimSpace(req.Description), 1000),
 		VoiceInstructions: truncateRunes(strings.TrimSpace(req.VoiceInstructions), 500),

@@ -1,4 +1,5 @@
 import { localForageStorageForScope } from "@/lib/localforage-storage";
+import { creationMessageMayHaveExternalVideoResult } from "@/lib/creation-message-recovery";
 import { getActiveUserScope } from "@/lib/user-scope";
 
 export const CREATION_CONVERSATIONS_KEY = "creation-conversations-v1";
@@ -12,6 +13,7 @@ type PendingCreationMessage = {
     resultUrls?: string[];
     resultStorageKeys?: string[];
     errorKind?: string;
+    error?: string;
 };
 
 export type StoredCreationConversation = {
@@ -39,7 +41,7 @@ export function isRecoverableCreationMessage(message: PendingCreationMessage) {
     if (message.role !== "assistant" || !message.taskIds?.some((id) => id.trim())) return false;
     if (message.mode === "text") return message.status === "streaming" || message.status === "pending";
     if (message.mode !== "image" && message.mode !== "video") return false;
-    return message.status === "pending" || (message.status === "error" && message.errorKind !== "task");
+    return message.status === "pending" || (message.status === "error" && (message.errorKind !== "task" || creationMessageMayHaveExternalVideoResult(message)));
 }
 
 export function pendingCreationTaskKey(conversations: StoredCreationConversation[]) {

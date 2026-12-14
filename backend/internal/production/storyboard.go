@@ -52,11 +52,11 @@ const (
 	MinDirectionLevel       = 1
 	MaxDirectionLevel       = 10
 	DefaultPerformanceLevel = 7
-	DefaultCameraLevel      = 3
+	DefaultCameraLevel      = 5
 
 	// SegmentAuto 按剧情节拍（场景切换）切段，单段不超过视频模型单次上限。
 	SegmentAuto = "auto"
-	// SegmentFixed 每段固定 SegmentSeconds 秒，只按时长装箱。
+	// SegmentFixed 每段按指定档位请求，换场从新段开始。
 	SegmentFixed = "fixed"
 	// SegmentRange 每段在 SegmentMinSeconds–SegmentMaxSeconds 之间，优先在场景切换处断开。
 	SegmentRange = "range"
@@ -65,8 +65,10 @@ const (
 	// MaxStoryboardShotSeconds 是单镜手动可设的上限；实际还受剧情段时长约束。
 	MaxStoryboardShotSeconds = 60
 	// MinSegmentSeconds / MaxSegmentSeconds 是剧情段可设的时长范围；实际还要受视频模型单次上限收紧。
-	MinSegmentSeconds = 4
-	MaxSegmentSeconds = 60
+	MinSegmentSeconds     = 4
+	MaxSegmentSeconds     = 60
+	autoSegmentMinSeconds = 8
+	autoSegmentMaxSeconds = 15
 )
 
 type StoryboardSettings struct {
@@ -104,13 +106,22 @@ type SegmentLimits struct {
 	MaxMs int64
 }
 
-// TargetSeconds 是一段的典型时长，供剧本提示词与费用预估使用。
-func (l SegmentLimits) TargetSeconds() int {
-	switch l.Mode {
-	case SegmentRange:
-		return int((l.MinMs + l.MaxMs) / 2000)
+// TargetRequestSeconds 选择预估单段生成费用时实际可请求的模型档位。
+func (limits SegmentLimits) TargetRequestSeconds(model DurationOptions) (int, error) {
+	targetMs := (limits.MinMs + limits.MaxMs) / 2000 * 1000
+	if limits.Mode == SegmentAuto {
+		for seconds := autoSegmentMaxSeconds; seconds >= autoSegmentMinSeconds; seconds-- {
+			span := int64(seconds) * 1000
+			if span >= limits.MinMs && (limits.MaxMs == 0 || span <= limits.MaxMs) && SnapVideoSeconds(span, model) == seconds {
+				return seconds, nil
+			}
+		}
+		targetMs = int64(SnapVideoSeconds(autoSegmentMinSeconds*1000, model)) * 1000
 	}
-	return int(l.MaxMs / 1000)
+	if seconds, err := limits.RequestSeconds(targetMs, model); err == nil {
+		return seconds, nil
+	}
+	return limits.RequestSeconds(1, model)
 }
 
 func clampInt(value, low, high int) int {
@@ -131,10 +142,10 @@ func (s StoryboardSettings) Normalized() StoryboardSettings {
 		s.SegmentSeconds = 10
 	}
 	if s.SegmentMinSeconds <= 0 {
-		s.SegmentMinSeconds = 8
+		s.SegmentMinSeconds = autoSegmentMinSeconds
 	}
 	if s.SegmentMaxSeconds <= 0 {
-		s.SegmentMaxSeconds = 15
+		s.SegmentMaxSeconds = autoSegmentMaxSeconds
 	}
 	s.SegmentSeconds = clampInt(s.SegmentSeconds, MinSegmentSeconds, MaxSegmentSeconds)
 	s.SegmentMinSeconds = clampInt(s.SegmentMinSeconds, MinSegmentSeconds, MaxSegmentSeconds)
@@ -232,16 +243,28 @@ func (s StoryboardSettings) SegmentLimits(model DurationOptions) SegmentLimits {
 // pacingRule 保留未标时长的导入分镜所用的旧节奏范围。
 type pacingRule struct {
 	minMs, maxMs int64
+	average      float64
 	label        string
 }
 
 var pacingRules = map[string]pacingRule{
-	PacingFiveSeconds: {5000, 10000, "按动作、对白和反应的自然节奏切镜"},
-	PacingRapid:       {MinShotMs, 3000, "冲突与反转处密集切换"},
-	PacingFast:        {MinShotMs, 4000, "突出冲突，动作衔接紧凑"},
-	PacingStandard:    {2000, 6000, "按剧情快慢交替，关键台词留出反应"},
-	PacingRelaxed:     {2500, 8000, "情绪戏留出反应与停顿"},
-	PacingSlow:        {3000, 10000, "用人物反应和空镜营造情绪"},
+	PacingFiveSeconds: {5000, 10000, 5.0, "按动作、对白和反应的自然节奏切镜"},
+	PacingRapid:       {MinShotMs, 3000, 2.0, "极快节奏：1.5–3 秒短镜连切，冲突与反转处密集切换，几乎不用长镜头"},
+	PacingFast:        {MinShotMs, 4000, 2.5, "快节奏：多用 2–4 秒短镜，冲突处密集切换"},
+	PacingStandard:    {2000, 6000, 3.5, "标准节奏：2–5 秒为主，关键台词可放到 6 秒"},
+	PacingRelaxed:     {2500, 8000, 4.5, "舒缓节奏：3–6 秒为主，给关键决定和对手的反应留在同镜的时间，必要时可到 8 秒"},
+	PacingSlow:        {3000, 10000, 5.5, "慢节奏：4–8 秒为主，可用长镜头与空镜营造情绪"},
+}
+
+// BoundsMs 返回镜头时长的下限与上限（毫秒）。
+func (s StoryboardSettings) BoundsMs() (int64, int64) {
+	rule := pacingRules[s.Normalized().Pacing]
+	return rule.minMs, rule.maxMs
+}
+
+// AverageShotSeconds 是估算镜头数量和费用用的平均镜头长度。
+func (s StoryboardSettings) AverageShotSeconds() float64 {
+	return pacingRules[s.Normalized().Pacing].average
 }
 
 // dialogueRule 是一档对白密度：语速、平均每句间隔、单句字数上限与台词后的气口。
@@ -325,7 +348,14 @@ func (s StoryboardSettings) SpokenMs(dialogue string) int64 {
 		return 0
 	}
 	rule := s.dialogue()
-	return int64(float64(len([]rune(dialogue)))/rule.charsPerSecond*1000) + rule.pauseMs
+	return dialogueSpeechMs(dialogue, rule.charsPerSecond) + rule.pauseMs
+}
+
+func dialogueSpeechMs(dialogue string, charsPerSecond float64) int64 {
+	if charsPerSecond <= 0 {
+		charsPerSecond = DefaultCharsPerSecond
+	}
+	return int64(float64(len([]rune(dialogue))) / charsPerSecond * 1000)
 }
 
 func (s StoryboardSettings) fitDialogue(target int64, dialogue string) int64 {
@@ -359,9 +389,9 @@ func NormalizeTransition(value string) string {
 
 var dialogueLabels = map[string]string{DialogueDense: "对白密集", DialogueStandard: "对白标准", DialogueSparse: "对白克制", DialogueCustom: "自定义"}
 
-// formatDecimal 把秒数、语速写成最多两位小数且去掉末尾 0 的文本，例如 4.5、3、0.25。
+// formatDecimal 把秒数、语速写成去掉末尾 0 的文本，秒数保留到毫秒。
 func formatDecimal(value float64) string {
-	return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.2f", value), "0"), ".")
+	return strings.TrimSuffix(strings.TrimRight(fmt.Sprintf("%.3f", value), "0"), ".")
 }
 
 // directionBand 把 1–10 档归到五个描述段：1–2、3–4、5–6、7–8、9–10。
@@ -371,28 +401,28 @@ func directionBand(level int) int {
 
 // 表演强度五段描述，与前端滑杆刻度同一口径。
 var performanceBands = [5]string{
-	"极度内敛：几乎不动声色，情绪只在眼神停留、呼吸变化和极细微的表情里（眉心微蹙、喉结滚动、指尖收紧），台词轻声平稳，但每句都有潜台词，不念稿。",
-	"克制：表情变化小而准确，情绪靠眼神、停顿和呼吸传达；台词音量起伏小，关键句压低声音或放慢加力；听者有细微但可见的反应。",
-	"自然真实：表情随台词和处境实时变化，眼神有焦点、会躲闪或逼视；台词像真人对话，有轻重缓急、重音和停顿，带呼吸感；一人说话时，其他在场人物有可见的反应。",
-	"情绪饱满（竖屏短剧的张力）：冲突与反转处表情和肢体幅度明显（瞪眼、咬牙、冷笑、红了眼眶、攥拳、拍桌），情绪逐句升级；台词音量和语速随情绪起伏，关键句加重或爆发，崩溃处可以哽咽、发颤；每次冲突都给听者一个明显的反应。",
-	"夸张外放（爆款爽剧）：情绪大开大合，表情与肢体动作放大到一眼可读（怒目圆睁、仰头冷笑、崩溃痛哭、甩手指人），反派的嚣张和主角的反击都推到极致；台词抑扬顿挫强烈，爆发处高声怒吼、哽咽、破音；关键台词后给听者反应特写。",
+	"极度内敛：情绪落在一次眼神停留、呼吸变化或指尖收紧上。",
+	"克制：表情变化小而准确，用视线和短暂停顿表达犹豫或抵触。",
+	"自然真实：眼神有焦点，表情与身体重心随人物听到或看到的事变化。",
+	"情绪饱满：在冲突或转折处用明显的肢体变化递进情绪，例如先攥紧手，再抬眼逼视。",
+	"夸张外放：关键时刻用一眼可读的表情和动作表现爆发，例如拍桌起身或仰头大笑。",
 }
 
 // 运镜动感五段描述，与前端滑杆刻度同一口径。
-var cameraBands = [5]string{
-	"静态克制：以固定机位为主，只做极缓慢的推近，靠构图、景别和演员表演推动情绪，不用甩镜与手持。",
-	"稳定：固定机位与缓慢推拉为主，对话用正反打与过肩镜头，情绪高点才推近到特写，不用甩镜和剧烈手持。",
-	"运镜要有动机：推拉摇移的方向和速度服务于情绪，对话用正反打与过肩镜头，情绪升级时推近到特写，揭示信息时摇开或拉远；不要整段都是静止机位。",
-	"动感：冲突与反转处用快速推近、跟拍和低机位仰拍，气场与揭示时刻用环绕或升降；多数镜头都有机位运动或人物调度，不越轴、不穿模。",
-	"强烈冲击：频繁的快速推拉、甩镜、手持跟拍、低机位仰拍与环绕，配合速度变化制造冲击；每个镜头都要有明确的机位运动，节奏紧凑，但不越轴、不穿模。",
-}
-
 var cameraScriptHints = [5]string{
 	"camera 以“固定”为主，少量“推”",
 	"camera 以固定与推、拉为主",
 	"camera 按情绪选择，不要连续多个“固定”",
 	"camera 少用“固定”，冲突与反转镜头优先推、跟、环绕",
 	"camera 几乎不用“固定”，多用推、跟、环绕与手持",
+}
+
+var cameraBands = [5]string{
+	"静态克制：以固定机位为主，只做极缓慢的推近，靠构图、景别和演员表演推动情绪，不用甩镜与手持。",
+	"稳定：以固定构图留住表演或动作结果。人物换位、遮挡后显出线索时可短横移，到位即停。",
+	"标准：按信息选择机位。平静问答可固定，人物走位可跟拍或横移，发现线索时可缓推。",
+	"动感：快速位移可跟拍，动作突然转向可甩摇。对峙中人物取得主动时，可用低机位缓推表现力量变化。",
+	"强烈冲击：可用快速推拉或手持跟拍抓住动作转折。要揭示高差可升降，要绕过遮挡显露另一侧可环绕。交代视点起落和观众因此看见的变化。",
 }
 
 // PerformanceRule 是写进提示词的表演要求：给出档位与刻度两端，让模型按档位把握幅度。
@@ -404,17 +434,45 @@ func PerformanceRule(level int) string {
 // CameraMotionRule 是写进提示词的运镜要求。
 func CameraMotionRule(level int) string {
 	level = normalizedDirectionLevel(level, DefaultCameraLevel)
-	return fmt.Sprintf("运镜动感 %d/10（1 几乎静止，5 有动机的运镜，10 强烈冲击）。%s", level, cameraBands[directionBand(level)])
+	return fmt.Sprintf("运镜动感 %d/10（1 几乎静止，5 有动机的运镜，10 强烈冲击）。%s原稿明写的机位与运镜优先。", level, cameraBands[directionBand(level)])
+}
+
+func (s StoryboardSettings) novelDialogueGuide() string {
+	rule := s.dialogue()
+	minimumMs, maximumMs := s.BoundsMs()
+	runesIn := func(slotMs int64) int {
+		return min(rule.maxRunes, max(0, int(float64(slotMs-rule.pauseMs)*rule.charsPerSecond/1000)))
+	}
+	lineMs := int64(s.AverageShotSeconds() * 1000)
+	if runesIn(lineMs) <= 1 {
+		lineMs = maximumMs
+	}
+	var guide strings.Builder
+	fmt.Fprintf(&guide, "对白密度（%s）按每 %s 秒一句作为容量参考。按原文情境选择对白、旁白或无声动作。对白保留人物此刻的意图和回应。画面看得见的变化不配同义旁白。无词镜的 speaker 和 dialogue 留空。\n", dialogueLabels[s.Dialogue], formatDecimal(rule.lineSeconds))
+	fmt.Fprintf(&guide, "估算镜长时对白和旁白同样计时，标点也算字。容量基线为每秒 %s 字、每句预留 %s 秒气口。按此估算，%s 秒有声镜可说 %d 字。", formatDecimal(rule.charsPerSecond), formatDecimal(float64(rule.pauseMs)/1000), formatDecimal(float64(lineMs)/1000), runesIn(lineMs))
+	if lineMs != maximumMs {
+		fmt.Fprintf(&guide, "关键句可用 %s 秒镜头说完，最多 %d 字。", formatDecimal(float64(maximumMs)/1000), runesIn(maximumMs))
+	}
+	fmt.Fprintf(&guide, "先排实际对白、必要旁白和气口。动作可与台词同时发生，无词镜按动作或环境变化估时。镜长取实际所需与 %s 秒节奏下限的较长值。\n", formatDecimal(float64(minimumMs)/1000))
+	return guide.String()
 }
 
 // PromptRules 把镜头与剧情段规则写入剧本提示词。
-func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimits, sourceFormat string, sourceLineCount int, sceneSplit bool) string {
+func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimits, sourceFormat, novelDialogueMode string, sourceLineCount int, sceneSplit bool) string {
+	format := NormalizeSourceFormat(sourceFormat)
+	if format == SourceStoryboard {
+		return "所附分镜的镜序、镜数与明写时长优先，逐镜转录。同一人分行说的话仍在原镜内。仅对原稿没有时长的镜头按动作、对白与气口估时。\n"
+	}
 	s = s.Normalized()
 	generated := sourceFormat != SourceStoryboard
 	fixedCount := s.HasFixedShotCount()
 	var b strings.Builder
 	if generated {
-		fmt.Fprintf(&b, "自动拆镜以每镜约 %d 秒为目标，", GeneratedShotTargetMs/1000)
+		target := s.AverageShotSeconds()
+		if segment.Mode == SegmentStory {
+			target = GeneratedShotTargetMs / 1000
+		}
+		fmt.Fprintf(&b, "自动拆镜以每镜约 %s 秒为目标，", formatDecimal(target))
 		if fixedCount {
 			fmt.Fprintf(&b, "优先在 %d 秒以内拍完每镜。", GeneratedShotMaxMs/1000)
 		} else {
@@ -422,7 +480,13 @@ func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimit
 		}
 		fmt.Fprintf(&b, "按每镜能拍完的动作、对白和反应划分镜头。镜头节奏：%s。\n", pacingRules[s.Pacing].label)
 	}
-	const unit = "一段一次生成视频，段内多个镜头连续切换"
+	b.WriteString("同场从上一镜的落点接起，按接下来要看清的反应、行动或空间变化选择视点。换人接话也可以沿用当前构图和动作。保留原稿明写的构图和出镜范围，画外声源保持画外。\n")
+	if format == SourceNovel && !sceneSplit {
+		b.WriteString(s.novelDialogueGuide())
+	} else if format == SourceScript {
+		b.WriteString("长句按原文标点拆到同一声源的连续镜头，依次拼回原句。\n")
+	}
+	const unit = "段内多个镜头连续切换"
 	switch {
 	case segment.Mode == SegmentStory:
 		b.WriteString(StorySegmentInstructions)
@@ -437,6 +501,8 @@ func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimit
 	}
 	if generated && sceneSplit && sourceLineCount == 0 {
 		b.WriteString("本段没有台词或旁白，所有输出镜头的 dialogue 和 speaker 留空。画面文字与原文引用只用于视觉表现。\n")
+	} else if format == SourceNovel && novelDialogueMode == NovelDialogueAdapted && !sceneSplit {
+		b.WriteString("每镜一位说话人。对白可按角色处境口语化，只在 sourceQuote 中逐字摘录原文。\n")
 	} else if generated {
 		switch {
 		case sceneSplit:
@@ -469,7 +535,7 @@ func (s StoryboardSettings) PromptRules(episodeSeconds int, segment SegmentLimit
 	fmt.Fprintf(&b, "运镜：%s%s。\n", CameraMotionRule(s.CameraMotion), cameraScriptHints[directionBand(s.CameraMotion)])
 	switch s.Transition {
 	case TransitionAuto:
-		b.WriteString("转场：transition 表示进入本镜头的方式，默认 cut（硬切）；只在时间跳跃、场景大幅切换或段落收束时用 fadeblack（黑场过渡），回忆或高光闪现用 fadewhite（闪白）；每集黑场不超过 3 次。\n")
+		b.WriteString("转场：transition 表示进入本镜头的方式，默认 cut（硬切）。需要淡黑或闪白时分别用 fadeblack、fadewhite。\n")
 	default:
 		b.WriteString("转场：由后期统一处理，transition 一律填 cut。\n")
 	}

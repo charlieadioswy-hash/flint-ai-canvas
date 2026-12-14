@@ -25,4 +25,7 @@ test("段提示词显示资产名称，并区分同名资产和独立附图", ()
     const resolvedPrompt = "秦子武（参考图1）推门，另一人回头，构图用参考图2。";
     expect(segmentSendPromptBody({ ...segment, videoPrompt: prompt, request: { ...segment.request, resolvedPrompt } })).toBe(resolvedPrompt);
     expect(segmentSendPromptBody({ ...segment, videoPrompt: prompt })).not.toContain("segment-cast:");
+    const attachments = segmentPromptEditorReferences({ ...segment, request: { ...segment.request, referenceAttachmentsOnly: true } }, new Map());
+    expect(attachments.find((item) => item.storageKey === "resource:upload")?.mentionToken).toBe("构图草稿");
+    expect(attachments.find((item) => item.storageKey === "resource:new-image")?.mentionToken).toBe("@[segment-cast:cast-a]");
 });

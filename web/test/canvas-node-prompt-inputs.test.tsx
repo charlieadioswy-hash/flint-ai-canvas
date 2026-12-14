@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { runInNewContext } from "node:vm";
 
 import * as generationContract from "../src/lib/canvas/generation-contract";
+import * as imageLayers from "../src/lib/canvas/canvas-image-layers";
 import * as resourceReferences from "../src/lib/canvas/canvas-resource-references";
 import * as modelSelection from "../src/lib/model-selection";
 import * as modelPricing from "../src/lib/model-pricing";
@@ -217,6 +218,8 @@ function harness(library: Asset[], prompt = "让 @[asset:robot-asset] 转身", c
         "./canvas-image-toolbar-tools": { getNineGridMenuItems: () => [], parseToolMentionTokens: () => [] },
         "@/lib/canvas-theme": { canvasThemes },
         "@/lib/canvas/generation-contract": generationContract,
+        "@/lib/canvas/canvas-image-layers": imageLayers,
+        "@/lib/workspace-routes": { workspaceTeamId: undefined },
         "@/lib/canvas/canvas-resource-references": resourceReferences,
         "@/lib/canvas/controlnet": controlnet,
         "@/lib/canvas/canvas-project-generation": projectGeneration,

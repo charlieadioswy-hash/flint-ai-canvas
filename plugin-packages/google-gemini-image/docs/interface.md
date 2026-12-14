@@ -43,6 +43,8 @@
 | `create.body.generationConfig.responseModalities` | `{"$coalesce":[{"$ref":"request.providerOptions.gemini-image.responseModalities"},["TEXT","IMAGE"]]}` |
 | `create.body.generationConfig.imageConfig.aspectRatio` | `{"$omitEmpty":{"$ref":"request.aspectRatio"}}` |
 | `create.body.generationConfig.imageConfig.imageSize` | `{"$omitEmpty":{"$coalesce":[{"$switch":{"cases":[{"when":{"$in":[{"$lower":{"$ref":"request.quality"}},["1k","low"]]},"then":"1K"},{"when":{"$in":[{"$lower":{"$ref":"request.quality"}},["2k","medium"]]},"then":"2K"},{"when":{"$in":[{"$lower":{"$ref":"request.quality"}},["4k","high"]]},"then":"4K"}],"default":null}},{"$switch":{"cases":[{"when":{"$in":[{"$lower":{"$ref":"request.resolution"}},["1k","low"]]},"then":"1K"},{"when":{"$in":[{"$lower":{"$ref":"request.resolution"}},["2k","medium"]]},"then":"2K"},{"when":{"$in":[{"$lower":{"$ref":"request.resolution"}},["4k","high"]]},"then":"4K"}],"default":null}}]}}` |
+| `create.body.generationConfig.imageConfig.imageOutputOptions` | `{"$omitEmpty":{"$if":{"condition":{"$eq":[{"$ref":"request.operation"},"layered_generation"]},"then":{"mimeType":"image/png"},"else":null}}}` |
+| `create.body.generationConfig.thinkingConfig` | `{"$omitEmpty":{"$if":{"condition":{"$eq":[{"$ref":"request.operation"},"layered_generation"]},"then":{"thinkingLevel":"HIGH","includeThoughts":false},"else":null}}}` |
 | `create.body.generationConfig.temperature` | `{"$omitEmpty":{"$ref":"request.providerOptions.gemini-image.temperature"}}` |
 | `create.body.generationConfig.topP` | `{"$omitEmpty":{"$ref":"request.providerOptions.gemini-image.topP"}}` |
 | `create.body.generationConfig.topK` | `{"$omitEmpty":{"$ref":"request.providerOptions.gemini-image.topK"}}` |
@@ -68,7 +70,7 @@
 | --- | --- |
 | `response.status` | `"succeeded"` |
 | `response.images` | `{"$map":{"from":{"$ref":"response.candidates"},"as":"candidate","in":{"$map":{"from":{"$filter":{"from":{"$ref":"candidate.content.parts"},"as":"part","where":{"$and":[{"$ne":[{"$ref":"part.thought"},true]},{"$or":[{"$ref":"part.inlineData"},{"$ref":"part.inline_data"}]}]}}},"as":"part","in":{"dataUrl":{"$concat":["data:",{"$coalesce":[{"$ref":"part.inlineData.mimeType"},{"$ref":"part.inline_data.mime_type"},"image/png"]},";base64,",{"$coalesce":[{"$ref":"part.inlineData.data"},{"$ref":"part.inline_data.data"}]}]}}}}}}` |
-| `response.text` | `{"$map":{"from":{"$filter":{"from":{"$ref":"response.candidates.0.content.parts"},"as":"part","where":{"$ref":"part.text"}}},"as":"part","in":{"$ref":"part.text"}}}` |
+| `response.text` | `{"$map":{"from":{"$filter":{"from":{"$ref":"response.candidates.0.content.parts"},"as":"part","where":{"$and":[{"$ref":"part.text"},{"$ne":[{"$ref":"part.thought"},true]}]}}},"as":"part","in":{"$ref":"part.text"}}}` |
 | `response.usage` | `{"$ref":"response.usageMetadata"}` |
 | `response.errorPaths[0]` | `"error.code"` |
 | `response.messagePaths[0]` | `"error.message"` |
@@ -91,7 +93,7 @@ imageSize 只映射 1K/2K/4K；未知质量值（如视频清晰度 720）必须
   "apiVersion": "yingce.plugin/v2",
   "id": "google-gemini-image",
   "name": "Google Gemini Image",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "author": "Google / 影策",
   "description": "Google Gemini Image 独立请求协议插件。",
   "documentation": "<当前插件的完整 documentation，由 README.md 与 docs/interface.md 拼接而成；为避免 JSON 递归，此处不重复展开正文。>",
@@ -444,6 +446,43 @@ imageSize 只映射 1K/2K/4K；未知质量值（如视频清晰度 720）必须
                       }
                     ]
                   }
+                },
+                "imageOutputOptions": {
+                  "$omitEmpty": {
+                    "$if": {
+                      "condition": {
+                        "$eq": [
+                          {
+                            "$ref": "request.operation"
+                          },
+                          "layered_generation"
+                        ]
+                      },
+                      "then": {
+                        "mimeType": "image/png"
+                      },
+                      "else": null
+                    }
+                  }
+                }
+              },
+              "thinkingConfig": {
+                "$omitEmpty": {
+                  "$if": {
+                    "condition": {
+                      "$eq": [
+                        {
+                          "$ref": "request.operation"
+                        },
+                        "layered_generation"
+                      ]
+                    },
+                    "then": {
+                      "thinkingLevel": "HIGH",
+                      "includeThoughts": false
+                    },
+                    "else": null
+                  }
                 }
               },
               "temperature": {
@@ -583,7 +622,19 @@ imageSize 只映射 1K/2K/4K；未知质量值（如视频清晰度 720）必须
                   },
                   "as": "part",
                   "where": {
-                    "$ref": "part.text"
+                    "$and": [
+                      {
+                        "$ref": "part.text"
+                      },
+                      {
+                        "$ne": [
+                          {
+                            "$ref": "part.thought"
+                          },
+                          true
+                        ]
+                      }
+                    ]
                   }
                 }
               },

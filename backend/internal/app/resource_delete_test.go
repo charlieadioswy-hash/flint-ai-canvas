@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"yingce/backend/internal/assets"
 	"yingce/backend/internal/database"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/repository"
@@ -235,6 +236,10 @@ func TestPurgeAssetRetainsNewDramaReferenceAndSharedObject(t *testing.T) {
 func TestPurgeAssetRetainsDramaShotGroupAttachments(t *testing.T) {
 	const userID = "user-1"
 	svc, db, _ := newResourceDeletionTestService(t)
+	// 固定在提交删除计划后检查，避免后台清理先消费记录。
+	if err := svc.StopWorker(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	asset := model.Asset{ID: "asset-target", UserID: userID, PayloadJSON: `{"metadata":{"referenceResourceIds":["group-ref","group-first","group-last","unused"]}}`}
 	production := model.DramaProduction{ProjectID: "project", UserID: userID}
 	media := model.DramaShotMedia{
@@ -261,8 +266,10 @@ func TestPurgeAssetRetainsDramaShotGroupAttachments(t *testing.T) {
 		t.Fatalf("group images should survive a library purge: %+v, %v", resources, err)
 	}
 	var jobs []model.ResourceDeletionJob
-	if err := db.Find(&jobs).Error; err != nil || len(jobs) != 1 || jobs[0].ResourceID != "unused" {
-		t.Fatalf("only the unreferenced image should be enqueued for deletion: %+v, %v", jobs, err)
+	if err := db.Order("object_key").Find(&jobs).Error; err != nil || len(jobs) != 2 ||
+		jobs[0].ResourceID != "unused" || jobs[0].ObjectKey != "unused.png" ||
+		jobs[1].ResourceID != "unused" || jobs[1].ObjectKey != assets.ThumbnailObjectKey("unused.png") {
+		t.Fatalf("only the unused image and its thumbnail should be deleted: %+v, %v", jobs, err)
 	}
 }
 

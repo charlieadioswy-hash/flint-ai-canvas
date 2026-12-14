@@ -5,6 +5,7 @@ import { useBlocker } from "react-router";
 import {
     AlertCircle,
     ArrowRight,
+    BookCopy,
     Brush,
     CheckCheck,
     Clapperboard,
@@ -87,6 +88,7 @@ import { generationLabel } from "../workflow-generation";
 import { CastImageFields, useCastImageDraft } from "./cast-image-fields";
 import { castImageFieldsFrom, mergeCastImageEdit } from "./cast-image-edit";
 import { CastCreateDialog } from "./cast-create-dialog";
+import { DramaSettingsSchemes } from "./settings-schemes";
 import { CastProjectImport } from "./cast-project-import";
 import "./cast-editor-workspace.css";
 
@@ -1515,6 +1517,11 @@ export function SettingsPanel({ projectId, summary, cast, onChanged }: { project
 function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameters<typeof SettingsPanel>[0]) {
     const { message } = App.useApp();
     const operation = useDramaOperationScope(projectId);
+    const client = useQueryClient();
+    const [schemesOpen, setSchemesOpen] = useState(false);
+    const schemesTrigger = useRef<HTMLButtonElement>(null);
+    const [schemeApplied, setSchemeApplied] = useState(false);
+    const [draftRevision, setDraftRevision] = useState(summary.production.revision);
     const [current, setCurrent] = useState(summary.production.settings);
     const [settings, setSettingsState] = useState(current);
     const [budget, setBudget] = useState(summary.production.budgetMicrocredits / 1_000_000);
@@ -1538,23 +1545,35 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
             mounted.current = false;
         };
     }, []);
+    // 账号方案是整份草稿，只有点保存后才允许其中的生成参数写入作品。
+    const mediaChanged = mediaKey(settings) !== mediaKey(current);
+    const mediaDirty = mediaChanged && !schemeApplied;
+    const dirty = (schemeApplied && mediaChanged) || JSON.stringify(applyDramaGenerationConfiguration(settings, current)) !== JSON.stringify(current) || Math.round(budget * 1_000_000) !== baseline.current.production.budgetMicrocredits;
+    const latestDirty = useRef(dirty);
+    latestDirty.current = dirty;
+    const stale = dirty && draftRevision < Math.max(summary.production.revision, baseline.current.production.revision);
     useEffect(() => {
-        if (writeLock.current || summary.production.revision < baseline.current.production.revision) return;
-        const previous = baseline.current.production;
-        const unchanged = JSON.stringify(latestDraft.current) === JSON.stringify(previous.settings);
-        const unchangedMedia = mediaKey(latestDraft.current) === mediaKey(previous.settings);
+        if (writeLock.current || summary.production.revision <= baseline.current.production.revision) return;
         baseline.current = summary;
         setCurrent(summary.production.settings);
-        if (unchanged) setSettings(summary.production.settings);
-        else if (unchangedMedia) setSettings(applyDramaGenerationConfiguration(latestDraft.current, summary.production.settings));
-        setBudget((value) => (Math.round(value * 1_000_000) === previous.budgetMicrocredits ? summary.production.budgetMicrocredits / 1_000_000 : value));
-    }, [summary.production.settings, summary.production.budgetMicrocredits, summary.production.revision]);
-    const mediaDirty = mediaKey(settings) !== mediaKey(current);
+        if (!dirty) {
+            setSettings(mediaDirty ? applyDramaGenerationConfiguration(summary.production.settings, latestDraft.current) : summary.production.settings);
+            setBudget(summary.production.budgetMicrocredits / 1_000_000);
+            setDraftRevision(summary.production.revision);
+        } else if (!schemeApplied && !mediaDirty) {
+            setSettings(applyDramaGenerationConfiguration(latestDraft.current, summary.production.settings));
+        }
+    }, [summary.production.revision, mediaSaving]);
+    useEffect(() => {
+        if (!dirty) {
+            setDraftRevision(baseline.current.production.revision);
+            setSchemeApplied(false);
+        }
+    }, [dirty]);
     const blocker = useBlocker(
         ({ currentLocation, nextLocation }) =>
-            sameAccount() && (mediaSaving || mediaKey(latestDraft.current) !== mediaKey(baseline.current.production.settings)) && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search),
+            sameAccount() && (mediaSaving || (!schemeApplied && mediaKey(latestDraft.current) !== mediaKey(baseline.current.production.settings))) && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search),
     );
-    const dirty = JSON.stringify(applyDramaGenerationConfiguration(settings, current)) !== JSON.stringify(current) || Math.round(budget * 1_000_000) !== baseline.current.production.budgetMicrocredits;
     const persistMedia = async () => {
         if (writeLock.current || !sameAccount()) return;
         const ticket = operation.capture();
@@ -1577,6 +1596,14 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                 if (!operation.isCurrent(ticket) || !sameAccount()) return;
                 baseline.current = saved;
                 failedMedia.current = "";
+                // 自己的生成配置写入可以推进手动草稿的版本，别处提交的新设置需要先核对。
+                if (!latestDirty.current) {
+                    latestDraft.current = applyDramaGenerationConfiguration(saved.production.settings, latestDraft.current);
+                    setBudget(saved.production.budgetMicrocredits / 1_000_000);
+                    setDraftRevision(saved.production.revision);
+                } else {
+                    setDraftRevision((revision) => (revision === fresh.production.revision ? saved.production.revision : revision));
+                }
                 if (mediaKey(latestDraft.current) === mediaKey(target)) latestDraft.current = applyDramaGenerationConfiguration(latestDraft.current, saved.production.settings);
                 if (mounted.current) {
                     setCurrent(saved.production.settings);
@@ -1620,11 +1647,12 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
     const save = useMutation({
         mutationFn: async () => {
             if (writeLock.current || mediaDirty || !sameAccount()) throw new Error("请等待生成配置自动保存完成");
+            if (stale) throw new Error("作品设置已更新，请先载入最新设置");
             if (settingsCatalogUnavailable) throw new Error("制作模型尚未加载完成");
             const ticket = operation.capture();
             writeLock.current = true;
             try {
-                const saved = await updateDramaSettings(projectId, { settings: configuredSettings, budgetMicrocredits: Math.max(0, Math.round((budget || 0) * 1_000_000)), expectedRevision: baseline.current.production.revision });
+                const saved = await updateDramaSettings(projectId, { settings: configuredSettings, budgetMicrocredits: Math.max(0, Math.round((budget || 0) * 1_000_000)), expectedRevision: draftRevision });
                 return { saved, ticket };
             } finally {
                 writeLock.current = false;
@@ -1632,7 +1660,10 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
         },
         onSuccess: ({ saved, ticket }) => {
             if (!operation.isCurrent(ticket) || !sameAccount()) return;
+            client.setQueryData<DramaSummary>(dramaKeys.summary(projectId), (previous) => (previous && previous.production.revision > saved.production.revision ? previous : saved));
             baseline.current = saved;
+            setSchemeApplied(false);
+            setDraftRevision(saved.production.revision);
             setCurrent(saved.production.settings);
             setSettings(saved.production.settings);
             setBudget(saved.production.budgetMicrocredits / 1_000_000);
@@ -1668,6 +1699,7 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
     const spent = summary.production.spentMicrocredits;
     const held = summary.production.heldMicrocredits || 0;
     const budgetMicro = Math.round((budget || 0) * 1_000_000);
+    const schemeSnapshot = useMemo(() => ({ settings, budgetMicrocredits: budgetMicro }), [settings, budgetMicro]);
     // 预算占用与后端判断同一口径：已扣费加冻结中的订单。
     const usage = budgetMicro > 0 ? Math.min(1, (spent + held) / budgetMicro) : 0;
     return (
@@ -1675,22 +1707,51 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
             <section className="drama-view-main">
                 <div className="drama-view-head">
                     <h2 className="drama-view-title">制作设置</h2>
-                    <span className="drama-view-sub">{mediaError ? "生成配置未能应用" : mediaSaving || mediaDirty ? "正在应用生成配置…" : dirty ? "其他设置尚未保存" : "图片与视频配置修改后自动生效"}</span>
+                    <span className="drama-view-sub" role="status">
+                        {stale
+                            ? "作品设置已更新。你的修改仍保留，请核对后载入最新设置。"
+                            : mediaError
+                              ? "生成配置未能应用"
+                              : mediaSaving || mediaDirty
+                                ? "正在应用生成配置…"
+                                : dirty
+                                  ? schemeApplied
+                                      ? "有未保存的修改，方案将在保存后生效"
+                                      : "有未保存的修改"
+                                  : "图片与视频配置修改后自动生效"}
+                    </span>
                     <div className="ml-auto flex gap-2">
                         <Button
-                            disabled={!dirty || save.isPending}
+                            disabled={!dirty || save.isPending || mediaSaving || mediaDirty}
                             onClick={() => {
-                                setSettings(applyDramaGenerationConfiguration(current, settings));
+                                setSchemeApplied(false);
+                                setDraftRevision(baseline.current.production.revision);
+                                setSettings(current);
                                 setBudget(baseline.current.production.budgetMicrocredits / 1_000_000);
                             }}
                         >
-                            还原其他设置
+                            {stale ? "载入最新设置" : "还原其他设置"}
                         </Button>
-                        <Button type="primary" disabled={settingsCatalogUnavailable || (!dirty && configuredSettings === settings) || mediaSaving || mediaDirty} loading={save.isPending} onClick={() => save.mutate()}>
+                        <Button ref={schemesTrigger} icon={<BookCopy className="size-4" />} aria-haspopup="dialog" aria-expanded={schemesOpen} disabled={stale || save.isPending || mediaSaving || mediaDirty} onClick={() => setSchemesOpen(true)}>
+                            设置方案
+                        </Button>
+                        <Button type="primary" disabled={stale || settingsCatalogUnavailable || (!dirty && configuredSettings === settings) || mediaSaving || mediaDirty} loading={save.isPending} onClick={() => save.mutate()}>
                             保存其他设置
                         </Button>
                     </div>
                 </div>
+                <DramaSettingsSchemes
+                    open={schemesOpen}
+                    onClose={() => setSchemesOpen(false)}
+                    afterClose={() => schemesTrigger.current?.focus({ preventScroll: true })}
+                    current={schemeSnapshot}
+                    canEditGrouping={(summary.project.sourceType || "novel") === "novel" && !summary.production.planDone}
+                    onApply={(snapshot) => {
+                        setSchemeApplied(true);
+                        setSettings(snapshot.settings);
+                        setBudget(snapshot.budgetMicrocredits / 1_000_000);
+                    }}
+                />
                 <div className="drama-view-scroll thin-scrollbar">
                     {settingsCatalogUnavailable ? (
                         <p role={catalogQuery.isError ? "alert" : "status"}>
@@ -1730,15 +1791,16 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                                 <DramaTextSteps
                                     models={settings.models}
                                     onModelsChange={setModels}
-                                    skills={{ bible: settings.bibleSkill, script: settings.scriptSkill, prompt: settings.promptSkill }}
-                                    onSkillChange={(step, value) => setSettings({ ...settings, [step === "bible" ? "bibleSkill" : step === "script" ? "scriptSkill" : "promptSkill"]: value })}
+                                    skills={{ bible: settings.bibleSkill, plan: settings.planSkill, script: settings.scriptSkill, prompt: settings.promptSkill }}
+                                    onDirectorPreset={(preset) => setSettings({ ...settings, bibleSkill: preset.bible, scriptSkill: preset.script, promptSkill: preset.prompt })}
+                                    onSkillChange={(step, value) => setSettings({ ...settings, [`${step}Skill`]: value })}
                                     textThinking={settings.textThinking || {}}
                                     onThinkingChange={(step, level) => setSettings({ ...settings, textThinking: { ...settings.textThinking, [step]: level } })}
                                 />
                             </section>
                             <section className="drama-cfg-card">
                                 <SettingsTitle title="参考图" detail="供镜头参考生视频使用。角色、道具、场景可以用不同的图片模型与分辨率，修改只影响之后生成的参考图。" icon={<UsersRound className="size-4" />} />
-                                <DramaAssetImageModels models={settings.models} onModelsChange={setModels} assets={settings.assets} onAssetsChange={(assets) => setSettings({ ...settings, assets })} />
+                                <DramaAssetImageModels models={settings.models} onModelsChange={setModels} resolutions={settings.assets} onResolutionChange={(field, value) => setSettings({ ...settings, assets: { ...settings.assets, [field]: value } })} />
                                 <AssetSchemePicker
                                     value={settings.assets}
                                     onChange={(assets) => setSettings({ ...settings, assets })}
@@ -1770,7 +1832,7 @@ function SettingsPanelSession({ projectId, summary, cast, onChanged }: Parameter
                                             revision={summary.production.revision}
                                             targetIds={cast.filter((item) => item.kind === kind && !item.locked && !mediaBusy(item.imageStatus)).map((item) => item.id)}
                                             actions={["cast_image"]}
-                                            disabled={mediaSaving || mediaDirty || Boolean(mediaError)}
+                                            disabled={mediaSaving || mediaChanged || Boolean(mediaError)}
                                             onChanged={onChanged}
                                             triggerLabel={`重做${CAST_KIND_LABEL[kind]}图片`}
                                             regenerate

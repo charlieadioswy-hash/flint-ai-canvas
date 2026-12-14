@@ -20,7 +20,7 @@ func TestSplitOfficialMigrationLedger(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			for i, item := range yingceSchemaMigrations {
+			for i, item := range yingceSchemaMigrations[:4] {
 				if err := item.apply(db); err != nil {
 					t.Fatal(err)
 				}
@@ -48,7 +48,8 @@ func TestSplitOfficialMigrationLedger(t *testing.T) {
 				t.Fatal(err)
 			}
 			status, err := ReadSchemaStatus(db)
-			if err != nil || !status.Ready || status.Current != CurrentSchemaVersion || status.YingceCurrent != 4 || status.YingceExpected != 4 {
+			expected := int64(len(yingceSchemaMigrations))
+			if err != nil || !status.Ready || status.Current != CurrentSchemaVersion || status.YingceCurrent != expected || status.YingceExpected != expected {
 				t.Fatalf("bad status: %#v %v", status, err)
 			}
 			var row schemaMigration
@@ -57,7 +58,7 @@ func TestSplitOfficialMigrationLedger(t *testing.T) {
 			}
 			var count int64
 			db.Model(&yingceSchemaMigration{}).Count(&count)
-			if count != 4 {
+			if count != expected {
 				t.Fatalf("custom records: %d", count)
 			}
 			if err = MigrateSchema(db); err != nil {

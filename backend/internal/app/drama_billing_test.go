@@ -128,7 +128,7 @@ func mustDramaProduction(t *testing.T, svc *Service, project string) *model.Dram
 func TestDramaTaskReservationRejectsOrdersAboveRemainingBudget(t *testing.T) {
 	s, _, _ := shotMediaFixture(t)
 	const user, project = "user", "drama-project"
-	if err := s.repo.UpdateDramaProduction(project, map[string]any{"budget_microcredits": 100}); err != nil {
+	if err := s.repo.UpdateDramaProduction(project, map[string]any{"budget_microcredits": 100, "status": model.DramaStatusRunning}); err != nil {
 		t.Fatal(err)
 	}
 	jobs := []model.DramaJob{
@@ -166,7 +166,7 @@ func TestDramaTaskReservationRejectsOrdersAboveRemainingBudget(t *testing.T) {
 func TestDramaBudgetGuardsRouteReplacementAndTaskCenterRetry(t *testing.T) {
 	s, db, _ := shotMediaFixture(t)
 	const user, project = "user", "drama-project"
-	if err := s.repo.UpdateDramaProduction(project, map[string]any{"budget_microcredits": 100}); err != nil {
+	if err := s.repo.UpdateDramaProduction(project, map[string]any{"budget_microcredits": 100, "status": model.DramaStatusRunning}); err != nil {
 		t.Fatal(err)
 	}
 	job := model.DramaJob{ID: "budget-route-job", ProjectID: project, Status: model.DramaJobQueued, Kind: model.DramaJobSegmentPrompt}

@@ -7,11 +7,10 @@ import (
 	"testing"
 	"time"
 
+	"gorm.io/gorm"
 	"yingce/backend/internal/model"
 	"yingce/backend/internal/production"
 	"yingce/backend/internal/repository"
-
-	"gorm.io/gorm"
 )
 
 func TestDramaScriptTaskFallsBackToCurrentDefaultTextModel(t *testing.T) {
@@ -143,7 +142,7 @@ func TestDramaScriptTaskFallsBackToCurrentDefaultTextModel(t *testing.T) {
 				}
 			}
 			run := &dramaRun{s: s, project: &project, production: &p, settings: parseDramaSettings(p.SettingsJSON)}
-			task, skip, err := run.submitScript(&job)
+			task, skip, err := run.submitScript(&job, nil)
 			var tasks []model.Task
 			var orders []model.BillingOrder
 			if readErr := db.Find(&tasks).Error; readErr != nil {
@@ -306,6 +305,55 @@ func TestPersistDramaTaskRejectsStaleScriptContinuation(t *testing.T) {
 	}
 }
 
+func TestPersistDramaTaskHonorsPauseAfterQueueRead(t *testing.T) {
+	svc, fake := newDramaTestService(t)
+	projectID := createTestDrama(t, svc, DramaReviewAuto).Project.ID
+	ordinary := model.DramaJob{ID: newID(), ProjectID: projectID, Status: model.DramaJobQueued, Kind: model.DramaJobSegmentPrompt, ShotID: newID()}
+	if err := svc.repo.CreateDramaJobs([]model.DramaJob{ordinary}); err != nil {
+		t.Fatal(err)
+	}
+	queued, err := svc.repo.DramaJobsByStatus(projectID, model.DramaJobQueued)
+	if err != nil || len(queued) != 1 {
+		t.Fatalf("read ordinary queue: %+v, %v", queued, err)
+	}
+	if _, err := svc.SetDramaRunning("usr-drama", projectID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.db.Create(&model.CreditAccount{UserID: "usr-drama", AvailableMicrocredits: 100}).Error; err != nil {
+		t.Fatal(err)
+	}
+	task := &model.Task{ID: newID(), UserID: "usr-drama", ProjectID: projectID, Type: "canvas_text", Status: model.TaskStatusQueued, InputJSON: "{}"}
+	order := &model.BillingOrder{ID: newID(), UserID: task.UserID, TaskID: task.ID, IdempotencyKey: task.ID, AmountMicrocredits: 100, Status: model.BillingStatusReserved}
+	if _, err := svc.persistDramaTask(&queued[0], task, order); !errors.Is(err, repository.ErrDramaJobChanged) {
+		t.Fatalf("stale dispatch after pause: %v", err)
+	}
+	if _, err := svc.repo.Task(task.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("ordinary task lookup: %v", err)
+	}
+	if _, err := svc.repo.BillingOrder(order.ID); !errors.Is(err, gorm.ErrRecordNotFound) {
+		t.Fatalf("ordinary order lookup: %v", err)
+	}
+	stored, err := svc.repo.DramaJob(projectID, ordinary.ID)
+	if err != nil || stored.Status != model.DramaJobQueued || stored.TaskID != "" {
+		t.Fatalf("ordinary job after pause: %+v, %v", stored, err)
+	}
+	selected := model.DramaJob{ID: newID(), ProjectID: projectID, Status: model.DramaJobQueued, Kind: model.DramaJobSegmentPrompt, ShotID: newID(), RunWhilePaused: true}
+	if err := svc.repo.CreateDramaJobs([]model.DramaJob{selected}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.persistDramaTask(&selected, task, order); err != nil {
+		t.Fatalf("persist selected task while paused: %v", err)
+	}
+	persisted, err := svc.repo.Task(task.ID)
+	if err != nil || persisted.Status != model.TaskStatusQueued || persisted.BillingOrderID != order.ID {
+		t.Fatalf("selected task: %+v, %v", persisted, err)
+	}
+	bill, err := svc.repo.BillingOrder(order.ID)
+	if err != nil || bill.TaskID != task.ID || bill.ReservedAmountMicrocredits != order.AmountMicrocredits {
+		t.Fatalf("selected reservation: %+v, %v", bill, err)
+	}
+}
+
 // 结算记录按 attempts_json 乐观锁写入：旧行的 NULL 也能匹配；已被改动的作业返回冲突，不改作品花费缓存。
 func TestRecordDramaJobCostUsesOptimisticAttempts(t *testing.T) {
 	svc, fake := newDramaTestService(t)
@@ -332,5 +380,55 @@ func TestRecordDramaJobCostUsesOptimisticAttempts(t *testing.T) {
 	}
 	if after := mustDramaProduction(t, svc, project).SpentMicrocredits; after != before {
 		t.Fatalf("job cost must not touch the production spend cache: %d -> %d", before, after)
+	}
+}
+
+func TestDramaOrdinaryPromptCondensationWaitsForResume(t *testing.T) {
+	service, upstream := newDramaTestService(t)
+	const owner = "usr-drama"
+	projectID := createTestDramaWithMedia(t, service, DramaReviewAuto, DramaMediaManual).Project.ID
+	var promptJob model.DramaJob
+	for range 20 {
+		runDramaTicks(t, service, projectID, 1)
+		jobs, err := service.repo.DramaJobsByStatus(projectID, model.DramaJobRunning)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, job := range jobs {
+			if job.Kind == model.DramaJobSegmentPrompt {
+				promptJob = job
+				break
+			}
+		}
+		if promptJob.ID != "" {
+			break
+		}
+	}
+	if promptJob.ID == "" {
+		t.Fatal("expected a submitted automatic prompt job")
+	}
+	result, err := json.Marshal(map[string]string{"text": strings.Repeat("字", dramaMaxSegmentPromptRunes+1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := upstream.db.Model(&model.Task{}).Where("id = ?", promptJob.TaskID).Update("result_json", string(result)).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := service.SetDramaRunning(owner, projectID, false); err != nil {
+		t.Fatal(err)
+	}
+	before := len(upstream.requests)
+	runDramaTicks(t, service, projectID, 2)
+	held, err := service.repo.DramaJob(projectID, promptJob.ID)
+	if err != nil || held.TaskID != promptJob.TaskID || held.Status != model.DramaJobRunning || len(upstream.requests) != before {
+		t.Fatalf("automatic condensation spent a task or lost the result during pause: %+v, %v", held, err)
+	}
+	if _, err := service.SetDramaRunning(owner, projectID, true); err != nil {
+		t.Fatal(err)
+	}
+	runDramaTicks(t, service, projectID, 1)
+	continued, err := service.repo.DramaJob(projectID, promptJob.ID)
+	if err != nil || continued.TaskID == promptJob.TaskID || continued.Status != model.DramaJobRunning {
+		t.Fatalf("automatic condensation did not continue from the saved result: %+v, %v", continued, err)
 	}
 }

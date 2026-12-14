@@ -1,4 +1,5 @@
 import { afterAll, beforeEach, expect, mock, test } from "bun:test";
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { Window } from "happy-dom";
 import { createElement, Fragment, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -215,13 +216,7 @@ mock.module("@/services/api/drama-shot-media", () => ({
     },
 }));
 mock.module("@/pages/projects/studio/use-studio", () => ({
-    dramaKeys: {
-        summary: (projectId: string) => ["drama", projectId],
-        episode: (projectId: string, episodeId: string) => ["drama", projectId, "episode", episodeId],
-        episodes: (projectId: string) => ["drama", projectId, "episode"],
-        cast: (projectId: string) => ["drama", projectId, "cast"],
-        jobs: (projectId: string) => ["drama", projectId, "jobs"],
-    },
+    dramaKeys,
     useDramaCast: () => ({ cast: casts, byId: new Map(casts.map((cast) => [cast.id, cast])) }),
     useDramaInvalidate: () => async () => undefined,
 }));

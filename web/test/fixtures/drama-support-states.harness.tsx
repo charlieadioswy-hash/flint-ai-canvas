@@ -21,7 +21,9 @@ for (const [key, value] of Object.entries({
 mock.module("antd", () => ({
     App: { useApp: () => ({ message: {} }) },
     Button: ({ children, onClick }: { children: React.ReactNode; onClick?: () => void }) => <button onClick={onClick}>{children}</button>,
+    Input: () => null,
     InputNumber: () => null,
+    Select: () => null,
     Popconfirm: ({ children }: { children: React.ReactNode }) => children,
 }));
 mock.module("@/components/ui/base/tooltip/ant-tooltip", () => ({
@@ -157,7 +159,7 @@ test("故事板图片显示在制作队列且可查看生成失败原因", async
     const request = spyOn(api, "getDramaJob").mockResolvedValue(detail);
     await render(<QueueBar projectId="project" summary={summary} onJump={() => {}} />);
     await openQueue();
-    const row = host.querySelector<HTMLButtonElement>('[role="listitem"]')!;
+    const row = host.querySelector<HTMLButtonElement>('[role="listitem"] .drama-job')!;
     expect(row.textContent).toContain("故事板图片");
     expect(row.textContent).toContain(job.error!);
     await act(async () => row.click());

@@ -22,7 +22,7 @@ func (s *Service) TestAdminChannelModel(ctx context.Context, actor *model.User, 
 	if err != nil {
 		return nil, err
 	}
-	release, err := selectModelRelease(s.protocolRegistry(), req.Protocol, req.ProtocolRelease, true)
+	release, err := selectModelRelease(s.protocolRegistry(), req.Protocol, req.ProtocolRelease)
 	if err != nil {
 		return nil, err
 	}
@@ -37,7 +37,7 @@ func (s *Service) TestAdminChannelModel(ctx context.Context, actor *model.User, 
 	if strings.TrimSpace(channel.BaseURL) == "" || strings.TrimSpace(channel.APIKey) == "" {
 		return nil, BadAuthRequest("请先在渠道中配置 Base URL 和 API Key")
 	}
-	if _, err := ValidateOutboundURL(channel.BaseURL); err != nil {
+	if _, err := ValidateOutboundURLWithProxy(channel.BaseURL, channel.ProxyURL); err != nil {
 		return nil, err
 	}
 	headers, err := ParseOutboundHeadersJSON(channel.HeadersJSON)
@@ -92,8 +92,10 @@ func (s *Service) TestAdminChannelModel(ctx context.Context, actor *model.User, 
 	case "video":
 		input.VideoCapability = profile.Video
 		input.Config.Size, input.Config.VQuality = profile.Video.DefaultRatio, profile.Video.DefaultResolution
-		videoSeconds = profile.Video.Duration.Default
-		input.Config.VideoSeconds = strconv.Itoa(videoSeconds)
+		if videoDurationSupported(profile.Video) {
+			videoSeconds = profile.Video.Duration.Default
+			input.Config.VideoSeconds = strconv.Itoa(videoSeconds)
+		}
 	}
 	defaults, err := normalizeChannelProviderDefaults(s.protocolRegistry(), string(protocol), req.ProviderDefaults)
 	if err != nil {

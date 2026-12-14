@@ -34,7 +34,19 @@ func (s *Service) AddDramaEpisode(userID, projectID string, req AddDramaEpisodeR
 	if runes == 0 {
 		return DramaEpisodeDetail{}, BadAuthRequest("本集原文不能为空")
 	}
-	if runes > production.ScriptSourceChapterRunes {
+	passthrough := parseDramaSettings(productionRow.SettingsJSON).Passthrough
+	if req.Passthrough != nil {
+		passthrough = *req.Passthrough
+	}
+	passthrough = passthrough && req.SourceFormat == production.SourceStoryboard
+	if passthrough {
+		if runes > dramaMaxChapterRunes {
+			return DramaEpisodeDetail{}, BadAuthRequest("单集分镜表不能超过 6 万字")
+		}
+		if _, err := production.ParsePassthroughStoryboard(text); err != nil {
+			return DramaEpisodeDetail{}, BadAuthRequest(err.Error())
+		}
+	} else if runes > production.ScriptSourceChapterRunes {
 		return DramaEpisodeDetail{}, BadAuthRequest(fmt.Sprintf("本集原文 %d 字，单集不超过 %d 字，请拆成多集分别添加", runes, production.ScriptSourceChapterRunes))
 	}
 	title := strings.TrimSpace(req.Title)
@@ -61,6 +73,7 @@ func (s *Service) AddDramaEpisode(userID, projectID string, req AddDramaEpisodeR
 	now := time.Now()
 	chapter := model.ProjectUnit{ID: newID(), ProjectID: project.ID, Kind: model.ProjectUnitKindChapter, Title: title, SourceText: text, WordCount: runes, Status: model.ProjectUnitStatusReady, CreatedAt: now, UpdatedAt: now}
 	episode := newDramaChapterEpisode(project.ID, 0, chapter, production.NormalizeSourceFormat(req.SourceFormat), now)
+	episode.Passthrough = passthrough
 	if req.CreateDraft {
 		episode.Stage = model.DramaEpisodeDraft
 	} else {
@@ -342,6 +355,7 @@ func (s *Service) ProduceDramaChapters(userID, projectID string, req ProduceDram
 		if err != nil {
 			return err
 		}
+		passthrough := parseDramaSettings(current.SettingsJSON).Passthrough && currentProject.SourceType == production.SourceStoryboard
 		chosen := make([]model.ProjectUnit, 0, len(wanted))
 		for _, unit := range units {
 			if !wanted[unit.ID] {
@@ -350,7 +364,15 @@ func (s *Service) ProduceDramaChapters(userID, projectID string, req ProduceDram
 			if unit.Status != model.ProjectUnitStatusReserved {
 				return BadAuthRequest(fmt.Sprintf("“%s”已在制作中", unit.Title))
 			}
-			if unit.WordCount > production.ScriptSourceChapterRunes {
+			if passthrough {
+				full, err := tx.ProjectUnit(project.ID, unit.ID)
+				if err != nil {
+					return err
+				}
+				if _, err := production.ParsePassthroughStoryboard(full.SourceText); err != nil {
+					return BadAuthRequest(unit.Title + "：" + err.Error())
+				}
+			} else if unit.WordCount > production.ScriptSourceChapterRunes {
 				return BadAuthRequest(fmt.Sprintf("第 %d 章原文 %d 字，单章不超过 %d 字，请先修改原文拆开", unit.Position+1, unit.WordCount, production.ScriptSourceChapterRunes))
 			}
 			chosen = append(chosen, unit)
@@ -371,6 +393,7 @@ func (s *Service) ProduceDramaChapters(userID, projectID string, req ProduceDram
 			return err
 		}
 		for i := range episodes {
+			episodes[i].Passthrough = passthrough
 			episodes[i].ScriptRequested = true
 		}
 		initializeDramaEpisodeSettings(episodes, dramaInitialEpisodeSettingsJSON(*current))
@@ -432,8 +455,21 @@ func (s *Service) UpdateDramaChapter(userID, projectID, chapterID string, req Up
 		if runes == 0 {
 			return model.ProjectUnit{}, BadAuthRequest("原文不能为空")
 		}
-		// 剧本提示词每章最多读取 ScriptSourceChapterRunes 字，超出部分的台词会丢失，所以修改后不能变得更长。
-		if limit := max(production.ScriptSourceChapterRunes, unit.WordCount); runes > limit {
+		limit := max(production.ScriptSourceChapterRunes, unit.WordCount)
+		episodes, err := s.repo.DramaEpisodes(project.ID)
+		if err != nil {
+			return model.ProjectUnit{}, err
+		}
+		for _, ep := range episodes {
+			if ep.Passthrough && containsString(decodeStringList(ep.ChapterIDsJSON), chapterID) {
+				limit = dramaMaxChapterRunes
+				if _, err := production.ParsePassthroughStoryboard(text); err != nil {
+					return model.ProjectUnit{}, BadAuthRequest(err.Error())
+				}
+				break
+			}
+		}
+		if runes > limit {
 			return model.ProjectUnit{}, BadAuthRequest(fmt.Sprintf("原文 %d 字，超过单集上限 %d 字，请拆成多集", runes, limit))
 		}
 		fields["source_text"], fields["word_count"] = text, runes
@@ -481,6 +517,9 @@ func (s *Service) UpdateDramaEpisode(userID, projectID, episodeID string, req Up
 			return model.DramaEpisode{}, BadAuthRequest("素材类型无效")
 		}
 		fields["source_format"], episode.SourceFormat = format, format
+		if format != production.SourceStoryboard {
+			fields["passthrough"], episode.Passthrough = false, false
+		}
 	}
 	if len(fields) == 0 {
 		return *episode, nil
@@ -499,7 +538,7 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 	if err != nil {
 		return model.DramaShot{}, err
 	}
-	if req.Position != "after" && req.Position != "before" {
+	if req.Position != "after" && req.Position != "before" && req.Position != "segment_after" {
 		return model.DramaShot{}, BadAuthRequest("请选择插入到镜头之前还是之后")
 	}
 	var shot model.DramaShot
@@ -535,6 +574,20 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 			Scene: anchor.Scene, SceneCastID: anchor.SceneCastID, CastIDsJSON: firstNonEmpty(anchor.CastIDsJSON, "[]"), PropIDsJSON: "[]",
 			ShotSize: anchor.ShotSize, Camera: "固定", Transition: production.TransitionCut, DurationMs: settings.Storyboard.ShotMs(0, ""), CreatedAt: now, UpdatedAt: now,
 		}
+		if req.Position == "segment_after" {
+			for _, item := range shots {
+				if item.SegmentIndex == anchor.SegmentIndex {
+					shot.Position = item.Position + 1
+				}
+			}
+			shot.SegmentIndex++
+			shot.SegmentTitle = ""
+			shot.SourceNumber = ""
+			if err := tx.InsertDramaSegmentShot(shot); err != nil {
+				return err
+			}
+			return tx.AdvanceDramaGuideRevision(project.ID)
+		}
 		if err := tx.InsertDramaShot(shot); err != nil {
 			return err
 		}
@@ -545,7 +598,7 @@ func (s *Service) InsertDramaShot(userID, projectID, shotID string, req InsertDr
 	return shot, s.reopenDrama(productionRow)
 }
 
-// DeleteDramaShot 删除一个镜头。剧情段的唯一镜头不能删，否则会改变分段与段间衔接。
+// DeleteDramaShot 删除一个镜头，空段和后续序号在同一个事务内更新。
 func (s *Service) DeleteDramaShot(userID, projectID, shotID string) error {
 	project, productionRow, err := s.dramaForUser(userID, projectID)
 	if err != nil {
@@ -838,18 +891,6 @@ func invalidateDramaCastImageTakeVideos(tx *repository.Repository, projectID, ca
 	return affected, nil
 }
 
-// dramaDialogueCheck 逐句核对原文台词是否出现在镜头台词里。章节被多集共用时无法确定哪些台词属于本集，不做核对。
-func (s *Service) dramaDialogueCheck(projectID string, episode *model.DramaEpisode, chapters []model.ProjectUnit, shots []model.DramaShot) (*DramaDialogueCheck, error) {
-	if len(shots) == 0 {
-		return nil, nil
-	}
-	dialogues := make([]string, 0, len(shots))
-	for _, shot := range shots {
-		dialogues = append(dialogues, shot.Dialogue)
-	}
-	return dramaDialogueCheckWithRepo(s.repo, projectID, episode, chapters, dialogues)
-}
-
 func dramaDialogueCheckWithRepo(repo *repository.Repository, projectID string, episode *model.DramaEpisode, chapters []model.ProjectUnit, dialogues []string) (*DramaDialogueCheck, error) {
 	if len(chapters) == 0 {
 		return nil, nil
@@ -863,8 +904,97 @@ func dramaDialogueCheckWithRepo(repo *repository.Repository, projectID string, e
 		return nil, nil
 	}
 	lines := plan.Lines()
-	missing := production.MissingDialogue(lines, dialogues)
+	missing := production.MissingDialogueText(lines, dialogues)
 	check := &DramaDialogueCheck{SourceLines: len(lines), MissingCount: len(missing), Missing: missing}
+	if len(check.Missing) > 30 {
+		check.Missing = check.Missing[:30]
+	}
+	return check, nil
+}
+
+// dramaDialogueCheck 核对小说入选台词的出处，或剧本和分镜的全文台词。忠实转录共用章节时无法归集。
+func (s *Service) dramaDialogueCheck(projectID string, episode *model.DramaEpisode, chapters []model.ProjectUnit, shots []model.DramaShot, casts []model.DramaCast) (*DramaDialogueCheck, error) {
+	if len(shots) == 0 || len(chapters) == 0 {
+		return nil, nil
+	}
+	if production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceNovel && episode.NovelDialogueMode != production.NovelDialogueAdapted && shots[0].StoryIndex > 0 {
+		text := make([]string, len(shots))
+		for i, shot := range shots {
+			text[i] = shot.Dialogue
+		}
+		check, err := dramaDialogueCheckWithRepo(s.repo, projectID, episode, chapters, text)
+		if err != nil {
+			return nil, err
+		}
+		if check != nil && check.SourceLines > 0 {
+			check.Mode = production.NovelDialogueVerbatim
+			return check, nil
+		}
+	}
+	dialogues := make([]production.DialogueLine, 0, len(shots))
+	for _, shot := range shots {
+		dialogues = append(dialogues, production.DialogueLine{Speaker: shot.Speaker, Text: shot.Dialogue})
+	}
+	characters := dramaKindIndex(casts, "character")
+	check := &DramaDialogueCheck{Mode: "transcription"}
+	if production.NormalizeSourceFormat(episode.SourceFormat) == production.SourceNovel {
+		texts := make([]string, len(chapters))
+		for index, chapter := range chapters {
+			texts[index] = chapter.SourceText
+		}
+		if episode.NovelDialogueMode == production.NovelDialogueAdapted {
+			check.Mode = production.NovelDialogueAdapted
+			adapted := make([]production.ScriptShot, len(shots))
+			for index, shot := range shots {
+				adapted[index] = production.ScriptShot{Speaker: shot.Speaker, Dialogue: shot.Dialogue, SourceQuote: shot.SourceQuote}
+			}
+			check.SourceLines, check.Missing = production.CheckAdaptedDialogueSources(texts, adapted)
+		} else {
+			check.Mode = production.NovelDialogueVerbatim
+			check.SourceLines, check.Missing = production.CheckNovelDialogue(texts, dialogues, characters)
+		}
+	} else {
+		episodes, err := s.repo.DramaEpisodes(projectID)
+		if err != nil {
+			return nil, err
+		}
+		mine := map[string]bool{}
+		for _, id := range decodeStringList(episode.ChapterIDsJSON) {
+			mine[id] = true
+		}
+		for _, other := range episodes {
+			if other.ID == episode.ID {
+				continue
+			}
+			for _, id := range decodeStringList(other.ChapterIDsJSON) {
+				if mine[id] {
+					return nil, nil
+				}
+			}
+		}
+		var lines []production.DialogueLine
+		for _, chapter := range chapters {
+			var source []production.DialogueLine
+			var err error
+			if episode.Passthrough {
+				var imported []production.ScriptShot
+				imported, err = production.ParsePassthroughStoryboard(chapter.SourceText)
+				for _, shot := range imported {
+					if shot.Dialogue != "" {
+						source = append(source, production.DialogueLine{Speaker: shot.Speaker, Text: shot.Dialogue})
+					}
+				}
+			} else {
+				source, err = production.SourceDialogueLines(chapter.SourceText, episode.SourceFormat)
+			}
+			if err != nil {
+				return &DramaDialogueCheck{Issue: chapter.Title + "：" + err.Error(), Missing: []string{}}, nil
+			}
+			lines = append(lines, source...)
+		}
+		check.SourceLines, check.Missing = len(lines), production.MissingDialogue(lines, dialogues, characters)
+	}
+	check.MissingCount = len(check.Missing)
 	if len(check.Missing) > 30 {
 		check.Missing = check.Missing[:30]
 	}

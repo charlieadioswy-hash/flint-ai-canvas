@@ -90,7 +90,7 @@ func wangsuVideoCapability(protocolID, modelName string, fallback *VideoCapabili
 		video.References.MaxVideos = 1
 		video.References.MaxAudios = 3
 		video.References.MaxAudioBytes = 15 * 1024 * 1024
-		video.References.MaxAudioDuration = 15
+		video.References.MaxTotalAudioDuration = ptr(15)
 		video.Duration = VideoDurationConfig{Selection: "range", Min: 4, Max: 15, Step: 1, Default: 5}
 		video.Resolutions = []string{"480p", "720p", "4k"}
 		if strings.HasPrefix(name, "doubao-seedance-2-0-fast") {
@@ -99,7 +99,7 @@ func wangsuVideoCapability(protocolID, modelName string, fallback *VideoCapabili
 		if v25 {
 			video.References.MaxVideos = 3
 			video.References.MaxVideoBytes = 50 * 1024 * 1024
-			video.References.MaxVideoDuration = 15
+			video.References.MaxTotalVideoDuration = ptr(15)
 			video.Duration.Max = 30
 			video.Resolutions = []string{"480p", "720p", "1080p"}
 		}

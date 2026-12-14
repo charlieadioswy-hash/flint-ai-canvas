@@ -10,14 +10,15 @@ export function segmentPromptMention(ref: DramaSegmentReference) {
 export function segmentPromptEditorReferences(segment: DramaSegment, castById: Map<string, DramaCast>): CanvasResourceReference[] {
     return segmentPromptReferences(segment).map((ref) => {
         const resourceId = ref.resourceId || castById.get(ref.castId)?.imageResourceId;
+        const textAttachment = segment.request.referenceAttachmentsOnly && !ref.castId;
         return {
             id: `drama-ref:${segmentPromptMention(ref)}`,
             nodeId: "",
             kind: ref.kind === "character" ? "character" : "image",
-            label: ref.castId ? ref.name : ref.label,
+            label: ref.castId || textAttachment ? ref.name : ref.label,
             title: `${ref.name} · ${DRAMA_CAST_KIND_LABEL[ref.kind]}${ref.sent ? "" : "（未附图）"}`,
             storageKey: resourceId ? `resource:${resourceId}` : undefined,
-            mentionToken: segmentPromptMention(ref),
+            mentionToken: textAttachment ? ref.name : segmentPromptMention(ref),
             active: true,
         };
     });

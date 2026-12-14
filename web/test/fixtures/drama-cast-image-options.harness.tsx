@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { Window } from "happy-dom";
 import type { DramaCast, DramaModelChoice, DramaSettings, DramaSummary } from "../../src/services/api/drama";
 
@@ -507,7 +508,7 @@ test("本集资产图片默认使用本集模型，保存带当前集且不改�
     await changeModel("one");
     await waitForAutoSave();
     expect(save.mock.calls[0]?.[5]).toBe("episode-two");
-    expect(queries?.getQueryData<DramaSummary>(["drama", "test"])?.production.settings.models.image.modelKey).not.toBe("two");
+    expect(queries?.getQueryData<DramaSummary>(dramaKeys.summary("test"))?.production.settings.models.image.modelKey).not.toBe("two");
     expect(summary.production.settings.models.image.modelKey).toBe("one");
 });
 

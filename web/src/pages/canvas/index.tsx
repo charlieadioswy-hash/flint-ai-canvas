@@ -22,7 +22,8 @@ import type { CanvasExportFile } from "@/types/canvas-export";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import { canvasDraftNavigationState, flushCanvasStorePersistence, useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { useCanvasUiStore } from "@/stores/canvas/use-canvas-ui-store";
-import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
+import { useCanvasTransferStore } from "@/stores/canvas/use-canvas-transfer-store";
+import { useCanvasExport } from "@/components/canvas/use-canvas-export";
 import { remapImportedCanvasNode, remapImportedScreenScene } from "@/lib/canvas/canvas-import";
 import { resolveMissingScreenArchiveFiles, remapScreenResourceBindings } from "@/lib/canvas/irregular-screen-archive";
 import { bindCanvasNodeAsset, isCanvasMediaNodeType } from "@/lib/canvas/canvas-node-asset";
@@ -45,6 +46,7 @@ const CanvasDeleteProjectsDialog = lazy(() => import("@/components/canvas/canvas
 
 export default function CanvasPage() {
     const { message } = App.useApp();
+    const { exporting, exportProjects, canTransfer, transferHint } = useCanvasExport();
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
@@ -182,25 +184,23 @@ export default function CanvasPage() {
         }
     };
     const exportSelected = async () => {
-        try {
+        await exportProjects(async () => {
             const selected = [];
             for (const id of selectedIds) {
                 const project = await loadCanvasProjectForEditing(id);
                 if (!project) throw new Error("画布不存在，无法导出");
                 selected.push(project);
             }
-            await exportCanvasProjects(selected, `${brandName}画布-${selected.length}个画布`);
-        } catch (error) {
-            message.error(error instanceof Error ? error.message : "导出失败");
-        }
+            return selected;
+        }, `${brandName}画布-${selectedIds.length}个画布`);
     };
     const importCanvas = async (file?: File) => {
-        if (!file) return;
+        if (!file || workspaceTeamId) return;
         const hideLoading = message.loading({ content: "正在解压并准备导入画布...", duration: 0 });
         try {
             const zip = await readZip(file);
             const projectFile = zip.get("projects.json");
-            if (!projectFile) throw new Error("缺少 projects.json 元数据文件");
+            if (!projectFile) throw new Error("请选择包含 projects.json 的本地备份。站内包和完整包请使用「导入画布」");
             const data = JSON.parse(await projectFile.text()) as CanvasExportFile;
             if (!Array.isArray(data.projects)) throw new Error("projects.json 中缺少画布列表");
             for (const item of data.projects) {
@@ -468,9 +468,25 @@ export default function CanvasPage() {
                                     新建短剧画布
                                 </Button>
                             ) : null}
-                            <Button disabled={!hydrated} icon={<FileUp />} onClick={() => inputRef.current?.click()}>
-                                导入
-                            </Button>
+                            {workspaceTeamId ? (
+                                <Button disabled={!hydrated || !canTransfer} title={transferHint} icon={<FileUp />} onClick={() => useCanvasTransferStore.getState().openImport({})}>
+                                    导入
+                                </Button>
+                            ) : (
+                                <Dropdown
+                                    trigger={["click"]}
+                                    menu={{
+                                        items: [
+                                            { key: "transfer", label: "导入画布", onClick: () => useCanvasTransferStore.getState().openImport({}) },
+                                            { key: "backup", label: "恢复本地备份（含异形屏和 3D）", onClick: () => inputRef.current?.click() },
+                                        ],
+                                    }}
+                                >
+                                    <Button disabled={!hydrated} icon={<FileUp />}>
+                                        导入
+                                    </Button>
+                                </Dropdown>
+                            )}
                         </div>
                     }
                 />
@@ -533,7 +549,7 @@ export default function CanvasPage() {
                                 移出项目
                             </Button>
                         ) : null}
-                        <Button size="small" disabled={!hydrated} icon={<Download className="size-3.5" />} onClick={() => void exportSelected()}>
+                        <Button size="small" disabled={!hydrated || !canTransfer} title={transferHint} loading={exporting} icon={<Download className="size-3.5" />} onClick={() => void exportSelected()}>
                             导出
                         </Button>
                         <Button size="small" danger disabled={!hydrated} onClick={() => setDeleteIds(selectedIds)}>

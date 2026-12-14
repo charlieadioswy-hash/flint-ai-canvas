@@ -26,6 +26,7 @@ const { MemoryRouter } = await import("react-router");
 type ButtonProps = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "type"> & { type?: string; size?: string; block?: boolean; icon?: ReactNode; loading?: boolean };
 const errors: string[] = [];
 mock.module("antd", () => ({
+    Checkbox: () => null,
     App: { useApp: () => ({ message: { success() {}, error: (message: string) => errors.push(message), warning() {} } }) },
     Button: ({ type: _type, size: _size, block: _block, loading, icon, children, ...props }: ButtonProps) => (
         <button {...props} type="button" disabled={loading || props.disabled}>
@@ -85,7 +86,15 @@ mock.module("@/lib/drama/model-choice", () => ({
     dramaVideoResolutionValue: () => "",
     dramaResolutionAfterModelChange: () => undefined,
 }));
+mock.module("@/lib/drama/platform-preset", () => ({
+    useRecommendedDramaSettingsPreset: () => ({ data: { name: "测试推荐", settings: { episodeSeconds: 90, episodeMode: "chapter", mediaMode: "manual", reviewMode: "every", videoContinuity: "parallel", storyboard: {} } } }),
+}));
+mock.module("@/lib/skill-access", () => ({ useSkillLibraryAccess: () => false }));
 mock.module("@/pages/projects/drama-shared", () => ({
+    DramaSoundField: () => null,
+    WorldNotesField: () => null,
+    NovelDialogueField: () => null,
+    VIDEO_CONTINUITY_LABEL: { parallel: "并行", scene_tail: "场景", tail_frame:"尾帧" },
     formatCount: (value: number) => String(value),
     formatCredits: (value: number) => String(value / 1_000_000),
     MEDIA_MODE_LABEL: { manual: { title: "手动生成", detail: "" }, auto: { title: "自动生成", detail: "" } },

@@ -53,11 +53,12 @@ type dramaJianyingMedia struct {
 }
 
 type dramaJianyingVideo struct {
-	Item            DramaJianyingSegmentPreview
-	Resource        *model.Resource
-	Shots           []model.DramaShot
-	CoverID         string
-	CaptionsOmitted bool
+	ContentDurationMs int64
+	Item              DramaJianyingSegmentPreview
+	Resource          *model.Resource
+	Shots             []model.DramaShot
+	CoverID           string
+	CaptionsOmitted   bool
 }
 
 type dramaJianyingPlan struct {
@@ -156,6 +157,10 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 		if item.Stale {
 			preview.StaleSegments++
 		}
+		sourceDurationMs := item.DurationMs
+		if video.ContentDurationMs > 0 {
+			item.DurationMs = min(sourceDurationMs, video.ContentDurationMs)
+		}
 		prefix := fmt.Sprintf("%02d", item.Index+1)
 		if req.TakeIDs != nil || usesShots {
 			prefix = fmt.Sprintf("%03d", order+1)
@@ -164,7 +169,7 @@ func (s *Service) planDramaJianyingDraft(userID, projectID, episodeID string, re
 			prefix += fmt.Sprintf("-镜%03d", item.ShotNumber)
 		}
 		fileName := fmt.Sprintf("%s-%s%s", prefix, jianying.SafeName(item.Title, "视频", 40), dramaResourceExtension(resource, ".mp4"))
-		clip := jianying.Clip{FileName: fileName, Name: fileName, DurationUs: item.DurationMs * 1000, Width: resource.Width, Height: resource.Height}
+		clip := jianying.Clip{FileName: fileName, Name: fileName, SourceDurationUs: sourceDurationMs * 1000, DurationUs: item.DurationMs * 1000, Width: resource.Width, Height: resource.Height}
 		plan.Media = append(plan.Media, dramaJianyingMedia{Resource: resource, Clip: clip})
 		if req.Captions {
 			if video.CaptionsOmitted {
@@ -276,7 +281,7 @@ func (s *Service) dramaJianyingSelectedVideos(userID, projectID, episodeID strin
 		default:
 			item.Title = "历史剧情段"
 		}
-		videos = append(videos, dramaJianyingVideo{Item: item, Resource: &video.Resource, Shots: captionShots, CaptionsOmitted: captionsOmitted})
+		videos = append(videos, dramaJianyingVideo{Item: item, ContentDurationMs: row.ContentDurationMs, Resource: &video.Resource, Shots: captionShots, CaptionsOmitted: captionsOmitted})
 	}
 	return videos, nil
 }
@@ -345,15 +350,17 @@ func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect strin
 				sourceShots := byShots[index]
 				title := dramaSegmentTitle(sourceShots, index)
 				coverID := bySegment[index].TailFrameResourceID
+				contentDurationMs := bySegment[index].VideoContentDurationMs
 				number := shotNumbers[selected.ShotID]
 				if number > 0 {
+					contentDurationMs = 0
 					shot := shots[number-1]
 					sourceShots = shots[number-1 : number]
 					title = firstNonEmpty(shot.Name, shot.Scene, fmt.Sprintf("分镜 %d", number))
 					coverID = ""
 				}
 				item := DramaJianyingSegmentPreview{Index: index, ShotNumber: number, Title: title, Stale: selected.Stale, Reason: selected.Problem, DurationMs: selected.DurationMs, DurationEstimated: selected.DurationEstimated}
-				videos = append(videos, dramaJianyingVideo{Item: item, Resource: &selected.Resource, Shots: sourceShots, CoverID: coverID})
+				videos = append(videos, dramaJianyingVideo{Item: item, ContentDurationMs: contentDurationMs, Resource: &selected.Resource, Shots: sourceShots, CoverID: coverID})
 			}
 			return videos, nil
 		}
@@ -394,7 +401,7 @@ func (s *Service) dramaJianyingVideos(userID, projectID, episodeID, aspect strin
 				}
 			}
 		}
-		videos = append(videos, dramaJianyingVideo{Item: item, Resource: resource, Shots: sourceShots, CoverID: segment.TailFrameResourceID})
+		videos = append(videos, dramaJianyingVideo{Item: item, ContentDurationMs: segment.VideoContentDurationMs, Resource: resource, Shots: sourceShots, CoverID: segment.TailFrameResourceID})
 	}
 	return videos, nil
 }

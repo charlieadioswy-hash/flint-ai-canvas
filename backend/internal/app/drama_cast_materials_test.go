@@ -165,6 +165,37 @@ func TestDramaCastImportRejectsUnconfiguredGuideAndInvalidatesOldSuggestions(t *
 	requireGuideConflict(t, err)
 }
 
+func TestDramaCastCategoryChangesWithoutInvalidatingGeneratedMedia(t *testing.T) {
+	svc, _ := newDramaTestService(t)
+	project := newDramaMaterialProject(t, svc, "分类")
+	input := CreateDramaCastRequest{Kind: "character", Name: "白泽", Appearance: "白色兽身", Category: "  灵宠  "}
+	base, err := svc.CreateDramaCast("usr-drama", project, input)
+	if err != nil || base.Category != "灵宠" {
+		t.Fatalf("create category: %q, %v", base.Category, err)
+	}
+	input.Category = strings.Repeat("宠", 33)
+	if _, err := svc.CreateDramaCast("usr-drama", project, input); err == nil {
+		t.Fatal("create accepted an overlong category")
+	}
+	if _, err := svc.UpdateDramaCast("usr-drama", project, base.ID, UpdateDramaCastRequest{Category: &input.Category}); err == nil {
+		t.Fatal("edit accepted an overlong category")
+	}
+	look, err := svc.AddDramaCastLook("usr-drama", project, base.ID, DramaCastLookRequest{LookName: "幼年", Appearance: "幼兽"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	category := "契约兽"
+	if _, err := svc.UpdateDramaCast("usr-drama", project, look["look"].(model.DramaCast).ID, UpdateDramaCastRequest{Category: &category}); err == nil {
+		t.Fatal("look accepted an independent category")
+	}
+	for _, next := range []string{category, ""} {
+		updated, err := svc.UpdateDramaCast("usr-drama", project, base.ID, UpdateDramaCastRequest{Category: &next})
+		if err != nil || updated.Category != next || updated.Kind != base.Kind || updated.Revision != base.Revision {
+			t.Fatalf("category-only update changed generation inputs: %+v, %v", updated, err)
+		}
+	}
+}
+
 func TestDramaCastImagePromptPreviewAndStyles(t *testing.T) {
 	svc, fake := newDramaTestService(t)
 	project := newDramaMaterialProject(t, svc, "造型画风")
@@ -196,12 +227,21 @@ func TestDramaCastImagePromptPreviewAndStyles(t *testing.T) {
 		}
 	}
 	custom := "自定义无缝棚拍，蓝色毛衣"
-	if _, err := svc.UpdateDramaCast("usr-drama", project, base.ID, UpdateDramaCastRequest{ImagePrompt: &custom, ImageStylePrompt: &style}); err != nil {
+	legacyStyle := "真人实拍，9:16 竖屏构图。题材场景：朱红宫墙。色彩光影：暖色侧光。服化道：织锦华服。禁止：现代物件"
+	if _, err := svc.UpdateDramaCast("usr-drama", project, base.ID, UpdateDramaCastRequest{ImagePrompt: &custom, ImageStylePrompt: &legacyStyle}); err != nil {
 		t.Fatal(err)
 	}
 	baseRow, _ := svc.repo.DramaCast(project, base.ID)
-	if actual := buildDramaCastImagePrompt(parseDramaSettings(row.SettingsJSON), parseDramaBibleMeta(row.BibleJSON), *baseRow); !strings.Contains(actual, custom) || strings.Contains(actual, "玄幻") || strings.Contains(actual, "仙气") {
-		t.Fatalf("custom base prompt ignored or polluted: %s", actual)
+	actual := buildDramaCastImagePrompt(parseDramaSettings(row.SettingsJSON), parseDramaBibleMeta(row.BibleJSON), *baseRow)
+	for _, want := range []string{custom, "真人实拍", "暖色侧光"} {
+		if !strings.Contains(actual, want) {
+			t.Fatalf("custom base prompt missing %q: %s", want, actual)
+		}
+	}
+	for _, unwanted := range []string{"玄幻", "仙气", "朱红宫墙", "织锦华服", "现代物件", "9:16"} {
+		if strings.Contains(actual, unwanted) {
+			t.Fatalf("custom base prompt includes %q: %s", unwanted, actual)
+		}
 	}
 	if _, err := svc.UpdateDramaCastLook("usr-drama", project, look.ID, DramaCastLookRequest{ImagePrompt: &preview}); err != nil {
 		t.Fatal(err)
@@ -297,6 +337,7 @@ func TestDramaCastImportCopiesGraphAndIsolatesEdits(t *testing.T) {
 	base := createDramaMaterial(t, svc, source, "character", "林逸")
 	base.ImageResourceID, base.ImageStatus = fake.resource("usr-drama", "image", "image/png"), model.DramaMediaReady
 	base.ImageStyleID, base.ImageStyleName, base.ImageStylePrompt = "urban", "都市", "都市写实"
+	base.Category = "主角"
 	base.VoiceSampleResourceID = fake.resource("usr-drama", "audio", "audio/wav")
 	base.VoiceInstructions = "低沉平静"
 	if err := fake.db.Save(&base).Error; err != nil {
@@ -332,7 +373,7 @@ func TestDramaCastImportCopiesGraphAndIsolatesEdits(t *testing.T) {
 		}
 	}
 	copied := bySource[base.ID]
-	if copied.ImageResourceID != base.ImageResourceID || copied.ImageStylePrompt != base.ImageStylePrompt || copied.VoiceSampleResourceID != base.VoiceSampleResourceID || copied.VoiceProfileID == "" || !copied.Locked {
+	if copied.Category != base.Category || copied.ImageResourceID != base.ImageResourceID || copied.ImageStylePrompt != base.ImageStylePrompt || copied.VoiceSampleResourceID != base.VoiceSampleResourceID || copied.VoiceProfileID == "" || !copied.Locked {
 		t.Fatalf("base lost metadata: %+v", copied)
 	}
 	copiedLook := bySource[look.ID]

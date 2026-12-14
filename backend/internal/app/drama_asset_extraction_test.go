@@ -456,7 +456,7 @@ func TestDramaAssetExtractionHonorsBudgetWithoutResumingProduction(t *testing.T)
 	runDramaTicks(t, svc, source.Project.ID, 1)
 	p, _ := svc.repo.DramaProduction(source.Project.ID)
 	job, _ := svc.repo.DramaJob(source.Project.ID, result.Job.ID)
-	wait, err := svc.dramaDispatchWaits(p)
+	wait, err := svc.dramaDispatchWaits(p, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

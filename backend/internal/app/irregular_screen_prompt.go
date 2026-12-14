@@ -31,7 +31,7 @@ var screenPromptOptimizationSystemPrompt = sync.OnceValues(func() (string, error
 		"references/04-prompt-templates.md",
 		"references/05-quality-control.md",
 	} {
-		content, err := builtin.FS.ReadFile("naked-eye-3d-design/" + name)
+		content, err := builtin.Screen3DFS.ReadFile("naked-eye-3d-design/" + name)
 		if err != nil {
 			return "", fmt.Errorf("读取异形屏 3D 创作技能 %s 失败：%w", name, err)
 		}

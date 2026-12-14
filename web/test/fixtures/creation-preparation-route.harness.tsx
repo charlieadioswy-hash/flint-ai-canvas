@@ -7,6 +7,8 @@ import type * as Workspace from "../../src/pages/create/creation-workspace";
 import type { LinkedSkillRuntimeResult } from "../../src/services/skill-runtime";
 
 const dom = new Window({ url: "http://localhost/" });
+// happy-dom 取消原生动画会产生未捕获的 AbortError，路由用例只验证会话切换。
+Object.defineProperty(dom.Element.prototype, "animate", { configurable: true, value: undefined });
 for (const [key, value] of Object.entries({
     window: dom,
     document: dom.document,
@@ -104,6 +106,7 @@ mock.module("../../src/pages/create/creation-workspace", () => ({
     CreationWorkspaceToolbar: hidden,
     creationAssetCategoryLabels: {},
 }));
+mock.module("@/pages/inspirations", () => ({ InspirationHall: hidden }));
 mock.module("../../src/pages/create/creation-recent-canvases", () => ({ CreationRecentCanvases: hidden }));
 mock.module("../../src/pages/create/creation-agent-entry", () => ({ CreationAgentEntry: hidden }));
 mock.module("../../src/pages/create/creation-history-conflicts", () => ({ CreationHistoryConflicts: hidden }));

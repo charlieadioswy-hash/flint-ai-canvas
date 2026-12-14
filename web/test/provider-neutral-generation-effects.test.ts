@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { fileURLToPath } from "node:url";
 
 import type { GenerationTaskEffectClaim } from "@/services/generation-task-materializer";
 
@@ -122,6 +123,13 @@ describe("生成副作用跨标签租约", () => {
             harness.dispose();
         }
     });
+
+    test("没有 Web Locks 时通过 IndexedDB 互斥领取并持久化完成结果", async () => {
+        const fixture = fileURLToPath(new URL("./fixtures/generation-effect-fallback.harness.ts", import.meta.url));
+        const child = Bun.spawn([process.execPath, "test", fixture], { timeout: 20000, stdout: "pipe", stderr: "pipe" });
+        const [stdout, stderr, exitCode] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+        expect(exitCode, stdout + stderr).toBe(0);
+    }, 25000);
 
     test.each([true, false])("无法取得 Web Lock 或 IndexedDB 时不读写租约（要求跨标签互斥：%s）", async (required) => {
         const harness = sharedBrowserHarness();

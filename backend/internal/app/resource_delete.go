@@ -149,6 +149,15 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 				return BadAuthRequest("素材正在被官方素材库或待审核推荐引用，暂不能删除")
 			}
 		}
+		discoverRetained, discoverErr := s.repo.DiscoverProtectedResourceIDs()
+		if discoverErr != nil {
+			return discoverErr
+		}
+		for _, resourceID := range ownedIDs {
+			if _, exists := discoverRetained[resourceID]; exists {
+				return BadAuthRequest("素材正在被发现广场画布引用，暂不能删除")
+			}
+		}
 		var snapshot repository.ResourceReferenceSnapshot
 		var snapshotErr error
 		if deleteReferencedResources {
@@ -173,6 +182,9 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		}
 		for _, reference := range snapshot.Direct {
 			if _, exists := ownedIDSet[reference.ResourceID]; exists {
+				if reference.Kind == "任务" && !reference.BlocksAssetDelete() {
+					continue
+				}
 				if reference.Kind == repository.APICallLogResourceReferenceKind && deleteReferencedResources {
 					sharedAssetResourceIDs[reference.ResourceID] = struct{}{}
 					continue
@@ -273,6 +285,9 @@ func (s *Service) deleteUserAssetsWithResources(userID string, ids []string, pur
 		if errors.Is(err, repository.ErrModel3DReferenced) {
 			return model3DError(err)
 		}
+		if errors.Is(err, repository.ErrResourceCleanupStillReferenced) {
+			return BadAuthRequest("素材仍被任务引用，已保留文件")
+		}
 		return fmt.Errorf("素材记录删除失败，请重试：%w", err)
 	}
 	if len(deletionJobs) > 0 {
@@ -291,30 +306,42 @@ func resourceDeletionJobs(userID string, resources map[string]*model.Resource) [
 	now := time.Now()
 	jobs := make([]model.ResourceDeletionJob, 0, len(keys))
 	queued := make(map[string]struct{}, len(keys))
-	queueObject := func(resource *model.Resource) {
-		key := resourceStorageIdentity(resource)
+	queueObject := func(resource *model.Resource, objectKey string) {
+		object := *resource
+		object.ObjectKey = objectKey
+		key := resourceStorageIdentity(&object)
 		if _, exists := queued[key]; exists {
 			return
 		}
 		queued[key] = struct{}{}
-		jobs = append(jobs, model.ResourceDeletionJob{
-			ID: newID(), UserID: userID, ResourceID: resource.ID,
-			Provider: resource.Provider, Endpoint: resource.Endpoint, Bucket: resource.Bucket,
-			StorageSettingID: resource.StorageSettingID, ObjectKey: resource.ObjectKey,
-			Status: model.ResourceDeletionStatusPending, NextAttemptAt: now,
-		})
+		jobs = append(jobs, resourceObjectDeletionJob(userID, resource, objectKey, now))
 	}
 	for _, key := range keys {
 		resource := resources[key]
-		queueObject(resource)
+		queueObject(resource, resource.ObjectKey)
+		if resource.ObjectID != "" {
+			// 托管对象的原片和派生文件在同一把对象锁内回收，不拆成独立删除任务。
+			continue
+		}
+		if resource.ThumbnailStatus == model.ThumbnailStatusReady || (resource.Status == model.ResourceStatusReady && resourceThumbnailEligible(resource) && resource.ThumbnailStatus != model.ThumbnailStatusNone) {
+			queueObject(resource, assets.ThumbnailObjectKey(resource.ObjectKey))
+		}
 		// 云端播放副本是独立对象；资源记录删除后只能由 outbox 保留其对象键。
-		if resource.Provider != "" && resource.Provider != "local" && resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" {
-			playback := *resource
-			playback.ObjectKey = resource.PlaybackObjectKey
-			queueObject(&playback)
+		if resource.Provider != "" && resource.Provider != "local" && resource.PlaybackStatus == model.PlaybackStatusReady && resource.PlaybackObjectKey != "" && resource.PlaybackObjectKey != resource.ObjectKey {
+			queueObject(resource, resource.PlaybackObjectKey)
 		}
 	}
 	return jobs
+}
+
+func resourceObjectDeletionJob(userID string, resource *model.Resource, objectKey string, now time.Time) model.ResourceDeletionJob {
+	return model.ResourceDeletionJob{
+		ID: newID(), UserID: userID, ResourceID: resource.ID,
+		ObjectID: resource.ObjectID,
+		Provider: resource.Provider, Endpoint: resource.Endpoint, Bucket: resource.Bucket,
+		StorageSettingID: resource.StorageSettingID, ObjectKey: objectKey,
+		Status: model.ResourceDeletionStatusPending, NextAttemptAt: now,
+	}
 }
 
 type resourceUsage struct {
@@ -378,6 +405,55 @@ func resourceStorageIdentity(resource *model.Resource) string {
 }
 
 func (s *Service) deleteStoredResourceObject(userID string, resource *model.Resource) error {
+	if resource == nil {
+		return errors.New("资源记录为空")
+	}
+	if strings.TrimSpace(resource.ObjectKey) == "" {
+		return fmt.Errorf("资源 %s 的存储路径为空", resource.ID)
+	}
+	// 历史引用必须先于共享引用的短路判断，否则旧 Outbox 会被误判为已完成。
+	// 真正删除文件前仍再次复验，保留历史保护与对象锁各自的边界。
+	protected, err := s.repo.CanvasHistoryReferencesObject(resource)
+	if err != nil {
+		return err
+	}
+	if protected {
+		return errors.New("资源仍被画布历史版本引用")
+	}
+	return s.repo.WithResourceObjectDeletion(resource, func(original *model.Resource) error {
+		if err := s.deleteStoredResourceFiles(userID, original); err != nil {
+			return err
+		}
+		if original.ObjectID != "" {
+			keys := []string{assets.ThumbnailObjectKey(original.ObjectKey)}
+			if original.Provider != "local" {
+				keys = append(keys, original.PlaybackObjectKey)
+			}
+			for _, key := range keys {
+				if key == "" || key == original.ObjectKey {
+					continue
+				}
+				variant := *original
+				variant.ObjectKey = key
+				if err := s.deleteStoredResourceFiles(userID, &variant); err != nil {
+					return err
+				}
+			}
+			if original.Provider == "local" && original.PlaybackObjectKey != "" {
+				// 本地播放副本位于独立目录，身份固定为原始文件的受管派生键。
+				if filepath.Base(original.PlaybackObjectKey) != original.PlaybackObjectKey {
+					return errors.New("播放副本路径不合法")
+				}
+				if err := os.Remove(filepath.Join(s.dataDir, playbackDirName, original.PlaybackObjectKey)); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (s *Service) deleteStoredResourceFiles(userID string, resource *model.Resource) error {
 	if resource == nil {
 		return errors.New("资源记录为空")
 	}

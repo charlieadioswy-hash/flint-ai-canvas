@@ -193,10 +193,16 @@ export function WorkflowConfiguration({
                         textThinking={settings.textThinking || {}}
                         onThinkingChange={(step, level) => patch({ textThinking: { ...settings.textThinking, [step]: level } })}
                         skills={{ bible: settings.bibleSkill, script: settings.scriptSkill, prompt: settings.promptSkill }}
+                        onDirectorPreset={(preset) => patch({ bibleSkill: preset.bible, scriptSkill: preset.script, promptSkill: preset.prompt })}
                         onSkillChange={(step, value) => patch({ [step === "bible" ? "bibleSkill" : step === "script" ? "scriptSkill" : "promptSkill"]: value })}
                     />
                     <StoryboardRules value={settings.storyboard} onChange={(storyboard) => patch({ storyboard })} episodeSeconds={settings.episodeSeconds} maxVideoSeconds={videoOption?.maxVideoSeconds} videoModelLabel={videoOption?.label} />
-                    <DramaAssetImageModels models={settings.models} onModelsChange={(change) => patch({ models: { ...settings.models, ...change } })} assets={settings.assets} onAssetsChange={(assets) => patch({ assets })} />
+                    <DramaAssetImageModels
+                        models={settings.models}
+                        onModelsChange={(change) => patch({ models: { ...settings.models, ...change } })}
+                        resolutions={settings.assets}
+                        onResolutionChange={(field, value) => patch({ assets: { ...settings.assets, [field]: value } })}
+                    />
                 </details>
             </fieldset>
         </details>

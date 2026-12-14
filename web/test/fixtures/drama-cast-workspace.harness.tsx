@@ -3056,7 +3056,7 @@ test("独立视图外部版本更新时保留当前dirty配置，冲突不覆盖
     row = { ...row, revision: 5, config: { ...row.config, prompt: "其他标签页保存的内容" } };
     await act(async () => {
         await client.refetchQueries({ queryKey: ["drama-cast-views"] });
-        await client.refetchQueries({ queryKey: ["drama", "current"], exact: true });
+        await client.refetchQueries({ queryKey: dramaKeys.summary("current"), exact: true });
     });
     await settleUntil(() => Boolean(document.querySelector(".drama-editor-settings")?.textContent?.includes("当前草稿已保留")));
     expect(document.querySelector<HTMLTextAreaElement>('[aria-label="视图补充提示词"]')?.value).toBe("保留手工视图草稿");

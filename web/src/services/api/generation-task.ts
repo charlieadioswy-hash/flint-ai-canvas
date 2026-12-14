@@ -11,9 +11,10 @@ import type { ControlNetInput, OutputMaskInput } from "@/lib/canvas/controlnet";
 import { controlNetConfigurationError, controlNetType } from "@/lib/canvas/controlnet-options";
 import { LIBLIB_LORA_PROTOCOL, liblibLoraConfigurationError, liblibLoraContext, parseLiblibLoras } from "@/lib/canvas/liblib-lora";
 import { createGenerationTask, waitForGenerationTask, type GenerationTask, type CreateTaskInput } from "@/services/api/task-center";
-import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
+import { modelCapabilityConfigFor, referenceMediaLimitError } from "@/lib/model-capabilities";
 import { grokImagePromptLimitError } from "@/lib/grok-image-prompt-limit";
 import { resolveGenerationWorkflowExecution, type GenerationWorkflowExecution } from "@/lib/generation-workflow-execution";
+import { isVolcengineArkImageProtocol, isVolcengineArkVideoProtocol } from "@/lib/model-protocols";
 import { isArkPlanBaseUrl } from "@/lib/seedance-video";
 import { modelCompatibilityError, modelGenerationParameterError, resolveVideoOperation } from "@/lib/model-selection";
 import { logicalModelIDForConfig, modelOptionName, resolveModelChannel, resolveModelRequestConfig, type AiConfig } from "@/stores/use-config-store";
@@ -21,6 +22,7 @@ import type { ReferenceImage } from "@/types/image";
 import type { ReferenceAudio, ReferenceVideo } from "@/types/media";
 import { buildBackendToolRequests, type ResponseFunctionTool, type ResponseInputMessage, type ToolChoice, type ToolResponseResult } from "@/services/api/image";
 import { assertAgentExchangeBudget } from "@/lib/canvas/agent-context-budget";
+import { parseLayeredGenerationMetadata } from "@/lib/canvas/canvas-image-layers";
 
 export { logicalModelIDForConfig };
 
@@ -295,6 +297,23 @@ async function prepareGenerationReferences({
             if (controlNetType(unit.parameters) === "inpaint" && !unit.mask) throw new Error("ControlNet Inpaint 需要控制区域蒙版");
         }
     }
+    if (mode === "video" && (referenceVideos.length > 0 || referenceAudios.length > 0) && !logicalModelIDForConfig(config) && !resolveGenerationWorkflowExecution(config, mode)) {
+        const references = modelCapabilityConfigFor(config, config.model).video?.references;
+        if (references) {
+            const issue =
+                referenceMediaLimitError(
+                    "video",
+                    references,
+                    referenceVideos.map((video) => video.durationMs),
+                ) ||
+                referenceMediaLimitError(
+                    "audio",
+                    references,
+                    referenceAudios.map((audio) => audio.durationMs),
+                );
+            if (issue) throw new Error(issue);
+        }
+    }
     // asset:// 仅视频生成可用；Agent Plan Seedream 与 Seedance 共用 /api/plan/v3，不能按 BaseURL 误判。
     const preferArkAssetUrl = mode === "video" && usesArkVideoAssetReference(config);
     const requiresAudioReference = mode === "audio" && (config.audioMode === "unified_edit" || (config.audioMode !== "tts" && referenceAudios.length > 0));
@@ -321,8 +340,8 @@ async function prepareGenerationReferences({
 // 跳过可信素材上传同步（适合已录入方舟素材 ID 的素材，例如被授权的真人像素材）。
 function usesArkVideoAssetReference(config: AiConfig) {
     const interfaceType = resolveModelRequestConfig(config, config.model).interfaceType;
-    if (interfaceType === "volcengine-ark-video" || interfaceType === "volcengine-ark-agent-plan-video") return true;
-    if (interfaceType === "volcengine-ark-image" || interfaceType === "volcengine-ark-agent-plan-image") return false;
+    if (isVolcengineArkVideoProtocol(interfaceType)) return true;
+    if (isVolcengineArkImageProtocol(interfaceType)) return false;
     return isArkPlanBaseUrl(config.baseUrl || "");
 }
 
@@ -352,13 +371,14 @@ function backendGenerationTaskInput(options: BackendGenerationTaskOptions, prepa
     const { projectId, mode, prompt, metadata } = options;
     const config = resolveGenerationWorkflowExecution(options.config, mode) ? options.config : resolvedMediaConfig(options.config, mode);
     const videoOperation = generationOperation(options);
+    const layeredGeneration = mode === "image" ? parseLayeredGenerationMetadata(metadata?.layeredGeneration, modelCapabilityConfigFor(config, config.model).image?.layeredGeneration) : null;
     const workflow = resolveGenerationWorkflowExecution(config, mode);
     const logicalModelId = workflow ? "" : logicalModelIDForConfig(config);
     return {
         ...(projectId ? { projectId } : {}),
         ...(options.clientOperationId ? { clientOperationId: options.clientOperationId } : {}),
         type: `canvas_${mode}`,
-        operation: mode === "video" ? videoOperation : mode,
+        operation: mode === "video" ? videoOperation : layeredGeneration ? "layered_generation" : mode,
         prompt,
         ...(workflow ? { provider: workflow.provider } : {}),
         model: workflow?.taskModel || config.model,
@@ -368,7 +388,8 @@ function backendGenerationTaskInput(options: BackendGenerationTaskOptions, prepa
             prompt,
             ...(workflow ? { execution: workflowPublicExecution(workflow) } : {}),
             config: backendProviderConfig(config, mode),
-            capabilityOptions: logicalModelId ? logicalCapabilityOptions(config, mode) : undefined,
+            ...(layeredGeneration ? { layering: layeredGeneration } : {}),
+            capabilityOptions: logicalModelId ? { ...logicalCapabilityOptions(config, mode), ...(layeredGeneration ? { layerCount: layeredGeneration.layerCount } : {}) } : layeredGeneration ? { layerCount: layeredGeneration.layerCount } : undefined,
             textHistory: options.textHistory,
             ...(mode === "text" ? { textOptions: { stream: options.streamText !== false, ...(options.thinkingLevel ? { thinkingLevel: options.thinkingLevel } : {}) } } : {}),
             referenceImages: prepared.referenceImages,

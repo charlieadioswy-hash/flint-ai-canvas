@@ -2,6 +2,7 @@ import { useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Button, Select } from "antd";
 
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { getDramaEpisode, type DramaCast, type DramaCastKind, type DramaEpisodeDetail, type DramaSummary } from "@/services/api/drama";
 import { useUserStore } from "@/stores/use-user-store";
@@ -47,7 +48,7 @@ function AssetScopeSession({ summary, cast, kind, episodeId: controlledEpisodeId
     const projectCast = cast.filter((item) => item.projectId === projectId);
     const episode = summary.episodes.find((item) => item.id === episodeId);
     const detail = useQuery({
-        queryKey: ["drama", projectId, "asset-scope", userId, episodeId, summary.production.revision],
+        queryKey: [...dramaKeys.assetScope(projectId, userId), episodeId, summary.production.revision],
         queryFn: ({ signal }) => getDramaEpisode(projectId, episodeId, signal),
         enabled: Boolean(episode),
         refetchInterval: (summary.jobCounts.running || summary.jobCounts.queued) && episode ? 2500 : false,

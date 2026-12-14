@@ -20,8 +20,9 @@ type (
 	AuthUser                    = auth.AuthUser
 	RegistrationSettingRequest  = auth.RegistrationSettingRequest
 	PublicRegistrationSetting   = auth.PublicRegistrationSetting
-	TurnstileSettingRequest     = auth.TurnstileSettingRequest
-	PublicTurnstileSetting      = auth.PublicTurnstileSetting
+	CaptchaSettingRequest       = auth.CaptchaSettingRequest
+	PublicCaptchaSetting        = auth.PublicCaptchaSetting
+	EmailCodeRequest            = auth.EmailCodeRequest
 	PasswordResetRequest        = auth.PasswordResetRequest
 	EmailSettingRequest         = auth.EmailSettingRequest
 	PublicEmailSetting          = auth.PublicEmailSetting
@@ -49,6 +50,16 @@ type (
 	TapNowImportIssue           = auth.TapNowImportIssue
 	TapNowImportMetadata        = auth.TapNowImportMetadata
 	TapNowImportWarning         = auth.TapNowImportWarning
+	JimengImportRequest         = auth.JimengImportRequest
+	JimengImportResult          = auth.JimengImportResult
+	JimengCanvasConnection      = auth.JimengCanvasConnection
+	JimengCanvasNode            = auth.JimengCanvasNode
+	JimengImportIssue           = auth.JimengImportIssue
+	JimengImportMetadata        = auth.JimengImportMetadata
+	JimengImportWarning         = auth.JimengImportWarning
+	JimengMedia                 = auth.JimengMedia
+	JimengMediaRequest          = auth.JimengMediaRequest
+	JimengResolvedMedia         = auth.JimengResolvedMedia
 )
 
 type authHost struct {
@@ -176,20 +187,20 @@ func (s *Service) UpdateRegistrationSetting(actor *model.User, req RegistrationS
 	return s.authDomain().UpdateRegistrationSetting(actor, req)
 }
 
-func (s *Service) AdminTurnstileSetting(actor *model.User) (*PublicTurnstileSetting, error) {
-	return s.authDomain().AdminTurnstileSetting(actor)
+func (s *Service) AdminCaptchaSetting(actor *model.User) (*PublicCaptchaSetting, error) {
+	return s.authDomain().AdminCaptchaSetting(actor)
 }
 
-func (s *Service) UpdateTurnstileSetting(actor *model.User, req TurnstileSettingRequest) (*PublicTurnstileSetting, error) {
-	return s.authDomain().UpdateTurnstileSetting(actor, req)
+func (s *Service) UpdateCaptchaSetting(actor *model.User, req CaptchaSettingRequest) (*PublicCaptchaSetting, error) {
+	return s.authDomain().UpdateCaptchaSetting(actor, req)
 }
 
 func (s *Service) RegistrationEnabled() (bool, error) {
 	return s.authDomain().RegistrationEnabled()
 }
 
-func (s *Service) SendPasswordResetEmailCode(rawEmail string) error {
-	return s.authDomain().SendPasswordResetEmailCode(rawEmail)
+func (s *Service) SendPasswordResetEmailCode(req EmailCodeRequest) error {
+	return s.authDomain().SendPasswordResetEmailCode(req)
 }
 
 func (s *Service) ResetPassword(req PasswordResetRequest) error {
@@ -208,8 +219,8 @@ func (s *Service) EmailEnabled() (bool, error) {
 	return s.authDomain().EmailEnabled()
 }
 
-func (s *Service) SendRegistrationEmailCode(rawEmail string) error {
-	return s.authDomain().SendRegistrationEmailCode(rawEmail)
+func (s *Service) SendRegistrationEmailCode(req EmailCodeRequest) error {
+	return s.authDomain().SendRegistrationEmailCode(req)
 }
 
 func (s *Service) VerifyRegistrationEmailCode(email string, rawCode string) (*model.EmailVerificationCode, error) {
@@ -278,6 +289,14 @@ func (s *Service) DisconnectLibTV(actor *model.User) (*PublicLibTVSetting, error
 
 func (s *Service) ImportTapNow(userID, canvasProjectID, shareID string) (*TapNowImportResult, error) {
 	return s.authDomain().ImportTapNow(userID, canvasProjectID, shareID)
+}
+
+func (s *Service) ImportJimeng(userID, canvasProjectID, projectID string) (*JimengImportResult, error) {
+	return s.authDomain().ImportJimeng(userID, canvasProjectID, projectID)
+}
+
+func (s *Service) ResolveJimengMedia(userID, canvasProjectID, projectID string, resourceIDs []string) ([]JimengResolvedMedia, error) {
+	return s.authDomain().ResolveJimengMedia(userID, canvasProjectID, projectID, resourceIDs)
 }
 
 func hashPassword(password string) (string, error) {

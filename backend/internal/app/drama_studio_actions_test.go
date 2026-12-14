@@ -158,7 +158,9 @@ func TestDramaStudioReprocessReusesSuccessfulTask(t *testing.T) {
 	if err != nil || !view.Ready || !view.Reprocessable || view.AmountMicrocredits != 0 {
 		t.Fatalf("reprocess preflight = %+v, %v", view, err)
 	}
-	svc.dramaTailFrameHook = func(userID, _ string) (string, error) { return fake.resource(userID, "image", "image/png"), nil }
+	svc.dramaTailFrameHook = func(userID, _ string, _ int64) (string, error) {
+		return fake.resource(userID, "image", "image/png"), nil
+	}
 	if _, err := svc.ExecuteDramaStudioAction("usr-drama", projectID, confirmedDramaStudioRequest(view)); err != nil {
 		t.Fatal(err)
 	}

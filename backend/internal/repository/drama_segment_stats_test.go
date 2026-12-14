@@ -1,6 +1,7 @@
 package repository
 
 import (
+	"reflect"
 	"testing"
 
 	"yingce/backend/internal/model"
@@ -51,11 +52,12 @@ func TestDramaSegmentStatsMixedFailuresRemainDisjoint(t *testing.T) {
 	if len(stats) != 2 {
 		t.Fatalf("stats must contain only this project's two episodes: %+v", stats)
 	}
-	want := DramaSegmentStat{EpisodeID: "episode-1", Total: 12, PromptReady: 5, PromptSucceeded: 3, VideoReady: 1, VideoGenerated: 2, Failed: 4}
-	if got := stats["episode-1"]; got != want {
+	review := 9
+	want := DramaSegmentStat{EpisodeID: "episode-1", Total: 12, PromptReady: 5, PromptSucceeded: 3, VideoReady: 1, VideoGenerated: 2, Failed: 4, FirstPromptReview: &review, VideoRequestable: 2, FailedVideos: 3}
+	if got := stats["episode-1"]; !reflect.DeepEqual(got, want) {
 		t.Fatalf("mixed prompt/video failures must count each failed segment once and exclude it from success: got %+v, want %+v", got, want)
 	}
-	want = DramaSegmentStat{EpisodeID: "episode-2", Total: 1, PromptReady: 1, PromptSucceeded: 1}
+	want = DramaSegmentStat{EpisodeID: "episode-2", Total: 1, PromptReady: 1, PromptSucceeded: 1, VideoRequestable: 1}
 	if got := stats["episode-2"]; got != want {
 		t.Fatalf("episode counts must remain separate: got %+v, want %+v", got, want)
 	}

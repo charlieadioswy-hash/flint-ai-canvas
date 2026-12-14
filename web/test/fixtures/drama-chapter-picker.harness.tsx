@@ -1,4 +1,5 @@
 import { afterAll, expect, mock, test } from "bun:test";
+import { dramaKeys } from "@/lib/drama/drama-query-keys";
 import { Window } from "happy-dom";
 import { createElement, type ReactNode } from "react";
 import { create } from "zustand";
@@ -401,13 +402,13 @@ test("重新载入的旧版本晚到不会覆盖已刷新的摘要", async () =>
         });
         await click(button(view.host, "重新载入"));
         const newer = { ...currentSummary, production: { ...currentSummary.production, revision: 6 } };
-        view.client.setQueryData(["drama", "project"], newer);
+        view.client.setQueryData(dramaKeys.summary("project"), newer);
         await view.render(newer);
         await act(async () => {
             resolveSummary({ ...currentSummary, production: { ...currentSummary.production, revision: 5 } });
             await settle();
         });
-        expect(view.client.getQueryData<DramaSummary>(["drama", "project"])?.production.revision).toBe(6);
+        expect(view.client.getQueryData<DramaSummary>(dramaKeys.summary("project"))?.production.revision).toBe(6);
         expect(view.host.textContent).toContain("载入期间内容再次更新");
         expect(button(view.host, "加入制作").disabled).toBe(true);
     } finally {

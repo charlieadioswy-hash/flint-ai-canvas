@@ -71,7 +71,7 @@ func (s *Service) updateDramaGenerationSettings(userID, projectID string, req Up
 	if problem := production.ValidateAssetPrompts(settings.Assets); problem != "" {
 		return DramaSummary{}, BadAuthRequest(problem)
 	}
-	if settings.VideoContinuity != DramaContinuityTailFrame && settings.VideoContinuity != DramaContinuityParallel {
+	if settings.VideoContinuity != DramaContinuityTailFrame && settings.VideoContinuity != DramaContinuityParallel && settings.VideoContinuity != DramaContinuityScene {
 		return DramaSummary{}, BadAuthRequest("不支持的视频衔接方式")
 	}
 	settings = settings.normalized()

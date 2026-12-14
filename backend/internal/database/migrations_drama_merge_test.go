@@ -245,3 +245,34 @@ func TestDramaMergeUpgradesExistingPaymentAndUserRows(t *testing.T) {
 		t.Fatalf("existing order changed: %+v, %v", order, err)
 	}
 }
+
+func TestDramaMergePreservesNativeUpstreamThrough126(t *testing.T) {
+	db := schemaBranchFixture(t, "upstream", 72)
+	for _, item := range nativeUpstreamMigrationPlan(append([]migration(nil), schemaMigrations...)) {
+		if item.version >= 143 {
+			item.version -= 33
+		} else if item.version < 73 || item.version > 109 {
+			continue
+		}
+		if err := item.apply(db); err != nil {
+			t.Fatalf("apply upstream %d %s: %v", item.version, item.name, err)
+		}
+		if err := db.Create(&schemaMigration{Version: item.version, Name: item.name, Checksum: item.checksum, AppliedAt: db.NowFunc()}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 {
+		if err := MigrateSchema(db); err != nil {
+			t.Fatal(err)
+		}
+		if err := RequireSchemaVersion(db); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for version, name := range map[int64]string{110: "cloud_agent_history_archives", 127: "canvas_model3d", 159: "drama_export_take_episode"} {
+		var row schemaMigration
+		if err := db.First(&row, "version = ?", version).Error; err != nil || row.Name != name {
+			t.Fatalf("expected %s at %d, got %+v, error=%v", name, version, row, err)
+		}
+	}
+}

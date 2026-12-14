@@ -47,7 +47,7 @@ func TestDramaSegmentAssetUpdateKeepsDraftAndRejectsLateVideo(t *testing.T) {
 	if err := run.applySegmentVideo(job, late); err != nil {
 		t.Fatal(err)
 	}
-	if err := run.markRunning(job); err != nil {
+	if err := markDramaJobRunning(run.s.repo, job); err != nil {
 		t.Fatal(err)
 	}
 	if err := run.failJob(job, "旧资产任务失败"); err != nil {

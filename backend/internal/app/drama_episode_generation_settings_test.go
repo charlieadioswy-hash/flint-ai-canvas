@@ -24,13 +24,13 @@ func TestDramaEpisodeSettingsReachScriptAndPromptTask(t *testing.T) {
 	if err := run.loadCasts(); err != nil {
 		t.Fatal(err)
 	}
-	if _, skip, err := run.submitScript(&model.DramaJob{ID: "episode-script", ProjectID: projectID, EpisodeID: detail.Episode.ID, Kind: model.DramaJobScript}); err != nil || skip {
+	if _, skip, err := run.submitScript(&model.DramaJob{ID: "episode-script", ProjectID: projectID, EpisodeID: detail.Episode.ID, Kind: model.DramaJobScript}, nil); err != nil || skip {
 		t.Fatalf("script: skip=%v, %v", skip, err)
 	}
 	if err := fake.db.Model(&model.DramaSegment{}).Where("id = ?", detail.Segments[0].ID).Update("prompt_status", "").Error; err != nil {
 		t.Fatal(err)
 	}
-	if _, skip, err := run.submitSegmentPrompt(&model.DramaJob{ID: "episode-prompt", ProjectID: projectID, EpisodeID: detail.Episode.ID, ShotID: detail.Segments[0].ID, Kind: model.DramaJobSegmentPrompt}); err != nil || skip {
+	if _, skip, err := run.submitSegmentPrompt(&model.DramaJob{ID: "episode-prompt", ProjectID: projectID, EpisodeID: detail.Episode.ID, ShotID: detail.Segments[0].ID, Kind: model.DramaJobSegmentPrompt}, nil); err != nil || skip {
 		t.Fatalf("prompt: skip=%v, %v", skip, err)
 	}
 	for index, want := range []struct{ model, thinking string }{{"episode-script", "high"}, {"episode-prompt", "low"}} {

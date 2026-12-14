@@ -13,6 +13,7 @@ type CanvasImagePreviewProps = {
     src?: string;
     storageKey?: string;
     alt?: string;
+    title?: string;
     onClose: () => void;
 };
 
@@ -31,7 +32,7 @@ export function CanvasImagePreview(props: CanvasImagePreviewProps) {
     return <CanvasImagePreviewContent key={JSON.stringify([props.src, props.storageKey])} {...props} onClose={close} />;
 }
 
-function CanvasImagePreviewContent({ src = "", storageKey, alt: altProp, onClose }: CanvasImagePreviewProps) {
+function CanvasImagePreviewContent({ src = "", storageKey, alt: altProp, title, onClose }: CanvasImagePreviewProps) {
     const { t } = useTranslation();
     const alt = altProp ?? t("canvasB.common.image");
     const cachedUrl = useCachedResourceUrl(storageKey);
@@ -133,11 +134,12 @@ function CanvasImagePreviewContent({ src = "", storageKey, alt: altProp, onClose
                     >
                         <ImageIcon className="size-4" />
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={alt}>
-                        {alt}
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold" title={title || alt}>
+                        {title || alt}
                     </span>
                 </div>
             }
+            closable={{ "aria-label": t("canvasB.mention.closeImagePreview") }}
             footer={null}
             width="100vw"
             style={{ top: 0, maxWidth: "100vw", paddingBottom: 0, margin: 0 }}

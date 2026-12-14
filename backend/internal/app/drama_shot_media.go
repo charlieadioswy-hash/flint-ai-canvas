@@ -1198,7 +1198,7 @@ func (s *Service) validateDramaShotMediaFrameProtocol(input map[string]any) erro
 	if metadataString(generation.Metadata, "videoStartFrameNodeId") == "" && metadataString(generation.Metadata, "videoEndFrameNodeId") == "" {
 		return nil
 	}
-	release, err := selectModelRelease(s.protocolRegistry(), generation.Config.InterfaceType, stringValue(inputConfigValue(input, "protocolRelease")), true)
+	release, err := selectModelRelease(s.protocolRegistry(), generation.Config.InterfaceType, stringValue(inputConfigValue(input, "protocolRelease")))
 	if err != nil {
 		return err
 	}

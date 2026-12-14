@@ -13,6 +13,7 @@ import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-s
 import { isStructureControlNode, nodeControlNet, nodeOutputMask, resolveCanvasControlNetInputs } from "@/lib/canvas/controlnet";
 import { generationSpecMetadata, readNodeGenerationSpec, specFromConfig } from "@/lib/canvas/generation-contract";
 import { batchOutputResultPending } from "@/lib/canvas/canvas-batch-references";
+import { layeredGenerationCapability, parseLayeredGenerationMetadata } from "@/lib/canvas/canvas-image-layers";
 import { mediaVersionFieldsBeforeReplace } from "@/lib/canvas/canvas-media-versions";
 import { isScreenGenerationNode, retainScreenResultBeforeReplace } from "@/lib/canvas/irregular-screen-domain";
 import { commitProducedModel } from "@/lib/canvas/produced-model";
@@ -72,7 +73,9 @@ export async function executeImageGeneration(
         showError(referenceLimitError);
         return;
     }
-    const count = getGenerationCount(generationConfig.count);
+    // 原生分层一次生成一组，不能按普通生图的拆单逻辑重复提交上游计费任务。
+    const layeredGeneration = parseLayeredGenerationMetadata(sourceNode?.metadata?.layeredGeneration, layeredGenerationCapability(generationConfig, generationConfig.model));
+    const count = layeredGeneration ? 1 : getGenerationCount(generationConfig.count);
     const isConfigNode = sourceNode?.type === CanvasNodeType.Config;
     const isImageNode = sourceNode?.type === CanvasNodeType.Image;
     const isExistingImageNode = isImageNode && hasImageBatchResult(sourceNode);
@@ -148,6 +151,7 @@ export async function executeImageGeneration(
             ...(reuseSourceNode && count <= 1 ? mediaVersionFieldsBeforeReplace(sourceNode) : {}),
             imageLayerGroup: undefined,
             layerDecomposition: undefined,
+            layeredGeneration: layeredGeneration ? { enabled: true, ...layeredGeneration } : undefined,
             imageLayerWorkflow: undefined,
             experimentalLayerPlan: undefined,
             layerExtraction: undefined,
@@ -264,6 +268,7 @@ export async function executeImageGeneration(
                         metadata: {
                             assetTitle: childNodes.find((node) => node.id === targetId)?.title || rootNode.title,
                             sourceNodeId: nodeId,
+                            ...(layeredGeneration ? { layeredGeneration: { enabled: true, ...layeredGeneration } } : {}),
                             ...taskContext,
                             resolvedCharacterVersions: generationContext.resolvedCharacterVersions,
                             promptTemplateOperation: sourceNode?.metadata?.promptTemplateOperation,
