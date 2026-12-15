@@ -82,10 +82,10 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 	ctx := withProtocolRegistry(t.Context(), loadOfficialFallbackRegistry())
 	for _, protocolID := range []string{"chat-completion", "wangsu-chat"} {
 		t.Run(protocolID, func(t *testing.T) {
-			for _, source := range []string{screenPromptOptimizationSource, "irregular-screen-prompt-translate", "workbench"} {
+			for _, source := range []string{screenPromptOptimizationSource, screenAgentSource, "irregular-screen-prompt-translate", "workbench"} {
 				t.Run(source, func(t *testing.T) {
 					var subject []providerMedia
-					if source == screenPromptOptimizationSource {
+					if source == screenPromptOptimizationSource || source == screenAgentSource {
 						subject = []providerMedia{{Name: "subject.png", Type: "image/png", DataURL: testReferenceImageDataURL}}
 					}
 					server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +125,13 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 							}
 							if strings.Contains(systemPrompt, originalSystemPrompt) || strings.Contains(systemPrompt, userPrompt) {
 								t.Error("client text was promoted to the skill system message")
+							}
+						} else if source == screenAgentSource {
+							if !strings.Contains(systemPrompt, screenAgentContract) || !strings.Contains(systemPrompt, "# 裸眼3D设计 Skill") || !strings.Contains(systemPrompt, "# 05｜交付质量检查清单") {
+								t.Error("missing chat contract or screen design skill")
+							}
+							if strings.Contains(systemPrompt, screenPromptOptimizationContract) || strings.Contains(systemPrompt, originalSystemPrompt) || strings.Contains(systemPrompt, userPrompt) {
+								t.Error("unrelated prompt was mixed into the screen chat system message")
 							}
 						} else if systemPrompt != originalSystemPrompt {
 							t.Errorf("system prompt changed for %s", source)

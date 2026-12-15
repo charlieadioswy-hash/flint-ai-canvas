@@ -9,6 +9,7 @@ import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceNoResultsState } f
 import { ListSearchInput } from "@/components/ui/base/list-search-input";
 import { captureUserSession, getActiveUserScope } from "@/lib/user-scope";
 import { exportCanvasProjects } from "@/lib/canvas/canvas-export";
+import { screenProjectSteps } from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { deleteCanvasProjectsWithRemoteSync, hasUnsyncedCanvasChanges, loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/user-data-sync";
 import type { CanvasLibrarySummary, listRemoteCanvasProjectsPage } from "@/services/api/user-data";
@@ -20,10 +21,9 @@ import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { prepareScreenProjectExample } from "./screen-project-example";
 import "./screen-home.css";
 
-const steps = ["屏幕结构", "场景与边框", "主体与参考", "光影与生成", "校对与交付"];
 type CanvasLibraryPage = Awaited<ReturnType<typeof listRemoteCanvasProjectsPage>>;
 
-const stepLabel = (project: ScreenHomeProject) => (project.screen?.step ? `第 ${project.screen.step} 步 · ${steps[project.screen.step - 1]}` : "历史项目");
+const stepLabel = (project: ScreenHomeProject) => (project.screen?.step ? `第 ${project.screen.step} 步 · ${screenProjectSteps[project.screen.step - 1]}` : "历史项目");
 function compareRecentProjectIds(left: string, right: string) {
     // UTF-8 的字节顺序与 Unicode 码点顺序一致，保持与服务端分页顺序相同。
     for (let i = 0; i < Math.min(left.length, right.length); i++) {
@@ -70,7 +70,8 @@ function ProjectExportButton({ id, local }: { id: string; local: boolean }) {
     );
 }
 
-function NewScreenProject({ close, openProject }: { close: () => void; openProject: (id: string) => void }) {
+function NewScreenProject({ close, openProject }: { close: () => void; openProject: (id: string, agent: boolean) => void }) {
+    const [agent, setAgent] = useState(false);
     const [name, setName] = useState(""),
         [example, setExample] = useState(false),
         [busy, setBusy] = useState(false),
@@ -98,7 +99,7 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
                 created.current = createScreenProject(name, draft);
             }
             await saveRemoteUserDataNow(created.current);
-            if (alive.current && getActiveUserScope() === scope) openProject(created.current);
+            if (alive.current && getActiveUserScope() === scope) openProject(created.current, agent);
         } catch (failure) {
             if (alive.current && getActiveUserScope() === scope) setError(failure instanceof Error ? failure.message : "保存项目失败，请重试");
         } finally {
@@ -128,12 +129,20 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
                     <Input autoFocus maxLength={80} value={name} disabled={busy || Boolean(created.current)} onChange={(e) => setName(e.target.value)} onPressEnter={() => void create()} placeholder="例如，商场中庭转角屏" />
                 </label>
                 <fieldset disabled={busy || Boolean(created.current)}>
+                    <legend>创作方式</legend>
+                    <Radio.Group aria-label="创作方式" value={agent} onChange={(e) => setAgent(e.target.value)} disabled={busy || Boolean(created.current)}>
+                        <Radio value={false}>分步创作</Radio>
+                        <Radio value={true}>Agent 对话</Radio>
+                    </Radio.Group>
+                    <p>{agent ? "和裸眼 3D Agent 讨论创意，确认画面参数后手动生成。" : "按步骤上传结构图、选择风格、描述画面并生成单帧。"}</p>
+                </fieldset>
+                <fieldset disabled={busy || Boolean(created.current)}>
                     <legend>起始素材</legend>
                     <Radio.Group aria-label="起始素材" value={example} onChange={(e) => setExample(e.target.value)} disabled={busy || Boolean(created.current)}>
                         <Radio value={false}>空白项目</Radio>
                         <Radio value={true}>八音盒示例</Radio>
                     </Radio.Group>
-                    <p>{example ? "载入八音盒的线稿图、显示范围、双人木雕参考图和场景设定。" : "上传自己的屏幕线稿图和主体参考图。"}</p>
+                    <p>{example ? "载入八音盒的结构图、显示范围、双人木雕参考图和场景设定。" : "上传自己的屏幕结构图，也可以补充主体参考图。"}</p>
                 </fieldset>
                 {error && (
                     <p role="alert" className="screen-home-error">
@@ -192,7 +201,7 @@ export function ScreenHome() {
     }, [recentProjects]);
     const last = listed[0],
         newProject = () => setParams({ new: "1" });
-    const openProject = (id: string) => navigate(`/screen-creation/${encodeURIComponent(id)}`);
+    const openProject = (id: string, agent = false) => navigate(`/screen-creation/${encodeURIComponent(id)}${agent ? "?mode=agent" : ""}`);
     const review = (id: string, taskId?: string) => navigate(`/screen-creation/${encodeURIComponent(id)}?review=1${taskId ? "&version=" + encodeURIComponent(taskId) : ""}`);
     const waiting = !library.ready || (Boolean(library.userId) && library.query.isPending && !listed.length);
 

@@ -81,7 +81,6 @@ export async function executeImageGeneration(
     const isExistingImageNode = isImageNode && hasImageBatchResult(sourceNode);
     const reuseSourceNode = canGenerateImageInPlace(sourceNode, count);
     const scene = projectId ? useCanvasStore.getState().openProject(projectId)?.creationScene : undefined;
-    const oldScreenResult = reuseSourceNode && sourceNode && isScreenGenerationNode(sourceNode, scene) ? retainScreenResultBeforeReplace(sourceNode) : undefined;
     const keepBatchResult = reuseSourceNode && batchOutputResultPending(sourceNode?.metadata);
     const retired = reuseSourceNode && sourceNode ? retireImageBatchChildren(sourceNode, canvasNodes, canvasConnections) : { nodes: canvasNodes, connections: canvasConnections, removedIds: [] as string[] };
     const workingNodes = retired.nodes;
@@ -226,9 +225,12 @@ export async function executeImageGeneration(
             };
         }),
         ...(reuseSourceNode ? [] : [rootNode]),
-        ...(oldScreenResult ? [oldScreenResult] : []),
         ...childNodes,
     ];
+    if (reuseSourceNode && sourceNode && isScreenGenerationNode(sourceNode, scene)) {
+        const oldScreenResult = retainScreenResultBeforeReplace(sourceNode, nextNodes);
+        if (oldScreenResult) nextNodes.push(oldScreenResult);
+    }
 
     setNodes(nextNodes);
     setConnections((current) => {

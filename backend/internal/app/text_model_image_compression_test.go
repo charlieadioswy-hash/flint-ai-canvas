@@ -223,7 +223,7 @@ func TestHydrateScreenTextTaskCompressesOrderedReferences(t *testing.T) {
 		{name: "explicit URL", configured: "url"},
 		{name: "required URL", requireURL: true},
 	}
-	for _, source := range []string{"irregular-screen-refinement-review", screenPromptOptimizationSource} {
+	for _, source := range []string{"irregular-screen-refinement-review", screenPromptOptimizationSource, screenAgentSource} {
 		for _, transport := range transports {
 			t.Run(source+"/"+transport.name, func(t *testing.T) {
 				input := canvasGenerationInput{

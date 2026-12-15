@@ -88,10 +88,11 @@ function fixture(): ScreenStudioProps {
         uploading: false,
         loading: false,
         canGenerate: false,
-        disabledReason: "请先上传屏幕线稿图",
+        disabledReason: "请先上传屏幕结构图",
         quoteLabel: "预计 1 积分",
         generate: noop,
         openCanvas: noop,
+        openVersionInCanvas: async () => {},
         downloadResult: noop,
     };
 }
@@ -148,10 +149,10 @@ function renderedControlOptions(props: ScreenCreationWorkspaceProps) {
 
 test("screen setup confirms the line drawing and display area before continuing; generation controls live in step four", () => {
     const first = render({ step: 1 });
-    expect(first).toContain('aria-label="第 1 步 屏幕结构"');
-    expect(first).toContain('aria-label="上传屏幕线稿图"');
+    expect(first).toContain('aria-label="第 1 步 上传屏幕结构图"');
+    expect(first).toContain('aria-label="上传屏幕结构图"');
     expect(first).not.toContain('aria-label="添加 LoRA"');
-    expect(buttonAttributes(first, "线稿图")).toContain('aria-pressed="true"');
+    expect(buttonAttributes(first, "结构图原图")).toContain('aria-pressed="true"');
     expect(buttonAttributes(first, "有效区域")).toContain("disabled");
     expect(buttonAttributes(first, "确认结构并继续")).toContain("disabled");
     const markup = render({ step: 4 });
@@ -177,14 +178,14 @@ test("screen setup confirms the line drawing and display area before continuing;
 
 test("surface finish help remains visible for a filled field and explains where frame details belong", () => {
     const document = new Window().document;
-    document.body.innerHTML = render({ fields: { ...emptyScreenWizardFields(), finish: "纹理清晰，细节丰富" } });
+    document.body.innerHTML = render({ step: 3, fields: { ...emptyScreenWizardFields(), finish: "纹理清晰，细节丰富" } });
     const label = Array.from(document.querySelectorAll("label")).find((element) => element.textContent === "表面材质");
     const field = document.getElementById(label!.htmlFor);
     expect(field?.getAttribute("value")).toBe("纹理清晰，细节丰富");
     expect(field?.getAttribute("aria-required")).toBe("false");
     const hint = document.getElementById(field!.getAttribute("aria-describedby")!);
     expect(hint?.textContent).toContain("屏内画面中墙面、地面或主体的材质");
-    expect(hint?.textContent).toContain("边框材质与造型在第 2 步填写");
+    expect(hint?.textContent).toContain("外框的材质请在上方「边框材质」填写");
     expect(hint?.textContent).toContain("地面为哑光深灰石材，墙面为细纹磨砂混凝土");
 });
 
@@ -192,7 +193,7 @@ test("screen setup accepts color drawings and independent PNG masks, including r
     const input = { url: "blob:legacy-mask", name: "legacy.png", width: 1200, height: 600 };
     const markup = render({ step: 1, mask: input, effectiveMaskUrl: "blob:display" });
     const inputs = [...markup.matchAll(/<input\b([^>]*type="file"[^>]*)>/g)];
-    expect(inputs.find((input) => input[1].includes('aria-label="上传屏幕线稿图"'))?.[1]).toContain('accept="image/png,image/jpeg"');
+    expect(inputs.find((input) => input[1].includes('aria-label="上传屏幕结构图"'))?.[1]).toContain('accept="image/png,image/jpeg"');
     expect(inputs.find((input) => input[1].includes('aria-label="上传显示范围蒙版"'))?.[1]).toContain('accept="image/png"');
     expect(buttonAttributes(markup, "有效区域")).not.toContain("disabled");
     expect(buttonAttributes(markup, "叠加检查")).not.toContain("disabled");
@@ -245,7 +246,7 @@ test("step four shows the editable picture prompt before the automatic structure
     expect(cached).not.toContain("发送给模型的正向提示词");
 });
 
-test("the picture prompt opens below the generation input preview in step four", () => {
+test("the picture prompt stays beside the input and output previews in step four", () => {
     const document = new Window().document;
     document.body.innerHTML = render({ step: 4 });
     const selector = 'textarea[aria-label="发送给模型的正向提示词"]';
@@ -253,14 +254,15 @@ test("the picture prompt opens below the generation input preview in step four",
     expect(prompts).toHaveLength(1);
 
     const preview = document.querySelector('section[aria-label="生成输入预览"]');
-    const promptCard = preview?.nextElementSibling;
+    expect(preview?.previousElementSibling?.getAttribute("aria-label")).toBe("画面预览");
+    const promptCard = document.querySelector('section[aria-label="画面提示词"]');
     expect(promptCard?.getAttribute("aria-label")).toBe("画面提示词");
     expect(promptCard?.querySelector(selector)).toBe(prompts[0]);
     const disclosure = prompts[0].closest("details");
     expect(disclosure?.querySelector("summary")?.textContent).toBe("画面提示词");
     expect(disclosure?.hasAttribute("open")).toBe(true);
 
-    for (const step of [1, 2, 3, 5] as const) {
+    for (const step of [1, 2, 3, 5, 6] as const) {
         expect(render({ step })).not.toContain('aria-label="发送给模型的正向提示词"');
     }
 });
@@ -315,20 +317,20 @@ test("the subject step exposes six independent composition help buttons", () => 
     expect(checkbox?.parentElement?.querySelector('button[aria-label="查看主体探出内框平面说明"]')).not.toBeNull();
 });
 
-test("the scene step requires its own fields and the independent subject step can be skipped", () => {
+test("style selection is optional and the picture description owns both reference images", () => {
     const fields = emptyScreenWizardFields();
-    expect(buttonAttributes(render({ step: 2, fields }), "保存场景并继续")).toContain("disabled");
+    const styles = render({ step: 2, fields });
+    expect(buttonAttributes(styles, "继续描述画面")).not.toContain("disabled");
+    expect(styles).toContain("自定义风格");
+    expect(styles).not.toContain('aria-label="上传风格参考图"');
+    expect(styles).not.toContain('aria-label="上传主体参考图"');
+    expect(buttonAttributes(render({ step: 3, fields }), "确认画面并继续")).toContain("disabled");
     Object.assign(fields, { scene: "内厅" });
-    const scene = render({ step: 2, fields, styleReference: { name: "水彩", url: "blob:style" } });
-    expect(scene).toContain("自定义风格");
-    expect(scene).toContain('aria-label="上传风格参考图"');
-    expect(scene).toContain('aria-label="放大风格参考图"');
-    expect(buttonAttributes(scene, "保存场景并继续")).not.toContain("disabled");
-    expect(scene).toContain("屏内空间");
-    expect(scene).not.toContain('aria-label="上传主体参考图"');
-    const subject = render({ step: 3, fields, mask: { url: "blob:screen", name: "screen.png" }, subject: { url: "blob:statue", name: "双人雕像", width: 268, height: 304 } });
+    const subject = render({ step: 3, fields, styleReference: { name: "水彩", url: "blob:style" }, mask: { url: "blob:screen", name: "screen.png" }, subject: { url: "blob:statue", name: "双人雕像", width: 268, height: 304 } });
     expect(subject).toContain('aria-label="上传主体参考图"');
-    expect(subject).not.toContain('aria-label="上传风格参考图"');
+    expect(subject).toContain('aria-label="上传风格参考图"');
+    expect(subject).toContain('aria-label="放大风格参考图"');
+    for (const label of ["主题", "边框材质", "主体", "场景", "动作", "光影", "氛围"]) expect(subject).toContain(label);
     expect(subject).toContain("供 AI 优化提示词时提取主体特征");
     expect(subject).toContain('aria-label="放大线稿图"');
     expect(subject).toContain('aria-label="放大主体参考图"');
@@ -336,7 +338,7 @@ test("the scene step requires its own fields and the independent subject step ca
     expect(subject).toContain("主体尺度");
     expect(subject).toContain('aria-label="参考特征"');
     expect(subject).not.toContain('aria-label="上传内容原图"');
-    expect(buttonAttributes(subject, "跳过本步")).not.toContain("disabled");
+    expect(buttonAttributes(subject, "确认画面并继续")).not.toContain("disabled");
 });
 
 test("standard models describe prompt generation and output mask processing without subject inputs", () => {
@@ -356,6 +358,26 @@ test("standard models describe prompt generation and output mask processing with
     expect(markup).not.toContain("blob:subject");
     expect(markup).not.toContain('aria-label="参考方式"');
     expect(markup).not.toContain('aria-label="上传内容原图"');
+});
+
+test("单帧可跳过精修，第六步预留扩精度，交付只使用选定版本", () => {
+    const empty = render({ step: 6 });
+    expect(empty).toContain("还没有生成版本");
+    expect(buttonAttributes(empty, "扩精度（暂未开放）")).toContain("disabled");
+    expect(buttonAttributes(empty, "继续制作")).not.toContain("disabled");
+    const draft = { ...emptyScreenWorkflow().drafts.main, uv: { storageKey: "resource:uv", width: 1280, height: 720 }, size: "1280x720" };
+    const result = { id: "frame", storageKey: "resource:frame", url: "blob:preview", snapshot: { draft, prompt: "test", modelLabel: "F.1", createdAt: "2026-12-01" } };
+    const props = { results: [result], selectedResultId: "frame", canvasId: "scene" };
+    const preview = render({ ...props, step: 4 });
+    expect(buttonAttributes(preview, "跳过精修，直接交付")).not.toContain("disabled");
+    const delivery = render({ ...props, step: 6, refinement: refinementFixture() });
+    expect(buttonAttributes(delivery, "扩精度（暂未开放）")).toContain("disabled");
+    expect(buttonAttributes(delivery, "选定此版并导出")).not.toContain("disabled");
+    expect(buttonAttributes(delivery, "将此版带入画布")).not.toContain("disabled");
+    expect(delivery).not.toContain("生成精修提示词");
+    const legacy = render({ step: 6, results: [{ id: "old", url: "blob:old" }], selectedResultId: "old" });
+    expect(legacy).not.toContain("将此版带入画布");
+    expect(legacy).toContain("下载历史成图");
 });
 
 test("version thumbnails switch the inline review between frozen settings and legacy images", () => {
@@ -759,13 +781,13 @@ test("the real screen type selection initializes Inpaint weights without Canny p
 test("the F.1 preset reports active UV controls while keeping LoRA and size options", () => {
     const document = new Window().document;
     document.body.innerHTML = render({ fixedStructureControls: true, effectiveMaskUrl: "blob:display" });
-    expect(document.body.textContent).toContain("完整线稿图用于 Inpaint（强度 0.9）和 Canny（强度 0.65）");
+    expect(document.body.textContent).toContain("完整屏幕结构图用于 Inpaint（强度 0.9）和 Canny（强度 0.65）");
     for (const label of ["添加 LoRA", "模型生成尺寸", "复现种子"]) expect(document.querySelector(`[aria-label="${label}"]`)).not.toBeNull();
     for (const label of ["ControlNet 设置", "生成方式", "上传内容原图", "蒙版重绘", "画面变化幅度"]) expect(document.querySelector(`[aria-label="${label}"]`)).toBeNull();
     expect(document.body.textContent).toContain("交付尺寸");
 
     const uvOnly = render({ fixedStructureControls: true });
-    expect(uvOnly).toContain("完整线稿图用于 Canny（强度 0.65）");
+    expect(uvOnly).toContain("完整屏幕结构图用于 Canny（强度 0.65）");
     expect(uvOnly).not.toContain("Inpaint（强度");
 });
 
@@ -847,7 +869,7 @@ test("a stale default or saved control never becomes selectable outside the conf
 test("generation readiness and active work control the real submit button and editable fields", () => {
     const ready = render({ canGenerate: true, disabledReason: undefined, prompt: "水下世界" });
     expect(buttonAttributes(ready, "生成一张")).not.toContain("disabled");
-    const hint = "点击生成画面时，尚未优化的提示词将先由 AI 优化并译为英文，再生成图片。";
+    const hint = "点击生成单帧时，尚未优化的提示词将先由 AI 优化并译为英文，再生成图片。";
     expect(ready).not.toContain(hint);
     const optimizing = render({ step: 4, canGenerate: false, busy: true, generateLabel: "生成画面", optimizeBeforeGeneration: true, statusText: "正在执行 AI 优化并译为英文…" });
     expect(optimizing).toContain(hint);

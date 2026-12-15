@@ -16,8 +16,8 @@ import { createCanvasNode } from "@/lib/canvas/canvas-project-domain";
 import { isAudioFile } from "@/lib/canvas/canvas-project-generation";
 import { fitImageNodeSize, fitNodeSize, VIDEO_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
 import { CANVAS_UPLOAD_ACCEPT, createFileUploadPlaceholder, uploadNodeType, uploadPercent } from "@/lib/canvas/canvas-file-upload";
-import { recordReplacedMediaVersion } from "@/lib/canvas/canvas-media-versions";
-import { isScreenGenerationNode, retainScreenResultBeforeReplace, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
+import { recordReplacedMediaVersion, retainScreenResultForMediaVersions } from "@/lib/canvas/canvas-media-versions";
+import { canRetainScreenResult, isScreenGenerationNode, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
 import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
 import { resourceIdFromStorageKey, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 import { uploadMediaFile } from "@/services/file-storage";
@@ -176,7 +176,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
             const isCurrent = () => session.active && scope === getActiveUserScope();
             const original = replaceId ? nodesRef.current.find((node) => node.id === replaceId) : undefined;
             if (replaceId && (!original || activeUploadsRef.current.has(replaceId))) return null;
-            const screenResult = original && isScreenGenerationNode(original, useCanvasStore.getState().openProject(canvasId)?.creationScene) ? retainScreenResultBeforeReplace(original) : undefined;
+            const screenResult = original && canRetainScreenResult(original) && isScreenGenerationNode(original, useCanvasStore.getState().openProject(canvasId)?.creationScene) ? original : undefined;
             const id = replaceId || options.quiet?.nodeId || `upload-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
             const batch = options.batch;
             const silent = Boolean(batch || options.quiet);
@@ -239,7 +239,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                     progress.done(translate("canvasPage.upload.placeholderRemoved"));
                     return null;
                 }
-                if (screenResult && (currentNode.metadata?.status !== "success" || screenVersionId(currentNode) !== screenVersionId(screenResult) || currentNode.metadata.storageKey !== screenResult.metadata!.storageKey)) {
+                if (screenResult && (currentNode.metadata?.status !== "success" || screenVersionId(currentNode) !== screenVersionId(screenResult) || currentNode.metadata.storageKey !== screenResult.metadata.storageKey)) {
                     throw new Error("上传期间画布成图已更新，请重新选择要替换的文件");
                 }
                 const originalFileName = original?.metadata?.originalFileName;
@@ -292,7 +292,8 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                 const node = replaceId ? recordReplacedMediaVersion(original, uploadedNode, "upload") : uploadedNode;
                 setNodes((current) => {
                     const replaced = current.map((item) => (item.id === id ? { ...item, ...(screenResult && { width: placeholder.width, height: placeholder.height }), title: node.title, type: node.type, metadata: node.metadata } : item));
-                    return screenResult ? [...replaced, screenResult] : replaced;
+                    const archive = screenResult && retainScreenResultForMediaVersions(screenResult, replaced);
+                    return archive ? [...replaced, archive] : replaced;
                 });
                 if (domainProjectId) progress.update(translate("canvasPage.upload.writingProjectAssets"), 4);
                 const persisted = await persistMediaNode(node, { refreshProject: !batch });

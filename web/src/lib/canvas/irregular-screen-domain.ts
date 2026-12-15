@@ -22,11 +22,22 @@ export function isScreenGenerationNode(node: CanvasNodeData, scene?: IrregularSc
     return !!(node.metadata?.screenVersionId || node.metadata?.screenVersionSnapshot || (scene && (node.id === scene.nodeIds.generation || nodeOutputMask(node)?.bindingId === "screen-output-mask")));
 }
 
-export function retainScreenResultBeforeReplace(node: CanvasNodeData): CanvasNodeData | undefined {
-    if (node.metadata?.status !== "success" || (!node.metadata.assetId && !node.metadata.screenVersionId) || !node.metadata.storageKey || !screenVersionId(node)) return undefined;
+export function screenResultPosition(base: CanvasNodeData, nodes: CanvasNodeData[], size: Pick<CanvasNodeData, "width" | "height">) {
+    return findAvailableGenerationGroupPosition(nodes, { x: base.position.x + base.width + 80, y: base.position.y }, size);
+}
+
+export function canRetainScreenResult(node: CanvasNodeData): node is CanvasNodeData & { metadata: CanvasNodeMetadata } {
+    const metadata = node.metadata;
+    return Boolean(metadata?.status === "success" && (metadata.assetId || metadata.screenVersionId) && metadata.storageKey && screenVersionId(node));
+}
+
+export function retainScreenResultBeforeReplace(node: CanvasNodeData, nodes: CanvasNodeData[], current = nodes.find((item) => item.id === node.id) || node): CanvasNodeData | undefined {
+    if (!canRetainScreenResult(node)) return undefined;
+    // 替换期间节点可能被拖动，按最新位置避让，归档图沿用原尺寸。
+    const position = screenResultPosition({ ...current, width: Math.max(current.width, node.width) }, nodes, node);
     const { generationEffectKeys: _oldNodeEffects, ...metadata } = node.metadata;
     // Effect keys refer to the original node ID and would exclude the retained copy from canvas persistence.
-    return { ...node, id: nanoid(), title: `${node.title} · 上次结果`, position: { x: node.position.x + node.width + 80, y: node.position.y }, metadata: { ...metadata, screenVersionId: screenVersionId(node) } };
+    return { ...node, id: nanoid(), title: `${node.title} · 上次结果`, position, metadata: { ...metadata, screenVersionId: screenVersionId(node) } };
 }
 
 export type IrregularScreenScene = {

@@ -199,7 +199,7 @@ export async function submitScreenGeneration(project: CanvasProject, config: AiC
     if (node.metadata?.status === "loading") throw new Error("当前任务尚未完成，请等待结果");
     if (node.metadata?.taskStage === "submission_unconfirmed") throw new Error("上次提交状态尚未确认，请重新打开此场景读取原任务，勿重复提交");
     const operationId = nanoid();
-    const oldResult = retainScreenResultBeforeReplace(node);
+    const oldResult = retainScreenResultBeforeReplace(node, current.nodes);
     const pending: CanvasNodeData = {
         ...node,
         metadata: {

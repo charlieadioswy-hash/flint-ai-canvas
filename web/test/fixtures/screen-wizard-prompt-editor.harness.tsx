@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeEach, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import type { ComponentProps } from "react";
-import type { ScreenRefinementRun } from "../../src/lib/canvas/irregular-screen-workflow";
+import type { ScreenProjectStep, ScreenRefinementRun } from "../../src/lib/canvas/irregular-screen-workflow";
 
 const dom = new Window({ url: "http://localhost/screen-creation" });
 const globals = new Map<string, PropertyDescriptor | undefined>();
@@ -9,6 +9,7 @@ for (const [key, value] of Object.entries({
     window: dom,
     document: dom.document,
     navigator: dom.navigator,
+    HTMLAnchorElement: dom.HTMLAnchorElement,
     HTMLElement: dom.HTMLElement,
     Element: dom.Element,
     Node: dom.Node,
@@ -27,10 +28,12 @@ for (const [key, value] of Object.entries({
 
 const { act, useState } = await import("react");
 const { createRoot } = await import("react-dom/client");
+const { MemoryRouter } = await import("react-router");
+const { ScreenCreationWorkspace } = await import("../../src/pages/screen-creation/screen-creation-workspace");
 const { ScreenWizardPromptEditor } = await import("../../src/pages/screen-creation/screen-wizard-prompt-editor");
 const { WizardText } = await import("../../src/pages/screen-creation/screen-creation-inputs");
 const { ScreenWizard } = await import("../../src/pages/screen-creation/screen-wizard");
-const { ScreenRefinementReview } = await import("../../src/pages/screen-creation/screen-refinement-review");
+const { ScreenRefinementReview, ScreenRefinementSession } = await import("../../src/pages/screen-creation/screen-refinement-review");
 const { emptyScreenWizardFields } = await import("../../src/lib/canvas/irregular-screen-fields");
 const { screenDefaultSettings } = await import("../../src/lib/canvas/irregular-screen-model");
 const { createModelChannel, defaultConfig, normalizeConfigSnapshot } = await import("../../src/stores/use-config-store");
@@ -271,6 +274,102 @@ test("同一底图只生成一次精修提示词，每次提交后继续编辑�
     expect(starts).toHaveLength(1);
 });
 
+test("精修手稿和模式在交付往返时保留，按草稿及底图隔离，新的精修记录优先", async () => {
+    const submissions: unknown[] = [];
+    const run: ScreenRefinementRun = {
+        id: "plan",
+        base: { storageKey: "resource:base", width: 1280, height: 720 },
+        imageModel: "image",
+        textModel: "vision",
+        rounds: [],
+        status: "awaiting-prompt",
+        plan: { summary: "暖光", editPrompt: "增加暖光" },
+    };
+    function Studio({ activeDraft, checkpoint }: { activeDraft: string; checkpoint: ScreenRefinementRun }) {
+        const [step, goStep] = useState<ScreenProjectStep>(5);
+        const [selected, select] = useState("base");
+        return (
+            <MemoryRouter>
+                <ScreenCreationWorkspace
+                    {...wizardProps.controls}
+                    step={step}
+                    goStep={goStep}
+                    activeDraft={activeDraft}
+                    drafts={[{ id: activeDraft, label: activeDraft }]}
+                    switchDraft={noop}
+                    completedSteps={[1, 2, 3, 4]}
+                    fields={emptyScreenWizardFields()}
+                    onFieldsChange={noop}
+                    originalUV={null}
+                    subject={null}
+                    uploadUV={async () => {}}
+                    uploadSubject={async () => {}}
+                    uploadDisplayMask={async () => {}}
+                    uploadStyleReference={async () => {}}
+                    clearStyleReference={noop}
+                    clearSubject={noop}
+                    clearDisplayMask={noop}
+                    deliveryWidth={1280}
+                    setDeliveryWidth={noop}
+                    advance={noop}
+                    openHistory={noop}
+                    editVersion={noop}
+                    loadFailed={false}
+                    exportSelected={async () => {}}
+                    openVersionInCanvas={async () => {}}
+                    selectedResultId={selected}
+                    setSelectedResultId={select}
+                    results={["other", "base"].map((id) => ({ id, url: "blob:" + id }))}
+                    refinement={{
+                        config: defaultConfig,
+                        models: ["image"],
+                        textModels: ["vision"],
+                        onResume: noop,
+                        onStart: () => submissions.push("AI"),
+                        onSubmitPrompt: (prompt, selection) => submissions.push({ prompt, ...selection }),
+                        run: { ...checkpoint, base: { ...checkpoint.base, storageKey: "resource:" + selected } },
+                    }}
+                />
+            </MemoryRouter>
+        );
+    }
+    const show = (activeDraft: string, checkpoint = run) =>
+        act(async () =>
+            root.render(
+                <ScreenRefinementSession>
+                    <Studio key={activeDraft} activeDraft={activeDraft} checkpoint={checkpoint} />
+                </ScreenRefinementSession>,
+            ),
+        );
+    const click = (button: string) => act(async () => findButton(button).click());
+    const editor = () => host.querySelector<HTMLTextAreaElement>('[aria-label="AI 精修"] textarea')!;
+    const composition = () => host.querySelector<HTMLInputElement>('input[value="composition"]')!;
+    const handEdited = "将舞者移到前景，增加暖光";
+    await show("main");
+    await enterPrompt(editor(), handEdited);
+    await act(async () => composition().click());
+    await click("前往交付");
+    expect(editor()).toBeNull();
+    await click("上一步");
+    expect(editor().value).toBe(handEdited);
+    expect(composition().checked).toBe(true);
+    await click("V02");
+    expect(editor().value).toBe("增加暖光");
+    expect(composition().checked).toBe(false);
+    await enterPrompt(editor(), "柔化光影");
+    await click("V01");
+    expect(editor().value).toBe(handEdited);
+    await show("revision");
+    expect(editor().value).toBe("增加暖光");
+    await show("main");
+    expect(submissions).toEqual([]);
+    await click("提交精修");
+    expect(submissions).toEqual([{ prompt: handEdited, editMode: "composition", imageModel: "image", textModel: "vision" }]);
+    await show("main", { ...run, rounds: [{ round: 1, editPrompt: "另一个设备的提交" }], status: "complete" });
+    expect(editor().value).toBe("另一个设备的提交");
+    expect(composition().checked).toBe(false);
+});
+
 test("用键盘切换到仅使用线稿图后，焦点移到蒙版上传按钮", async () => {
     const lineDrawing = { url: "blob:line-drawing", name: "线稿图.png", width: 1280, height: 720 };
     function StructureStep() {
@@ -286,7 +385,7 @@ test("用键盘切换到仅使用线稿图后，焦点移到蒙版上传按钮",
     expect(document.activeElement?.getAttribute("aria-label")).toBe("上传显示范围蒙版");
 });
 
-test("光照预设仅在第二步展示，第四步保留选中的光照并允许修改", async () => {
+test("光照预设与光影、氛围在第三步独立编辑，第四步同步更新生成提示词", async () => {
     let changes = 0;
     function LightingWizard({ step }: Pick<ComponentProps<typeof ScreenWizard>, "step">) {
         const [fields, setFields] = useState(emptyScreenWizardFields);
@@ -304,41 +403,44 @@ test("光照预设仅在第二步展示，第四步保留选中的光照并允�
     }
     const renderStep = (step: ComponentProps<typeof ScreenWizard>["step"]) => act(async () => root.render(<LightingWizard step={step} />));
     const presets = () => host.querySelector('[role="group"][aria-label="光照预设"]');
-    const lightingInput = () => [...host.querySelectorAll("label")].find((label) => label.textContent?.startsWith("光照方向与氛围"))?.control as HTMLInputElement | undefined;
+    const field = (name: string) => [...host.querySelectorAll("label")].find((label) => label.textContent === name)?.control as HTMLInputElement | undefined;
 
     await renderStep(1);
     expect(presets()).toBeNull();
     await renderStep(2);
+    expect(presets()).toBeNull();
+    expect(field("光影")).toBeUndefined();
+    await renderStep(3);
     expect([...presets()!.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["暖金主光", "冷蓝轮廓", "侧面柔光"]);
-    expect(lightingInput()).toBeUndefined();
     const coldLight = findButton("冷蓝轮廓");
     await act(async () => coldLight.click());
     expect(coldLight.getAttribute("aria-pressed")).toBe("true");
     expect(changes).toBe(1);
 
-    await renderStep(3);
-    expect(presets()).toBeNull();
-    await renderStep(2);
     await act(async () => findButton("冷蓝轮廓").click());
     expect(changes).toBe(1);
 
-    await renderStep(4);
-    expect(presets()).toBeNull();
-    const input = lightingInput()!;
+    const input = field("光影")!;
     expect(input.getAttribute("aria-required")).toBe("false");
     const presetText = "Cool blue rim light from the rear with a soft frontal fill.";
     expect(input.value).toBe(presetText);
     const edited = "后墙保留冷蓝轮廓光，右侧增加柔和补光。";
     await enterPrompt(input, edited);
+    await enterPrompt(field("氛围")!, "雨夜静谧");
+    await renderStep(4);
+    expect(presets()).toBeNull();
+    expect(field("光影")).toBeUndefined();
     expect(positive().value).toContain(edited);
+    expect(positive().value).toContain("Atmosphere: 雨夜静谧");
 
-    await renderStep(2);
+    await renderStep(3);
     const previousPreset = findButton("冷蓝轮廓");
     expect(previousPreset.getAttribute("aria-pressed")).toBe("false");
     await act(async () => previousPreset.click());
     expect(previousPreset.getAttribute("aria-pressed")).toBe("true");
     await renderStep(4);
-    expect(lightingInput()?.value).toBe(presetText);
+    expect(positive().value).toContain(presetText);
+    expect(positive().value).toContain("Atmosphere: 雨夜静谧");
 });
 
 test("问号显示说明与示例，Escape 和键盘移动焦点都能关闭弹层", async () => {
@@ -454,10 +556,7 @@ test("优化在途修改输入时，结果不能覆盖最新文字", async () =>
     expect(negative().value).toBe(sourceNegative);
 });
 
-test("键盘启动优化后关闭文本模型弹层，延迟的选项点击不会中断优化", async () => {
-    const { ConfigProvider } = await import("antd");
-    const { ModelPicker } = await import("../../src/components/model-picker");
-    const { createModelChannel, defaultConfig } = await import("../../src/stores/use-config-store");
+function textPickerConfig() {
     const models = ["gpt-test-a", "gpt-test-b"];
     const channel = createModelChannel({
         id: "prompt-picker",
@@ -468,7 +567,52 @@ test("键盘启动优化后关闭文本模型弹层，延迟的选项点击不�
         models,
         modelCosts: models.map((model) => ({ model, capability: "text", protocol: "chat-completion", billingMode: "token", inputTokenPriceMicrocredits: 0, outputTokenPriceMicrocredits: 0, cachedTokenPriceMicrocredits: 0 })),
     });
-    const config = { ...defaultConfig, channels: [channel] };
+    return { ...defaultConfig, channels: [channel] };
+}
+
+test("精修暂停后手选替代评估模型，离开精修面板再返回仍使用所选模型", async () => {
+    const { ConfigProvider } = await import("antd");
+    const config = textPickerConfig();
+    const choices = ["prompt-picker::gpt-test-a", "prompt-picker::gpt-test-b"];
+    const submissions: string[] = [];
+    const run: ScreenRefinementRun = { id: "paused", base: { storageKey: "resource:base", width: 1280, height: 720 }, imageModel: "image", textModel: "missing", status: "running", rounds: [] };
+    const show = (visible: boolean) =>
+        act(async () =>
+            root.render(
+                <ConfigProvider theme={{ token: { motion: false } }}>
+                    <ScreenRefinementSession>
+                        {visible && (
+                            <ScreenRefinementReview
+                                draftKey="main/base"
+                                config={config}
+                                models={["image"]}
+                                textModels={choices}
+                                run={run}
+                                busy={false}
+                                onStart={noop}
+                                onSubmitPrompt={noop}
+                                onResume={noop}
+                                replacement={{ capability: "text", models: choices, onReplace: (value) => submissions.push(value) }}
+                            />
+                        )}
+                    </ScreenRefinementSession>
+                </ConfigProvider>,
+            ),
+        );
+    await show(true);
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="评估模型"]')!.click());
+    const second = [...document.querySelectorAll<HTMLButtonElement>('button[role="option"]')].find((button) => button.textContent?.includes("gpt-test-b"));
+    await act(async () => second!.click());
+    await show(false);
+    await show(true);
+    await act(async () => findButton("更换模型并继续").click());
+    expect(submissions).toEqual([choices[1]]);
+});
+
+test("键盘启动优化后关闭文本模型弹层，延迟的选项点击不会中断优化", async () => {
+    const { ConfigProvider } = await import("antd");
+    const { ModelPicker } = await import("../../src/components/model-picker");
+    const config = textPickerConfig();
     let finishOptimization!: (result: Prompts) => void;
     const pendingOptimization = new Promise<Prompts>((resolve) => {
         finishOptimization = resolve;
@@ -539,4 +683,61 @@ test("键盘启动优化后关闭文本模型弹层，延迟的选项点击不�
     expect(positive().value).toBe("Two wooden dancers");
     expect(trigger.disabled).toBe(false);
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});
+
+test("制作风格单选，类型标签可多选、自定义、去重和移除，切换步骤后仍纳入生成提示词", async () => {
+    function StyleWizard({ step }: { step: 2 | 3 | 4 }) {
+        const [fields, setFields] = useState(emptyScreenWizardFields);
+        return <ScreenWizard {...wizardProps} step={step} fields={fields} onChange={(patch) => setFields((current) => ({ ...current, ...patch }))} />;
+    }
+    const renderStep = (step: 2 | 3 | 4) => act(async () => root.render(<StyleWizard step={step} />));
+    const click = (label: string) => act(async () => findButton(label).click());
+    await renderStep(2);
+    await click("真人写实");
+    await click("3D卡通");
+    expect(findButton("真人写实").getAttribute("aria-pressed")).toBe("false");
+    expect(findButton("3D卡通").getAttribute("aria-pressed")).toBe("true");
+    await click("未来");
+    await click("产品");
+    const input = host.querySelector<HTMLInputElement>('input[placeholder="输入标签，按回车添加"]')!;
+    const submit = () =>
+        act(async () => {
+            input.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+        });
+    await enterPrompt(input, "  复古机械  ");
+    await submit();
+    expect(input.value).toBe("");
+    await enterPrompt(input, "复古机械");
+    await submit();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("已添加");
+    await enterPrompt(input, "真人写实");
+    await submit();
+    expect(host.querySelector('[role="status"]')?.textContent).toContain("制作风格");
+    expect(host.querySelectorAll('[aria-label="类型风格"] [aria-pressed="true"]')).toHaveLength(3);
+    await renderStep(3);
+    const action = [...host.querySelectorAll("label")].find((label) => label.textContent === "动作")!.control as HTMLInputElement;
+    await enterPrompt(action, "向前跃起");
+    await renderStep(4);
+    expect(positive().value).toContain("Production style: 3D卡通");
+    expect(positive().value).toContain("Style tags: 未来, 产品, 复古机械");
+    expect(positive().value).toContain("Action: 向前跃起");
+    await renderStep(2);
+    expect(host.querySelector(".screen-wizard-summary")?.textContent).toContain("复古机械");
+    await click("复古机械");
+    await click("产品");
+    expect(host.querySelectorAll('[aria-label="类型风格"] [aria-pressed="true"]')).toHaveLength(1);
+    expect(findButton("未来").getAttribute("aria-pressed")).toBe("true");
+});
+
+test("从旧稿恢复被跳过的主体，无需重新输入", async () => {
+    function ExistingDraft({ step }: { step: 3 | 4 }) {
+        const [fields, setFields] = useState({ ...emptyScreenWizardFields(), useSubject: false, subject: "一只狮子" });
+        return <ScreenWizard {...wizardProps} step={step} fields={fields} onChange={(patch) => setFields((current) => ({ ...current, ...patch }))} />;
+    }
+    await act(async () => root.render(<ExistingDraft step={4} />));
+    expect(positive().value).not.toContain("一只狮子");
+    await act(async () => root.render(<ExistingDraft step={3} />));
+    await act(async () => findButton("恢复主体设置").click());
+    await act(async () => root.render(<ExistingDraft step={4} />));
+    expect(positive().value).toContain("Subject: 一只狮子");
 });

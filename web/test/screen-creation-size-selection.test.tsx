@@ -19,7 +19,13 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
     Object.assign(globalThis, {
         window: dom,
         document: dom.document,
+        Element: dom.Element,
+        Node: dom.Node,
+        ShadowRoot: dom.ShadowRoot,
+        CustomEvent: dom.CustomEvent,
         HTMLElement: dom.HTMLElement,
+        HTMLBodyElement: dom.HTMLBodyElement,
+        HTMLHtmlElement: dom.HTMLHtmlElement,
         SVGElement: dom.SVGElement,
         ResizeObserver: dom.ResizeObserver,
         HTMLAnchorElement: dom.HTMLAnchorElement,
@@ -155,6 +161,96 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             }
         } finally {
             await act(async () => root.unmount());
+        }
+    });
+
+    test("从制作页切换草稿再返回，同一底图的精修手稿和模式独立保留", async () => {
+        const [{ default: ScreenCreationPage }, { createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, ready, refinementTask] = await Promise.all([
+            import("../src/pages/screen-creation/index"),
+            import("../src/lib/canvas/canvas-project-domain"),
+            import("../src/types/canvas"),
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/pages/screen-creation/use-screen-creation-scenes"),
+            import("../src/services/irregular-screen-refinement-task"),
+        ]);
+        const uv = { storageKey: "resource:uv", width: 1280, height: 720 };
+        const draft = { ...workflow.emptyScreenWorkflow().drafts.main, step: 5 as const, size: "1280x720", model, uv, selectedVersionId: "base" };
+        const id = storage.createScreenProject("切换精修草稿", draft);
+        const base = { ...uv, storageKey: "resource:frame" };
+        const image = createCanvasNode(
+            CanvasNodeType.Image,
+            { x: 200, y: 80 },
+            {
+                status: "success",
+                assetId: "image",
+                taskId: "base",
+                storageKey: base.storageKey,
+                naturalWidth: base.width,
+                naturalHeight: base.height,
+                screenVersionSnapshot: { draft, prompt: "original", modelLabel: "F.1", createdAt: "2026-01-01" },
+            },
+        );
+        useCanvasStore.getState().updateProject(id, { nodes: [image] });
+        const fork = storage.forkScreenProjectDraft(id, "base");
+        storage.updateScreenProjectDraft(id, { ...draft, sourceVersionId: "base" }, fork);
+        storage.switchScreenProjectDraft(id, "main");
+        storage.updateScreenProjectRefinement(id, "base", () => ({ id: "run", status: "awaiting-prompt", plan: { editPrompt: "柔光", summary: "柔光" }, textModel: "vision", imageModel: "image", base, rounds: [] }));
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => useCanvasStore.getState().openProject(id)!);
+        const readiness = spyOn(ready, "useScreenCreationReadiness").mockReturnValue({ ready: true, syncFailed: false });
+        const models = spyOn(refinementTask, "pickScreenRefinementModels").mockReturnValue({ imageModels: ["image"], textModels: ["vision"] });
+        const host = document.body.appendChild(document.createElement("div"));
+        const root = createRoot(host);
+        const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+        const field = () => host.querySelector<HTMLTextAreaElement>(".screen-refinement-review textarea")!;
+        const composition = () => host.querySelector<HTMLInputElement>('input[value="composition"]')!;
+        const changeDraft = async (key: string) => {
+            await act(async () => {
+                const select = host.querySelector<HTMLSelectElement>('select[aria-label="切换草稿"]')!;
+                select.value = key;
+                select.dispatchEvent(new dom.Event("change", { bubbles: true }));
+            });
+            expect(host.querySelector<HTMLSelectElement>('select[aria-label="切换草稿"]')!.value).toBe(key);
+        };
+        const write = (text: string) =>
+            act(async () => {
+                Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(field(), text);
+                field().dispatchEvent(new dom.Event("input", { bubbles: true }));
+            });
+        try {
+            await act(async () =>
+                root.render(
+                    <QueryClientProvider client={client}>
+                        <MemoryRouter initialEntries={["/screen-creation/" + id]}>
+                            <Routes>
+                                <Route path="/screen-creation/:canvasId" element={<ScreenCreationPage />} />
+                            </Routes>
+                        </MemoryRouter>
+                    </QueryClientProvider>,
+                ),
+            );
+            expect(field().value).toBe("柔光");
+            await write("暖光只照左边");
+            await act(async () => composition().click());
+            await changeDraft(fork);
+            expect(field().value).toBe("柔光");
+            expect(composition().checked).toBe(false);
+            await write("从右侧打冷光");
+            await changeDraft("main");
+            expect(field().value).toBe("暖光只照左边");
+            expect(composition().checked).toBe(true);
+            await changeDraft(fork);
+            expect(field().value).toBe("从右侧打冷光");
+            expect(composition().checked).toBe(false);
+        } finally {
+            await act(async () => root.unmount());
+            client.clear();
+            host.remove();
+            models.mockRestore();
+            readiness.mockRestore();
+            load.mockRestore();
         }
     });
 
@@ -604,6 +700,75 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         });
     });
 
+    test("对话与分步共用草稿，返回交付保留原选版，显式前往交付才采用历史版本", async () => {
+        const [{ createCanvasNode }, { CanvasNodeType }, { createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync] = await Promise.all([
+            import("../src/lib/canvas/canvas-project-domain"),
+            import("../src/types/canvas"),
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+        ]);
+        const uv = { storageKey: "resource:screen-structure", width: 1280, height: 720 };
+        const draft = { ...emptyScreenWorkflow().drafts.main, step: 4 as const, model, uv, size: "1280x720", selectedVersionId: "base-b" };
+        const id = createScreenProject("两种创作方式", draft);
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const nodes = ["base-a", "base-b"].map((taskId, i) =>
+            createCanvasNode(
+                CanvasNodeType.Image,
+                { x: i * 500, y: 0 },
+                {
+                    taskId,
+                    status: "success",
+                    assetId: "asset-" + taskId,
+                    storageKey: "resource:" + taskId,
+                    naturalWidth: 1280,
+                    naturalHeight: 720,
+                    screenVersionSnapshot: { draft, prompt: "theme", modelLabel: "Base", createdAt: "2026-12-01" },
+                },
+            ),
+        );
+        useCanvasStore.getState().updateProject(id, { nodes });
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        const save = spyOn(sync, "saveRemoteUserDataNow").mockImplementation(async () => {});
+        const path = "/screen-creation/" + id;
+        try {
+            await withScreen(path + "?mode=agent", async (screen) => {
+                expect(screen().agent?.active).toBe(true);
+                await act(async () => screen().onFieldsChange({ productionStyle: "3D卡通", styleTags: ["可爱", "海底"], scene: "小海豚", action: "跃出水面", atmosphere: "欢快" }));
+                await act(async () => screen().agent!.setActive(false));
+                expect(screen().agent?.active).toBe(false);
+                expect(screen().prompt).toContain("跃出水面");
+                await act(async () => screen().goStep(6));
+                await act(async () => screen().openHistory());
+                await act(async () => screen().setSelectedResultId("base-a"));
+                expect(screen().selectedResultId).toBe("base-a");
+                await act(async () => screen().resumeDraft!());
+                expect(screen().step).toBe(6);
+                expect(screen().selectedResultId).toBe("base-b");
+                await act(async () => screen().openHistory());
+                await act(async () => screen().setSelectedResultId("base-a"));
+                await act(async () => screen().goStep(6));
+                expect(screen().selectedResultId).toBe("base-a");
+            });
+            await withScreen(path, async (screen, _upload, location) => {
+                expect(screen().step).toBe(6);
+                expect(screen().selectedResultId).toBe("base-a");
+                expect(screen().fields).toMatchObject({ productionStyle: "3D卡通", styleTags: ["可爱", "海底"], scene: "小海豚", atmosphere: "欢快" });
+                save.mockRejectedValueOnce(new Error("画布尚未同步"));
+                await act(async () => screen().openVersionInCanvas());
+                expect(screen().error).toContain("画布尚未同步");
+                expect(location()).toBe(path);
+                await act(async () => screen().openVersionInCanvas());
+                expect(location()).toBe("/canvas/" + id);
+                expect(project().nodes).toHaveLength(2);
+            });
+        } finally {
+            load.mockRestore();
+            save.mockRestore();
+        }
+    });
+
     test("已保存的场景更换光照后可以直接返回生成，并恢复新光照", async () => {
         const [{ createScreenProject }, { useCanvasStore }, sync, { emptyScreenWorkflow }] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),
@@ -616,7 +781,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const lighting = "Cool blue rim light from the rear with a soft frontal fill.";
         const id = createScreenProject("已保存的场景", {
             ...draft,
-            step: 2,
+            step: 3,
             completedSteps: [1, 2, 3, 4],
             model,
             uv,
@@ -630,7 +795,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             await withScreen(path, async (screen) => {
                 expect(screen().prompt).toBe("A brightly lit music box");
                 await act(async () => screen().onFieldsChange({ lighting }));
-                expect(screen().completedSteps).toEqual([1, 2, 3]);
+                expect(screen().completedSteps).toEqual([1, 2]);
                 await act(async () => screen().goStep(4));
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 expect(screen().prompt).toBe("A brightly lit music box");
@@ -641,11 +806,12 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().prompt).toBe("A brightly lit music box");
                 await act(async () => screen().onFieldsChange({ promptOverride: "", manualPrompt: false }));
                 expect(screen().prompt).toContain(lighting);
-                expect(screen().completedSteps).toEqual([1, 2, 3]);
-                await act(async () => screen().goStep(2));
+                expect(screen().completedSteps).toEqual([1, 2]);
+                await act(async () => screen().goStep(3));
                 await act(async () => screen().onFieldsChange({ frameShape: "Square" }));
                 await act(async () => screen().goStep(4));
-                expect(screen().disabledReason).toBe("请在第 2 步保存场景与边框");
+                expect(screen().canGenerate, screen().disabledReason).toBe(true);
+                expect(screen().prompt).toContain("Square");
             });
         } finally {
             load.mockRestore();
@@ -801,7 +967,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().originalUV?.storageKey).toBe(uv.storageKey);
                 expect(screen().effectiveMaskStorageKey).toBeUndefined();
                 await act(async () => screen().advance());
-                await act(async () => screen().advance(true));
+                await act(async () => screen().advance());
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 await act(async () => screen().generate());
                 const input = save.mock.calls[0][1];
@@ -1193,7 +1359,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await act(async () => screen().setAdvanced({ negativePrompt: original.negative }));
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 expect(screen().optimizeBeforeGeneration).toBe(true);
-                expect(screen().generateLabel).toBe("生成画面");
+                expect(screen().generateLabel).toBe("生成单帧");
                 let generation!: Promise<void>;
                 await act(async () => {
                     generation = screen().generate();
@@ -1439,14 +1605,14 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(optimize).not.toHaveBeenCalled();
                 expect(screen().optimizeBeforeGeneration).toBe(true);
                 expect(project().creationScene!.workflow!.drafts.main).toEqual(workflow.drafts.main);
-                expect(project().creationScene!.workflow!.drafts["from-A"]).toMatchObject({ step: 5, selectedVersionId: "B", completedSteps: [4] });
+                expect(project().creationScene!.workflow!.drafts["from-A"]).toMatchObject({ step: 4, selectedVersionId: "B", completedSteps: [4] });
             });
-            expect(onMaterialized).toMatchObject({ lastCompletedTaskId: "B", drafts: { "from-A": { step: 5, selectedVersionId: "B" } } });
-            // Older clients could persist the finished node before recording step 5.
+            expect(onMaterialized).toMatchObject({ lastCompletedTaskId: "B", drafts: { "from-A": { step: 4, selectedVersionId: "B" } } });
+            // Older clients could persist the finished node before recording the selected version.
             useCanvasStore.setState({ projects: [{ ...project(), creationScene: scene, nodes: [completedNode] }] });
             const path = "/screen-creation/" + id + "?draft=from-A";
             await withScreen(path, async (screen) => {
-                expect(screen().step).toBe(5);
+                expect(screen().step).toBe(4);
                 expect(screen().selectedResultId).toBe("B");
                 await act(async () => screen().goStep(4));
                 await act(async () => screen().setSelectedResultId("A"));

@@ -190,13 +190,22 @@ export function adoptMediaVersion(node: CanvasNodeData, versionId: string): Canv
     return { ...node, ...adoptedGeometry(node, version.media), metadata };
 }
 
+/** 竖图切回横图时会保持最长边，恢复后的宽度可能比新旧两个节点都大。 */
+export function retainScreenResultForMediaVersions(source: CanvasNodeData, next: CanvasNodeData[]) {
+    const current = next.find((node) => node.id === source.id);
+    if (!current) return undefined;
+    let width = current.width;
+    for (const { media } of current.metadata?.mediaVersions || []) width = Math.max(width, adoptedGeometry(current, media).width);
+    return retainScreenResultBeforeReplace(source, next, { ...current, width });
+}
+
 /** 采用历史图片时，同一次画布更新保留制作台仍可选择的生成结果。 */
 export function adoptMediaVersionInCanvas(nodes: CanvasNodeData[], source: CanvasNodeData, versionId: string, scene?: IrregularScreenScene): CanvasNodeData[] | null {
     if (currentMediaVersion(source)?.id === versionId) return nodes;
     const adopted = adoptMediaVersion(source, versionId);
     if (!adopted) return null;
     const next = nodes.map((node) => (node.id === source.id ? adopted : node));
-    const archive = isScreenGenerationNode(source, scene) ? retainScreenResultBeforeReplace(source) : undefined;
+    const archive = isScreenGenerationNode(source, scene) ? retainScreenResultForMediaVersions(source, next) : undefined;
     if (archive) next.push(archive);
     return next;
 }

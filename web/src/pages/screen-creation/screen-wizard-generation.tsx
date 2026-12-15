@@ -8,15 +8,19 @@ import { Callout } from "@/components/ui/product/callout";
 import { parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
 import { screenWizardPrompt, screenWizardStructuredPrompt } from "@/lib/canvas/irregular-screen-fields";
 import { screenF1StructurePreset, screenModelDefaults, screenModelError, screenUsesStandardImageModel } from "@/lib/canvas/irregular-screen-model";
-import { WizardText } from "./screen-creation-inputs";
+import { liblibLoraConfigurationError, liblibLoraModelId } from "@/lib/canvas/liblib-lora";
 import { ScreenCreationAdvanced } from "./screen-creation-advanced";
 import type { ScreenWizardProps } from "./screen-wizard";
 import { ScreenWizardPromptEditor } from "./screen-wizard-prompt-editor";
 
-export function ScreenWizardGeneration({ fields, onChange, controls, originalUV, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
+export function ScreenWizardGeneration({ controls, originalUV, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
     const [sizeOpen, setSizeOpen] = useState(false);
     const disabled = controls.busy || controls.uploading || controls.loading;
     const { protocol } = screenModelDefaults(controls.config, controls.model);
+    const loras = controls.advanced.additionalNetwork;
+    const loraProfile = controls.profile?.lora;
+    const loraError = liblibLoraConfigurationError(loras, loraProfile, protocol);
+    const loraSummary = !loraError && loras?.map((selection) => loraProfile?.models.find((entry) => liblibLoraModelId(entry.id) === liblibLoraModelId(selection.modelId))?.name).join("、");
     const standard = Boolean(controls.model && screenUsesStandardImageModel(controls.config, controls.model));
     const hasDisplayMask = Boolean(controls.effectiveMaskStorageKey || controls.effectiveMaskUrl);
     const modelSize = controls.modelSize || controls.size;
@@ -37,6 +41,7 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
                     config={controls.config}
                     value={controls.model}
                     onChange={controls.setModel}
+                    disabled={disabled}
                     capability="image"
                     modelDisabledReason={(model) => screenModelError(controls.config, model, hasDisplayMask)}
                     fullWidth
@@ -52,25 +57,18 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
                 {controls.fixedStructureControls && (
                     <p className="screen-creation-hint">
                         {hasDisplayMask
-                            ? `完整线稿图用于 Inpaint（强度 ${screenF1StructurePreset.inpaint.strength}）和 Canny（强度 ${screenF1StructurePreset.canny.strength}），蒙版限定显示范围。`
-                            : `完整线稿图用于 Canny（强度 ${screenF1StructurePreset.canny.strength}）引导结构，添加显示范围蒙版后会同时使用 Inpaint。`}
+                            ? `完整屏幕结构图用于 Inpaint（强度 ${screenF1StructurePreset.inpaint.strength}）和 Canny（强度 ${screenF1StructurePreset.canny.strength}），蒙版限定显示范围。`
+                            : `完整屏幕结构图用于 Canny（强度 ${screenF1StructurePreset.canny.strength}）引导结构，添加显示范围蒙版后会同时使用 Inpaint。`}
                     </p>
                 )}
                 {standard && <p className="screen-creation-hint">模型按提示词生成画面。{hasDisplayMask ? "生成后按显示范围蒙版遮黑屏外区域。" : "成图保留模型返回的画面。"}</p>}
             </div>
-            {(protocol === "liblib-image" || Boolean(controls.advanced.additionalNetwork?.length)) && (
-                <LiblibLoraFields value={controls.advanced.additionalNetwork} profile={controls.profile?.lora} protocol={protocol} disabled={disabled} onChange={(additionalNetwork) => controls.setAdvanced({ additionalNetwork })} />
+            {(protocol === "liblib-image" || Boolean(loras?.length)) && (
+                <details className="screen-wizard-details" open={Boolean(loraError)}>
+                    <summary>LoRA · {loraError ? "请检查配置" : loraSummary || (loraProfile?.supported ? "未选择" : "当前模型未启用")}</summary>
+                    <LiblibLoraFields value={loras} profile={loraProfile} protocol={protocol} disabled={disabled} onChange={(additionalNetwork) => controls.setAdvanced({ additionalNetwork })} />
+                </details>
             )}
-            <details className="screen-wizard-details">
-                <summary>光照与表面材质（可选）</summary>
-                <WizardText label="光照方向与氛围" value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="可在第 2 步选择预设，或直接填写" />
-                <WizardText
-                    label="表面材质"
-                    value={fields.finish}
-                    setValue={(finish) => onChange({ finish })}
-                    hint="写明屏内画面中墙面、地面或主体的材质，可补充纹理和反光效果。边框材质与造型在第 2 步填写。例如，地面为哑光深灰石材，墙面为细纹磨砂混凝土。"
-                />
-            </details>
             <div className="screen-wizard-duo">
                 <label className="screen-creation-field">
                     <span>交付尺寸</span>
@@ -112,7 +110,7 @@ export function ScreenWizardGeneration({ fields, onChange, controls, originalUV,
                     ) : (
                         <small>请先选择可用的生图模型。</small>
                     )}
-                    {needsPadding && <small>生成时等比补边，交付时按原线稿图比例裁去补边。</small>}
+                    {needsPadding && <small>生成时等比补边，交付时按原结构图比例裁去补边。</small>}
                 </div>
             </div>
             {!standard && <ScreenCreationAdvanced {...controls} disabled={disabled} />}
@@ -127,7 +125,7 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
     const restorePrompt = fields.manualPrompt || fields.promptOverride.trim() ? screenWizardStructuredPrompt(fields) : undefined;
     const picker = controls.promptOptimizationPicker;
     const cached = controls.cachedOptimization;
-    const triggerWords = (controls.advanced.additionalNetwork || []).flatMap((selection) => controls.profile?.lora?.models.find((entry) => entry.id.toLowerCase() === selection.modelId.toLowerCase())?.triggerWords || []);
+    const triggerWords = (controls.advanced.additionalNetwork || []).flatMap((selection) => controls.profile?.lora?.models.find((entry) => liblibLoraModelId(entry.id) === liblibLoraModelId(selection.modelId))?.triggerWords || []);
     const triggers = [...new Set(triggerWords)].filter((word) => !(cached?.positive ?? prompt).includes(word));
     return (
         <section className="screen-wizard-panel" aria-label="画面提示词">

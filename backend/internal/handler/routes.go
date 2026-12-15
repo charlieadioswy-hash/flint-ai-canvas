@@ -65,6 +65,12 @@ func registerTaskSubmissionRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		task, err := svc.CreateTask(user.ID, req)
 		if err != nil {
+			// 同一提交标识的正文冲突需要客户端查回原任务，普通参数校验仍返回 400。
+			var appErr *service.AppError
+			if errors.As(err, &appErr) && appErr.Status == http.StatusConflict {
+				writeAppError(c, appErr)
+				return
+			}
 			fail(c, http.StatusBadRequest, err)
 			return
 		}

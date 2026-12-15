@@ -48,6 +48,29 @@ export function screenPromptOptimizationModel(config: AiConfig, referenceRoles: 
     }
 }
 
+export function prepareScreenTextReferences(references: readonly ScreenPromptReference[], structureName: string) {
+    const referenceNames: Record<ScreenPromptReferenceRole, string> = {
+        structure: structureName,
+        subject: "主体参考",
+        style: "风格参考",
+    };
+    return Promise.all(
+        references.map(async ({ role, prepare }) => {
+            const image = await prepare();
+            return {
+                id: image.storageKey,
+                storageKey: image.storageKey,
+                name: image.name || referenceNames[role],
+                type: image.mimeType || "image/*",
+                dataUrl: "",
+                width: image.width,
+                height: image.height,
+                bytes: image.bytes,
+            };
+        }),
+    );
+}
+
 export async function optimizeScreenWizardPrompts(
     config: AiConfig,
     model: string,
@@ -93,29 +116,10 @@ export async function optimizeScreenWizardPrompts(
         const match = references.find((reference) => reference.role === role);
         return match ? [match] : [];
     });
-    const referenceNames: Record<ScreenPromptReferenceRole, string> = {
-        structure: input.structure === "mask" ? "屏幕蒙版" : "屏幕线稿图",
-        subject: "主体参考",
-        style: "风格参考",
-    };
     const prompt = buildScreenPromptOptimization({ ...input, attachedReferenceRoles: orderedReferences.map(({ role }) => role) });
     const promptError = modelPromptLengthError(config, model, "text", prompt);
     if (promptError) throw new Error(promptError);
-    const referenceImages = await Promise.all(
-        orderedReferences.map(async ({ role, prepare }) => {
-            const image = await prepare();
-            return {
-                id: image.storageKey,
-                storageKey: image.storageKey,
-                name: image.name || referenceNames[role],
-                type: image.mimeType || "image/*",
-                dataUrl: "",
-                width: image.width,
-                height: image.height,
-                bytes: image.bytes,
-            };
-        }),
-    );
+    const referenceImages = await prepareScreenTextReferences(orderedReferences, input.structure === "mask" ? "屏幕蒙版" : "屏幕线稿图");
     signal.throwIfAborted();
     const result = await run({
         projectId: tracking?.projectId,

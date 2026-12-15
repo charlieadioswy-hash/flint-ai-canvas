@@ -26,7 +26,9 @@ import { screenWizardLiblibPromptError, screenWizardEffectivePrompt, screenWizar
 import { hasScreenPromptChinese } from "./screen-wizard-prompt-translation";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, screenPromptOptimizationRequirements, type ScreenPromptOptimizationTracking, type ScreenPromptReferenceRole } from "./screen-wizard-prompt-task";
 import { screenProjectVersionNodes } from "./screen-project-library";
+import { ensureScreenCanvasResult } from "./screen-canvas-handoff";
 import { screenVersionLabels } from "./screen-version-label";
+import { runScreenAgentTurn } from "./screen-agent-task";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { imageSizeAllowed, modelCapabilityConfigFor, normalizeImageValue } from "@/lib/model-capabilities";
@@ -167,6 +169,8 @@ export function useScreenCreation(): ScreenStudioProps {
     const project = projects.find((item) => item.id === (canvasId || draftId.current));
     const [model, setModelValue] = useState("");
     const [promptTextModel, setPromptTextModel] = useState("");
+    const [agentModel, setAgentModel] = useState("");
+    const agentMode = searchParams.get("mode") === "agent";
     const [sizeSelection, setSizeSelection] = useState<{ value: string; mode: ScreenOutputSizeMode } | null>(null);
     const [quality, setQuality] = useState("auto");
     const [imageResolution, setImageResolution] = useState("auto");
@@ -413,7 +417,7 @@ export function useScreenCreation(): ScreenStudioProps {
         if (!result || result.metadata?.status !== "success" || !result.metadata.storageKey || !result.metadata.assetId) throw new Error("结果尚未保存，请重新读取任务或打开完整画布检查");
         if (!completed?.creationScene?.workflow) {
             setSelectedResultId(result.metadata.taskId || result.id);
-            setStep(5);
+            setStep(4);
             setCompleted((steps) => (steps.includes(4) ? steps : [...steps, 4]));
         }
         setStatusText("生成完成");
@@ -513,7 +517,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     changeFields({ useSubject: true });
                 }
             }
-            const changedStep = role === "subject" ? 3 : role === "style" ? 2 : 1;
+            const changedStep = role === "subject" || role === "style" ? 3 : 1;
             setCompleted((done) => done.filter((n) => n !== changedStep && n !== 4 && n !== 5));
             setStorageNotice("素材已上传");
         } catch (failure) {
@@ -530,17 +534,16 @@ export function useScreenCreation(): ScreenStudioProps {
     const imageModelError = screenModelError(baseConfig, model, Boolean(outputMask));
     let disabledReason = imageModelError;
     if (!disabledReason && protocol === "liblib-image") disabledReason = liblibLoraConfigurationError(advanced.additionalNetwork, profile?.lora, protocol);
-    if (!disabledReason && !mask) disabledReason = "请上传屏幕线稿图";
+    if (!disabledReason && !mask) disabledReason = "请上传屏幕结构图";
     if (!disabledReason && !screenGenerationText(prompt)) disabledReason = "请输入画面描述";
     if (!disabledReason && !size) disabledReason = sizeError || "请选择有效的输出尺寸";
     if (!disabledReason && "error" in controls) disabledReason = controls.error;
     if (!disabledReason && canvasId) {
-        for (const n of [1, 2, 4]) {
+        for (const n of [1, 3]) {
             disabledReason = screenWizardStepIssue(n, fields, !!mask) || "";
             if (disabledReason) break;
         }
         if (!disabledReason && !completedSteps.includes(1)) disabledReason = "请在第 1 步确认屏幕结构";
-        if (!disabledReason && !completedSteps.includes(2)) disabledReason = "请在第 2 步保存场景与边框";
     }
     if (!disabledReason && primary) {
         try {
@@ -589,7 +592,8 @@ export function useScreenCreation(): ScreenStudioProps {
     }, [mask, subjectImage, styleReference]);
     const referenceLabels = { structure: hasUV ? "线稿工作图" : "显示范围蒙版", subject: "主体参考图", style: "风格参考图" };
     const creativeReferences = optimizationReferences.filter(({ role }) => role !== "structure").map(({ role }) => referenceLabels[role]);
-    const optimizationChoices = useMemo(() => (isGenerationStep ? screenPromptOptimizationChoices(baseConfig) : []), [baseConfig, isGenerationStep]);
+    const textChoices = useMemo(() => (isGenerationStep || agentMode ? screenPromptOptimizationChoices(baseConfig) : []), [baseConfig, isGenerationStep, agentMode]);
+    const textRequirements = creativeReferences.length ? screenPromptOptimizationRequirements(creativeReferences.length) : undefined;
     const optimizationModel = useMemo(
         () =>
             isGenerationStep
@@ -602,7 +606,7 @@ export function useScreenCreation(): ScreenStudioProps {
         [baseConfig, optimizationReferences, isGenerationStep, promptTextModel],
     );
     let promptOptimizationIssue = workingIssue;
-    if (promptTextModel && !optimizationChoices.includes(promptTextModel)) {
+    if (promptTextModel && !textChoices.includes(promptTextModel)) {
         promptOptimizationIssue = "所选文本模型当前不可用，请重新选择。";
     } else if (!optimizationModel && creativeReferences.length) {
         const names = creativeReferences.join("和");
@@ -611,6 +615,18 @@ export function useScreenCreation(): ScreenStudioProps {
         promptOptimizationIssue = mask ? imageModelError || sizeError || "请先选择有效的输出尺寸。" : "请先上传屏幕线稿图或透明蒙版。";
     }
     const attachedOptimizationReferences = optimizationReferences.filter(({ role }) => optimizationModel?.referenceRoles.includes(role));
+    const chatModel = useMemo(
+        () =>
+            agentMode
+                ? screenPromptOptimizationModel(
+                      baseConfig,
+                      optimizationReferences.map(({ role }) => role),
+                      agentModel,
+                  )
+                : undefined,
+        [agentMode, baseConfig, optimizationReferences, agentModel],
+    );
+    const chatImages = optimizationReferences.filter(({ role }) => chatModel?.referenceRoles.includes(role));
     const submissionPrompt = (positive: string, geometry: ScreenUVGeometry | undefined = workingStructure?.geometry) => {
         if (!mask) return positive;
         // Put the concrete brief immediately after the boundary instruction in Liblib's limited prompt budget.
@@ -1162,14 +1178,15 @@ export function useScreenCreation(): ScreenStudioProps {
     };
     const showDraft = (key: string) => {
         if (!canvasId) return;
-        navigate("/screen-creation/" + encodeURIComponent(canvasId) + "?draft=" + encodeURIComponent(key));
+        navigate("/screen-creation/" + encodeURIComponent(canvasId) + "?draft=" + encodeURIComponent(key) + (agentMode ? "&mode=agent" : ""));
     };
-    const goStep = (next: ScreenProjectStep) => {
+    const goStep = (next: ScreenProjectStep, resumeDraft = false) => {
         if (busy || uploading || loading || loadFailed) return;
         setStep(next);
         setError("");
         setStatusText("");
         if (reviewOpen) {
+            if (!resumeDraft && next === 6 && selectedResult) setSelectedResultId(selectedResult.id);
             const params = new URLSearchParams(searchParams);
             params.delete("review");
             params.delete("version");
@@ -1179,13 +1196,54 @@ export function useScreenCreation(): ScreenStudioProps {
     const changeFields = (patch: Partial<ScreenWizardFields>) => {
         setFields((previous) => ({ ...previous, ...patch }));
         if (patch.manualPrompt === false) setOptimizedPromptFingerprint(undefined);
-        // A lighting preset lives in step 2, but editing it only affects the generation and delivery steps.
-        const lightingOnly = patch.lighting !== undefined && Object.keys(patch).length === 1;
-        setCompleted((previous) => previous.filter((s) => (lightingOnly || s !== step) && s !== 4 && s !== 5));
+        // Agent 可在任意步骤补充描述，不影响已确认的屏幕结构。
+        const styles = ["productionStyle", "styleTags", "visualStyle"];
+        const keys = Object.keys(patch);
+        const styleChanged = keys.some((key) => styles.includes(key));
+        const sceneChanged = keys.some((key) => !styles.includes(key) && !["manualPrompt", "promptOverride"].includes(key));
+        setCompleted((previous) => previous.filter((s) => s === 1 || (s === 2 && !styleChanged) || (s === 3 && !sceneChanged)));
     };
     const previewImage = (image: ScreenImage | null) => (image ? { ...image, name: image.name || "图片" } : null);
     return {
         step: reviewOpen ? 5 : step,
+        agent: {
+            active: agentMode,
+            setActive: (active) => {
+                const params = new URLSearchParams(searchParams);
+                if (active) params.set("mode", "agent");
+                else params.delete("mode");
+                navigate({ search: params.toString() }, { replace: true });
+            },
+            config: baseConfig,
+            model: chatModel?.model || agentModel,
+            setModel: setAgentModel,
+            choices: textChoices,
+            requirements: textRequirements,
+            attachments: chatImages.map(({ role }) => referenceLabels[role]),
+            unavailable: draftConflict ? "请先处理草稿的同步冲突" : optimizingPrompt ? "请等待提示词优化完成" : !chatModel ? (creativeReferences.length ? "请选择可读取当前参考图的文本模型。" : "请选择可用的文本模型。") : undefined,
+            send: async (message, history, signal, retry) => {
+                const session = lifetime.current;
+                if (!session?.isActive() || lock.current || !chatModel || reviewOpen || draftConflict) throw new Error("请确认当前草稿和文本模型可用。");
+                const requestSignal = AbortSignal.any([session.signal, signal]);
+                return runScreenAgentTurn({
+                    retry,
+                    config: baseConfig,
+                    model: chatModel.model,
+                    projectId: canvasId,
+                    fields,
+                    message,
+                    history,
+                    step,
+                    hasStructure: !!mask,
+                    hasMask: !!outputMask,
+                    hasSubject: !!subjectImage,
+                    hasStyleReference: !!styleReference,
+                    hasImage: !!selectedResult,
+                    references: chatImages.map(({ role, image }) => ({ role, prepare: () => persistPromptReference(image, image.uploadKey || image.storageKey, requestSignal) })),
+                    signal: requestSignal,
+                });
+            },
+        },
         completedSteps,
         fields,
         onFieldsChange: changeFields,
@@ -1195,7 +1253,7 @@ export function useScreenCreation(): ScreenStudioProps {
         uploadStyleReference: (file) => uploadWizardFile(file, "style"),
         clearStyleReference: () => {
             setStyleReference(null);
-            setCompleted((done) => done.filter((n) => n !== 2 && n !== 4 && n !== 5));
+            setCompleted((done) => done.filter((n) => n !== 3 && n !== 4 && n !== 5));
         },
         maskSource,
         uploadUV: (file) => uploadWizardFile(file, "uv"),
@@ -1215,14 +1273,13 @@ export function useScreenCreation(): ScreenStudioProps {
         deliveryWidth,
         setDeliveryWidth,
         goStep,
-        advance: (skip = false) => {
+        advance: () => {
             if (step >= 4 || busy || uploading || loading || loadFailed) return;
             const issue = screenWizardStepIssue(step, fields, !!mask);
             if (issue) {
                 setError(issue);
                 return;
             }
-            if (step === 3 && fields.useSubject === skip) changeFields({ useSubject: !skip });
             setCompleted((done) => (done.includes(step) ? done : [...done, step]));
             goStep((step + 1) as ScreenProjectStep);
         },
@@ -1237,7 +1294,7 @@ export function useScreenCreation(): ScreenStudioProps {
             params.set("review", "1");
             navigate({ search: params.toString() });
         },
-        resumeDraft: reviewOpen ? () => goStep(step) : undefined,
+        resumeDraft: reviewOpen ? () => goStep(step, true) : undefined,
         switchDraft: showDraft,
         editVersion: (id) => {
             if (canvasId) showDraft(forkScreenProjectDraft(canvasId, id));
@@ -1318,8 +1375,8 @@ export function useScreenCreation(): ScreenStudioProps {
         promptOptimizationPicker: {
             config: baseConfig,
             value: optimizationModel?.model || "",
-            choices: optimizationChoices,
-            requirements: creativeReferences.length ? screenPromptOptimizationRequirements(creativeReferences.length) : undefined,
+            choices: textChoices,
+            requirements: textRequirements,
             onChange: setPromptTextModel,
         },
         promptOptimization: promptOptimization && {
@@ -1374,11 +1431,37 @@ export function useScreenCreation(): ScreenStudioProps {
         canGenerate: (needsRecovery || (!generationDisabledReason && !quotePending)) && !busy && !optimizingPrompt && !uploading && !loading && !loadFailed,
         disabledReason: optimizingPrompt ? "正在优化提示词…" : needsRecovery ? undefined : generationDisabledReason || quoteError,
         generate,
-        generateLabel: needsRecovery ? "继续读取结果" : quoteError ? "重试费用确认" : "生成画面",
+        generateLabel: needsRecovery ? "继续读取结果" : quoteError ? "重试费用确认" : "生成单帧",
         quotePending,
         quoteLabel: needsRecovery ? "继续读取原任务，不会重新提交" : quoteError ? `费用确认失败：${quoteError}` : `${imageQuoteLabel}${creditsEnabled && optimizeBeforeGeneration ? "，新提交的提示词优化按文本模型另计" : ""}`,
         canvasId: canvasId || draftId.current,
         sceneName: project?.title,
+        openVersionInCanvas: async () => {
+            const session = lifetime.current;
+            if (!canvasId || !session?.isActive() || !selectedResult?.snapshot?.draft.uv || lock.current || loading || uploading || loadFailed || draftConflict) return;
+            if (selectedResult.refinementBaseId && selectedResult.refinementOutcome !== "accepted") return;
+            const token = Symbol("open-version");
+            lock.current = token;
+            setBusy(true);
+            setError("");
+            setStatusText("正在保存画布…");
+            try {
+                ensureScreenCanvasResult(canvasId, selectedResult, versionLabels.get(selectedResult.id));
+                await saveRemoteUserDataNow(canvasId);
+                session.assertActive();
+                navigate("/canvas/" + encodeURIComponent(canvasId));
+            } catch (failure) {
+                if (session.isActive()) setError(errorText(failure));
+            } finally {
+                if (lock.current === token) {
+                    lock.current = null;
+                    if (session.isActive()) {
+                        setBusy(false);
+                        setStatusText("");
+                    }
+                }
+            }
+        },
         openCanvas: async () => {
             const session = lifetime.current;
             if (!canvasId || !session?.isActive() || lock.current || uploading || loading) return;

@@ -1,4 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { AxiosError } from "axios";
+import { emptyScreenWizardFields } from "../src/lib/canvas/irregular-screen-fields";
+import { runScreenAgentTurn, ScreenAgentPendingError, type ScreenAgentTurnInput } from "../src/pages/screen-creation/screen-agent-task";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
 import { runBackendGenerationTask } from "../src/services/api/generation-task";
 import { ApiError, apiClient } from "../src/services/api/request";
@@ -36,6 +39,214 @@ const plain = encodeChannelModel(channel.id, "screen-plain");
 const vision = encodeChannelModel(channel.id, "screen-vision");
 const visionPair = encodeChannelModel(channel.id, "screen-vision-pair");
 const config = { ...defaultConfig, channels: [channel], textModel: plain };
+
+const chat: ScreenAgentTurnInput = {
+    config,
+    projectId: "screen-project",
+    model: plain,
+    fields: { ...emptyScreenWizardFields(), scene: "海洋馆" },
+    step: 3,
+    hasStructure: true,
+    hasImage: false,
+    message: "用这两张参考图补充主体和卡通风格",
+    history: [{ role: "assistant", text: "建议采用明亮的背景。", proposal: { lighting: "午后日光" } }],
+    signal: new AbortController().signal,
+};
+
+test("裸眼 3D 助手沿用文本任务和当前草稿，附件顺序与用途一致，仅返回待采用的修改", async () => {
+    const references = (["subject", "style"] as const).map((role) => ({ role, prepare: async () => ({ storageKey: "resource:" + role, url: "", width: 960, height: 720 }) }));
+    const patch = { productionStyle: "3D卡通", styleTags: ["动物", " 海底 ", "动物"], action: "腾跃", subject: "海豚", atmosphere: "欢乐", pop: true };
+    const text = "```json\n" + JSON.stringify({ reply: "建议海豚跃出内框。", patch, nextStep: 4 }) + "\n```";
+    const task: GenerationTask = { id: "text-task", type: "canvas_text", status: "queued", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
+    const result = await runScreenAgentTurn({ ...chat, model: visionPair, references }, (options) =>
+        runBackendGenerationTask(options, {
+            createId: () => "other-id",
+            createTask: async (request) => {
+                expect(request).toMatchObject({
+                    type: "canvas_text",
+                    projectId: chat.projectId,
+                    clientOperationId: expect.stringMatching(/^[a-zA-Z0-9_-]+$/),
+                    model: visionPair,
+                    input: {
+                        metadata: { source: "irregular-screen-chat" },
+                        referenceImages: [{ storageKey: "resource:subject" }, { storageKey: "resource:style" }],
+                        textHistory: [{ role: "assistant", content: JSON.stringify({ reply: "建议采用明亮的背景。", patch: { lighting: "午后日光" } }) }],
+                    },
+                });
+                expect(JSON.parse(request.prompt)).toMatchObject({ fields: { scene: "海洋馆", lighting: "" }, step: 3, message: chat.message, attachments: ["subject", "style"], hasImage: false });
+                return task;
+            },
+            waitTask: async () => ({ ...task, status: "succeeded", resultJson: JSON.stringify({ text }) }),
+        }),
+    );
+    expect(result).toEqual({ reply: "建议海豚跃出内框。", patch: { productionStyle: "3D卡通", styleTags: ["动物", "海底"], action: "腾跃", subject: "海豚", atmosphere: "欢乐", pop: true }, nextStep: 4 });
+    expect(chat.fields.subject).toBe("");
+});
+
+const agentTask: GenerationTask = { id: "agent-text", projectId: chat.projectId, type: "canvas_text", status: "running", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
+const agentReply = { reply: "已收到", patch: {} };
+const agentResult: GenerationTask = { ...agentTask, status: "succeeded", resultJson: JSON.stringify({ text: JSON.stringify(agentReply) }) };
+
+async function pendingReceipt(turn: Promise<unknown>) {
+    try {
+        await turn;
+    } catch (error) {
+        if (error instanceof ScreenAgentPendingError) return error.receipt;
+        throw error;
+    }
+    throw new Error("预期任务状态未确认");
+}
+
+test("Agent 轮询断网后按任务 ID 读取，不重发、不重新准备参考图", async () => {
+    const createTask = mock(async (_request: CreateTaskInput) => agentTask);
+    const prepare = mock(async () => ({ storageKey: "resource:uv", url: "", width: 960, height: 720 }));
+    const input = { ...chat, model: vision, references: [{ role: "structure" as const, prepare }] };
+    const retry = await pendingReceipt(
+        runScreenAgentTurn(input, (options) =>
+            runBackendGenerationTask(options, {
+                createTask,
+                createId: () => "unused",
+                waitTask: async () => {
+                    throw new Error("轮询断网");
+                },
+            }),
+        ),
+    );
+    expect(retry.taskId).toBe(agentTask.id);
+    expect(retry.clientOperationId).toBeTruthy();
+    expect(createTask.mock.calls[0][0].clientOperationId).toBe(retry.clientOperationId);
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockRejectedValueOnce(new Error("再次断网")).mockResolvedValue(agentResult);
+    const run = mock(async () => {
+        throw new Error("不应重发");
+    });
+    try {
+        const next = await pendingReceipt(runScreenAgentTurn({ ...input, retry }, run));
+        expect(next).toEqual(retry);
+        expect(await runScreenAgentTurn({ ...input, retry: next }, run)).toEqual(agentReply);
+        expect(wait).toHaveBeenCalledWith(agentTask.id, { signal: chat.signal });
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(run).not.toHaveBeenCalled();
+        expect(createTask).toHaveBeenCalledTimes(1);
+    } finally {
+        wait.mockRestore();
+    }
+});
+
+test("重放收到已完成的回执后断网，仍可按同一任务读取详情", async () => {
+    const receipt = await pendingReceipt(
+        runScreenAgentTurn(chat, async (options) => {
+            options.onTaskUpdate?.(agentResult);
+            throw new ApiError("读取详情失败", { status: 503 });
+        }),
+    );
+    expect(receipt.taskId).toBe(agentResult.id);
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValueOnce(agentResult);
+    try {
+        expect(await runScreenAgentTurn({ ...chat, retry: receipt })).toEqual(agentReply);
+    } finally {
+        wait.mockRestore();
+    }
+});
+
+test("Agent 丢失创建响应时先查原任务，查询中断不重发，确实未创建才按相同标识与步骤重放", async () => {
+    const initial = mock(async (_options: Parameters<typeof runBackendGenerationTask>[0]) => {
+        throw new Error("响应丢失");
+    });
+    const retry = await pendingReceipt(runScreenAgentTurn(chat, initial));
+    const submitted = initial.mock.calls[0][0];
+    expect(retry.clientOperationId).toBe(submitted.clientOperationId!);
+    const find = spyOn(taskCenter, "findGenerationTaskByClientOperation")
+        .mockRejectedValueOnce(new Error("网络中断"))
+        .mockResolvedValueOnce({ ...agentTask, clientOperationId: retry.clientOperationId })
+        .mockResolvedValue(undefined);
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValue(agentResult);
+    const run = mock(async (_options: Parameters<typeof runBackendGenerationTask>[0]) => ({ text: JSON.stringify(agentReply) }));
+    try {
+        const input = { ...chat, retry, step: 4 };
+        expect(await pendingReceipt(runScreenAgentTurn(input, run))).toEqual(retry);
+        expect(await runScreenAgentTurn(input, run)).toEqual(agentReply);
+        expect(find).toHaveBeenCalledWith(chat.projectId, retry.clientOperationId, chat.signal);
+        expect(run).not.toHaveBeenCalled();
+        await runScreenAgentTurn(input, run);
+        expect(run.mock.calls[0][0]).toMatchObject({ clientOperationId: retry.clientOperationId, prompt: submitted.prompt });
+        await runScreenAgentTurn(chat, run);
+        expect(run.mock.calls[1][0].clientOperationId).not.toBe(retry.clientOperationId);
+    } finally {
+        find.mockRestore();
+        wait.mockRestore();
+    }
+});
+
+test("Agent 查询后原请求才入库，重放遇到 409 仍按原标识找回任务", async () => {
+    const originalAdapter = apiClient.defaults.adapter;
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValue(agentResult);
+    const submissions: string[] = [];
+    apiClient.defaults.adapter = async (request) => {
+        expect(request.url).toBe("/tasks");
+        if (request.method === "post") {
+            submissions.push(JSON.parse(request.data).clientOperationId);
+            if (submissions.length === 1) throw new AxiosError("响应丢失", AxiosError.ERR_NETWORK, request);
+            throw new AxiosError("提交冲突", AxiosError.ERR_BAD_REQUEST, request, undefined, {
+                config: request,
+                status: 409,
+                statusText: "Conflict",
+                headers: {},
+                data: { code: 409, reason: "conflict", msg: "同一任务提交标识的内容不同，请重新提交" },
+            });
+        }
+        expect(request.params).toMatchObject({ projectId: chat.projectId, clientOperationId: submissions[0] });
+        const tasks = submissions.length === 1 ? [] : [{ ...agentTask, clientOperationId: submissions[0] }];
+        return { config: request, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: tasks } };
+    };
+    try {
+        const initial = await pendingReceipt(runScreenAgentTurn(chat));
+        const retry = await pendingReceipt(runScreenAgentTurn({ ...chat, retry: initial }));
+        expect(retry).toEqual(initial);
+        expect(await runScreenAgentTurn({ ...chat, retry })).toEqual(agentReply);
+        expect(submissions).toEqual([initial.clientOperationId, initial.clientOperationId]);
+        expect(wait).toHaveBeenCalledWith(agentTask.id, { signal: chat.signal });
+    } finally {
+        apiClient.defaults.adapter = originalAdapter;
+        wait.mockRestore();
+    }
+});
+
+test("已失败或回复无效的 Agent 任务不再要求续查", async () => {
+    const retry = { clientOperationId: "test-op", taskId: agentTask.id, step: 3 };
+    const failed = new taskCenter.GenerationTaskTerminalError("已失败", { ...agentTask, status: "failed" });
+    const wait = spyOn(taskCenter, "waitForGenerationTask")
+        .mockRejectedValueOnce(failed)
+        .mockResolvedValueOnce({ ...agentResult, resultJson: JSON.stringify({ text: "bad json" }) });
+    try {
+        await expect(runScreenAgentTurn({ ...chat, retry })).rejects.toBe(failed);
+        await expect(runScreenAgentTurn({ ...chat, retry })).rejects.toThrow("草稿未修改");
+    } finally {
+        wait.mockRestore();
+    }
+});
+
+test("裸眼 3D 问答可以不修改草稿，拒绝越权字段、多选制作风格、格式错误和过期回答", async () => {
+    const answer = { reply: "上传结构图后可以检查折角。", patch: {} };
+    await expect(runScreenAgentTurn({ ...chat, hasStructure: false }, async () => ({ text: JSON.stringify(answer) }))).resolves.toMatchObject(answer);
+    for (const invalid of [{ nextStep: 7 }, { patch: { manualPrompt: false } }, { patch: { pop: "false" } }, { patch: { productionStyle: ["3D卡通", "真人写实"] } }, { patch: { styleTags: ["真人写实"] } }, { patch: { scene: null } }]) {
+        await expect(runScreenAgentTurn(chat, async () => ({ text: JSON.stringify({ ...answer, ...invalid }) }))).rejects.toThrow("草稿未修改");
+    }
+    const controller = new AbortController();
+    await expect(
+        runScreenAgentTurn({ ...chat, signal: controller.signal }, async () => {
+            controller.abort(new Error("已切换草稿"));
+            return { text: JSON.stringify(answer) };
+        }),
+    ).rejects.toThrow("已切换草稿");
+});
+
+test("裸眼 3D 对话发现模型不能看图时不上传、不发任务", async () => {
+    const prepare = mock(async () => ({ storageKey: "resource:screen", url: "", width: 960, height: 720 }));
+    const run = mock(async () => ({ text: "" }));
+    await expect(runScreenAgentTurn({ ...chat, references: [{ role: "structure", prepare }] }, run)).rejects.toThrow("最多支持 0 张参考图");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+});
 
 test("prefers a text model that can inspect the structure and falls back to text-only inputs", () => {
     expect(screenPromptOptimizationModel(config, ["structure"])).toMatchObject({ model: vision, referenceRoles: ["structure"] });

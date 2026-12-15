@@ -4,6 +4,7 @@ import type { AiConfig } from "@/stores/use-config-store";
 import type { ScreenGenerationSettings } from "@/lib/canvas/irregular-screen-model";
 import type { ScreenProjectStep, ScreenRefinementRound, ScreenRefinementRun, ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
+import type { ScreenAgentMessage, ScreenAgentReceipt, ScreenAgentReply } from "./screen-agent-task";
 
 export type ScreenAdvancedSettings = ScreenGenerationSettings;
 
@@ -54,6 +55,18 @@ export type ScreenCreationRefinement = {
 };
 
 export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
+    agent?: {
+        active: boolean;
+        setActive: (active: boolean) => void;
+        config: AiConfig;
+        model: string;
+        setModel: (value: string) => void;
+        choices: string[];
+        requirements?: ModelRequirements;
+        attachments: string[];
+        unavailable?: string;
+        send: (message: string, history: ScreenAgentMessage[], signal: AbortSignal, retry?: ScreenAgentReceipt) => Promise<ScreenAgentReply>;
+    };
     step: ScreenProjectStep;
     completedSteps: ScreenProjectStep[];
     fields: ScreenWizardFields;
@@ -74,7 +87,8 @@ export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
     openHistory: () => void;
     resumeDraft?: () => void;
     goStep: (step: ScreenProjectStep) => void;
-    advance: (skip?: boolean) => void;
+    advance: () => void;
+    openVersionInCanvas: () => Promise<void>;
     editVersion: (id: string) => void;
     exportSelected: () => Promise<void>;
     deliveryId?: string;

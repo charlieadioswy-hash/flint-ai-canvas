@@ -20,7 +20,7 @@ func (s *Service) hydrateGenerationMedia(userID string, input *canvasGenerationI
 	// 识图规划与 Agent 看图发送归属校验后的像素，避免供应商无法读取签名 URL。
 	source := metadataString(input.Metadata, "source")
 	inlineVision := input.Mode == "text" && ((input.AgentRequests != nil && input.AgentRequests.Canonical != nil) || metadataString(input.Metadata, "edit") == "layer-planning" || source == "ecommerce-direct")
-	screenTextTask := input.Mode == "text" && (source == "irregular-screen-refinement-review" || source == screenPromptOptimizationSource)
+	screenTextTask := input.Mode == "text" && (source == "irregular-screen-refinement-review" || source == screenPromptOptimizationSource || source == screenAgentSource)
 	groups := [][]providerMedia{input.ReferenceImages, input.ReferenceVideos, input.ReferenceAudios}
 	for groupIndex, group := range groups {
 		mediaPolicy := policy

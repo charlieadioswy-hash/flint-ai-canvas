@@ -24,12 +24,14 @@ for (const [key, value] of Object.entries({
 })) {
     Object.defineProperty(globalThis, key, { configurable: true, writable: true, value });
 }
+const defaultImageSize = { width: 800, height: 600 };
+let imageSize = defaultImageSize;
 Object.defineProperty(globalThis, "Image", {
     configurable: true,
     value: class {
         src = "";
-        naturalWidth = 800;
-        naturalHeight = 600;
+        naturalWidth = imageSize.width;
+        naturalHeight = imageSize.height;
         async decode() {}
     },
 });
@@ -53,6 +55,7 @@ const { setActiveUserScope } = await import("@/lib/user-scope");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { CanvasNodeType } = await import("@/types/canvas");
 const { canvasNodeToAsset } = await import("@/lib/canvas/canvas-node-asset");
+const { adoptMediaVersionInCanvas } = await import("@/lib/canvas/canvas-media-versions");
 const { emptyScreenWorkflow } = await import("@/lib/canvas/irregular-screen-workflow");
 const { screenProjectVersionNodes } = await import("@/pages/screen-creation/screen-project-library");
 const silent = () => {};
@@ -66,7 +69,7 @@ const upload = async (input: File) => {
     return uploaded(input.name);
 };
 function uploaded(name: string) {
-    return { url: `/api/resources/${encodeURIComponent(name)}/file`, storageKey: `resource:${name}`, width: 800, height: 600, bytes: 20, mimeType: "image/png" };
+    return { url: `/api/resources/${encodeURIComponent(name)}/file`, storageKey: `resource:${name}`, ...imageSize, bytes: 20, mimeType: "image/png" };
 }
 mock.module("antd", () => ({ ...antd, App: { ...antd.App, useApp: () => ({ message: { info: silent, error: silent, warning: silent, success: silent } }) } }));
 mock.module("@/components/canvas/canvas-asset-tray", () => ({ CANVAS_IMAGE_ASSET_DND_TYPE: "canvas-asset" }));
@@ -126,6 +129,7 @@ beforeEach(async () => {
     dialogNodeId = null;
     persisted.length = 0;
     pending.clear();
+    imageSize = defaultImageSize;
     deferUploads = false;
     failure = undefined;
     container = document.createElement("div");
@@ -171,13 +175,24 @@ function screenOutput(imported: boolean): CanvasNodeData {
 const screenVersions = () => screenProjectVersionNodes({ nodes: nodesRef.current, creationScene: screenScene } as CanvasProject);
 
 test("在完整画布替换原生或导入的成图，制作台仍保留原图和原始参数", async () => {
+    deferUploads = true;
     for (const imported of [false, true]) {
         const original = screenOutput(imported);
         nodesRef.current = [original];
+        let upload!: Promise<boolean>;
         await act(async () => {
-            expect(await api.replaceNodeMedia(original.id, new File(["replacement"], "upload.png", { type: "image/png" }))).toBe(true);
+            upload = api.replaceNodeMedia(original.id, new File(["replacement"], "upload.png", { type: "image/png" }));
         });
-        const [replacement, archive] = nodesRef.current;
+        // 上传期间，右侧空位被新加入的精修图占用。
+        const neighbor = { ...original, id: "refined", position: { x: 520, y: 40 }, width: 850, metadata: { storageKey: "resource:refined" } };
+        nodesRef.current = [original, neighbor];
+        await act(async () => {
+            pending.get("upload.png")!.resolve(uploaded("upload.png"));
+            expect(await upload).toBe(true);
+        });
+        const [replacement, , archive] = nodesRef.current;
+        expect(archive.position.x >= replacement.position.x + replacement.width).toBe(true);
+        expect(archive.position.x >= neighbor.position.x + neighbor.width || archive.position.y >= neighbor.position.y + neighbor.height).toBe(true);
         expect(replacement.metadata?.storageKey).toBe("resource:upload.png");
         expect(replacement.metadata?.screenVersionSnapshot).toBeUndefined();
         expect(replacement.metadata?.screenVersionId).toBeUndefined();
@@ -185,6 +200,35 @@ test("在完整画布替换原生或导入的成图，制作台仍保留原图�
         expect(replacement.metadata?.previewContent).toBeUndefined();
         expect(screenVersions()).toEqual([archive!]);
         expect(archive?.metadata).toMatchObject({ screenVersionId: "v1", storageKey: original.metadata!.storageKey, screenVersionSnapshot: original.metadata!.screenVersionSnapshot });
+    }
+});
+
+test("异形屏横图替换为竖图后切回历史版本，归档图避开移动后的节点和恢复的横图", async () => {
+    imageSize = { width: 720, height: 1280 };
+    deferUploads = true;
+    for (const width of [720, 320]) {
+        const original = screenOutput(false);
+        original.width = width;
+        original.height = (width * 9) / 16;
+        original.metadata = { ...original.metadata, naturalWidth: 1280, naturalHeight: 720 };
+        nodesRef.current = [original];
+        let upload!: Promise<boolean>;
+        await act(async () => {
+            upload = api.replaceNodeMedia(original.id, new File(["portrait"], "portrait.png", { type: "image/png" }));
+        });
+        const position = { x: 620, y: 180 };
+        nodesRef.current = [{ ...original, position }];
+        await act(async () => {
+            pending.get("portrait.png")!.resolve(uploaded("portrait.png"));
+            expect(await upload).toBe(true);
+        });
+        const [portrait, archive] = nodesRef.current;
+        expect(portrait.width).toBeLessThan(portrait.height);
+        const previous = portrait.metadata!.mediaVersions!.find((version) => version.media.storageKey === original.metadata!.storageKey)!;
+        const [restored] = adoptMediaVersionInCanvas(nodesRef.current, portrait, previous.id, screenScene)!;
+        expect(restored.position).toEqual(position);
+        expect(restored.width).toBeGreaterThan(portrait.width);
+        expect(archive.position).toEqual({ x: position.x + Math.max(original.width, restored.width) + 80, y: position.y });
     }
 });
 

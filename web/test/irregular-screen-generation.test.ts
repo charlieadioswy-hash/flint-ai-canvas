@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, spyOn, test } from "bun:test";
 import type { CanvasProject } from "../src/stores/canvas/use-canvas-store";
 import type { AiConfig } from "../src/stores/use-config-store";
 import type { CreateTaskInput, GenerationTask } from "../src/services/api/task-center";
-import { emptyScreenWorkflow, type ScreenVersionSnapshot } from "../src/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, screenRefinementRoundId, type ScreenVersionSnapshot } from "../src/lib/canvas/irregular-screen-workflow";
 
 // Module and store spies stay in a child process, including when the whole suite runs.
 if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
@@ -445,7 +445,8 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
             expect(input.metadata?.screen3DPrompt).toBeUndefined();
             expect(input.metadata?.screen3DSkillOptimized).toBeUndefined();
         });
-        test("regeneration retains the previous result without inheriting its persistence stamp", async () => {
+        test("regeneration keeps the previous result clear of a refinement already added to the canvas and drops its persistence stamp", async () => {
+            const { ensureScreenCanvasResult } = await import("../src/pages/screen-creation/screen-canvas-handoff");
             const previous = node();
             const effectKeys = [`attach:previous-task:node:${nodeId}:0`];
             const oldSnapshot: ScreenVersionSnapshot = { draft: emptyScreenWorkflow().drafts.main, prompt: "old subject", modelLabel: "Previous model", createdAt: "2026-01-01T00:00:00Z" };
@@ -461,11 +462,21 @@ if (process.env.IRREGULAR_SCREEN_GENERATION_TEST_CHILD !== "1") {
                 generationEffectKeys: effectKeys,
                 screenVersionSnapshot: oldSnapshot,
             };
+            const base = { width: 1024, height: 1024, storageKey: "resource:previous-result" };
+            const image = { ...base, storageKey: "resource:refinement" };
+            project.creationScene!.workflow = {
+                ...emptyScreenWorkflow(),
+                refinements: { "previous-task": { base, imageModel: "image", textModel: "text", status: "complete", rounds: [{ round: 1, outcome: "accepted", image, editPrompt: "Details" }] } },
+            };
+            const refinement = ensureScreenCanvasResult(project.id, { id: screenRefinementRoundId("previous-task", 1), refinementBaseId: "previous-task", url: "", storageKey: image.storageKey });
+            const initialPosition = { ...refinement.position };
 
             await submitScreenGeneration(project, config, undefined, newSnapshot);
 
             const retained = saved[0].nodes.find((item) => item.id !== nodeId && item.metadata?.taskId === "previous-task");
             expect(retained).toBeDefined();
+            expect(saved[0].nodes.find((item) => item.id === refinement.id)).toMatchObject({ position: initialPosition, metadata: { storageKey: image.storageKey } });
+            expect(retained!.position.x >= initialPosition.x + refinement.width || retained!.position.y >= initialPosition.y + refinement.height).toBe(true);
             expect(retained?.metadata).toMatchObject({ status: "success", content: "/previous.png", storageKey: "resource:previous-result", assetId: "previous-asset" });
             expect(retained?.metadata?.generationEffectKeys).toBeUndefined();
             expect(retained?.metadata?.screenVersionSnapshot).toEqual(oldSnapshot);

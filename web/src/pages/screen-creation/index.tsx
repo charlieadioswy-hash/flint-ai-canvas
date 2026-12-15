@@ -3,6 +3,7 @@ import { PageHeader, WorkspacePage } from "@/components/layout/workspace-page";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
 import { useUserStore } from "@/stores/use-user-store";
 import { ScreenCreationWorkspace } from "./screen-creation-workspace";
+import { ScreenRefinementSession } from "./screen-refinement-review";
 import { useScreenCreation } from "./use-screen-creation";
 import { useScreenCreationReadiness } from "./use-screen-creation-scenes";
 import { ScreenHome } from "./screen-home";
@@ -12,7 +13,12 @@ export default function ScreenCreationPage() {
     const [search] = useSearchParams();
     const userId = useUserStore((state) => state.user?.id);
     if (!canvasId) return <ScreenHome key={userId || "guest"} />;
-    return <ScreenEditorEntry key={[userId, canvasId, search.get("draft") || ""].join(":")} />;
+    // 切换草稿仍要重建编辑器并取消旧请求，未提交的精修输入只跟随当前账号和项目。
+    return (
+        <ScreenRefinementSession key={JSON.stringify([userId, canvasId])}>
+            <ScreenEditorEntry key={search.get("draft") || ""} />
+        </ScreenRefinementSession>
+    );
 }
 
 function ScreenEditorEntry() {

@@ -60,7 +60,8 @@ test("adopting an older image keeps each workbench version bound to its own pixe
             screenVersionSnapshot: { draft, prompt: "second prompt", modelLabel: "test", createdAt: "2026-01-02" },
         },
     });
-    const originals = [second, retainScreenResultBeforeReplace(first)!];
+    const originals = [second, retainScreenResultBeforeReplace(first, [second])!];
+    expect(originals[1].position).toEqual({ x: second.position.x + second.width + 80, y: second.position.y });
     const media = new Map([
         ["resource:old-input", { storageKey: "resource:imported-input", url: "input" }],
         ["resource:old-result", { storageKey: "resource:imported-old", url: "old" }],
@@ -74,6 +75,8 @@ test("adopting an older image keeps each workbench version bound to its own pixe
         const newKey = initial[0].metadata!.storageKey;
         expect(adoptMediaVersionInCanvas(initial, initial[0], secondId, scene)).toBe(initial);
         const restored = adoptMediaVersionInCanvas(initial, initial[0], firstId, scene)!;
+        const [, firstArchive, secondArchive] = restored;
+        expect(secondArchive.position.x >= firstArchive.position.x + firstArchive.width || secondArchive.position.y >= firstArchive.position.y + firstArchive.height).toBe(true);
         expect(restored[0].metadata?.storageKey).toBe(oldKey);
         expect(restored[0].metadata?.screenVersionSnapshot).toBeUndefined();
         expect(screenVersionId(restored[0])).toBeUndefined();
@@ -114,7 +117,7 @@ for (const prefix of ["resource:", "image:guest:canvas-import:test:"]) {
         expect(copy.metadata!.generationEffectKeys).toBeUndefined();
         expect(screenVersionId(copy)).toBe("first");
         expect(requiresMaterializedCanvasAsset(copy)).toBe(false);
-        expect(retainScreenResultBeforeReplace(copy)?.metadata?.screenVersionId).toBe("first");
+        expect(retainScreenResultBeforeReplace(copy, [copy])?.metadata?.screenVersionId).toBe("first");
         const plainCopy = isolateCopiedNodeMetadata(copy, new Map());
         expect(plainCopy.screenVersionId).toBeUndefined();
         expect(plainCopy.screenVersionSnapshot).toBeUndefined();

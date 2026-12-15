@@ -1,0 +1,52 @@
+.screen-frame-preview .screen-proof-heading select {
+    width: fit-content;
+    min-height: 32px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-md);
+    padding: 4px 8px;
+    font-size: var(--fs-caption);
+}
+
+.screen-frame-preview .screen-review-stage .screen-review-frame {
+    width: min(100%, calc(46dvh * var(--screen-review-ratio)));
+}
+
+.screen-frame-caption {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    color: var(--muted-foreground);
+    font-size: var(--fs-caption);
+    overflow-wrap: anywhere;
+}
+
+.screen-proof-info > .screen-refinement-review {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    border-top: none;
+    border-bottom: 1px solid var(--border);
+    padding: 0 0 16px;
+}
+
+.screen-proof-info > .screen-refinement-review h2 small {
+    font-weight: 400;
+    color: var(--muted-foreground);
+}
+
+.screen-proof-info > .screen-refinement-review p {
+    color: var(--muted-foreground);
+    line-height: 1.6;
+}
+
+.screen-review-pair strong {
+    color: var(--foreground);
+}
+
+@media (max-width: 540px) {
+    .screen-proof-preview .screen-review-pair {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

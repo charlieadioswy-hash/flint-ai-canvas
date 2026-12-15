@@ -38,7 +38,7 @@ type screenLibraryScene struct {
 func summarizeScreenScene(scene screenLibraryScene, nodes []map[string]any) *screenLibrarySummary {
 	draft := scene.Workflow.Drafts[scene.Workflow.ActiveDraftID]
 	summary := &screenLibrarySummary{CoverKey: draft.UV.StorageKey, RecentVersions: []screenLibraryVersion{}}
-	if draft.Step >= 1 && draft.Step <= 5 {
+	if draft.Step >= 1 && draft.Step <= 6 {
 		summary.Step = draft.Step
 	}
 	seen := make(map[string]bool)

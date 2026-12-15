@@ -1,19 +1,20 @@
 import { Button } from "antd";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, Download, Expand, History, Image as ImageIcon } from "lucide-react";
 import { Checkbox } from "@/components/ui/base/checkbox";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { irregularScreenContentRect, parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
 import type { ScreenReviewCheck } from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
-import type { ScreenCreationRefinement, ScreenCreationResult } from "./screen-creation-types";
-import { ScreenRefinementReview } from "./screen-refinement-review";
+import type { ScreenCreationResult, ScreenCreationWorkspaceProps } from "./screen-creation-types";
+import { ScreenRefinementReview, type ScreenRefinementEditor } from "./screen-refinement-review";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { screenDeliverySize, screenMaskDifference, screenUVOutline } from "./screen-delivery";
 import { setScreenVersionReviewCheck } from "./screen-project-storage";
 import { screenVersionLabels } from "./screen-version-label";
+import "./screen-frame-preview.css";
 
-type ReviewMode = "合成图" | "结构底图" | "生图原图" | "遮挡区域" | "线稿图叠加" | "显示蒙版" | "并排对比";
+type ReviewMode = "合成图" | "结构底图" | "生图原图" | "遮挡区域" | "线稿图叠加" | "显示蒙版" | "并排对比" | "前后对比";
 type Props = {
     projectId?: string;
     results: ScreenCreationResult[];
@@ -23,10 +24,66 @@ type Props = {
     onDownload: (id: string) => void;
     delivered?: string;
     busy: boolean;
-    refinement?: ScreenCreationRefinement;
+    refinement?: ScreenRefinementEditor;
+    reviewNotice?: ReactNode;
 };
 function Picture({ item, label, thumbnail }: { item: ScreenCreationResult; label: string; thumbnail?: boolean }) {
     return <ScreenCreationPreviewImage src={item.url} storageKey={item.storageKey} variant={thumbnail ? "thumbnail" : "original"} alt={label} fallback={<span>图片暂时无法显示</span>} />;
+}
+
+type PreviewControls = Pick<ScreenCreationWorkspaceProps, "results" | "selectedResultId" | "setSelectedResultId" | "busy" | "statusText" | "loading" | "uploading" | "downloadResult">;
+
+export function ScreenSingleFramePreview({ controls }: { controls: PreviewControls }) {
+    const { results, selectedResultId, setSelectedResultId, busy, statusText, loading, uploading } = controls;
+    const selected = results.find((entry) => entry.id === selectedResultId);
+    const labels = screenVersionLabels(results);
+    const disabled = busy || loading || uploading;
+    return (
+        <section className="screen-wizard-preview screen-frame-preview" aria-label="画面预览">
+            <div className="screen-wizard-panel-head screen-proof-heading">
+                <h2>
+                    <ImageIcon aria-hidden size={17} />
+                    画面预览
+                </h2>
+                {results.length > 0 && (
+                    <select aria-label="预览版本" disabled={disabled} value={selected?.id ?? ""} onChange={(event) => setSelectedResultId(event.target.value)}>
+                        {!selected && (
+                            <option value="" disabled>
+                                选择已生成的版本
+                            </option>
+                        )}
+                        {results.map((entry) => (
+                            <option key={entry.id} value={entry.id}>
+                                {labels.get(entry.id)}
+                            </option>
+                        ))}
+                    </select>
+                )}
+            </div>
+            {selected ? (
+                <>
+                    <Projection key={selected.id} item={selected} label={labels.get(selected.id) + " 画面"} mode={selected.refinementRawOnly ? "生图原图" : "合成图"} opacity={0} />
+                    <div className="screen-frame-caption">
+                        <span>
+                            {[selected.snapshot?.modelLabel, selected.width && selected.height && `${selected.width} × ${selected.height} px`, selected.refinementRawOnly ? "尚未对位" : selected.refinementOutcome === "rejected" && "未通过校对"]
+                                .filter(Boolean)
+                                .join(" · ")}
+                        </span>
+                        <Button size="small" disabled={disabled} icon={<Download size={14} />} onClick={() => controls.downloadResult(selected.id)}>
+                            下载成图
+                        </Button>
+                    </div>
+                </>
+            ) : (
+                <div className="screen-wizard-stage">
+                    <div className="screen-wizard-empty">
+                        <ImageIcon aria-hidden size={32} />
+                        <span>{busy ? statusText || "正在生成画面…" : results.length ? "请选择要查看的版本" : "生成单帧后，画面会显示在这里"}</span>
+                    </div>
+                </div>
+            )}
+        </section>
+    );
 }
 
 function VersionRail({ results, labels, selected, onSelect, delivered, busy }: Pick<Props, "results" | "selected" | "onSelect" | "delivered" | "busy"> & { labels: ReadonlyMap<string, string> }) {
@@ -91,8 +148,8 @@ function ReviewChecks({ projectId, versionId, busy, usesMask }: { projectId?: st
     );
 }
 
-export function ScreenVersionReview({ projectId, results, selected, onSelect, onEdit, onDownload, delivered, busy, refinement }: Props) {
-    const [view, setView] = useState<ReviewMode>("合成图");
+export function ScreenVersionReview({ projectId, results, selected, onSelect, onEdit, onDownload, delivered, busy, refinement, reviewNotice }: Props) {
+    const [view, setView] = useState<{ id: string; mode: ReviewMode }>();
     const [opacity, setOpacity] = useState(65);
     const [compareId, setCompareId] = useState("");
     const item = results.find((r) => r.id === selected);
@@ -100,6 +157,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
     if (!item)
         return (
             <section className="screen-step-empty">
+                {reviewNotice}
                 <ImageIcon aria-hidden="true" />
                 {selected || results.length ? (
                     <>
@@ -114,7 +172,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                 ) : (
                     <>
                         <h2>还没有生成版本</h2>
-                        <p>在第 4 步生成第一张图后，可以在这里校对和交付。</p>
+                        <p>在第 4 步生成单帧后，可以选择精修或直接交付。</p>
                     </>
                 )}
             </section>
@@ -132,11 +190,13 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
     const multiReferenceRefinement = item.refinementReferenceMode === "multi";
     const subject = draft?.fields.useSubject && (multiReferenceRefinement || draft.fields.referenceMode !== "structure") ? draft.subject || draft.subjectOriginal : undefined;
     const rawKey = snapshot?.rawImage?.storageKey;
-    const parent = results.find((r) => r.id === (draft?.sourceVersionId || item.refinementBaseId));
+    const parent = results.find((r) => r.id === draft?.sourceVersionId) || results.find((r) => r.id === item.refinementBaseId);
+    const compareInput = refinement && item.refinementBaseId ? parent : undefined;
     const canReviewForDelivery = item.refinementRound === undefined || item.refinementOutcome === "accepted";
     const selectedRound = item.refinementRunId === refinement?.run?.id ? item.refinementRound : undefined;
     const rawOnly = item.refinementRawOnly;
     const modes: Partial<Record<ReviewMode, boolean>> = {
+        ...(compareInput && { 前后对比: true }),
         ...(!rawOnly && { 合成图: true }),
         ...(structureBase ? { 结构底图: true } : {}),
         生图原图: Boolean(rawKey || rawOnly),
@@ -145,7 +205,11 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
         显示蒙版: Boolean(draft?.mask),
         并排对比: Boolean(other),
     };
-    const actualView = modes[view] ? view : rawOnly ? "生图原图" : "合成图";
+    const defaultMode = rawOnly ? "生图原图" : "合成图";
+    const actualView = view?.id === selected && modes[view.mode] ? view.mode : compareInput ? "前后对比" : defaultMode;
+    const paired = actualView === "前后对比";
+    const imageMode = paired || actualView === "并排对比" ? defaultMode : actualView;
+    const imageLabel = imageMode === "线稿图叠加" || imageMode === "显示蒙版" ? "合成图" : imageMode;
     const frame = parseIrregularScreenOutputSize(draft?.size || "");
     const original = draft?.originalUV || draft?.uv;
     const size = original && frame ? screenDeliverySize(original, draft?.deliveryWidth || Math.max(frame.width, frame.height)) : undefined;
@@ -153,6 +217,8 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
         <>
             <div className="screen-proof-grid">
                 <section className="screen-proof-card screen-proof-info">
+                    {reviewNotice}
+                    {refinement && <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} baseLabel={versionLabels.get(baseId)} />}
                     <h2>
                         {canReviewForDelivery ? "此版交付素材" : "此轮精修素材"} <small>{version(item)}</small>
                     </h2>
@@ -175,7 +241,6 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             叠加强度 <input type="range" min="0" max="100" value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} /> {opacity}%
                         </label>
                     )}
-                    {refinement && <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} />}
                     <details>
                         <summary>生成时的图片与参数</summary>
                         {snapshot && draft ? (
@@ -248,20 +313,34 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                 </section>
                 <section className="screen-proof-card screen-proof-preview">
                     <div className="screen-proof-heading">
-                        <h2>版本校对</h2>
+                        <h2>{refinement ? "精修预览" : "版本校对"}</h2>
                         <div role="group" aria-label="预览模式">
                             {(Object.keys(modes) as ReviewMode[]).map((mode) => (
-                                <button key={mode} type="button" aria-pressed={actualView === mode} disabled={!modes[mode]} onClick={() => setView(mode)}>
+                                <button key={mode} type="button" aria-pressed={actualView === mode} disabled={!modes[mode]} onClick={() => setView({ id: selected, mode })}>
                                     {mode}
                                 </button>
                             ))}
                         </div>
                     </div>
-                    <div className={actualView === "并排对比" ? "screen-review-pair" : ""}>
+                    <div className={paired || actualView === "并排对比" ? "screen-review-pair" : ""}>
+                        {paired && compareInput && (
+                            <figure>
+                                <Projection key={compareInput.id} item={compareInput} label={version(compareInput) + " 精修前"} mode="合成图" opacity={0} />
+                                <figcaption>
+                                    <strong>精修前</strong> · {version(compareInput)}
+                                </figcaption>
+                            </figure>
+                        )}
                         <figure>
-                            <Projection key={item.id} item={item} label={version(item) + " " + (actualView === "结构底图" || actualView === "生图原图" || actualView === "遮挡区域" ? actualView : "合成图")} mode={actualView} opacity={opacity} />
+                            <Projection key={item.id} item={item} label={version(item) + " " + imageLabel} mode={imageMode} opacity={opacity} />
                             <figcaption>
-                                {version(item)} {item.createdAt && new Date(item.createdAt).toLocaleString("zh-CN")}
+                                {paired && (
+                                    <>
+                                        <strong>精修后</strong> ·{" "}
+                                    </>
+                                )}
+                                {version(item)} {!paired && item.createdAt && new Date(item.createdAt).toLocaleString("zh-CN")}
+                                {paired && rawOnly && " · 尚未对位的原图"}
                                 {actualView === "遮挡区域" && " · 粉色标出套蒙版后明显变暗的内容"}
                                 {draft?.mask && !rawKey && !rawOnly && " · 此版本未保存套蒙版前的原图"}
                             </figcaption>
@@ -289,18 +368,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                     {refinementVersions.length > 0 && (
                         <section className="screen-refinement-versions" aria-label="精修版本">
                             <h3>精修版本</h3>
-                            <VersionRail
-                                key={baseId}
-                                results={refinementVersions}
-                                labels={versionLabels}
-                                selected={item.id}
-                                onSelect={(id) => {
-                                    setView("合成图");
-                                    onSelect(id);
-                                }}
-                                delivered={delivered}
-                                busy={busy}
-                            />
+                            <VersionRail key={baseId} results={refinementVersions} labels={versionLabels} selected={item.id} onSelect={onSelect} delivered={delivered} busy={busy} />
                         </section>
                     )}
                 </section>

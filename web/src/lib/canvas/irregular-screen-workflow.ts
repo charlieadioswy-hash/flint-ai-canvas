@@ -7,7 +7,8 @@ import type { ScreenGenerationSettings } from "./irregular-screen-model";
 import type { ControlNetBinding } from "./generation-contract.generated";
 import type { ScreenUVGeometry } from "./irregular-screen-geometry";
 
-export type ScreenProjectStep = 1 | 2 | 3 | 4 | 5;
+export const screenProjectSteps = ["上传屏幕结构图", "选择风格", "描述画面", "生成单帧", "精修", "扩精度与交付"] as const;
+export type ScreenProjectStep = 1 | 2 | 3 | 4 | 5 | 6;
 export type ScreenReviewCheck = "outline" | "overlap" | "seam";
 export const MAX_SCREEN_REFINEMENT_ROUNDS = 3;
 
@@ -133,7 +134,8 @@ export function applyScreenGenerationCompletion(scene: IrregularScreenScene, nod
     // Older documents saved the image and draft separately. Recover an unchanged submitted draft,
     // while keeping a later manual return to editing or a different version selection intact.
     const advance = draft.step === 4 && (finishing || canonicalize(draft) === canonicalize(snapshot.draft));
-    const drafts = advance ? { ...workflow.drafts, [owner]: { ...draft, step: 5 as const, selectedVersionId: taskId, completedSteps: [...new Set<ScreenProjectStep>([...(draft.completedSteps || []), 4])] } } : workflow.drafts;
+    // 首版留在生成页，用户可以继续精修或直接交付。
+    const drafts = advance ? { ...workflow.drafts, [owner]: { ...draft, selectedVersionId: taskId, completedSteps: [...new Set<ScreenProjectStep>([...(draft.completedSteps || []), 4])] } } : workflow.drafts;
     return { ...scene, workflow: { ...workflow, lastCompletedTaskId: taskId, drafts } };
 }
 

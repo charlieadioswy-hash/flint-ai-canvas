@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 
-test("异形屏制作台支持蒙版上传焦点、构图帮助和提示词编辑交互", () => {
+test("异形屏制作台支持蒙版上传焦点、风格选择、画面描述、构图帮助和提示词编辑交互", () => {
     const result = Bun.spawnSync([process.execPath, "test", "./test/fixtures/screen-wizard-prompt-editor.harness.tsx"], { cwd: resolve(import.meta.dir, ".."), timeout: 60000 });
     const output = new TextDecoder().decode(result.stdout) + new TextDecoder().decode(result.stderr);
     expect(result.exitCode, output).toBe(0);

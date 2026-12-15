@@ -1,14 +1,19 @@
 import { screenUVGeometryPrompt, type ScreenUVGeometry } from "./irregular-screen-geometry";
 
 export const maxLiblibScreenPromptCharacters = 2000;
+export const screenProductionStyles: readonly string[] = ["3D卡通", "次世代写实", "真人写实", "动画三渲二"];
+export const screenStyleTags: readonly string[] = ["可爱", "酷炫", "动物", "未来", "神话", "产品", "节日", "巨物化", "汽车"];
 
 export type ScreenWizardFields = {
     scene: string;
+    productionStyle?: string;
+    styleTags?: string[];
     visualStyle?: string;
     frameMaterial: string;
     frameShape: string;
     space: string;
     subject: string;
+    action?: string;
     traits: string[];
     position: string;
     scale: string;
@@ -18,6 +23,7 @@ export type ScreenWizardFields = {
     pop: boolean;
     useSubject: boolean;
     lighting: string;
+    atmosphere?: string;
     finish: string;
     /** Older drafts recorded whether their subject was sent to image generation. */
     referenceMode?: "joint" | "structure";
@@ -77,6 +83,8 @@ export function screenWizardAutomaticPrompt({ hasUV, geometry, geometryControlle
 export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string {
     const parts = [
         ["Scene", fields.scene],
+        ["Production style", fields.productionStyle || ""],
+        ["Style tags", fields.styleTags?.join(", ") || ""],
         ["Visual style", fields.visualStyle || ""],
         ["Space and depth", fields.space],
         ["Frame material", fields.frameMaterial],
@@ -84,6 +92,7 @@ export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string
         ...(fields.useSubject
             ? [
                   ["Subject", fields.subject],
+                  ["Action", fields.action || ""],
                   ["Subject position", fields.position],
                   ["Subject scale", fields.scale],
                   ["Foreground", fields.foreground],
@@ -92,6 +101,7 @@ export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string
               ]
             : []),
         ["Lighting", fields.lighting],
+        ["Atmosphere", fields.atmosphere || ""],
         ["Surface finish", fields.finish],
     ];
     const text = parts.filter(([, value]) => value.trim()).map(([key, value]) => key + ": " + value.trim());
@@ -100,7 +110,7 @@ export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string
 }
 
 export function screenWizardStepIssue(step: number, fields: ScreenWizardFields, hasUV: boolean): string | undefined {
-    if (step === 1 && !hasUV) return "请上传屏幕线稿图或透明蒙版。";
+    if (step === 1 && !hasUV) return "请上传屏幕结构图或透明蒙版。";
     if (fields.legacyPrompt.trim()) return;
-    if (step === 2 && !fields.scene.trim()) return "请填写场景主题。";
+    if (step === 3 && !fields.scene.trim()) return "请填写画面主题。";
 }

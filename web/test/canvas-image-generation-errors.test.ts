@@ -37,7 +37,7 @@ afterEach(() => {
 
 type Outcome = "succeeded" | "queued-disconnected" | "running-disconnected" | "failed" | "cancelled" | "submission-failed" | "ack-after-result" | "ack-before-result";
 
-async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] = CanvasNodeType.Text, sourceMetadata: CanvasNodeData["metadata"] = {}, projectId = "") {
+async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] = CanvasNodeType.Text, sourceMetadata: CanvasNodeData["metadata"] = {}, projectId = "", neighbors: CanvasNodeData[] = []) {
     Object.defineProperty(globalThis, "window", { configurable: true, value: Object.assign(new EventTarget(), { setTimeout, clearTimeout, localStorage: { getItem: () => null } }) });
     const channel = createModelChannel({
         id: "fixture",
@@ -50,7 +50,7 @@ async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] =
     });
     const model = encodeChannelModel(channel.id, "image-model");
     const source: CanvasNodeData = { id: "source", type: sourceType, title: "source", position: { x: 0, y: 0 }, width: 320, height: 180, metadata: sourceMetadata };
-    let nodes = [source];
+    let nodes = [source, ...neighbors];
     let connections: CanvasGenerationExecution["canvasConnections"] = [];
     const tasks: GenerationTask[] = [];
     const submittedNodeIds: string[] = [];
@@ -206,13 +206,15 @@ async function harness(outcomes: Outcome[], sourceType: CanvasNodeData["type"] =
 test("full canvas regeneration keeps the original screen version and never attaches its settings to the new task", async () => {
     const snapshot = { draft: emptyScreenWorkflow().drafts.main, modelLabel: "Previous model", prompt: "Silver sculpture", createdAt: "2026-01-01" };
     const original = { status: "success" as const, taskId: "screen-task", storageKey: "resource:old-screen", assetId: "old-screen", generationEffectKeys: ["attach:screen-task:node:source:0"], screenVersionSnapshot: snapshot };
-    const h = await harness(["succeeded"], CanvasNodeType.Image, original);
+    const neighbor = { id: "refined", type: CanvasNodeType.Image, title: "精修图", position: { x: 400, y: 0 }, width: 640, height: 360 };
+    const h = await harness(["succeeded"], CanvasNodeType.Image, original, "", [neighbor]);
     expect(h.submittedNodeIds).toEqual(["source"]);
     expect(h.node(0).metadata).toMatchObject({ status: "success", taskId: "task-0", storageKey: "resource:task-0" });
     expect(h.node(0).metadata?.screenVersionSnapshot).toBeUndefined();
     const retained = h.nodes().filter((node) => node.metadata?.taskId === "screen-task");
     expect(retained).toHaveLength(1);
     expect(retained[0].id).not.toBe("source");
+    expect(retained[0].position.x >= neighbor.position.x + neighbor.width || retained[0].position.y >= neighbor.position.y + neighbor.height).toBe(true);
     expect(retained[0].metadata).toMatchObject({ screenVersionSnapshot: snapshot, status: "success", assetId: "old-screen", storageKey: "resource:old-screen" });
     expect(retained[0].metadata?.generationEffectKeys).toBeUndefined();
 });

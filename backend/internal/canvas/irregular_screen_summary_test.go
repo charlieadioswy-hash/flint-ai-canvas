@@ -6,6 +6,22 @@ import (
 	"testing"
 )
 
+func TestScreenLibrarySummaryIncludesDeliveryStep(t *testing.T) {
+	for _, step := range []int{5, 6, 7} {
+		var scene screenLibraryScene
+		if err := json.Unmarshal([]byte(fmt.Sprintf(`{"workflow":{"activeDraftId":"main","drafts":{"main":{"step":%d}}}}`, step)), &scene); err != nil {
+			t.Fatal(err)
+		}
+		want := step
+		if step > 6 {
+			want = 0
+		}
+		if got := summarizeScreenScene(scene, nil).Step; got != want {
+			t.Fatalf("draft step %d: got %d, want %d", step, got, want)
+		}
+	}
+}
+
 func TestScreenLibrarySummaryDateOnlyImportAmongFourVersions(t *testing.T) {
 	var nodes []map[string]any
 	for i, stamp := range []string{"2026-11-27T09:00:00Z", "2026-11-28T09:00:00Z", "2026-11-29T23:59:59Z", "2026-11-30"} {
