@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterAll, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
 
 const browser = new Window({ url: "http://localhost/projects/project" });
@@ -8,6 +8,8 @@ for (const [key, value] of Object.entries({
     document: browser.document,
     navigator: browser.navigator,
     HTMLElement: browser.HTMLElement,
+    SVGElement: browser.SVGElement,
+    getComputedStyle: browser.getComputedStyle.bind(browser),
     Element: browser.Element,
     Node: browser.Node,
     IS_REACT_ACT_ENVIRONMENT: true,
@@ -38,7 +40,8 @@ const media = {
     addEventListener: (_event: string, listener: () => void) => mediaListeners.add(listener),
     removeEventListener: (_event: string, listener: () => void) => mediaListeners.delete(listener),
 };
-browser.matchMedia = (() => media) as unknown as typeof browser.matchMedia;
+const matchMedia = browser.matchMedia.bind(browser);
+browser.matchMedia = ((query: string) => (query === "(min-width: 1024px)" ? media : matchMedia(query))) as typeof browser.matchMedia;
 
 async function advance(ms: number) {
     await act(() => {
@@ -268,5 +271,66 @@ test("移动端保持完整菜单，跨断点时重新按桌面计时", async ()
         expect(timers.size).toBe(0);
     } finally {
         await view.close();
+    }
+});
+
+test("短剧作品从顶栏返回列表，简易单集制作从手机侧栏回到创作首页", async () => {
+    mock.module("@/components/auth/auth-login-link", () => ({ AuthLoginLink: () => null }));
+    mock.module("@/components/layout/banner-announcements-slider", () => ({ BannerAnnouncementsSlider: () => null }));
+    mock.module("@/components/layout/workspace-account-menu", () => ({ WorkspaceAccountMenu: () => null }));
+    mock.module("@/components/layout/workspace-wallet-modal", () => ({ WorkspaceWalletHost: () => null }));
+    mock.module("@/components/layout/workspace-storage-limit-notice", () => ({ WorkspaceStorageLimitNotice: () => null }));
+    mock.module("@/components/layout/generation-success-notifier", () => ({ GenerationSuccessNotifier: () => null }));
+    mock.module("@/components/layout/model-setup-guide", () => ({ ModelSetupGuide: () => null }));
+    const { createMemoryRouter, RouterProvider } = await import("react-router");
+    const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
+    const { AppWorkspaceShell } = await import("@/components/layout/app-top-nav");
+    const { DramaProjectTopbar } = await import("@/pages/projects/studio/project-topbar");
+    const client = new QueryClient();
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    browser.innerWidth = 1440;
+    const router = createMemoryRouter(
+        [
+            {
+                path: "/projects/:projectId/*",
+                element: (
+                    <AppWorkspaceShell>
+                        <DramaProjectTopbar name="短剧" stage="分镜" />
+                    </AppWorkspaceShell>
+                ),
+            },
+            { path: "/projects", element: <div>短剧列表</div> },
+            { path: "/", element: <div>创作首页</div> },
+        ],
+        { initialEntries: ["/projects/p"] },
+    );
+    try {
+        await act(() =>
+            root.render(
+                <QueryClientProvider client={client}>
+                    <RouterProvider router={router} />
+                </QueryClientProvider>,
+            ),
+        );
+        const sidebar = host.querySelector(".app-workspace-sidebar");
+        expect(sidebar).not.toBeNull();
+        await act(() => sidebar!.querySelector<HTMLButtonElement>("[data-workspace-sidebar-toggle]")!.click());
+        expect(sidebar!.classList.contains("is-collapsed")).toBe(true);
+        await act(() => host.querySelector<HTMLAnchorElement>('.app-workspace-topbar a[aria-label="返回短剧列表"]')!.click());
+        expect(router.state.location.pathname).toBe("/projects");
+
+        browser.innerWidth = 390;
+        await act(() => router.navigate("/projects/p/e/ep"));
+        expect(host.querySelector('.app-workspace-topbar a[aria-label="返回短剧列表"]')).not.toBeNull();
+        await act(() => host.querySelector<HTMLButtonElement>(".app-workspace-mobile-menu")!.click());
+        await act(() => host.querySelector<HTMLAnchorElement>(".app-workspace-sidebar.is-mobile-expanded .app-workspace-sidebar-brand-button")!.click());
+        expect(router.state.location.pathname + router.state.location.search).toBe("/?conversation=home");
+    } finally {
+        await act(() => root.unmount());
+        router.dispose();
+        client.clear();
+        host.remove();
     }
 });

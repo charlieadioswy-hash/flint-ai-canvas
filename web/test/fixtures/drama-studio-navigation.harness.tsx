@@ -118,7 +118,7 @@ mock.module("@/services/api/drama", () => ({
     writeDramaSegmentPrompts: noopRequest,
     updateDramaShot: noopRequest,
 }));
-const episode = { id: "episode", projectId: "project", number: 1, title: "序章", stage: "review", stats: { segments: 1 }, shotCount: 1 };
+const episode = { id: "episode", projectId: "project", number: 1, title: "序章", stage: "review", stats: { segments: 1 }, shotCount: 1, awaitingMedia: false };
 const summary = {
     project: { id: "project", name: "真实制作台导航" },
     production: { status: "running", chapterCount: 1, guideStep: "completed", planDone: true, settings: { assets: { characterRatio: "9:16" }, models: { video: {} }, reviewMode: "auto" } },
@@ -166,6 +166,7 @@ async function fixture(search: string) {
                 <MemoryRouter initialEntries={[`/projects/project/e/episode?${search}`]}>
                     <Location />
                     <Routes>
+                        <Route path="/projects" element={null} />
                         <Route path="/projects/:projectId/e/:episodeId" element={<DramaStudioPage />} />
                     </Routes>
                 </MemoryRouter>
@@ -217,6 +218,24 @@ for (const search of ["tab=script", "tab=final", "view=cast", "view=inbox", "vie
         }
     });
 }
+
+test("单集成片深链在有待生成视频时可从详细制作台返回作品列表", async () => {
+    episode.awaitingMedia = true;
+    const view = await fixture("tab=final");
+    try {
+        expect(view.host.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe("成片");
+        expect(view.host.querySelector('button[aria-label="待生成内容 · 1 集"]')).not.toBeNull();
+        const back = view.host.querySelector<HTMLAnchorElement>('a[aria-label="返回作品列表"]');
+        expect(back).not.toBeNull();
+        await act(() => back!.click());
+        const location = view.host.querySelector("[data-location]")!;
+        expect(location.getAttribute("data-pathname")).toBe("/projects");
+        expect(location.textContent).toBe("");
+    } finally {
+        episode.awaitingMedia = false;
+        await view.close();
+    }
+});
 
 test("确认本集后进入分镜，提示用户逐镜生成", async () => {
     summary.production.settings.reviewMode = "every";

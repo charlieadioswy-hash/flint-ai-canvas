@@ -1094,8 +1094,8 @@
 }
 .drama-topbar {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-    grid-template-areas: "context stages controls";
+    grid-template-columns: max-content minmax(0, 1fr) auto auto auto;
+    grid-template-areas: "back title progress views actions";
     align-items: center;
     gap: var(--space-1) var(--space-3);
     min-height: 58px;
@@ -1103,17 +1103,11 @@
     border-bottom: 1px solid var(--drama-line);
     min-width: 0;
 }
-.drama-topbar-context {
-    grid-area: context;
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    gap: var(--space-2);
-}
-.drama-topbar-context > a {
-    flex: none;
+.drama-topbar > a {
+    grid-area: back;
 }
 .drama-topbar-title {
+    grid-area: title;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1144,6 +1138,7 @@
     text-overflow: ellipsis;
 }
 .drama-topbar-progress {
+    grid-area: progress;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -1166,32 +1161,13 @@
     background: linear-gradient(90deg, var(--drama-run), color-mix(in oklab, var(--drama-run) 60%, var(--drama-ok)));
     transition: transform 250ms var(--motion-ease-out);
 }
-.drama-topbar-controls {
-    grid-area: controls;
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: var(--space-2);
-    min-width: 0;
-}
 .drama-topbar-actions {
     grid-area: actions;
     justify-self: end;
     display: flex;
-    flex: none;
     align-items: center;
-    gap: 2px;
-    padding-right: var(--space-2);
-    border-right: 1px solid var(--drama-line);
-}
-.drama-topbar-tools {
-    grid-area: tools;
-    display: flex;
-    align-items: center;
-    justify-self: end;
-    min-width: 0;
+    gap: var(--space-1);
     max-width: 100%;
-    gap: var(--space-2);
 }
 .drama-topbar .drama-topbar-icon {
     --ant-btn-border-width: 0px;
@@ -1273,26 +1249,37 @@
     background: var(--drama-err);
     color: #fff;
 }
-@container drama-studio (max-width: 1450px) {
+@container drama-studio (max-width: 1600px) {
+    .drama-topbar {
+        grid-template-columns: max-content minmax(0, 1fr) auto auto;
+        grid-template-areas: "back title views actions";
+    }
     .drama-topbar-progress {
         display: none;
     }
 }
 @container drama-studio (max-width: 1320px) {
     .drama-topbar {
-        grid-template-columns: minmax(0, 1fr) auto;
-        grid-template-areas: "context controls" "stages stages";
         column-gap: var(--space-2);
+    }
+    .drama-topbar-action-label {
+        display: none;
+    }
+    .drama-topbar-actions .ant-btn {
+        padding-inline: var(--space-2);
+    }
+}
+@container drama-studio (max-width: 1024px) {
+    .drama-topbar {
+        grid-template-columns: max-content minmax(0, 1fr) auto;
+        grid-template-areas: "back title actions" "views views views";
     }
 }
 @container drama-studio (max-width: 640px) {
     .drama-topbar {
-        grid-template-areas: "context tools" "actions actions" "stages stages";
-        grid-template-rows: minmax(var(--space-12), auto) minmax(var(--space-10), auto) auto;
+        grid-template-columns: max-content minmax(0, 1fr);
+        grid-template-areas: "back title" "views views" "actions actions";
         padding: var(--space-1) var(--space-2);
-    }
-    .drama-topbar-controls {
-        display: contents;
     }
     .drama-topbar-title {
         flex-direction: column;
@@ -1303,16 +1290,17 @@
         max-width: 100%;
         font-size: var(--fs-body);
     }
-    .drama-topbar-context .drama-topbar-icon {
+    .drama-topbar > a {
         width: var(--space-10);
         height: var(--space-10);
     }
-    .drama-topbar .drama-topbar-command {
-        min-width: var(--space-10);
-        height: var(--space-10);
+    .drama-topbar-actions {
+        justify-self: center;
+        flex-wrap: wrap;
+        justify-content: center;
     }
-    .drama-topbar-tools {
-        max-width: min(66cqi, 20rem);
+    .drama-topbar-actions .drama-batch-trigger strong {
+        display: none;
     }
 }
 
@@ -2023,10 +2011,11 @@
 
 /* 顶栏视图导航：制作 / 角色与场景 / 待处理 / 设置 */
 .drama-nav {
+    grid-area: views;
+    justify-self: center;
     display: flex;
     align-items: center;
     gap: 2px;
-    margin-left: 12px;
     padding: 4px;
     border-radius: var(--radius-lg);
     background: var(--drama-sunken);
@@ -2068,7 +2057,7 @@
     background: var(--drama-err);
     color: #fff;
 }
-@media (max-width: 900px) {
+@container drama-studio (max-width: 900px) {
     .drama-nav-item {
         padding: 0 8px;
     }
@@ -2076,12 +2065,10 @@
         display: none;
     }
 }
-@media (max-width: 720px) {
+@container drama-studio (max-width: 720px) {
     .drama-nav {
-        order: 1;
-        flex: 1 1 100%;
         min-width: 0;
-        margin-left: 0;
+        max-width: 100%;
         overflow-x: auto;
         scrollbar-width: none;
     }
@@ -6532,9 +6519,6 @@
     }
 }
 @container drama-studio (max-width: 360px) {
-    .drama-topbar-tools {
-        gap: var(--space-half);
-    }
     .drama-stage-nav-item {
         padding-inline: var(--space-1);
     }

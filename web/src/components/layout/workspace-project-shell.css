@@ -73,7 +73,7 @@
         grid-template-columns: auto minmax(0, 1fr) auto;
     }
 
-    .app-user-workspace .app-workspace-shell.is-project-workspace .app-workspace-mobile-menu {
+    .app-user-workspace .app-workspace-shell.is-project-workspace .app-workspace-topbar:has(.drama-project-topbar) .app-workspace-mobile-menu {
         grid-area: menu;
     }
 }
