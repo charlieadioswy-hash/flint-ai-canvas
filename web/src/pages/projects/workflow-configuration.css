@@ -344,11 +344,11 @@
 
 .drama-workflow-style-check {
     position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: var(--space-5);
-    height: var(--space-5);
+    top: var(--space-2);
+    right: var(--space-2);
+    width: var(--space-6);
+    height: var(--space-6);
+    box-shadow: 0 1px 5px #0004;
     padding: var(--space-1);
     border-radius: 50%;
     background: var(--control-check-bg);

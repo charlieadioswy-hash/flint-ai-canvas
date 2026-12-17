@@ -2416,3 +2416,50 @@ test("切账号或卸载后迟到的重名失败不打开恢复窗或产生通�
         }
     }
 });
+
+test("套用武侠江湖模板后按真人剧预设创建，保留画风提示词", async () => {
+    resetFixture();
+    const { findDramaStyle } = await import("@/lib/drama/drama-styles");
+    const style = findDramaStyle("live-wuxia")!;
+    const templateEntry: { current: ((item: import("@/pages/projects/drama-templates").DramaTemplate) => void) | null } = { current: null };
+    const view = await mount(() => createElement(DramaWorkflowEntry, { templateEntry }), summaryOf("project-a", 1));
+    try {
+        await act(async () => {
+            templateEntry.current!({ type: "live_action", label: "真人剧", style });
+            await settle();
+        });
+        expect(view.container.querySelector(".drama-entry-chooser")?.textContent).toContain("武侠江湖");
+        expect(createCalls).toHaveLength(0);
+        await tap(view.container, "从剧本开始");
+        await edit(field(view.container, "短剧正文"), "第1集\n江湖中忽然下起了雪。");
+        await tap(view.container, "保存并确认正文");
+        expect(createCalls[0].settings).toMatchObject({ dramaType: "live_action", styleName: style.name, stylePrompt: style.prompt, styleSelection: { mode: "preset", presetId: style.id } });
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("模板进入创建剧集时直接确认画风，改画幅不会还原为默认画风", async () => {
+    resetFixture();
+    const initial = summaryOf("project-a", 4);
+    const { findDramaStyle } = await import("@/lib/drama/drama-styles");
+    const style = findDramaStyle("3d-mecha")!;
+    const preset = { dramaType: "comic", styleName: style.name, stylePrompt: style.prompt, styleSelection: { mode: "preset", presetId: style.id } } as const;
+    Object.assign(initial.production.settings, preset, { aspectRatio: "9:16" });
+    projectSettings.set("project-a", initial.production.settings);
+    const view = await mount((props) => createElement(WorkflowSourceReview, props), initial);
+    try {
+        await tap(view.container, "创建剧集");
+        const dialog = creationDialog(view.container);
+        expect(dialog.querySelector(".drama-source-type-card")).toBeNull();
+        expect(dialog.querySelector('[aria-label="已选画风"]')?.textContent).toContain(style.name);
+        await act(async () => {
+            dialog.querySelector<HTMLInputElement>('input[value="16:9"]')!.click();
+            await settle();
+        });
+        await tap(dialog, "新建");
+        expect(settingsWrites[0].input.settings).toMatchObject({ ...preset, aspectRatio: "16:9" });
+    } finally {
+        await view.dispose();
+    }
+});

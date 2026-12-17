@@ -1,0 +1,36 @@
+FLINTWALK short-drama style studies, 2026-12-17
+Chinese style descriptions adapted from Neons Style Explorer (styles_v2),
+https://github.com/Neon-Sparks/ComfyUI-NeonsStyleExplorer/tree/6855c876691c9b0bb4f6c67fd0630d4f1068b939/styles_v2
+
+art-indigo: print.indigo_gold_woodblock_stipple
+live-split: cinema.crimson_cobalt_neon_noir
+art-lantern: craft.amber_indigo_papercut_wash
+live-honey: photo.dappled_golden_sunbeam
+art-vermilion: print.chiaroscuro_woodcut
+live-ice: photo.cyan_rim_lit_noir_haze
+art-neon: craft.neon_backlit_paper_layers
+live-silver: cinema.classic_film_noir
+
+Preview images are locally color-graded illustrations based on existing project assets, not upstream images. The following notice covers the referenced style text only.
+
+MIT License
+
+Copyright (c) 2026 Neons Style Explorer contributors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
