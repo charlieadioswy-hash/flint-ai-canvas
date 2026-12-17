@@ -1,8 +1,8 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { type Ref, useImperativeHandle, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { TextAreaRef } from "antd/es/input/TextArea";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, type InputRef } from "antd";
-import { ArrowLeft, Check, ChevronRight, Clapperboard, FileText, PencilLine, ScrollText, Upload } from "lucide-react";
+import { ArrowUpRight, ArrowLeft, Check, ChevronRight, Clapperboard, FileText, PencilLine, ScrollText, Upload } from "lucide-react";
 import { useNavigate } from "react-router";
 
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -19,6 +19,7 @@ import { useDramaModelCatalog } from "./drama-model-picker";
 import { SOURCE_FORMAT_LABEL } from "./drama-shared";
 import { DRAMA_TYPE_OPTIONS, dramaPresetSettings } from "./drama-style-selection";
 import { DRAMA_SOURCE_FILE_MAX_BYTES, formatDramaSourceFileSize, readDramaSourceFile } from "./drama-source-file";
+import type { DramaTemplate } from "./drama-templates";
 import { WorkflowIdea } from "./workflow-idea";
 import { WorkflowCanvasEntry } from "./workflow-canvas-entry";
 import { WorkflowImportEpisodes } from "./workflow-import-episodes";
@@ -35,7 +36,7 @@ const SOURCE_START = { novel: "从小说开始", script: "从剧本开始", stor
 const SOURCE_DETAIL = { novel: "上传小说，改编创作漫剧", script: "上传已有剧本创作漫剧", storyboard: "直接从分镜开始创作漫剧" };
 type EntryMode = "script" | "series" | "canvas";
 
-type EntryProps = { initialFile?: File; focusInput?: boolean };
+type EntryProps = { initialFile?: File; focusInput?: boolean; defaultMode?: EntryMode; templateEntry?: Ref<(item: DramaTemplate) => void> };
 type ImportSource = Pick<CreateDramaInput, "chapters" | "referenceText" | "sourceFormat">;
 
 function parseImportSource(text: string, format?: DramaSourceFormat): ImportSource {
@@ -52,13 +53,16 @@ export function DramaWorkflowEntry(props: EntryProps) {
     return <WorkflowEntry key={userId} {...props} initialFile={fileOwner.current.userId === userId ? props.initialFile : undefined} userId={userId} />;
 }
 
-function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps & { userId: string }) {
+function WorkflowEntry({ initialFile, focusInput = false, defaultMode = "script", templateEntry, userId }: EntryProps & { userId: string }) {
     const navigate = useNavigate();
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const entryId = useId();
-    const [entryMode, setEntryMode] = useState<EntryMode>("script");
+    const [entryMode, setEntryMode] = useState<EntryMode>(defaultMode);
     const [sourceChooser, setSourceChooser] = useState(false);
+    const [pendingTemplate, setPendingTemplate] = useState<DramaTemplate>();
+    const [chosenTemplate, setChosenTemplate] = useState<DramaTemplate>();
+    const entryRef = useRef<HTMLElement>(null);
     const [seriesSource, setSeriesSource] = useState(false);
     const [inputMode, setInputMode] = useState<"upload" | "paste">(focusInput ? "paste" : "upload");
     const [dramaType, setDramaType] = useState<(typeof DRAMA_TYPE_OPTIONS)[number]["value"]>("comic");
@@ -66,7 +70,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
     const [canvasBusy, setCanvasBusy] = useState(false);
     const canvasConfirmation = useRef<((confirmed: boolean) => void) | null>(null);
     const inputModality = useRef<"keyboard" | "pointer">("keyboard");
-    const lastSourceMode = useRef<EntryMode>("script");
+    const lastSourceMode = useRef<EntryMode>(defaultMode);
     const [chosenFormat, setFormat] = useState<DramaSourceFormat>();
     const format = chosenFormat || "novel";
     const [text, setText] = useState("");
@@ -114,7 +118,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
         const { defaults, options } = catalog.data;
         const fitting = options.video.filter((item) => dramaVideoOptionFits(item, "9:16"));
         const video = fitting.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(defaults.video)) || fitting[0];
-        const style = defaultDramaStyleForType(dramaType);
+        const style = chosenTemplate?.type === dramaType ? chosenTemplate.style : defaultDramaStyleForType(dramaType);
         return {
             dramaType,
             aspectRatio: "9:16",
@@ -130,7 +134,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
             models: { ...defaults, video: video?.choice || defaults.video },
             assets: assetSettings,
         };
-    }, [catalog.data, assets.data, dramaType]);
+    }, [catalog.data, assets.data, dramaType, chosenTemplate]);
     const create = useMutation({
         mutationFn: async (name: string) => {
             if (!current()) throw new Error("登录状态已变更，请重新操作");
@@ -236,6 +240,15 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
     const ready = Boolean(entryMode !== "canvas" && text.trim() && settings && !problem && !sourceFrozen);
     const sourcePage = entryMode === "series" && seriesSource;
     const selectedType = DRAMA_TYPE_OPTIONS.find((item) => item.value === dramaType)!;
+    useImperativeHandle(templateEntry, () => (item) => {
+        if (!current() || sourceFrozen || creating.current) return;
+        setPendingTemplate(item);
+        setSourceChooser(true);
+    });
+    const closeChooser = () => {
+        setPendingTemplate(undefined);
+        setSourceChooser(false);
+    };
     const adjustEpisodes = () => {
         try {
             setEpisodeEditor(reviewedSource || parseImportSource(text.trim(), chosenFormat));
@@ -290,6 +303,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
     return (
         <section
             className={`drama-workflow-entry drama-entry-home${sourcePage ? " is-source-page" : ""}`}
+            ref={entryRef}
             aria-label="导入短剧正文"
             onPointerDownCapture={(event) => {
                 inputModality.current = "pointer";
@@ -369,7 +383,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                 ) : null}
             </AppModal>
             <div className="drama-workflow-entry-heading" hidden={sourcePage}>
-                <h2>一键生成，剧现精彩</h2>
+                <h2>导演，今天拍点什么？</h2>
             </div>
             <div className="drama-entry-tabs" role="tablist" aria-label="创作入口" hidden={sourcePage}>
                 {(
@@ -394,6 +408,7 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                             if (value !== "canvas") lastSourceMode.current = value;
                         }}
                     >
+                        {value === "script" ? <ScrollText aria-hidden /> : value === "series" ? <Clapperboard aria-hidden /> : <PencilLine aria-hidden />}
                         {label}
                     </button>
                 ))}
@@ -409,22 +424,24 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                             disabled={sourceFrozen}
                             onClick={() => {
                                 if (creating.current || sourceFrozen) return;
+                                setChosenTemplate(undefined);
                                 setDramaType(value);
                                 setSourceChooser(true);
                             }}
                         >
                             <img className="drama-entry-type-cover" src={cover} alt="" width={1024} height={512} draggable={false} />
                             <span className="drama-entry-type-label">{label}</span>
-                            <span className="sr-only">{detail}</span>
+                            <span className="drama-entry-type-detail">{detail}</span>
+                            <ArrowUpRight className="drama-entry-type-arrow" aria-hidden />
                         </button>
                     ))}
                 </div>
-                <AppModal open={sourceChooser && entryMode === "series"} onCancel={() => setSourceChooser(false)} footer={null} title={null} width={448} centered flush className="drama-entry-source-modal" aria-label="选择创作方式">
+                <AppModal open={sourceChooser} onCancel={closeChooser} footer={null} title={null} width={448} centered flush className="drama-entry-source-modal" aria-label="选择创作方式">
                     <div className="drama-entry-chooser">
                         <header>
-                            <img className="drama-entry-chooser-icon" src={selectedType.cover} alt="" />
+                            <img className="drama-entry-chooser-icon" src={pendingTemplate?.style.cover ?? selectedType.cover} alt="" />
                             <div>
-                                <h3>{selectedType.label}</h3>
+                                <h3>{pendingTemplate ? `${pendingTemplate.label} · ${pendingTemplate.style.name}` : selectedType.label}</h3>
                                 <p>请选择创作方式</p>
                             </div>
                         </header>
@@ -438,13 +455,20 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                                         if (creating.current || sourceFrozen) return;
                                         if (chosenFormat !== value) setReviewedSource(undefined);
                                         setFormat(value);
+                                        setChosenTemplate(pendingTemplate);
+                                        if (pendingTemplate) {
+                                            setDramaType(pendingTemplate.type);
+                                            setEntryMode("series");
+                                            lastSourceMode.current = "series";
+                                            window.requestAnimationFrame(() => entryRef.current?.scrollIntoView?.({ block: "start" }));
+                                        }
                                         setSeriesSource(true);
-                                        setSourceChooser(false);
+                                        closeChooser();
                                     }}
                                 >
                                     <span>
                                         <strong>{SOURCE_START[value]}</strong>
-                                        <small>{SOURCE_DETAIL[value]}</small>
+                                        <small>{SOURCE_DETAIL[value].replace("漫剧", pendingTemplate?.label ?? selectedType.label)}</small>
                                     </span>
                                     <ChevronRight aria-hidden="true" />
                                 </button>
@@ -466,11 +490,22 @@ function WorkflowEntry({ initialFile, focusInput = false, userId }: EntryProps &
                         </nav>
                     ) : null}
                     <div className="drama-entry-source-heading" hidden={!sourcePage}>
-                        <Button type="text" icon={<ArrowLeft className="size-4" />} disabled={sourceFrozen} onClick={() => setSeriesSource(false)}>
+                        <Button
+                            type="text"
+                            icon={<ArrowLeft className="size-4" />}
+                            disabled={sourceFrozen}
+                            onClick={() => {
+                                setSeriesSource(false);
+                                setChosenTemplate(undefined);
+                            }}
+                        >
                             返回
                         </Button>
                         <div>
-                            <h3>{SOURCE_START[format]}</h3>
+                            <h3>
+                                {SOURCE_START[format]}
+                                {chosenTemplate && ` · ${chosenTemplate.style.name}`}
+                            </h3>
                             <p>上传符合规定格式的{SOURCE_FORMAT_LABEL[format].title}后，确认正文，进入剧本格式。</p>
                         </div>
                     </div>

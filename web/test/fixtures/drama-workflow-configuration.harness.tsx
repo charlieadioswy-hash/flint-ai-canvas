@@ -272,3 +272,25 @@ test("剧集类型限定预设风格，仍可套用我的风格", async () => {
         await view.close();
     }
 });
+
+for (const [dramaType, id] of [
+    ["comic", "3d-myth"],
+    ["live_action", "live-wuxia"],
+] as const) {
+    test(`已保存的 ${id} 预设在风格设置中首位勾选且可改选`, async () => {
+        const preset = findDramaStyle(id)!;
+        const view = await mount({ ...baseSettings, dramaType, styleName: preset.name, stylePrompt: preset.prompt, styleSelection: { mode: "preset", presetId: id } }, {});
+        try {
+            const cards = [...view.host.querySelectorAll<HTMLButtonElement>(".drama-workflow-style-options button")];
+            expect(cards[0].textContent).toContain(preset.name);
+            expect(cards[0].getAttribute("aria-pressed")).toBe("true");
+            expect(cards[0].querySelector(".drama-workflow-style-check")).not.toBeNull();
+            expect(cards.filter((card) => card.getAttribute("aria-pressed") === "true")).toHaveLength(1);
+            expect(view.changes).toHaveLength(0);
+            await click(cards[1]);
+            expect(view.changes.at(-1)?.styleName).toBe(cards[1].textContent?.trim());
+        } finally {
+            await view.close();
+        }
+    });
+}

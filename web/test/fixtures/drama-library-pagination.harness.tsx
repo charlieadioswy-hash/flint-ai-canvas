@@ -5,6 +5,16 @@ import type { DramaListItem, DramaListPage, DramaStatus } from "@/services/api/d
 
 const browser = new Window({ url: "http://localhost/projects" });
 let containerWidth = 1200;
+let reachBottom: (() => void) | undefined;
+class TemplateObserver {
+    constructor(private callback: (entries: { isIntersecting: boolean }[]) => void) {}
+    observe(target: Element) {
+        if (target.classList.contains("drama-template-trigger")) reachBottom = () => this.callback([{ isIntersecting: true }]);
+    }
+    disconnect() {
+        reachBottom = undefined;
+    }
+}
 const observers = new Set<TestResizeObserver>();
 class TestResizeObserver {
     elements = new Set<Element>();
@@ -28,6 +38,7 @@ class TestResizeObserver {
 }
 for (const [key, value] of Object.entries({
     window: browser,
+    localStorage: browser.localStorage,
     document: browser.document,
     navigator: browser.navigator,
     HTMLElement: browser.HTMLElement,
@@ -38,6 +49,7 @@ for (const [key, value] of Object.entries({
     SVGElement: browser.SVGElement,
     Event: browser.Event,
     ResizeObserver: TestResizeObserver,
+    IntersectionObserver: TemplateObserver,
     getComputedStyle: browser.getComputedStyle.bind(browser),
     IS_REACT_ACT_ENVIRONMENT: true,
 }))
@@ -65,6 +77,8 @@ function Box({ children, className }: { children?: ReactNode; className?: string
     return <div className={className}>{children}</div>;
 }
 
+mock.module("@/stores/use-user-store", () => ({ useUserStore: () => "template-test" }));
+mock.module("@/pages/projects/style-detail-modal", () => ({ DramaStyleDetailModal: () => null }));
 mock.module("antd", () => ({
     App: { useApp: () => ({ message: { success: noop, error: noop }, modal: { confirm: (value: { onOk: () => Promise<unknown> }) => confirms.push(value) } }) },
     Input: ({ prefix: _prefix, allowClear: _allowClear, ...props }: Record<string, unknown>) => createElement("input", props),
@@ -331,6 +345,37 @@ test("删除末页最后一部后返回有效页，一页作品也保留分页�
         expect(nav.dataset.total).toBe("15");
         expect(nav.dataset.alwaysShow).toBe("true");
         expect(view.host.querySelector<HTMLButtonElement>('button[aria-label="下一页"]')?.disabled).toBe(true);
+    } finally {
+        await view.close();
+    }
+});
+
+test("画风模板支持分类和收藏，不计作用户作品", async () => {
+    seed(0, 500);
+    const view = await mount();
+    try {
+        expect(view.host.querySelectorAll(".drama-samples img")).toHaveLength(12);
+        expect(view.host.querySelector(".drama-template-caption strong")?.textContent).toBe("靛金山海");
+        expect(view.host.querySelectorAll(".drama-template-type time")).toHaveLength(8);
+        expect(view.host.textContent).not.toContain("查看更多画风");
+        await act(async () => reachBottom!());
+        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(24);
+        await act(async () => reachBottom!());
+        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(36);
+        for (let i = 0; i < 4; i++) await act(async () => reachBottom!());
+        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(78);
+        expect(reachBottom).toBeUndefined();
+        const filters = view.host.querySelectorAll<HTMLButtonElement>(".drama-template-filters button");
+        await click(filters[2]);
+        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(12);
+        expect([...view.host.querySelectorAll(".drama-template-type")].every((el) => el.firstChild?.textContent === "真人剧")).toBe(true);
+        await click(view.host.querySelector<HTMLButtonElement>(".drama-template-heart")!);
+        await click(filters[3]);
+        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(1);
+        await click(view.host.querySelector<HTMLButtonElement>(".drama-template-heart")!);
+        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(0);
+        expect(cards(view.host)).toEqual([]);
+        expect(view.host.querySelector('[aria-label="作品分页"]')).toBeNull();
     } finally {
         await view.close();
     }

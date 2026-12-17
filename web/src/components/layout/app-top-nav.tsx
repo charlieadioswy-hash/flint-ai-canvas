@@ -41,7 +41,8 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
     const showGlobalTopBar = !hideChrome;
     const spatialWorkbench = isSpatialWorkbenchPath(pathname);
     const creationWorkspace = pagePath === "/" || pagePath === "/create";
-    const studioAurora = !hideChrome && !spatialWorkbench && !creationWorkspace && !pathname.startsWith("/login") && !pathname.startsWith("/register");
+    const creationBackdrop = creationWorkspace || pagePath === "/projects";
+    const studioAurora = !hideChrome && !spatialWorkbench && !creationBackdrop && !pathname.startsWith("/login") && !pathname.startsWith("/register");
     const teamWorkspace = pathname.startsWith("/teams/");
     const effectiveSidebarCollapsed = !mobileViewport && sidebarCollapsed;
 
@@ -117,6 +118,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                         "app-workspace-shell flex h-dvh min-h-0 w-full flex-col overflow-hidden",
                         spatialWorkbench && "is-spatial",
                         creationWorkspace && "is-creation-workspace",
+                        creationBackdrop && "has-creation-backdrop",
                         studioAurora && "is-studio-aurora",
                         projectSidebar.enabled && "is-project-workspace",
                     )}
@@ -142,7 +144,7 @@ export function AppWorkspaceShell({ children }: { children: ReactNode }) {
                         ) : null}
 
                         <div className="app-workspace-stage relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                            {creationWorkspace || studioAurora ? (
+                            {creationBackdrop || studioAurora ? (
                                 <div className={cn("creation-aurora-backdrop", studioAurora && "is-studio")} aria-hidden="true">
                                     <span className="creation-aurora-orb is-1" />
                                     <span className="creation-aurora-orb is-2" />

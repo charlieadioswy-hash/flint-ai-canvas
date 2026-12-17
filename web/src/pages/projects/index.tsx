@@ -16,8 +16,10 @@ import { dramaSummaryQuery } from "@/lib/drama/drama-summary-query";
 import { preloadWorkspaceRoute } from "@/lib/workspace-route-modules";
 import { RelativeTime } from "@/components/ui/product/relative-time";
 import { DramaWorkflowEntry } from "./workflow-entry";
+import { DramaTemplates, type DramaTemplate } from "./drama-templates";
 import { dramaProjectPath } from "./guide-state";
 import "./drama.css";
+import "./projects-home.css";
 
 const WORK_PAGE_SIZE = 15;
 const WORK_COLUMNS_MAX = 5;
@@ -53,6 +55,7 @@ export default function DramaListPage() {
     const navigate = useNavigate();
     const queryClient = useQueryClient();
     const { message, modal } = App.useApp();
+    const templateEntry = useRef<((item: DramaTemplate) => void) | null>(null);
     const libraryRef = useRef<HTMLDivElement>(null);
     const [{ page, columns }, setPagination] = useState({ page: 1, columns: 2 });
     const pageSize = WORK_PAGE_SIZE;
@@ -156,7 +159,7 @@ export default function DramaListPage() {
         <WorkspacePage className="studio-collection-page drama-library">
             <div className="drama-root" ref={libraryRef} {...dragProps}>
                 <div className="studio-band">
-                    <DramaWorkflowEntry />
+                    <DramaWorkflowEntry defaultMode="series" templateEntry={templateEntry} />
                     <div className="drama-library-heading">
                         <PageHeader title="我的作品" meta={<span className="app-projects-header-meta">{total} 部</span>} />
                         {total ? (
@@ -233,8 +236,9 @@ export default function DramaListPage() {
                         />
                     )
                 ) : (
-                    <p className="drama-library-empty">还没有作品，从上方选择一种方式开始创作。</p>
+                    <p className="drama-library-hint">还没有作品，选一个喜欢的画风开始创作。</p>
                 )}
+                <DramaTemplates onUse={(item) => templateEntry.current?.(item)} />
 
                 {dragging ? (
                     <div className="drama-library-drop" aria-hidden>

@@ -2,6 +2,10 @@
   "comic": {
     "defaultPresetId": "2d-manhua",
     "presetIds": [
+      "art-indigo",
+      "art-lantern",
+      "art-vermilion",
+      "art-neon",
       "3d-guoman",
       "3d-xuanhuan",
       "3d-myth",
@@ -46,6 +50,10 @@
   "live_action": {
     "defaultPresetId": "live-family",
     "presetIds": [
+      "live-split",
+      "live-honey",
+      "live-ice",
+      "live-silver",
       "live-ceo",
       "live-sweet",
       "live-flash",

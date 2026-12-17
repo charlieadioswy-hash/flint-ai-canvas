@@ -78,7 +78,10 @@ export function WorkflowConfiguration({
     const typeLabel = dramaTypeLabel(settings.dramaType);
     const tags = dramaStyleTagsForType(settings.dramaType);
     const activeTag = tags.some((item) => item.key === tag) ? tag : "all";
+    // 只在当前题材内置顶，保留目录中其他预设的相对顺序。
     const availableStyles = filterDramaStylePresets(settings.dramaType, activeTag);
+    const selectedIndex = availableStyles.findIndex((item) => item.id === style?.id);
+    if (selectedIndex > 0) availableStyles.unshift(...availableStyles.splice(selectedIndex, 1));
     const videoOption = catalog.data?.options.video.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(settings.models.video));
     const imageChoice = dramaChoiceKey(settings.models.characterImage) ? settings.models.characterImage : settings.models.image;
     const imageOption = catalog.data?.options.image.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(imageChoice));
@@ -254,7 +257,12 @@ export function WorkflowConfiguration({
                 </fieldset>
                 <fieldset disabled={disabled} inert={disabled}>
                     <legend>绘图风格</legend>
-                    {typeLabel ? <p className="drama-workflow-notice">剧集类型 · {typeLabel}</p> : null}
+                    {typeLabel ? (
+                        <p className="drama-workflow-notice">
+                            剧集类型 · {typeLabel}
+                            {!custom && style ? `　已选画风 · ${style.name}` : ""}
+                        </p>
+                    ) : null}
                     <div className="drama-workflow-style-modes" role="group" aria-label="风格来源">
                         <button type="button" aria-pressed={!custom} onClick={() => setChosenMode("preset")}>
                             预设风格

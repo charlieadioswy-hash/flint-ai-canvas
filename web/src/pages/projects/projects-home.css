@@ -1,0 +1,353 @@
+/* 创作区与作品库共用页面边界，正文编辑步骤仍用原来的工作台布局。 */
+.app-workspace-shell.has-creation-backdrop .drama-library .drama-root > .studio-band:not(:has(.is-source-page)) {
+    padding: 0;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+}
+.drama-library .drama-entry-home:not(.is-source-page) {
+    max-width: none;
+    margin: 0;
+    gap: 24px;
+    padding: clamp(30px, 4vw, 60px) 0 36px;
+    background: transparent;
+}
+.drama-library .drama-entry-home .drama-workflow-entry-heading h2 {
+    font-size: clamp(26px, 2.4vw, 38px);
+    font-weight: 650;
+    letter-spacing: 0.07em;
+}
+.drama-library .drama-entry-tabs {
+    width: min(94%, 360px);
+    padding: 4px;
+    margin: 0;
+    border-radius: 30px;
+    background: color-mix(in srgb, var(--user-ink) 7%, transparent);
+    border: 1px solid color-mix(in srgb, var(--user-ink) 6%, transparent);
+}
+.drama-library .drama-entry-tabs button {
+    display: inline-flex;
+    justify-content: center;
+    align-items: center;
+    gap: 7px;
+    border-radius: inherit;
+    min-height: 38px;
+    font-size: 14px;
+}
+.drama-library .drama-entry-tabs svg {
+    width: 16px;
+    height: 16px;
+}
+.drama-library .drama-entry-tabs button[aria-selected="true"] {
+    background: var(--user-ink);
+    color: var(--user-surface);
+    box-shadow: 0 2px 8px #0001;
+}
+.drama-library .drama-entry-home:not(.is-source-page) .drama-entry-content {
+    display: block;
+    width: min(100%, 1040px);
+    margin: 4px auto 0;
+    min-block-size: 0;
+}
+.drama-library .drama-entry-content > [data-active="false"] {
+    display: none;
+}
+.drama-library .drama-entry-types {
+    gap: clamp(12px, 1.5vw, 22px);
+}
+.drama-library .drama-entry-types button {
+    min-height: 182px;
+    aspect-ratio: 2.5;
+    justify-content: center;
+    border-radius: 20px;
+    border: 1px solid #ffffff26;
+    background: #151e33;
+    padding: clamp(20px, 2vw, 34px);
+    gap: 7px;
+}
+.drama-library .drama-entry-types button::after {
+    background: linear-gradient(90deg, #0c152df5, #101b36b8 34%, #1118270a 76%), linear-gradient(0deg, #090f2359, transparent 50%);
+}
+.drama-library .drama-entry-types button + button::after {
+    background: linear-gradient(90deg, #211619f5, #2f1f25ae 33%, #2116190d 79%), linear-gradient(0deg, #10090d55, transparent 50%);
+}
+.drama-library .drama-entry-type-label {
+    color: white;
+    font-size: clamp(22px, 1.7vw, 28px);
+    letter-spacing: 0.04em;
+}
+.drama-entry-type-detail,
+.drama-entry-type-arrow {
+    z-index: 1;
+    color: #ffffffe0;
+    font-size: 13px;
+}
+.drama-entry-type-arrow {
+    width: 32px;
+    height: 32px;
+    margin-top: 15px;
+    border-radius: 50%;
+    border: 1px solid #ffffff63;
+    padding: 6px;
+}
+.drama-entry-types button:is(:hover, :focus-visible) .drama-entry-type-arrow {
+    background: white;
+    color: #131827;
+}
+.drama-library .drama-library-heading {
+    padding-top: 22px;
+    margin: 0 0 12px;
+    align-items: center;
+    border-color: var(--user-border);
+}
+.drama-samples {
+    margin-top: 32px;
+}
+.drama-library-hint,
+.drama-samples > p {
+    margin: 0;
+    color: var(--user-ink-muted);
+    font-size: 14px;
+}
+.drama-template-bar,
+.drama-template-filters,
+.drama-template-caption span {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.drama-template-bar {
+    margin-bottom: 16px;
+    gap: 20px;
+    flex-wrap: wrap;
+}
+.drama-template-bar h2 {
+    font-size: 20px;
+    font-weight: 600;
+    color: var(--user-ink);
+    margin: 0;
+}
+.drama-genre-control {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    margin-inline-start: auto;
+    color: var(--user-ink-muted);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+.drama-genre-control .app-unified-select {
+    width: 132px;
+    height: 34px;
+    font-size: inherit;
+}
+.drama-genre-control .ant-select-prefix {
+    color: var(--user-ink-muted);
+    margin-inline-start: 6px;
+    margin-inline-end: 7px;
+}
+.drama-samples button {
+    cursor: pointer;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    padding: 0;
+}
+.drama-samples button:focus-visible {
+    outline: 2px solid var(--control-focus-ring);
+    outline-offset: 2px;
+}
+.drama-template-filters button {
+    padding: 7px 14px;
+    border-radius: 99px;
+    font-size: 13px;
+    color: var(--user-ink-muted);
+}
+.drama-template-filters button:is(:hover, [aria-pressed="true"]) {
+    background: var(--surface-hover);
+    color: var(--user-ink);
+}
+.drama-template-filters button[aria-pressed="true"] {
+    font-weight: 600;
+}
+/* 在工作区滚动容器内提前约一行触发，不为加载标记额外留白。 */
+.drama-template-trigger {
+    height: 1px;
+    transform: translateY(-180px);
+    pointer-events: none;
+}
+.drama-sample-grid {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 16px;
+}
+.drama-template {
+    position: relative;
+    aspect-ratio: 4/5;
+    background: var(--surface-hover);
+    border-radius: 15px;
+    color: white;
+}
+.drama-template .drama-template-preview {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    overflow: hidden;
+    text-align: left;
+    color: white;
+}
+.drama-template-preview img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 35%;
+}
+.drama-template-caption {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 54px 12px 13px;
+    background: linear-gradient(transparent, rgba(5, 9, 18, 0.76) 52%, rgba(5, 9, 18, 0.93));
+}
+.drama-template-caption strong {
+    display: block;
+    font-size: 15px;
+    line-height: 1.35;
+}
+.drama-template-caption span {
+    font-size: 12px;
+    color: #ffffffcd;
+    height: 27px;
+    margin-top: 8px;
+    gap: 2px;
+}
+.drama-template-type,
+.drama-template .drama-template-heart {
+    position: absolute;
+    top: 10px;
+    border-radius: 99px;
+    background: #11182780;
+    backdrop-filter: blur(10px);
+    color: white;
+}
+.drama-template-type {
+    left: 10px;
+    font-size: 11px;
+    padding: 4px 9px;
+}
+.drama-template .drama-template-heart {
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    right: 10px;
+}
+.drama-template .drama-template-heart[aria-pressed="true"] {
+    color: #ff758e;
+    background: #28101bb5;
+}
+.drama-template .drama-template-use {
+    position: absolute;
+    bottom: 12px;
+    right: 10px;
+    padding: 6px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    line-height: 16px;
+    border-radius: 18px;
+    color: #121726;
+    background: #ffffffed;
+}
+.drama-template .drama-template-use:hover {
+    background: #dfeaff;
+}
+@media (max-width: 1400px) {
+    .drama-sample-grid {
+        grid-template-columns: repeat(5, minmax(0, 1fr));
+    }
+}
+@media (max-width: 760px) {
+    .drama-template-bar {
+        gap: 12px;
+    }
+    .drama-template-filters {
+        order: 3;
+        width: 100%;
+        gap: 3px;
+    }
+    .drama-template-filters button {
+        padding: 6px 10px;
+    }
+}
+@media (max-width: 370px) {
+    .drama-template-caption span {
+        visibility: hidden;
+    }
+    .drama-template .drama-template-use {
+        right: auto;
+        left: 10px;
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .drama-library .drama-entry-type-cover,
+    .drama-sample-grid img {
+        transition: transform 0.35s ease;
+    }
+    .drama-library .drama-entry-types button:hover img,
+    .drama-template:hover img {
+        transform: scale(1.04);
+    }
+}
+@media (max-width: 1120px) {
+    .drama-sample-grid {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .drama-template {
+        aspect-ratio: 1;
+    }
+    .drama-library .drama-entry-types button {
+        aspect-ratio: auto;
+    }
+}
+@media (max-width: 760px) {
+    .drama-library .drama-entry-home:not(.is-source-page) {
+        padding: 24px 0;
+        gap: 16px;
+    }
+    .drama-library .drama-entry-types {
+        grid-template-columns: minmax(0, 1fr);
+    }
+    .drama-library .drama-entry-types button {
+        min-height: 132px;
+        border-radius: 14px;
+    }
+    .drama-entry-type-arrow {
+        margin-top: 2px;
+        width: 26px;
+        height: 26px;
+        padding: 4px;
+    }
+    .drama-library .drama-library-heading {
+        align-items: flex-start;
+    }
+    .drama-sample-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+        gap: 12px;
+    }
+    .drama-template {
+        aspect-ratio: 4/5;
+    }
+}
+
+.drama-template-type time {
+    margin-left: 6px;
+    padding-left: 6px;
+    border-left: 1px solid #ffffff70;
+    color: #baffde;
+    font-weight: 600;
+}
