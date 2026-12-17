@@ -1,10 +1,10 @@
-import { App, Button, Dropdown } from "antd";
+import { App, Button, Dropdown, Masonry } from "antd";
 import { ChevronDown, Download, Heart, Import, MoreHorizontal, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { ListSearchInput } from "@/components/ui/base/list-search-input";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 
-import { PaginationBar, WorkspacePage } from "@/components/layout/workspace-page";
+import { WorkspacePage } from "@/components/layout/workspace-page";
 import { WorkspaceErrorState, WorkspaceLoadingState, WorkspaceState } from "@/components/layout/workspace-state";
 import { SegmentedControl } from "@/components/ui/base/segmented-control";
 import { Select } from "@/components/ui/base/select";
@@ -29,6 +29,7 @@ type CategoryChoice = InspirationCategoryChoice & { count: number };
 
 /** 来源筛选的顺序。必须覆盖 inspirationSources 里全部有内容的来源，漏掉就会有条目筛不到。 */
 const SOURCE_ORDER: InspirationSourceId[] = ["original", "chatgpt-prompts", "seedance", "haohaoxue", "youmind"];
+const BATCH_SIZE = 30;
 const VIEW_OPTIONS: { label: string; value: ViewFilter }[] = [
     { label: "全部", value: "all" },
     { label: "收藏", value: "favorites" },
@@ -99,8 +100,9 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
     const dayKey = useLocalDayKey();
     const [search, setSearch] = useState("");
     const debouncedSearch = useDebouncedValue(search, 250);
-    const [page, setPage] = useState(1);
-    const [pageSize, setPageSize] = useState(30);
+    const [limit, setLimit] = useState(BATCH_SIZE);
+    const loadMoreRef = useRef<HTMLDivElement>(null);
+    const [laidOutCount, setLaidOutCount] = useState(0);
 
     const [detail, setDetail] = useState<CreationInspiration | null>(null);
     const [editorOpen, setEditorOpen] = useState(false);
@@ -146,10 +148,10 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
         if (!inspirationSourcesVisible) setSource("all");
     }, [inspirationSourcesVisible]);
 
-    // 筛选条件或推荐日期一变就回第一页，否则会停在一个已经不存在的位置上。
+    // 换筛选条件时只渲染首批，避免直接挂载上一次滚动积累的大量卡片。
     useEffect(() => {
-        setPage(1);
-    }, [source, modeFilter, category, view, sort, debouncedSearch, pageSize, dayKey]);
+        setLimit(BATCH_SIZE);
+    }, [source, modeFilter, category, view, sort, debouncedSearch, dayKey]);
 
     const overlay = useMemo(() => ({ custom, overrides, hidden }), [custom, hidden, overrides]);
     const resolved = useMemo(() => (catalog ? resolveInspirations(catalog.entries, overlay) : []), [catalog, overlay]);
@@ -251,7 +253,7 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
             return haystack.includes(keyword);
         });
         if (sort === "title") return [...filtered].sort((left, right) => left.title.localeCompare(right.title, "zh-Hans-CN"));
-        // 自建条目固定在最前，刚建好的条目不会被打散到后面几页；内置条目按当天顺序轮换，上新排在前面。
+        // 自建条目固定在最前；内置条目按当天顺序轮换，上新排在前面。
         const own = filtered.filter((item) => isCustomInspiration(catalogIdOf(item)));
         const builtIn = filtered.filter((item) => !isCustomInspiration(catalogIdOf(item)));
         return [...own, ...(sort === "latest" ? orderInspirationsByLatest(builtIn, dayKey) : orderInspirationsForToday(builtIn, dayKey, Date.now()))];
@@ -261,20 +263,19 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
         return visible.filter((item) => isFreshInspiration(item, now)).length;
     }, [visible]);
 
-    const lastPage = Math.max(1, Math.ceil(visible.length / pageSize));
-    const currentPage = Math.min(page, lastPage);
-    const paged = useMemo(() => visible.slice((currentPage - 1) * pageSize, currentPage * pageSize), [visible, currentPage, pageSize]);
+    const galleryItems = useMemo(() => visible.slice(0, limit).map((item) => ({ key: catalogIdOf(item), data: item })), [visible, limit]);
+    const hasMore = limit < visible.length;
     useEffect(() => {
-        setPage((current) => Math.min(current, lastPage));
-    }, [lastPage]);
-
-    const handlePageChange = (next: number, size: number) => {
-        setPage(next);
-        setPageSize(size);
-        window.requestAnimationFrame(() => {
-            sectionRef.current?.scrollIntoView({ block: "start", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+        const marker = loadMoreRef.current;
+        if (!marker || !hasMore || laidOutCount !== limit || typeof IntersectionObserver === "undefined") return;
+        const observer = new IntersectionObserver(([entry]) => {
+            if (!entry?.isIntersecting) return;
+            observer.disconnect();
+            setLimit(limit + BATCH_SIZE);
         });
-    };
+        observer.observe(marker);
+        return () => observer.disconnect();
+    }, [hasMore, limit, laidOutCount]);
 
     const handleUse = useCallback(
         (item: CreationInspiration) => {
@@ -333,7 +334,7 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
             setView("all");
             setSort("daily");
             setSearch("");
-            setPage(1);
+            setLimit(BATCH_SIZE);
             message.success("灵感已创建");
         },
         [createEntry, editing, message, updateEntry],
@@ -472,15 +473,22 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
                     <WorkspaceErrorState title="灵感目录加载失败" description={loadError} onRetry={() => setReloadKey((key) => key + 1)} />
                 ) : !catalog || !hydrated ? (
                     <WorkspaceLoadingState label="正在准备灵感" rows={3} />
-                ) : paged.length ? (
+                ) : galleryItems.length ? (
                     <>
-                        <div className="inspiration-gallery">
-                            {paged.map((item) => {
+                        <Masonry
+                            className="inspiration-gallery"
+                            fresh
+                            styles={{ item: { transitionProperty: "opacity" } }}
+                            columns={{ xs: 2, sm: 2, md: 3, lg: 4, xl: 5, xxl: 6 }}
+                            gutter={{ xs: 8, md: 12, xl: 16 }}
+                            items={galleryItems}
+                            onLayoutChange={(items) => setLaidOutCount(items.length)}
+                            itemRender={({ data: item, index }) => {
                                 const id = catalogIdOf(item);
                                 return (
                                     <InspirationCard
-                                        key={id}
                                         item={item}
+                                        index={index}
                                         favorite={favorites.includes(id)}
                                         hidden={view === "hidden"}
                                         showSources={inspirationSourcesVisible}
@@ -498,9 +506,24 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
                                         onDelete={() => handleDelete(item)}
                                     />
                                 );
-                            })}
+                            }}
+                        />
+                        <div className="inspiration-gallery-footer">
+                            {hasMore ? (
+                                <>
+                                    <div ref={loadMoreRef} className="inspiration-gallery-trigger" aria-hidden="true" />
+                                    {typeof IntersectionObserver === "undefined" ? (
+                                        <Button type="text" onClick={() => setLimit(limit + BATCH_SIZE)}>
+                                            加载更多灵感
+                                        </Button>
+                                    ) : (
+                                        <span>正在加载更多灵感…</span>
+                                    )}
+                                </>
+                            ) : (
+                                <span>已展示全部 {visible.length.toLocaleString("zh-CN")} 条灵感</span>
+                            )}
                         </div>
-                        <PaginationBar current={currentPage} pageSize={pageSize} total={visible.length} pageSizeOptions={[30, 60, 90]} alwaysShow onChange={handlePageChange} />
                     </>
                 ) : (
                     <WorkspaceState
@@ -553,8 +576,12 @@ export function InspirationHall({ onUse }: { onUse: (item: CreationInspiration) 
     );
 }
 
+// 为缺少比例的懒加载封面预留空间，避免首屏堆叠在一起。
+const coverRatios = [4 / 5, 3 / 2, 1, 3 / 4, 4 / 3, 1] as const;
+
 function InspirationCard({
     item,
+    index,
     favorite,
     hidden,
     showSources,
@@ -566,6 +593,7 @@ function InspirationCard({
     onDelete,
 }: {
     item: CreationInspiration;
+    index: number;
     favorite: boolean;
     hidden: boolean;
     showSources: boolean;
@@ -578,10 +606,21 @@ function InspirationCard({
 }) {
     const [menuOpen, setMenuOpen] = useState(false);
     const favoriteLabel = favorite ? "取消收藏" : "收藏";
+    const [width, height] = (item.ratio ?? "").split(":").map(Number);
+    const [cover, setCover] = useState<{ src: string; ratio: number }>();
+    const fallback = width > 0 && height > 0 ? width / height : coverRatios[index % coverRatios.length];
+    const ratio = cover?.src === item.image ? cover.ratio : fallback;
     return (
-        <article className="inspiration-card">
+        <article className="inspiration-card" style={{ aspectRatio: Math.max(0.6, Math.min(1.8, ratio)) }}>
             <button type="button" className="inspiration-card-open" aria-label={`查看灵感：${item.title}`} aria-haspopup="dialog" onClick={onOpen}>
-                <span className="inspiration-card-cover">
+                <span
+                    className="inspiration-card-cover"
+                    onLoadCapture={({ target }) => {
+                        if (target instanceof HTMLImageElement && target.naturalHeight) {
+                            setCover({ src: item.image, ratio: target.naturalWidth / target.naturalHeight });
+                        }
+                    }}
+                >
                     <InspirationCover key={item.image} image={item.image} defer />
                     {isFreshInspiration(item, Date.now()) ? <span className="inspiration-card-new">新</span> : null}
                     {showSources ? <span className="inspiration-card-source">{inspirationSourceOf(item)?.label ?? "未标注来源"}</span> : null}
