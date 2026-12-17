@@ -63,17 +63,6 @@
 .screen-wizard-duo {
     align-items: start;
 }
-.screen-wizard-fields select {
-    min-width: 0;
-    width: 100%;
-    min-height: 34px;
-    padding: 5px 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--r-md);
-    background: var(--background);
-    color: var(--foreground);
-    font: inherit;
-}
 .screen-wizard-tabs,
 .screen-wizard-choices {
     display: flex;
@@ -306,5 +295,265 @@ button.screen-wizard-image {
     }
     .screen-wizard-image-grid {
         gap: 6px;
+    }
+}
+
+.screen-wizard-panel,
+.screen-wizard-preview {
+    padding: clamp(16px, 1.5vw, 22px);
+    border-radius: var(--r-xl);
+}
+.screen-wizard-panel-head h2 svg {
+    color: var(--muted-foreground);
+}
+.screen-wizard-stage:has(.screen-wizard-empty),
+div.screen-wizard-image {
+    background-color: var(--surface-hover);
+    background-image: radial-gradient(var(--border) 1px, transparent 1px);
+    background-size: 16px 16px;
+    color: var(--muted-foreground);
+}
+.screen-wizard-fields .screen-creation-upload:not(.has-image) {
+    border-style: dashed;
+    background: color-mix(in srgb, var(--foreground) 2%, transparent);
+}
+.screen-wizard-fields .screen-creation-upload:not(.has-image):is(:hover, .is-dragging) {
+    border-color: var(--control-selected-border);
+    background: var(--control-selected-bg);
+}
+.screen-wizard-fields .screen-wizard-choices[aria-label="制作风格"] {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+}
+.screen-style-swatch {
+    position: relative;
+    min-width: 0;
+    height: clamp(84px, 8vw, 118px);
+    overflow: hidden;
+    border-radius: 12px;
+    background: var(--surface-card);
+    cursor: pointer;
+}
+.screen-style-swatch img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 35%;
+}
+.screen-style-swatch span {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 32px 10px 9px;
+    background: linear-gradient(transparent, #090c18df);
+    color: white;
+    font-weight: 600;
+    text-align: left;
+}
+.screen-style-swatch svg {
+    position: absolute;
+    right: 8px;
+    top: 8px;
+    border-radius: 50%;
+    padding: 3px;
+    background: white;
+    color: #151722;
+}
+.screen-style-swatch:is(:hover, :focus-visible, [aria-pressed="true"]) {
+    outline: 2px solid var(--foreground);
+    outline-offset: 1px;
+}
+.screen-motifs {
+    container-type: inline-size;
+    gap: 10px;
+}
+.screen-motif-heading,
+.screen-motif-custom,
+.screen-motif-custom button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.screen-motif-heading strong {
+    font-weight: 550;
+}
+.screen-motif-heading small {
+    margin: 0;
+    font-weight: 400;
+}
+.screen-motif-heading button {
+    margin-left: auto;
+    color: var(--muted-foreground);
+    font-size: var(--fs-label);
+    cursor: pointer;
+}
+.screen-motif-heading button:hover {
+    color: var(--foreground);
+}
+.screen-motif-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+}
+.screen-motif-grid [data-tone="rose"] {
+    --tone: #ee82a6;
+}
+.screen-motif-grid [data-tone="violet"] {
+    --tone: #a38afa;
+}
+.screen-motif-grid [data-tone="sage"] {
+    --tone: #87bb78;
+}
+.screen-motif-grid [data-tone="cyan"] {
+    --tone: #51b7ed;
+}
+.screen-motif-grid [data-tone="gold"] {
+    --tone: #e9b462;
+}
+.screen-motif-grid [data-tone="blue"] {
+    --tone: #829aef;
+}
+.screen-motif-grid [data-tone="coral"] {
+    --tone: #ef8167;
+}
+.screen-motif-grid [data-tone="teal"] {
+    --tone: #47bca8;
+}
+.screen-motif-grid [data-tone="steel"] {
+    --tone: #85a7c9;
+}
+.screen-motif-grid button {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    min-height: 60px;
+    text-align: left;
+    padding: 0 12px;
+    border-radius: 12px;
+    border: 1px solid color-mix(in srgb, var(--tone) 15%, var(--border));
+    color: var(--foreground);
+    font-size: 13px;
+    font-weight: 550;
+    cursor: pointer;
+    background: radial-gradient(ellipse 80% 140% at 100% 90%, color-mix(in srgb, var(--tone) 21%, transparent), transparent), var(--surface-card);
+}
+.screen-motif-art {
+    position: absolute;
+    z-index: -1;
+    right: 14px;
+    bottom: 11px;
+    width: 36px;
+    height: 36px;
+    color: color-mix(in srgb, var(--tone) 75%, var(--foreground));
+    opacity: 0.72;
+}
+.screen-motif-grid button[aria-pressed="true"] {
+    border-color: color-mix(in srgb, var(--tone) 80%, var(--foreground));
+    box-shadow: inset 0 0 0 1px var(--tone);
+    background-color: color-mix(in srgb, var(--tone) 15%, var(--surface));
+}
+.screen-motif-grid button[aria-pressed="true"] .screen-motif-art {
+    right: 24px;
+    opacity: 1;
+}
+.screen-motif-check {
+    position: absolute;
+    right: 6px;
+    top: 5px;
+    width: 16px;
+    height: 16px;
+    padding: 2px;
+    border-radius: 50%;
+    background: var(--foreground);
+    color: var(--background);
+}
+.screen-motif-custom:not(:empty) {
+    margin-top: 10px;
+    flex-wrap: wrap;
+}
+.screen-motif-custom button {
+    max-width: 100%;
+    border-radius: 8px;
+    padding: 6px 10px;
+    background: var(--control-selected-bg);
+    color: var(--control-selected-fg);
+    cursor: pointer;
+}
+.screen-motifs button:focus-visible {
+    outline: 2px solid var(--control-focus-ring);
+    outline-offset: 2px;
+}
+.screen-motifs button:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+@media (hover: hover) {
+    .screen-motif-grid button:enabled:hover {
+        border-color: var(--tone);
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .screen-motif-art {
+        transition:
+            transform 0.2s ease,
+            opacity 0.2s ease;
+    }
+    .screen-motif-grid button:enabled:hover .screen-motif-art {
+        transform: scale(1.06);
+        opacity: 1;
+    }
+}
+@container (max-width:365px) {
+    .screen-motif-grid button {
+        display: grid;
+        justify-items: center;
+        align-content: center;
+        gap: 5px;
+        min-height: 72px;
+        padding: 6px 2px;
+    }
+    .screen-motif-art {
+        position: static;
+        width: 25px;
+        height: 25px;
+        transform: none;
+    }
+}
+.screen-wizard-fields .screen-field-group {
+    margin: 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+    font-size: var(--fs-body);
+    font-weight: 600;
+}
+.screen-studio .screen-wizard-lights img {
+    height: clamp(54px, 6vw, 86px);
+}
+.screen-wizard-summary dd {
+    white-space: pre-line;
+    max-height: 9em;
+    overflow: auto;
+}
+.screen-wizard-image-grid > :only-child {
+    grid-column: 1/-1;
+}
+.screen-wizard-figure:first-child:nth-last-child(3) {
+    grid-column: 1/-1;
+}
+.screen-wizard-figure:first-child:nth-last-child(3) .screen-wizard-image {
+    aspect-ratio: 2.5;
+}
+.screen-wizard-fields .app-unified-select {
+    width: 100%;
+    min-width: 0;
+}
+@container (min-width: 801px) {
+    .screen-wizard-layout > .screen-wizard-side:last-child {
+        position: sticky;
+        top: 12px;
+    }
+    .screen-wizard-stage {
+        max-height: 48dvh;
+        width: 100%;
     }
 }

@@ -192,6 +192,12 @@ function WizardPreview({ step, fields, controls, subject, originalUV, styleRefer
             )}
             {step === 3 && (
                 <dl className="screen-wizard-summary">
+                    {fields.scene.trim() && (
+                        <div className="col-span-full">
+                            <dt>画面主题</dt>
+                            <dd>{fields.scene}</dd>
+                        </div>
+                    )}
                     <div>
                         <dt>主体位置</dt>
                         <dd>{fields.position || "待填写"}</dd>
@@ -216,12 +222,16 @@ function WizardPanel(props: ScreenWizardProps) {
         ? { name: props.maskSource === "uploaded" ? "已上传的显示范围" : "当前显示范围", url: controls.effectiveMaskUrl || "", storageKey: controls.effectiveMaskStorageKey, width: controls.mask?.width, height: controls.mask?.height }
         : null;
     const info = stepContent[step - 1];
+    const StepIcon = info.icon;
     const subjectChange = (patch: Partial<ScreenWizardFields>) => onChange({ ...patch, useSubject: true });
     return (
         <div className="screen-wizard-side">
             <section className="screen-wizard-panel" aria-label={info.title}>
                 <div className="screen-wizard-panel-head">
-                    <h2>{info.title}</h2>
+                    <h2>
+                        <StepIcon size={17} aria-hidden />
+                        {info.title}
+                    </h2>
                     <p>{step === 4 && controls.optimizeBeforeGeneration ? "点击生成单帧时，尚未优化的提示词将先由 AI 优化并译为英文，再生成图片。" : info.hint}</p>
                 </div>
                 <fieldset disabled={disabled} className="screen-wizard-fields">
@@ -286,6 +296,7 @@ function WizardPanel(props: ScreenWizardProps) {
                             <WizardText label="主体" multi value={fields.subject} setValue={(subject) => subjectChange({ subject })} placeholder="例如，身穿白色纱裙的木雕舞者" />
                             <WizardText label="场景" multi value={fields.space} setValue={(space) => onChange({ space })} placeholder="描述屏内空间，例如圆台后方是逐层延伸的拱门" />
                             <WizardText label="动作" value={fields.action || ""} setValue={(action) => subjectChange({ action })} placeholder="例如，舞者踮脚旋转，右手向观众伸出" />
+                            <h3 className="screen-field-group">光影与氛围</h3>
                             <div className="screen-wizard-duo">
                                 <WizardText label="光影" value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="例如，左侧暖光，柔和投影" />
                                 <WizardText label="氛围" value={fields.atmosphere || ""} setValue={(atmosphere) => onChange({ atmosphere })} placeholder="例如，温馨梦幻" />
@@ -308,6 +319,7 @@ function WizardPanel(props: ScreenWizardProps) {
                                     ))}
                                 </div>
                             </div>
+                            <h3 className="screen-field-group">参考素材</h3>
                             <ImageUpload
                                 label="风格参考图"
                                 optional

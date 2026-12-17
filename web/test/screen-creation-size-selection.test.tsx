@@ -207,12 +207,15 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const field = () => host.querySelector<HTMLTextAreaElement>(".screen-refinement-review textarea")!;
         const composition = () => host.querySelector<HTMLInputElement>('input[value="composition"]')!;
         const changeDraft = async (key: string) => {
+            const label = key === "main" ? "主草稿" : "基于 V01 的修改稿";
+            const select = host.querySelector<HTMLElement>(".screen-draft-picker")!;
             await act(async () => {
-                const select = host.querySelector<HTMLSelectElement>('select[aria-label="切换草稿"]')!;
-                select.value = key;
-                select.dispatchEvent(new dom.Event("change", { bubbles: true }));
+                select.dispatchEvent(new dom.MouseEvent("mousedown", { bubbles: true, button: 0 }));
             });
-            expect(host.querySelector<HTMLSelectElement>('select[aria-label="切换草稿"]')!.value).toBe(key);
+            const option = [...document.querySelectorAll<HTMLElement>(".ant-select-item-option")].find((node) => node.textContent?.includes(label));
+            expect(option).toBeDefined();
+            await act(async () => option!.click());
+            expect(host.querySelector(".screen-draft-picker")?.textContent).toContain(label);
         };
         const write = (text: string) =>
             act(async () => {

@@ -1,6 +1,7 @@
 import { Button } from "antd";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, Download, Expand, History, Image as ImageIcon } from "lucide-react";
+import { Select } from "@/components/ui/base/select";
 import { Checkbox } from "@/components/ui/base/checkbox";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { irregularScreenContentRect, parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
@@ -46,18 +47,16 @@ export function ScreenSingleFramePreview({ controls }: { controls: PreviewContro
                     画面预览
                 </h2>
                 {results.length > 0 && (
-                    <select aria-label="预览版本" disabled={disabled} value={selected?.id ?? ""} onChange={(event) => setSelectedResultId(event.target.value)}>
-                        {!selected && (
-                            <option value="" disabled>
-                                选择已生成的版本
-                            </option>
-                        )}
-                        {results.map((entry) => (
-                            <option key={entry.id} value={entry.id}>
-                                {labels.get(entry.id)}
-                            </option>
-                        ))}
-                    </select>
+                    <Select
+                        ariaLabel="预览版本"
+                        className="screen-version-picker"
+                        disabled={disabled}
+                        value={selected?.id}
+                        placeholder="选择已生成的版本"
+                        onChange={setSelectedResultId}
+                        options={results.map((entry) => ({ value: entry.id, label: labels.get(entry.id) }))}
+                        popupMatchSelectWidth={210}
+                    />
                 )}
             </div>
             {selected ? (
@@ -217,7 +216,6 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
         <>
             <div className="screen-proof-grid">
                 <section className="screen-proof-card screen-proof-info">
-                    {reviewNotice}
                     {refinement && <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} baseLabel={versionLabels.get(baseId)} />}
                     <h2>
                         {canReviewForDelivery ? "此版交付素材" : "此轮精修素材"} <small>{version(item)}</small>
@@ -241,6 +239,7 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             叠加强度 <input type="range" min="0" max="100" value={opacity} onChange={(e) => setOpacity(Number(e.target.value))} /> {opacity}%
                         </label>
                     )}
+                    {reviewNotice}
                     <details>
                         <summary>生成时的图片与参数</summary>
                         {snapshot && draft ? (
@@ -349,18 +348,17 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                             <figure>
                                 <Projection item={other} label={version(other) + " 对比图"} mode="合成图" opacity={0} />
                                 <figcaption>
-                                    <label>
-                                        对比版本{" "}
-                                        <select value={other.id} onChange={(e) => setCompareId(e.target.value)}>
-                                            {results
-                                                .filter((r) => r.id !== item.id)
-                                                .map((r) => (
-                                                    <option key={r.id} value={r.id}>
-                                                        {version(r)}
-                                                    </option>
-                                                ))}
-                                        </select>
-                                    </label>
+                                    <div className="screen-compare-picker">
+                                        对比版本
+                                        <Select
+                                            ariaLabel="对比版本"
+                                            className="screen-version-picker"
+                                            value={other.id}
+                                            onChange={setCompareId}
+                                            options={results.filter((r) => r.id !== item.id).map((r) => ({ value: r.id, label: version(r) }))}
+                                            popupMatchSelectWidth={210}
+                                        />
+                                    </div>
                                 </figcaption>
                             </figure>
                         )}

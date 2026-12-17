@@ -1,6 +1,9 @@
+import { useEffect, useRef } from "react";
+import { Select } from "@/components/ui/base/select";
+import { screenVersionLabels } from "./screen-version-label";
 import { Button } from "antd";
 import { Link } from "react-router";
-import { ArrowLeft, ArrowRight, Check, Download, History, ListOrdered, MessagesSquare, ScanSearch } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Download, History, GitBranch, ListOrdered, MessagesSquare, ScanSearch } from "lucide-react";
 import { WorkspacePage, PageHeader } from "@/components/layout/workspace-page";
 import { WorkspaceLoadingState } from "@/components/layout/workspace-state";
 import { CanvasSyncConflict } from "@/components/canvas/canvas-sync-conflict";
@@ -19,6 +22,14 @@ const nextLabels = ["确认结构并继续", "继续描述画面", "确认画面
 
 export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     const { step, loading, loadFailed, busy, uploading, fields } = props;
+    const navRef = useRef<HTMLElement>(null);
+    const previousStep = useRef(step);
+    useEffect(() => {
+        if (previousStep.current === step) return;
+        previousStep.current = step;
+        const nav = navRef.current;
+        if (nav && nav.getBoundingClientRect().top < 64) nav.scrollIntoView?.({ block: "start" });
+    }, [step]);
     const disabled = busy || uploading || loading || loadFailed;
     const item = props.results.find((r) => r.id === props.selectedResultId);
     const refinement = step === 5 && props.refinement ? { ...props.refinement, draftKey: JSON.stringify([props.activeDraft, item?.refinementBaseId || item?.id]) } : undefined;
@@ -27,9 +38,11 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     const canPackage = !!item?.snapshot?.draft.uv && (!isRefinement || item.refinementOutcome === "accepted");
     const chatting = props.agent?.active && !props.resumeDraft;
     const issue = step <= 3 ? screenWizardStepIssue(step, fields, !!props.mask) : undefined;
+    const selectedLabel = item && screenVersionLabels(props.results).get(item.id);
+    const guidance = ["核对折角和显示范围后，选择制作风格。", "选好风格后，继续填写画面主题。", "下一步可检查提示词、模型和尺寸。", "", "检查精修前后差异，确认后前往交付。", "核对当前版本和显示范围，再导出交付素材。"];
     return (
         <WorkspacePage>
-            <div className="screen-creation-page-inner screen-studio">
+            <div className="screen-creation-page-inner screen-studio" data-step={step}>
                 <div className="screen-mode-bar">
                     <Link className="screen-back" to="/screen-creation">
                         <ArrowLeft size={15} />
@@ -54,13 +67,17 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                         <div className="screen-review-actions">
                             {props.canvasId && <CanvasSyncStatus projectId={props.canvasId} />}
                             {props.drafts.length > 1 && (
-                                <select aria-label="切换草稿" disabled={disabled} value={props.activeDraft} onChange={(e) => props.switchDraft(e.target.value)}>
-                                    {props.drafts.map((d) => (
-                                        <option key={d.id} value={d.id}>
-                                            {d.label}
-                                        </option>
-                                    ))}
-                                </select>
+                                <Select
+                                    className="screen-draft-picker"
+                                    ariaLabel="切换草稿"
+                                    prefix={<GitBranch size={15} aria-hidden />}
+                                    disabled={disabled}
+                                    value={props.activeDraft}
+                                    onChange={props.switchDraft}
+                                    options={props.drafts.map(({ id, label }) => ({ value: id, label }))}
+                                    popupMatchSelectWidth={224}
+                                    placement="bottomRight"
+                                />
                             )}
                             {props.resumeDraft ? (
                                 <Button disabled={disabled} icon={<ArrowLeft size={15} />} onClick={props.resumeDraft}>
@@ -89,11 +106,19 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                         )}
                         {!loadFailed && (
                             <>
-                                <nav aria-label="异形屏制作步骤" className="screen-step-nav">
+                                <nav ref={navRef} aria-label="异形屏制作步骤" className="screen-step-nav">
                                     {screenProjectSteps.map((label, index) => {
                                         const number = (index + 1) as ScreenProjectStep;
                                         return (
-                                            <button type="button" key={label} disabled={disabled} aria-current={step === number ? "step" : undefined} aria-label={"第 " + number + " 步 " + label} onClick={() => props.goStep(number)}>
+                                            <button
+                                                type="button"
+                                                key={label}
+                                                data-complete={props.completedSteps.includes(number) && step !== number}
+                                                disabled={disabled}
+                                                aria-current={step === number ? "step" : undefined}
+                                                aria-label={"第 " + number + " 步 " + label}
+                                                onClick={() => props.goStep(number)}
+                                            >
                                                 <span>{props.completedSteps.includes(number) && step !== number ? <Check size={14} /> : number}</span>
                                                 {label}
                                             </button>
@@ -154,18 +179,29 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                 </div>
                                 <footer className="screen-step-footer">
                                     <div role="status" aria-live="polite">
-                                        <strong>{props.busy || props.statusText === "此版本已选定并导出" ? props.statusText : step === 4 ? props.quoteLabel : "第 " + step + " 步 / 共 " + screenProjectSteps.length + " 步"}</strong>
+                                        <strong>
+                                            {props.busy || props.statusText === "此版本已选定并导出" ? props.statusText : step === 4 ? props.quoteLabel : `第 ${step} 步 / 共 ${screenProjectSteps.length} 步 · ${screenProjectSteps[step - 1]}`}
+                                            {step >= 5 && selectedLabel && ` · ${selectedLabel}`}
+                                        </strong>
                                         {step === 4 && props.error ? (
                                             <small className="screen-step-error" role="alert">
                                                 {props.error}
                                             </small>
                                         ) : (
-                                            <small>{props.uploading ? "正在上传素材…" : step === 4 ? props.disabledReason : step >= 5 && item && !canPackage ? "此版本可单独下载成图" : issue || props.storageNotice}</small>
+                                            <small>
+                                                {props.uploading
+                                                    ? "正在上传素材…"
+                                                    : step === 4
+                                                      ? props.disabledReason
+                                                      : step >= 5 && item && !canPackage
+                                                        ? "此版本可单独下载成图"
+                                                        : issue || props.storageNotice || (step >= 5 && !item ? "请先在第 4 步生成单帧。" : guidance[step - 1])}
+                                            </small>
                                         )}
                                     </div>
                                     <div className="screen-review-actions">
                                         {step > 1 && (
-                                            <Button disabled={disabled} onClick={() => props.goStep((step - 1) as ScreenProjectStep)}>
+                                            <Button icon={<ArrowLeft size={14} />} disabled={disabled} onClick={() => props.goStep((step - 1) as ScreenProjectStep)}>
                                                 上一步
                                             </Button>
                                         )}

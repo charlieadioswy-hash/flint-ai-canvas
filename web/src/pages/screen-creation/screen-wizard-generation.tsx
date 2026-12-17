@@ -1,4 +1,5 @@
 import { Button, Popover } from "antd";
+import { Select } from "@/components/ui/base/select";
 import { ChevronDown } from "lucide-react";
 import { useState } from "react";
 import { ImageSizePicker } from "@/components/image-size-picker";
@@ -70,16 +71,10 @@ export function ScreenWizardGeneration({ controls, originalUV, deliveryWidth, on
                 </details>
             )}
             <div className="screen-wizard-duo">
-                <label className="screen-creation-field">
+                <div className="screen-creation-field">
                     <span>交付尺寸</span>
-                    <select value={deliveryWidth ?? 1280} onChange={(e) => onDeliveryWidthChange(Number(e.target.value))}>
-                        {[1280, 1920].map((value) => (
-                            <option key={value} value={value}>
-                                {deliveryLabel(value)}
-                            </option>
-                        ))}
-                    </select>
-                </label>
+                    <Select ariaLabel="交付尺寸" appearance="field" disabled={disabled} value={deliveryWidth ?? 1280} onChange={onDeliveryWidthChange} options={[1280, 1920].map((value) => ({ value, label: deliveryLabel(value) }))} />
+                </div>
                 <div className="screen-creation-field">
                     <span>模型生成尺寸</span>
                     {controls.profile ? (

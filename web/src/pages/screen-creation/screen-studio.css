@@ -1,7 +1,9 @@
 .screen-studio {
     display: grid;
-    gap: 16px;
+    gap: 12px;
     min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
+    container-type: inline-size;
 }
 .screen-back {
     display: inline-flex;
@@ -343,11 +345,6 @@
 .screen-step-footer .screen-step-error {
     color: var(--destructive);
 }
-.screen-studio select {
-    max-width: 100%;
-    background: var(--surface);
-    color: var(--foreground);
-}
 /* Keep the primary action reachable beside the global Agent launcher as the footer scrolls into view. */
 body:has(.canvas-agent-launcher:not([aria-hidden="true"])) .screen-step-footer {
     padding-inline-end: clamp(110px, 12vw, 172px);
@@ -363,7 +360,7 @@ body:has(.canvas-agent-launcher:not([aria-hidden="true"])) .screen-step-footer {
         padding: 12px 16px;
     }
     .screen-review-stage .screen-review-frame {
-        width: min(100%, calc(clamp(180px, 100dvh - 638px, 48dvh) * var(--screen-review-ratio)));
+        width: min(100%, calc(clamp(260px, 43dvh, 640px) * var(--screen-review-ratio)));
     }
 }
 @media (max-width: 760px) {
@@ -391,5 +388,213 @@ body:has(.canvas-agent-launcher:not([aria-hidden="true"])) .screen-step-footer {
     }
     body:has(.canvas-agent-launcher:not([aria-hidden="true"])) .screen-step-footer {
         padding-inline-end: min(25vw, 112px);
+    }
+}
+
+.screen-studio .app-page-header {
+    padding-block: 0;
+    min-height: 40px;
+    margin: 0;
+}
+.screen-studio .app-page-header .screen-review-actions {
+    margin: 0;
+    gap: 10px;
+}
+.screen-draft-picker {
+    width: 190px;
+    max-width: 100%;
+}
+.screen-version-picker {
+    width: 166px;
+    max-width: 100%;
+}
+.screen-compare-picker {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+.screen-studio .app-unified-select:not(.ant-select-disabled) :is(.ant-select-content, .ant-select-selection-item) {
+    color: var(--foreground);
+}
+.screen-studio .ant-select-prefix {
+    color: var(--muted-foreground);
+    margin-inline: 4px 8px;
+}
+.screen-studio .screen-step-nav {
+    scroll-margin-top: 12px;
+    gap: 5px;
+    background: color-mix(in srgb, var(--surface) 83%, transparent);
+}
+.screen-step-nav button {
+    cursor: pointer;
+    transition: background-color 0.15s ease;
+}
+.screen-step-nav button span {
+    flex-shrink: 0;
+}
+.screen-step-nav button[data-complete="true"] span {
+    color: var(--foreground);
+    background: color-mix(in srgb, #22c58a 16%, transparent);
+    border-color: color-mix(in srgb, #22c58a 38%, transparent);
+}
+.screen-step-nav button[data-complete="true"] {
+    color: var(--foreground);
+}
+.screen-step-nav button[aria-current="step"] {
+    background: var(--control-selected-bg);
+    color: var(--control-selected-fg);
+    box-shadow: inset 0 0 0 1px var(--control-selected-border);
+}
+.screen-step-nav button:disabled {
+    cursor: not-allowed;
+}
+.screen-studio :is(.screen-step-nav, .screen-proof-heading, .screen-wizard-tabs) button:not(:disabled, :is([aria-current="step"], [aria-pressed="true"])):hover {
+    background: var(--surface-hover);
+    color: var(--foreground);
+}
+.screen-studio :is(.screen-step-nav, .screen-proof-heading, .screen-wizard-tabs, .screen-version-rail) button:focus-visible {
+    outline: 2px solid var(--control-focus-ring);
+    outline-offset: 1px;
+}
+.screen-studio .screen-step-footer {
+    box-shadow: 0 -6px 20px #00000009;
+    border-radius: 16px;
+    gap: 10px;
+}
+.screen-step-footer > [role="status"] {
+    min-width: 0;
+    flex: 1 1 200px;
+    line-height: 1.55;
+    overflow-wrap: anywhere;
+}
+.screen-step-footer .screen-review-actions {
+    margin: 0;
+}
+.screen-proof-heading > [role="group"],
+.screen-wizard-tabs {
+    gap: 3px;
+    padding: 4px;
+    border-radius: 12px;
+    background: var(--surface-hover);
+    width: fit-content;
+    max-width: 100%;
+}
+.screen-proof-heading button,
+.screen-wizard-tabs button {
+    cursor: pointer;
+    min-height: 30px;
+    background: transparent;
+    border-radius: 9px;
+}
+.screen-proof-heading button[aria-pressed="true"],
+.screen-wizard-tabs button[aria-pressed="true"] {
+    background: var(--foreground);
+    color: var(--background);
+}
+.screen-studio .screen-proof-info {
+    gap: 12px;
+}
+.screen-proof-info h2 small,
+.screen-refinement-review p[role="status"] {
+    color: var(--muted-foreground);
+    font-size: var(--fs-caption);
+    font-weight: 500;
+}
+.screen-proof-info .screen-upscale-placeholder,
+.screen-step-empty .screen-upscale-placeholder {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    border: 0;
+    background: var(--surface-hover);
+    gap: 6px 10px;
+    padding: 10px 12px;
+}
+.screen-upscale-placeholder h3 {
+    font-size: var(--fs-caption);
+}
+.screen-upscale-placeholder .ant-btn {
+    height: auto;
+    font-size: var(--fs-label);
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+    padding: 0;
+    margin-left: auto;
+}
+.screen-upscale-placeholder p {
+    order: 1;
+    width: 100%;
+    margin: 0;
+}
+.screen-studio .screen-proof-preview {
+    align-self: start;
+}
+.screen-studio .screen-version-rail button {
+    border-radius: 10px;
+    cursor: pointer;
+}
+.screen-studio .screen-version-rail button[aria-pressed="true"] {
+    border-color: var(--control-selected-border);
+    background: var(--control-selected-bg);
+    color: var(--control-selected-fg);
+}
+.screen-studio .screen-step-empty {
+    display: grid;
+    justify-items: center;
+    text-align: center;
+    gap: 12px;
+    padding-block: 36px;
+}
+.screen-step-empty .screen-upscale-placeholder {
+    order: 2;
+    max-width: 440px;
+    text-align: left;
+}
+@container (max-width: 920px) {
+    .screen-step-nav {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+    .screen-studio .screen-step-nav button {
+        min-height: 38px;
+        font-size: 12px;
+        gap: 5px;
+    }
+    .screen-studio .screen-step-footer .screen-review-actions {
+        width: 100%;
+        justify-content: flex-end;
+    }
+}
+@container (max-width: 540px) {
+    .screen-studio .screen-step-nav button {
+        flex-direction: column;
+        gap: 4px;
+        padding: 6px 1px;
+    }
+    .screen-studio .screen-mode-switch button {
+        padding: 6px 8px;
+    }
+    .screen-studio .app-page-header .screen-review-actions {
+        gap: 6px;
+    }
+    .screen-studio .screen-draft-picker {
+        flex: 1 1 160px;
+    }
+    .screen-studio .screen-review-pair {
+        grid-template-columns: 1fr;
+    }
+    .screen-studio .screen-step-footer {
+        position: static;
+        padding: 12px;
+    }
+    .screen-studio .screen-step-footer .screen-review-actions {
+        justify-content: flex-start;
+    }
+    .screen-studio .screen-step-footer .ant-btn {
+        flex: 1 1 auto;
+    }
+    .screen-studio .screen-proof-card {
+        padding: 14px;
     }
 }
