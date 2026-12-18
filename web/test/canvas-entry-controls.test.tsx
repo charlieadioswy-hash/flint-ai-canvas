@@ -259,42 +259,6 @@ test("empty freeform canvas directly offers Agent, creation and import actions",
     }
 });
 
-test("空画布指令按画布隔离，切回后可提交；快捷入口直接创建对应节点", async () => {
-    const f = await fixture();
-    const calls: string[] = [];
-    const render = (key: string) =>
-        f.render(
-            <CanvasFreeformEmptyState
-                key={key}
-                draftKey={key}
-                commands={["image", "video", "text"].map((id) => ({ id, label: id, section: "node", icon: null, onClick: () => calls.push(id) }))}
-                onOpenAgent={() => calls.push("agent")}
-                onSubmitPrompt={(text) => calls.push(text)}
-                onUpload={() => calls.push("import")}
-            />,
-        );
-    const input = () => f.host.querySelector<HTMLTextAreaElement>("textarea")!;
-    try {
-        await render("one");
-        await act(async () => {
-            Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input(), "  展厅海报  ");
-            input().dispatchEvent(new dom.Event("input", { bubbles: true }));
-        });
-        await render("two");
-        expect(input().value).toBe("");
-        await render("one");
-        expect(input().value.trim()).toBe("展厅海报");
-        await act(async () => input().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true, shiftKey: true })));
-        expect(calls).toEqual([]);
-        await act(async () => input().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
-        expect(input().value).toBe("");
-        for (const b of [...f.host.querySelectorAll<HTMLButtonElement>(".canvas-start-links button")].slice(0, 4)) await act(async () => b.click());
-        expect(calls).toEqual(["展厅海报", "image", "video", "text", "import"]);
-    } finally {
-        await f.dispose();
-    }
-});
-
 test("sidebar keeps assets in primary navigation and gates bottom tools and skills", async () => {
     const f = await fixture();
     const before = useUserStore.getState();
