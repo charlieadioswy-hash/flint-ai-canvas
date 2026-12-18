@@ -142,7 +142,9 @@ function harness(options: { failLocalSave?: boolean; failUpload?: boolean; failA
                     useEffect() {},
                 };
             if (name === "react-router") return { useNavigate: () => (path: string) => navigations.push(path), useSearchParams: () => [new URLSearchParams()] };
-            if (name === "@tanstack/react-query") return { useInfiniteQuery: () => ({ data: { pages: [{ projects: [], total: 0 }] }, isSuccess: true }), useQuery: () => ({ data: { projects: [] } }) };
+            if (name === "./canvas-groups") return { useCanvasGroups: () => ({ available: false, projects: [], groups: [], query: {} }) };
+            if (name === "./canvas-group-library.css") return {};
+            if (name === "@tanstack/react-query") return { useQueryClient: () => ({}), useInfiniteQuery: () => ({ data: { pages: [{ projects: [], total: 0 }] }, isSuccess: true }), useQuery: () => ({ data: { projects: [] } }) };
             if (name === "antd") return { ...ui, App: { useApp: () => ({ message }) }, Button: "Button", Modal: "Modal", Input: "Input", Dropdown: "Dropdown" };
             if (name === "@/components/canvas/use-canvas-export") return { useCanvasExport: () => ({ exporting: false, canTransfer: true }) };
             if (name.startsWith("@/components/") || name === "lucide-react") return ui;

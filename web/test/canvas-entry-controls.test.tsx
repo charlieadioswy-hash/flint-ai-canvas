@@ -9,7 +9,6 @@ const dom = new Window({ url: "http://localhost/" });
 const originals = new Map<string, PropertyDescriptor | undefined>();
 for (const [key, value] of Object.entries({
     window: dom,
-    sessionStorage: dom.sessionStorage,
     document: dom.document,
     navigator: dom.navigator,
     HTMLElement: dom.HTMLElement,

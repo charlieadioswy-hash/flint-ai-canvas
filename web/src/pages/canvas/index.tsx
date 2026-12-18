@@ -172,8 +172,8 @@ export default function CanvasPage() {
             }
         });
     const createAndEnter = (starterMode: CanvasStarterMode = "freeform") => {
-        if (lock.current) return;
         trackSiteTrafficAction("new_canvas");
+        if (lock.current) return;
         if (activeGroup && starterMode === "freeform") {
             void runGroupAction(async (valid) => {
                 const count = groups.find((item) => item.project.id === activeGroup.id)?.canvasCount ?? projects.length;

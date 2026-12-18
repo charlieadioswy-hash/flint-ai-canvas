@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import { App, Dropdown, Input, Modal } from "antd";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { trackSiteTrafficAction } from "@/services/site-traffic";
 import { useNavigate } from "react-router";
 import { ChevronDown, FolderOpen, Layers, LoaderCircle, Pencil, Plus, X } from "lucide-react";
 import { useCanvasStore, canvasDraftNavigationState } from "@/stores/canvas/use-canvas-store";
@@ -25,7 +26,7 @@ async function listBoards(groupId: string, signal: AbortSignal) {
 }
 function readIds(key: string): string[] {
     try {
-        const parsed: unknown = JSON.parse(sessionStorage.getItem(key) ?? "null");
+        const parsed: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? "null");
         return Array.isArray(parsed) ? parsed.filter((id) => typeof id === "string") : [];
     } catch {
         return [];
@@ -33,7 +34,7 @@ function readIds(key: string): string[] {
 }
 function remember(key: string, ids: string[]) {
     try {
-        sessionStorage.setItem(key, JSON.stringify(ids));
+        window.sessionStorage.setItem(key, JSON.stringify(ids));
     } catch {
         /* 会话存储受限时仍可使用当前画布 */
     }
@@ -97,7 +98,7 @@ export function CanvasBoardTabs({ current, groupId, groupName, persist, onNew }:
                 // 无内容的独立草稿不自动落库，除非用户已写下待发送的 Agent 指令。
                 let hasPrompt = false;
                 try {
-                    hasPrompt = !!sessionStorage.getItem(`canvas-start:${scope}:${current.id}`)?.trim();
+                    hasPrompt = !!window.sessionStorage.getItem(`canvas-start:${scope}:${current.id}`)?.trim();
                 } catch {
                     /* 无会话存储 */
                 }
@@ -120,6 +121,7 @@ export function CanvasBoardTabs({ current, groupId, groupName, persist, onNew }:
     };
     const create = () =>
         void run(async () => {
+            trackSiteTrafficAction("new_canvas");
             let n = boards.size + 1;
             const used = new Set([...boards.values()].map((x) => x.title));
             while (used.has(`画布 ${n}`)) n++;

@@ -280,7 +280,7 @@ export function CanvasFreeformEmptyState({
     const [createOpen, setCreateOpen] = useState(false);
     const [prompt, setPrompt] = useState(() => {
         try {
-            return draftKey ? sessionStorage.getItem(draftKey) || "" : "";
+            return draftKey ? window.sessionStorage.getItem(draftKey) || "" : "";
         } catch {
             return "";
         }
@@ -289,8 +289,8 @@ export function CanvasFreeformEmptyState({
         setPrompt(value);
         if (!draftKey) return;
         try {
-            if (value) sessionStorage.setItem(draftKey, value);
-            else sessionStorage.removeItem(draftKey);
+            if (value) window.sessionStorage.setItem(draftKey, value);
+            else window.sessionStorage.removeItem(draftKey);
         } catch {
             /* 受限浏览器仍能编辑当前草稿 */
         }
@@ -336,7 +336,7 @@ export function CanvasFreeformEmptyState({
                             placeholder="描述你想做的画面，或把参考素材拖到画布上…"
                             rows={2}
                             value={prompt}
-                            onChange={(e) => editPrompt(e.target.value)}
+                            onInput={(e) => editPrompt(e.currentTarget.value)}
                             onKeyDown={(e) => {
                                 e.stopPropagation();
                                 if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
