@@ -1,0 +1,149 @@
+.canvas-start-area {
+    padding: 72px 24px 70px max(24px, var(--canvas-workspace-inset, 0px));
+}
+.canvas-start {
+    width: min(100%, 620px);
+    min-width: 0;
+    text-align: center;
+}
+.canvas-start h2 {
+    font-size: clamp(22px, 2.1vw, 31px);
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    line-height: 1.35;
+    margin: 0 0 22px;
+}
+.canvas-start-composer {
+    width: 100%;
+    padding: 16px 16px 12px;
+    border: 1px solid var(--cs-border);
+    background: var(--cs-panel);
+    border-radius: 21px;
+    box-shadow: 0 8px 44px #0001;
+    transition: box-shadow 0.2s;
+}
+.canvas-start-composer:focus-within {
+    box-shadow:
+        0 0 0 2px #8484ed55,
+        0 10px 50px #7e81f112;
+}
+.canvas-start-composer textarea {
+    font: inherit;
+    display: block;
+    width: 100%;
+    resize: none;
+    background: transparent;
+    color: inherit;
+    border: none;
+    outline: none;
+    font-size: 15px;
+    line-height: 1.65;
+    min-height: 66px;
+    padding: 2px 5px;
+}
+.canvas-start-composer textarea::placeholder,
+.canvas-start p,
+.canvas-start-row span {
+    color: var(--cs-muted);
+}
+.canvas-start-row,
+.canvas-start-links,
+.canvas-start button {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.canvas-start button {
+    cursor: pointer;
+    justify-content: center;
+    font-weight: 500;
+    font-size: 13px;
+    border-radius: 10px;
+    padding: 8px;
+}
+.canvas-start button svg {
+    width: 16px;
+    height: 16px;
+}
+.canvas-start-row button:first-child svg {
+    color: #8b8df4;
+}
+.canvas-start-row span {
+    margin-left: auto;
+    font-size: 11px;
+}
+.canvas-start .canvas-start-send {
+    border-radius: 50%;
+    width: 34px;
+    height: 34px;
+    background: var(--cs-fg);
+    color: var(--cs-bg);
+}
+.canvas-start .canvas-start-send:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+.canvas-start-links {
+    justify-content: center;
+    flex-wrap: wrap;
+    margin: 18px auto;
+}
+.canvas-start-links button {
+    padding: 9px 14px;
+    background: var(--cs-panel);
+    border: 1px solid var(--cs-border);
+    border-radius: 24px;
+}
+.canvas-start-links button:hover,
+.canvas-start-row button:first-child:hover {
+    background: var(--cs-hover);
+}
+.canvas-start p {
+    font-size: 12px;
+}
+@media (max-width: 700px) {
+    .canvas-start-area {
+        padding: 70px 12px 66px 64px;
+    }
+    .canvas-start-links {
+        gap: 6px;
+        margin: 12px auto;
+    }
+    .canvas-start-links button {
+        padding: 7px 10px;
+    }
+    .canvas-start-row span {
+        display: none;
+    }
+    .canvas-start-send {
+        margin-left: auto;
+    }
+    .canvas-start h2 {
+        margin-bottom: 14px;
+    }
+    .canvas-start p {
+        display: none;
+    }
+    .canvas-start-composer {
+        padding: 10px;
+    }
+    .canvas-start-composer textarea {
+        font-size: 14px;
+    }
+}
+@media (max-height: 530px) {
+    .canvas-start h2,
+    .canvas-start p {
+        display: none;
+    }
+    .canvas-start-area {
+        padding-block: 58px;
+    }
+    .canvas-start-composer textarea {
+        min-height: 36px;
+        height: 40px;
+    }
+    .canvas-start-links {
+        margin-block: 6px;
+    }
+}

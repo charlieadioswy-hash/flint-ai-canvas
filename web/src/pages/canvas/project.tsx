@@ -1,3 +1,5 @@
+import { CanvasBoardTabs } from "./canvas-board-tabs";
+import { canvasGroupType } from "./canvas-groups";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { useCanvasTransferAccess } from "@/hooks/use-canvas-transfer-access";
 import { CanvasWorkspacePanel } from "@/components/canvas/canvas-workspace-panel";
@@ -602,7 +604,9 @@ function CanvasViewportPage() {
         [persistLocalEdits, projectId, setConnections, setNodes],
     );
     const linkedProjectId = shortDramaEnabled ? currentProject?.projectId || "" : "";
-    const linkedProjectQuery = useQuery({ queryKey: ["project", linkedProjectId], queryFn: () => getProject(linkedProjectId), enabled: Boolean(linkedProjectId) });
+    const linkedProjectQuery = useQuery({ queryKey: ["project", linkedProjectId, canvasStorageScope], queryFn: () => getProject(linkedProjectId), enabled: Boolean(linkedProjectId) });
+    const canvasGroup = linkedProjectQuery.data?.project.type === canvasGroupType ? linkedProjectQuery.data.project : undefined;
+    const groupNewBoard = useRef<(() => void) | null>(null);
     const refetchLinkedProject = linkedProjectQuery.refetch;
     const archiveNodesToLinkedFolder = useCallback(
         (folder: CanvasNodeData, droppedNodes: CanvasNodeData[]) => {
@@ -807,7 +811,7 @@ function CanvasViewportPage() {
     const openDramaPrevis = useCallback<UseCanvasDramaInput["openPrevis"]>((request, editor) => dramaPrevisRef.current(request, editor), []);
     const drama = useCanvasDrama({
         canvasId: projectId,
-        dramaId: linkedProjectId,
+        dramaId: canvasGroup || linkedProjectQuery.isPending ? "" : linkedProjectId,
         projectLoaded,
         nodes,
         nodesRef,
@@ -2932,8 +2936,19 @@ function CanvasViewportPage() {
     const dramaCanvas = Boolean(drama.dramaId) && !drama.loadFailed;
     const dramaFirstEpisode = drama.summary?.episodes.find((episode) => episode.stats.segments > 0);
     const emptyCanvasState =
-        emptyStateKind === "freeform" ? (
-            <CanvasFreeformEmptyState commands={freeformCreateCommands} onOpenAgent={openAgent} onUpload={() => handleUploadRequest()} />
+        emptyStateKind === "freeform" || (emptyStateKind === "linked" && canvasGroup) ? (
+            <CanvasFreeformEmptyState
+                key={`${canvasStorageScope}:${projectId}`}
+                draftKey={`canvas-start:${canvasStorageScope}:${projectId}`}
+                commands={freeformCreateCommands}
+                onOpenAgent={openAgent}
+                onUpload={() => handleUploadRequest()}
+                agentDisabled={Boolean(workspaceTeamId)}
+                onSubmitPrompt={(text) => {
+                    setAgentPrefillRequest((current) => ({ id: (current?.id ?? 0) + 1, text, autoSubmit: true, target: { canvasId: projectId } }));
+                    openAgent();
+                }}
+            />
         ) : emptyStateKind === "linked" && drama.summary ? (
             <CanvasDramaEmptyState
                 dramaName={drama.summary.project.name}
@@ -3212,6 +3227,7 @@ function CanvasViewportPage() {
         );
     if (!projectLoaded) return <CanvasRefreshShell />;
 
+    const showBoardTabs = !focusMode && !workspaceTeamId && !!previsOnboardingScope && shortDramaEnabled && (!linkedProjectId || !!canvasGroup) && currentProject?.creationScene?.kind !== "irregular-screen";
     const projectHeading = (
         <CanvasProjectHeading
             view={canvasView}
@@ -3225,7 +3241,7 @@ function CanvasViewportPage() {
             onCancelTitleEditing={() => setTitleEditing(false)}
             canUndo={historyState.canUndo}
             canRedo={historyState.canRedo}
-            onCreateProject={createAndOpenProject}
+            onCreateProject={showBoardTabs ? () => groupNewBoard.current?.() : createAndOpenProject}
             onDeleteProject={deleteCurrentProject}
             onSave={() => void saveCanvasProject()}
             onImportImage={() => handleUploadRequest()}
@@ -3234,7 +3250,7 @@ function CanvasViewportPage() {
             syncIcon={<CanvasSyncStatus projectId={projectId} />}
             onOpenSearch={() => setNodeSearchOpen(true)}
             projectContext={
-                shortDramaEnabled && currentProject?.projectId
+                shortDramaEnabled && currentProject?.projectId && !canvasGroup
                     ? {
                           ...canvasContext,
                           projectId: currentProject.projectId,
@@ -3254,6 +3270,9 @@ function CanvasViewportPage() {
             >
                 跳转到画布主内容
             </a>
+            {showBoardTabs && currentProject && (
+                <CanvasBoardTabs key={canvasStorageScope + ":" + projectId + ":" + linkedProjectId} current={currentProject} groupId={linkedProjectId} groupName={canvasGroup?.name} onNew={groupNewBoard} persist={persistLocalEdits} />
+            )}
             <main
                 id="canvas-main"
                 data-project-sidebar={!focusMode && drama.summary ? "" : undefined}
@@ -3820,7 +3839,9 @@ function CanvasViewportPage() {
                                 onDelete={(node) => deleteNodes(new Set([node.id]))}
                             />
 
-                            {isMiniMapOpen && !focusMode ? <Minimap nodes={nodes} viewport={viewport} viewportSize={size} canvasContainerRef={containerRef} onViewportPreviewChange={previewViewport} onViewportChange={handleViewportChange} /> : null}
+                            {isMiniMapOpen && !focusMode && nodes.length > 0 ? (
+                                <Minimap nodes={nodes} viewport={viewport} viewportSize={size} canvasContainerRef={containerRef} onViewportPreviewChange={previewViewport} onViewportChange={handleViewportChange} />
+                            ) : null}
 
                             {!focusMode ? (
                                 <CanvasOverlayLayerContainer

@@ -1,0 +1,130 @@
+.board-tabs + #canvas-main {
+    height: calc(100% - 45px);
+    min-height: 0;
+    width: 100%;
+}
+.board-tabs,
+.board-tabs button,
+.bt-list,
+.bt-item {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    gap: 4px;
+}
+.board-tabs {
+    flex: none;
+    height: 45px;
+    padding: 5px 12px;
+    gap: 8px;
+    background: var(--bt-bg);
+    color: var(--bt-text);
+    border-bottom: 1px solid var(--bt-border);
+    font-size: 13px;
+}
+.board-tabs button {
+    height: 32px;
+    border-radius: 8px;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+    padding: 0 8px;
+    white-space: nowrap;
+    color: inherit;
+}
+.board-tabs button:disabled {
+    opacity: 0.55;
+    cursor: wait;
+}
+.board-tabs button:hover,
+.bt-item:hover {
+    background: var(--bt-hover);
+    color: var(--bt-text);
+}
+.board-tabs button:focus-visible {
+    outline: 2px solid #8280fa;
+    outline-offset: -2px;
+}
+.board-tabs .bt-project {
+    max-width: min(21vw, 240px);
+    font-weight: 600;
+    gap: 8px;
+    padding-inline: 10px;
+}
+.board-tabs span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.board-tabs svg {
+    flex-shrink: 0;
+}
+.bt-list {
+    overflow-x: auto;
+    scrollbar-width: none;
+    overscroll-behavior-inline: contain;
+    padding-inline: 10px 2px;
+    border-left: 1px solid var(--bt-border);
+}
+.bt-list::-webkit-scrollbar {
+    display: none;
+}
+.bt-item {
+    flex: none;
+    color: var(--bt-muted);
+    border-radius: 9px;
+    gap: 0;
+    padding: 0 3px;
+}
+.bt-item[data-active="true"] {
+    color: var(--bt-text);
+    background: var(--bt-hover);
+    font-weight: 600;
+    box-shadow: inset 0 -2px 0 #8585ef;
+}
+.bt-item button:first-child {
+    max-width: 165px;
+    justify-content: flex-start;
+}
+.bt-item button:not(:first-child) {
+    width: 24px;
+    height: 24px;
+    padding: 0;
+}
+.bt-item:not(:hover, :focus-within, [data-active="true"]) .bt-edit {
+    display: none;
+}
+.bt-add + button {
+    margin-left: auto;
+}
+.board-tabs:has(button:disabled.bt-add .animate-spin)::after {
+    content: "";
+    position: fixed;
+    inset: 45px 0 0;
+    z-index: 999;
+    cursor: progress;
+}
+@media (max-width: 640px) {
+    .board-tabs {
+        padding: 4px;
+        gap: 2px;
+        font-size: 12px;
+    }
+    .board-tabs .bt-project {
+        max-width: 28vw;
+        gap: 4px;
+        padding-inline: 5px;
+    }
+    .bt-list {
+        padding-inline: 4px;
+    }
+    .bt-item button:first-child {
+        max-width: 100px;
+    }
+    .bt-item:not([data-active="true"]) .bt-edit {
+        display: none;
+    }
+    .board-tabs button {
+        padding-inline: 6px;
+    }
+}

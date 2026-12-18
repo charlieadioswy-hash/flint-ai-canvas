@@ -1,12 +1,13 @@
+import { listProjects } from "@/services/api/projects";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { migrateCanvasNodeModel } from "@/lib/canvas/migrate-canvas-node-model";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { nanoid } from "nanoid";
 import { useNavigate, useSearchParams } from "react-router";
-import { keepPreviousData, useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { App, Button, Dropdown, Modal } from "antd";
+import { keepPreviousData, useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
+import { App, Button, Dropdown, Input, Modal } from "antd";
 import { Select } from "@/components/ui/base/select";
-import { ArrowDownAZ, Clapperboard, Clock3, Download, FileUp, History, ListFilter, LoaderCircle, Plus, SlidersHorizontal } from "lucide-react";
+import { ArrowDownAZ, Clapperboard, Clock3, Download, FileUp, FolderPlus, Folder, History, ListFilter, LoaderCircle, Plus, SlidersHorizontal } from "lucide-react";
 import { ListSearchInput } from "@/components/ui/base/list-search-input";
 
 import { CollectionGrid, PageHeader, WorkspacePage } from "@/components/layout/workspace-page";
@@ -31,7 +32,8 @@ import { saveCanvasDrawing, type CanvasDrawingRenderDraft } from "@/lib/canvas/c
 import { hasRemoteUserDataSyncSession, loadCanvasProjectForEditing, saveRemoteUserDataNow, scheduleRemoteUserDataSync } from "@/services/user-data-sync";
 import { listRemoteCanvasProjectsPage, type CanvasLibrarySummary } from "@/services/api/user-data";
 import { useUserStore } from "@/stores/use-user-store";
-import { listProjects } from "@/services/api/projects";
+import { createGroup, createGroupBoard, refreshCanvasGroups, useCanvasGroups } from "./canvas-groups";
+import "./canvas-group-library.css";
 import { loadCanvasProjectPage } from "@/lib/workspace-route-modules";
 import { resourceFileUrl, resourceStorageKey, uploadResourceFile } from "@/services/api/resources";
 import { primeResourceBlobCache } from "@/services/resource-blob-cache";
@@ -54,7 +56,15 @@ export default function CanvasPage() {
     const autoOpenRef = useRef(false);
     const [keyword, setKeyword] = useState("");
     const [sort, setSort] = useState<"updated" | "name" | "nodes">("updated");
-    const [projectFilter, setProjectFilter] = useState("all");
+    const { available, projects: projectList, groups, query: projectQuery } = useCanvasGroups();
+    const queryClient = useQueryClient();
+    const projectFilter = available ? searchParams.get("projectId") || "all" : "all";
+    const activeGroup = groups.find(({ project }) => project.id === projectFilter)?.project;
+    const [creatingGroup, setCreatingGroup] = useState(false);
+    const [groupName, setGroupName] = useState("");
+    const [saving, setSaving] = useState(false);
+    const [firstBoard, setFirstBoard] = useState(true);
+    const lock = useRef(false);
     const loadMoreRef = useRef<HTMLDivElement>(null);
     const [loadedProjectCount, setLoadedProjectCount] = useState(50);
     const [openingProjectId, setOpeningProjectId] = useState("");
@@ -105,7 +115,15 @@ export default function CanvasPage() {
     const [historyOpen, setHistoryOpen] = useState(false);
     const [associationOpen, setAssociationOpen] = useState(false);
     const [associationProjectId, setAssociationProjectId] = useState("");
-    const projectQuery = useQuery({ queryKey: ["projects"], queryFn: () => listProjects(), enabled: !workspaceTeamId });
+    const chooseGroup = (key: string) => {
+        setKeyword("");
+        useCanvasUiStore.getState().removeSelectedProjectIds(selectedIds);
+        const next = new URLSearchParams(searchParams);
+        next.delete("mode");
+        if (key === "all") next.delete("projectId");
+        else next.set("projectId", key);
+        navigate({ search: next.toString() }, { replace: true });
+    };
 
     const mode = searchParams.get("mode");
     const agentMode = mode === "new" || mode === "recent" || mode === "choose";
@@ -124,8 +142,46 @@ export default function CanvasPage() {
         },
         [forwardedQuery, navigate, preloadProject],
     );
+    const runGroupAction = async (action: (valid: () => boolean) => Promise<void>) => {
+        if (lock.current) return;
+        const scope = getActiveUserScope();
+        const valid = () => getActiveUserScope() === scope;
+        lock.current = true;
+        setSaving(true);
+        try {
+            await action(valid);
+        } catch (e) {
+            if (valid()) message.error(e instanceof Error ? e.message : "操作失败");
+        } finally {
+            lock.current = false;
+            setSaving(false);
+            refreshCanvasGroups(queryClient);
+        }
+    };
+    const newGroup = () =>
+        runGroupAction(async (valid) => {
+            if (!groupName.trim()) return;
+            const { project } = await createGroup(groupName);
+            if (!valid()) return;
+            setCreatingGroup(false);
+            setGroupName("");
+            chooseGroup(project.id);
+            if (firstBoard) {
+                const id = await createGroupBoard("画布 1", project.id);
+                if (valid()) enterProject(id);
+            }
+        });
     const createAndEnter = (starterMode: CanvasStarterMode = "freeform") => {
+        if (lock.current) return;
         trackSiteTrafficAction("new_canvas");
+        if (activeGroup && starterMode === "freeform") {
+            void runGroupAction(async (valid) => {
+                const count = groups.find((item) => item.project.id === activeGroup.id)?.canvasCount ?? projects.length;
+                const id = await createGroupBoard(`画布 ${count + 1}`, activeGroup.id);
+                if (valid()) enterProject(id);
+            });
+            return;
+        }
         const title = starterMode === "guided" ? "短剧画布" : "自由画布";
         const store = useCanvasStore.getState();
         const id = store.createDraftProject(`${title} ${projects.length + 1}`);
@@ -140,14 +196,14 @@ export default function CanvasPage() {
         values.sort((a, b) => (sort === "name" ? a.title.localeCompare(b.title, "zh-CN") : sort === "nodes" ? b.nodeCount - a.nodeCount : new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()));
         return values;
     }, [keyword, projectFilter, projects, sort, userId]);
-    const projectNames = useMemo(() => new Map((projectQuery.data?.projects || []).map(({ project }) => [project.id, project.name])), [projectQuery.data]);
+    const projectNames = new Map(projectList.map(({ project }) => [project.id, project.name]));
     const visibleProjects = userId ? filteredProjects : filteredProjects.slice(0, loadedProjectCount);
     const hasRenderableProjects = visibleProjects.length > 0;
     const hasMore = userId ? libraryQuery.hasNextPage : visibleProjects.length < filteredProjects.length;
     const selectedProjects = projects.filter((project) => selectedIds.includes(project.id));
-    const projectFilterLabel = projectFilter === "all" ? "全部画布" : projectFilter === "independent" ? "自由画布" : projectNames.get(projectFilter) || "项目画布";
+    const projectFilterLabel = projectFilter === "all" ? "全部画布" : projectFilter === "independent" ? "未归档" : projectNames.get(projectFilter) || "项目画布";
     const sortLabel = sort === "name" ? "按名称" : sort === "nodes" ? "按节点" : "最近更新";
-    const projectFilterItems = useMemo(() => [{ key: "all", label: "全部画布" }, { key: "independent", label: "自由画布" }, ...(projectQuery.data?.projects || []).map(({ project }) => ({ key: project.id, label: project.name }))], [projectQuery.data]);
+    const projectFilterItems = [{ key: "all", label: "全部画布" }, { key: "independent", label: "未归档" }, ...projectList.map(({ project }) => ({ key: project.id, label: project.name }))];
     const sortItems = [
         { key: "updated", label: "最近更新", icon: <Clock3 className="size-3.5" /> },
         { key: "name", label: "按名称", icon: <ArrowDownAZ className="size-3.5" /> },
@@ -171,18 +227,24 @@ export default function CanvasPage() {
         observer.observe(node);
         return () => observer.disconnect();
     }, [filteredProjects.length, visibleProjects.length, hasMore, userId, libraryQuery.fetchNextPage, libraryQuery.isFetchingNextPage, libraryQuery.isFetchNextPageError]);
-    const associateSelected = async (nextProjectId = associationProjectId) => {
-        const projectId = nextProjectId || undefined;
-        try {
-            for (const id of selectedIds) await loadCanvasProjectForEditing(id);
-            selectedIds.forEach((id) => updateProject(id, { projectId }));
-            await saveRemoteUserDataNow(selectedIds);
-            message.success(projectId ? "已加入项目" : "已移出项目，画布仍保留");
+    const associateSelected = (nextProjectId = associationProjectId) =>
+        runGroupAction(async (valid) => {
+            const ids = selectedProjects.map((p) => p.id);
+            if (!ids.length || ids.length !== selectedIds.length) throw new Error("画布列表已变化，请重新选择");
+            for (const id of ids) {
+                const board = await loadCanvasProjectForEditing(id);
+                if (!valid()) return;
+                if (!board) throw new Error("画布已不存在，请刷新列表");
+            }
+            ids.forEach((id) => updateProject(id, { projectId: nextProjectId || undefined }));
+            await flushCanvasStorePersistence();
+            if (!valid()) return;
+            await saveRemoteUserDataNow(ids);
+            if (!valid()) return;
+            message.success(nextProjectId ? "已加入项目" : "已移出项目，画布仍保留");
+            useCanvasUiStore.getState().removeSelectedProjectIds(ids);
             setAssociationOpen(false);
-        } catch (error) {
-            message.error(error instanceof Error ? `画布关系保存失败：${error.message}` : "画布关系保存失败");
-        }
-    };
+        });
     const exportSelected = async () => {
         await exportProjects(async () => {
             const selected = [];
@@ -456,14 +518,19 @@ export default function CanvasPage() {
             <div className="studio-band">
                 <PageHeader
                     title="自由画布"
-                    description="把镜头、素材和想法留在同一张画布里。"
+                    description={activeGroup ? `正在浏览「${activeGroup.name}」，新建画布将自动加入该项目。` : "按项目整理画布，也可以直接从一张空白画布开始。"}
                     meta={<span className="app-projects-header-meta">{totalProjects} 个</span>}
                     actions={
                         <div className="collection-header-actions">
-                            <Button type="primary" disabled={!hydrated} icon={<Plus />} onClick={() => createAndEnter()}>
-                                新建画布
+                            {available && (
+                                <Button icon={<FolderPlus />} onClick={() => setCreatingGroup(true)} disabled={saving}>
+                                    新建项目
+                                </Button>
+                            )}
+                            <Button type="primary" disabled={!hydrated || saving || (projectFilter !== "all" && projectFilter !== "independent" && projectQuery.isPending)} icon={<Plus />} onClick={() => createAndEnter()}>
+                                {activeGroup ? "项目内新建画布" : "新建画布"}
                             </Button>
-                            {shortDramaEnabled ? (
+                            {shortDramaEnabled && !activeGroup ? (
                                 <Button disabled={!hydrated} icon={<Clapperboard />} onClick={() => createAndEnter("guided")}>
                                     新建短剧画布
                                 </Button>
@@ -491,12 +558,34 @@ export default function CanvasPage() {
                     }
                 />
 
+                {available && (
+                    <nav className="canvas-groups" aria-label="画布项目">
+                        <button type="button" aria-pressed={projectFilter === "all"} onClick={() => chooseGroup("all")}>
+                            全部画布
+                        </button>
+                        <button type="button" aria-pressed={projectFilter === "independent"} onClick={() => chooseGroup("independent")}>
+                            未归档
+                        </button>
+                        {groups.map(({ project, canvasCount }) => (
+                            <button key={project.id} type="button" aria-pressed={projectFilter === project.id} onClick={() => chooseGroup(project.id)} title={project.name}>
+                                <Folder size={16} />
+                                <span>{project.name}</span>
+                                <small>{canvasCount}</small>
+                            </button>
+                        ))}
+                        {projectQuery.isError && (
+                            <button type="button" onClick={() => void projectQuery.refetch()}>
+                                重新加载项目
+                            </button>
+                        )}
+                    </nav>
+                )}
                 <CollectionToolbar
                     label="画布浏览工具"
                     active={Boolean(keyword || projectFilter !== "all" || sort !== "updated")}
                     onReset={() => {
                         setKeyword("");
-                        setProjectFilter("all");
+                        chooseGroup("all");
                         setSort("updated");
                     }}
                     trailing={
@@ -506,8 +595,8 @@ export default function CanvasPage() {
                     }
                 >
                     <ListSearchInput value={keyword} placeholder="搜索画布" aria-label="搜索画布" onValueChange={setKeyword} />
-                    {!workspaceTeamId && (
-                        <Dropdown trigger={["click"]} placement="bottomLeft" menu={{ items: projectFilterItems, selectedKeys: [projectFilter], onClick: ({ key }) => setProjectFilter(String(key)) }}>
+                    {available && projectList.some(({ project }) => project.type !== "canvas") && (
+                        <Dropdown trigger={["click"]} placement="bottomLeft" menu={{ items: projectFilterItems, selectedKeys: [projectFilter], onClick: ({ key }) => chooseGroup(String(key)) }}>
                             <Button icon={<SlidersHorizontal />} aria-label="按所属项目筛选">
                                 {projectFilterLabel}
                             </Button>
@@ -525,12 +614,12 @@ export default function CanvasPage() {
                 {selectedIds.length ? (
                     <div className="collection-selection-bar">
                         <strong className="mr-auto font-medium">已选 {selectedIds.length} 个画布</strong>
-                        {!workspaceTeamId && (
+                        {available && (
                             <Button
                                 size="small"
-                                disabled={!hydrated || projectQuery.isLoading}
+                                disabled={!hydrated || projectQuery.isLoading || saving}
                                 onClick={() => {
-                                    setAssociationProjectId(selectedProjects[0]?.projectId || "");
+                                    setAssociationProjectId(selectedProjects[0]?.projectId || groups[0]?.project.id || "");
                                     setAssociationOpen(true);
                                 }}
                             >
@@ -540,7 +629,7 @@ export default function CanvasPage() {
                         {selectedProjects.some((project) => project.projectId) ? (
                             <Button
                                 size="small"
-                                disabled={!hydrated}
+                                disabled={!hydrated || saving}
                                 onClick={() => {
                                     setAssociationProjectId("");
                                     void associateSelected("");
@@ -582,13 +671,24 @@ export default function CanvasPage() {
                             </p>
                         ) : null}
                     </>
+                ) : activeGroup && !keyword ? (
+                    <WorkspaceState
+                        icon="canvas"
+                        title="这个项目还没有画布"
+                        description="在这里新建画布，或从全部画布中勾选已有画布加入项目。"
+                        action={
+                            <Button type="primary" disabled={saving} onClick={() => createAndEnter()}>
+                                新建第一张画布
+                            </Button>
+                        }
+                    />
                 ) : keyword || projectFilter !== "all" ? (
                     <WorkspaceNoResultsState
                         icon="canvas"
                         query={keyword}
                         onClear={() => {
                             setKeyword("");
-                            setProjectFilter("all");
+                            chooseGroup("all");
                         }}
                     />
                 ) : (
@@ -617,22 +717,44 @@ export default function CanvasPage() {
 
             <input ref={inputRef} type="file" accept="application/zip,.zip" className="hidden" onChange={(event) => void importCanvas(event.target.files?.[0])} />
             <Modal
+                title="新建画布项目"
+                open={creatingGroup}
+                okText="创建项目"
+                cancelText="取消"
+                confirmLoading={saving}
+                okButtonProps={{ disabled: !groupName.trim() }}
+                onOk={newGroup}
+                onCancel={() => {
+                    if (!saving) setCreatingGroup(false);
+                }}
+            >
+                <Input
+                    autoFocus
+                    aria-label="项目名称"
+                    placeholder="例如：春熙路大屏创意"
+                    maxLength={80}
+                    value={groupName}
+                    onChange={(e) => setGroupName(e.target.value)}
+                    onPressEnter={(e) => {
+                        if (!e.nativeEvent.isComposing) void newGroup();
+                    }}
+                />
+                <label className="mt-4 flex items-center gap-2">
+                    <input type="checkbox" checked={firstBoard} onChange={(e) => setFirstBoard(e.target.checked)} />
+                    同时创建并打开第一张画布
+                </label>
+            </Modal>
+            <Modal
                 title="加入项目"
                 open={associationOpen}
                 okText="保存关联"
                 cancelText="取消"
-                okButtonProps={{ disabled: !associationProjectId, loading: projectQuery.isFetching }}
+                okButtonProps={{ disabled: !associationProjectId, loading: projectQuery.isFetching || saving }}
                 onCancel={() => setAssociationOpen(false)}
                 onOk={() => void associateSelected()}
             >
                 <p className="mb-3 text-sm text-foreground/60">选中的画布会保留原有节点和本地媒体，只增加项目关联。</p>
-                <Select
-                    className="w-full"
-                    value={associationProjectId || undefined}
-                    placeholder="选择项目"
-                    options={(projectQuery.data?.projects || []).map((item) => ({ label: item.project.name, value: item.project.id }))}
-                    onChange={setAssociationProjectId}
-                />
+                <Select className="w-full" value={associationProjectId || undefined} placeholder="选择项目" options={projectList.map((item) => ({ label: item.project.name, value: item.project.id }))} onChange={setAssociationProjectId} />
             </Modal>
             <CanvasHistoryDrawer open={historyOpen} onClose={() => setHistoryOpen(false)} />
             {deleteDialogOpen ? (

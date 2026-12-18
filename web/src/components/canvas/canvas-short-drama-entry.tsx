@@ -10,6 +10,7 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import type { CanvasNodeData } from "@/types/canvas";
 
 import "./canvas-short-drama-entry.css";
+import "./canvas-freeform-start.css";
 
 export function CanvasLinkedProjectEmptyState({ projectName, hasChapter, onAddFirstChapter, onOpenAssets, onAddText }: { projectName: string; hasChapter: boolean; onAddFirstChapter: () => void; onOpenAssets: () => void; onAddText: () => void }) {
     const theme = canvasThemes[useActiveTheme()];
@@ -260,9 +261,40 @@ function useCanvasEntryClickRipple(stageRef: RefObject<HTMLDivElement | null>) {
     }, [stageRef]);
 }
 
-export function CanvasFreeformEmptyState({ commands, onOpenAgent, onUpload }: { commands: CanvasCreateCommand[]; onOpenAgent: () => void; onUpload: () => void }) {
+export function CanvasFreeformEmptyState({
+    commands,
+    onOpenAgent,
+    onSubmitPrompt,
+    onUpload,
+    draftKey,
+    agentDisabled,
+}: {
+    commands: CanvasCreateCommand[];
+    onOpenAgent: () => void;
+    onSubmitPrompt?: (text: string) => void;
+    onUpload: () => void;
+    draftKey?: string;
+    agentDisabled?: boolean;
+}) {
     const theme = canvasThemes[useActiveTheme()];
     const [createOpen, setCreateOpen] = useState(false);
+    const [prompt, setPrompt] = useState(() => {
+        try {
+            return draftKey ? sessionStorage.getItem(draftKey) || "" : "";
+        } catch {
+            return "";
+        }
+    });
+    const editPrompt = (value: string) => {
+        setPrompt(value);
+        if (!draftKey) return;
+        try {
+            if (value) sessionStorage.setItem(draftKey, value);
+            else sessionStorage.removeItem(draftKey);
+        } catch {
+            /* 受限浏览器仍能编辑当前草稿 */
+        }
+    };
     const createCommands = commands.map((command) => ({
         ...command,
         onClick: () => {
@@ -270,22 +302,77 @@ export function CanvasFreeformEmptyState({ commands, onOpenAgent, onUpload }: { 
             command.onClick();
         },
     }));
+    const shortcuts = ["image", "video", "text"].map((id) => createCommands.find((c) => c.id === id)).filter((c) => c !== undefined);
+    const submit = () => {
+        if (agentDisabled) return;
+        const text = prompt.trim();
+        if (text && onSubmitPrompt) {
+            onSubmitPrompt(text);
+            editPrompt("");
+        } else onOpenAgent();
+    };
     return (
-        <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center px-4 pb-20 pt-24">
-            <div className="pointer-events-auto flex w-full max-w-[520px] flex-col items-center px-4 py-6 text-center" data-canvas-no-zoom style={{ color: theme.node.text }}>
-                <h2 className="text-base font-semibold">从一个想法开始</h2>
-                <p className="mt-2 text-xs" style={{ color: theme.node.muted }}>
-                    交给 Agent，或添加第一个节点。
-                </p>
-                <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-                    <button
-                        type="button"
-                        onClick={onOpenAgent}
-                        className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium outline-none focus-visible:ring-2"
-                        style={{ background: theme.toolbar.activeBg, color: theme.toolbar.activeText }}
-                    >
-                        <Sparkles className="size-3.5" />
-                        交给 Agent
+        <div className="canvas-start-area pointer-events-none absolute inset-0 z-20 grid place-items-center">
+            <div
+                data-canvas-no-zoom
+                className="canvas-start pointer-events-auto"
+                style={
+                    {
+                        color: theme.node.text,
+                        "--cs-panel": theme.toolbar.panel,
+                        "--cs-border": theme.toolbar.border,
+                        "--cs-muted": theme.node.muted,
+                        "--cs-hover": theme.toolbar.itemHover,
+                        "--cs-fg": theme.node.text,
+                        "--cs-bg": theme.node.panel,
+                    } as CSSProperties
+                }
+            >
+                <h2>从一个想法开始</h2>
+                {!agentDisabled && onSubmitPrompt && (
+                    <div className="canvas-start-composer" onPointerDown={(e) => e.stopPropagation()} onDoubleClick={(e) => e.stopPropagation()}>
+                        <textarea
+                            aria-label="画布 Agent 创作指令"
+                            placeholder="描述你想做的画面，或把参考素材拖到画布上…"
+                            rows={2}
+                            value={prompt}
+                            onChange={(e) => editPrompt(e.target.value)}
+                            onKeyDown={(e) => {
+                                e.stopPropagation();
+                                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                    e.preventDefault();
+                                    if (prompt.trim()) submit();
+                                }
+                            }}
+                        />
+                        <div className="canvas-start-row">
+                            <button type="button" onClick={onOpenAgent}>
+                                <Sparkles size={16} />
+                                画布 Agent
+                            </button>
+                            <span>Shift + Enter 换行</span>
+                            <button className="canvas-start-send" type="button" aria-label="发送给 Agent" title="发送给 Agent" disabled={!prompt.trim()} onClick={submit}>
+                                <ArrowUp size={18} />
+                            </button>
+                        </div>
+                    </div>
+                )}
+                <div className="canvas-start-links">
+                    {!agentDisabled && !onSubmitPrompt && (
+                        <button type="button" onClick={onOpenAgent}>
+                            <Sparkles />
+                            交给 Agent
+                        </button>
+                    )}
+                    {shortcuts.map((command) => (
+                        <button type="button" key={command.id} onClick={command.onClick}>
+                            {command.icon}
+                            {command.label}
+                        </button>
+                    ))}
+                    <button type="button" onClick={onUpload}>
+                        <Upload />
+                        导入素材
                     </button>
                     <Popover
                         arrow={false}
@@ -299,24 +386,13 @@ export function CanvasFreeformEmptyState({ commands, onOpenAgent, onUpload }: { 
                             </div>
                         }
                     >
-                        <button
-                            type="button"
-                            aria-expanded={createOpen}
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium outline-none focus-visible:ring-2"
-                            style={{ background: theme.toolbar.itemHover, color: theme.node.text }}
-                        >
-                            <Plus className="size-3.5" />
-                            直接创作
+                        <button type="button" aria-expanded={createOpen} onClick={() => setCreateOpen(!createOpen)}>
+                            <Plus />
+                            {onSubmitPrompt ? "更多" : "直接创作"}
                         </button>
                     </Popover>
-                    <button type="button" onClick={onUpload} className="inline-flex h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-medium outline-none focus-visible:ring-2" style={{ background: theme.toolbar.itemHover, color: theme.node.text }}>
-                        <Upload className="size-3.5" />
-                        导入素材
-                    </button>
                 </div>
-                <p className="mt-4 text-[var(--fs-label)]" style={{ color: theme.node.muted }}>
-                    也可以把素材拖到画布上
-                </p>
+                <p>双击空白处添加节点，也可直接拖入素材</p>
             </div>
         </div>
     );
