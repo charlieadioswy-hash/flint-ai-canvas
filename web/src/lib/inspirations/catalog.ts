@@ -54,7 +54,7 @@ export function inspirationSourceOf(item: CreationInspiration): InspirationSourc
 
 /**
  * 灵感条目。
- * 外部来源的 id 是 "<来源>:<上游标识>"，本项目原创没有 id，由 catalogIdOf 按来源加标题兜底，
+ * 外部来源与编辑精选使用稳定 id，其他原创条目由 catalogIdOf 按来源加标题兜底，
  * 两者合起来作为收藏、隐藏、改写的稳定键。
  */
 export type CreationInspiration = {
@@ -78,7 +78,7 @@ export type CreationInspiration = {
     credit?: string;
     /** 回到上游原页的链接。 */
     sourceUrl?: string;
-    /** 灵感上新的首次收录时间（ISO）；只有后端定时同步的条目才有。 */
+    /** 同步条目或编辑精选的首次收录时间（ISO）。 */
     addedAt?: string;
     /** 上游发布时间（ISO），用于同一批上新内部排序。 */
     publishedAt?: string;

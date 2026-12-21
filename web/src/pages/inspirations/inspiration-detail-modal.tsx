@@ -6,9 +6,9 @@ import { Tooltip } from "@/components/ui/base/tooltip";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { MediaPlaceholder } from "@/components/ui/product/media-placeholder";
 import { catalogIdOf, inspirationSourceOf, type CreationInspiration } from "@/lib/inspirations/catalog";
+import { editorialPickOf } from "@/lib/inspirations/editorial-picks";
 import { isCustomInspiration } from "@/lib/inspirations/resolve";
 import { modeLabels } from "@/pages/create/creation-types";
-import { useUserStore } from "@/stores/use-user-store";
 
 function MetaRow({ label, children }: { label: string; children: React.ReactNode }) {
     return (
@@ -22,6 +22,7 @@ function MetaRow({ label, children }: { label: string; children: React.ReactNode
 export function InspirationDetailModal({
     item,
     categoryLabel,
+    showSources,
     favorite,
     onClose,
     onUse,
@@ -32,6 +33,7 @@ export function InspirationDetailModal({
 }: {
     item: CreationInspiration | null;
     categoryLabel: (item: CreationInspiration) => string;
+    showSources: boolean;
     favorite: boolean;
     onClose: () => void;
     onUse: (item: CreationInspiration) => void;
@@ -40,7 +42,7 @@ export function InspirationDetailModal({
     onToggleFavorite: (item: CreationInspiration) => void;
     onCopy: (text: string, label: string) => void;
 }) {
-    const showSources = useUserStore((state) => state.features.inspirationSourcesVisible);
+    const pick = item ? editorialPickOf(item) : undefined;
     const [usingPrompt, setUsingPrompt] = useState(false);
     const source = item ? inspirationSourceOf(item) : null;
     const custom = item ? isCustomInspiration(catalogIdOf(item)) : false;
@@ -53,7 +55,7 @@ export function InspirationDetailModal({
             title={null}
             footer={null}
             flush
-            focusTriggerAfterClose={!usingPrompt}
+            focusable={{ focusTriggerAfterClose: !usingPrompt }}
             afterOpenChange={(visible) => {
                 if (visible) setUsingPrompt(false);
             }}
@@ -97,7 +99,7 @@ export function InspirationDetailModal({
                             </div>
 
                             <div className="flex flex-col gap-2">
-                                {showSources ? (
+                                {showSources && !pick ? (
                                     <MetaRow label="来源">
                                         {source?.name ?? (item.sourceId && item.sourceId !== "original" ? (source?.label ?? "未标注来源") : "原创")}
                                         {item.credit ? ` · ${item.credit}` : ""}
@@ -108,6 +110,7 @@ export function InspirationDetailModal({
                                     {modeLabels[item.mode]}
                                     {item.ratio ? ` · ${item.ratio}` : ""}
                                 </MetaRow>
+                                {pick ? <MetaRow label="素材">{pick.input}</MetaRow> : null}
                                 {item.tags?.length ? (
                                     <MetaRow label="标签">
                                         <span className="flex flex-wrap gap-2">
@@ -128,8 +131,29 @@ export function InspirationDetailModal({
                                 ) : null}
                             </div>
 
-                            <PromptSection label={item.promptZh ? "提示词 · 中文" : "提示词"} text={item.promptZh || item.prompt} onCopy={onCopy} />
+                            <PromptSection label={pick ? "参考创作提示词" : item.promptZh ? "提示词 · 中文" : "提示词"} text={item.promptZh || item.prompt} onCopy={onCopy} />
                             {item.promptZh && item.prompt !== item.promptZh ? <PromptSection label="提示词 · 原文" text={item.prompt} onCopy={onCopy} /> : null}
+                            {pick ? (
+                                <>
+                                    <MetaRow label="建议">{pick.tip}</MetaRow>
+                                    {showSources ? (
+                                        <MetaRow label="参考">
+                                            <strong>
+                                                {pick.platform} · {pick.evidence} · {pick.referenceDate}
+                                            </strong>
+                                            <span className="my-1 block">{pick.credit}</span>
+                                            <span className="flex flex-wrap gap-x-4 gap-y-1">
+                                                {pick.links.map((link) => (
+                                                    <a key={link.url} className="inline-flex items-center gap-1 text-primary hover:underline" href={link.url} target="_blank" rel="noopener noreferrer">
+                                                        {link.label}
+                                                        <ExternalLink className="size-3" />
+                                                    </a>
+                                                ))}
+                                            </span>
+                                        </MetaRow>
+                                    ) : null}
+                                </>
+                            ) : null}
                         </div>
 
                         <div className="inspiration-detail-footer">

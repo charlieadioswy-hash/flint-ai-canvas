@@ -5,6 +5,7 @@
  * 浏览器 HTTP 缓存之外再做一层内存缓存，同一次会话只请求一遍。
  */
 import { catalogIdOf, curatedInspirations, type CreationInspiration, type InspirationSourceId } from "@/lib/inspirations/catalog";
+import { editorialInspirations } from "@/lib/inspirations/editorial-picks";
 import { getPublicInspirationFeed, type InspirationFeed } from "@/services/api/inspiration-feed";
 
 /** manifest.json 里每个来源带的分类码译名表。 */
@@ -33,6 +34,8 @@ const CATALOG_SOURCES: { key: InspirationSourceId; file: string }[] = [
 ];
 
 let pending: Promise<InspirationCatalog> | null = null;
+let requestedAt = 0;
+const REFRESH_INTERVAL = 60 * 60 * 1000;
 
 async function fetchJson<T>(url: string): Promise<T> {
     const response = await fetch(url, { headers: { Accept: "application/json" } });
@@ -105,7 +108,7 @@ async function buildCatalog(): Promise<InspirationCatalog> {
 
     const entriesBySource = new Map<InspirationSourceId, CreationInspiration[]>();
     CATALOG_SOURCES.forEach((source, index) => entriesBySource.set(source.key, [...packs[index]]));
-    entriesBySource.set("original", curatedInspirations);
+    entriesBySource.set("original", [...editorialInspirations, ...curatedInspirations]);
     // 静态目录的分类名优先，上游新增的分类码再用上新接口带回的名称。
     const labelsOf = (sourceId: InspirationSourceId) => ({ ...(feed?.categories?.[sourceId] ?? {}), ...(manifest.sources?.[sourceId]?.categories ?? {}) });
     mergeFeed(entriesBySource, feed, labelsOf);
@@ -136,13 +139,15 @@ export function invalidateInspirationCatalog() {
     pending = null;
 }
 
-/** 同一次会话只拉一遍；失败后清空缓存，下次进入页面还能重试。 */
+/** 合并并发请求，长会话每小时允许重新读取后台同步的内容。 */
 export function loadInspirationCatalog(): Promise<InspirationCatalog> {
-    if (!pending) {
-        pending = buildCatalog().catch((error) => {
-            pending = null;
+    if (!pending || Date.now() - requestedAt >= REFRESH_INTERVAL) {
+        requestedAt = Date.now();
+        const request = buildCatalog().catch((error) => {
+            if (pending === request) pending = null;
             throw error;
         });
+        pending = request;
     }
     return pending;
 }

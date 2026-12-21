@@ -197,7 +197,7 @@ export default function CreatePage() {
     const storeInspirationSourcesVisible = useUserStore((state) => state.features.inspirationSourcesVisible);
     const storeHomeHallMode = useUserStore((state) => state.features.homeHallMode);
     const [publicHomeHall, setPublicHomeHall] = useState<{ homeHallMode: HomeHallMode; inspirationSourcesVisible: boolean } | null>(null);
-    const [bothActiveHall, setBothActiveHall] = useState<"discover" | "inspirations">("discover");
+    const [bothActiveHall, setBothActiveHall] = useState<"discover" | "inspirations">(["#inspiration-picks", "#inspiration-recent"].includes(location.hash) ? "inspirations" : "discover");
 
     useEffect(() => {
         if (workspaceTeamId || userId) {
@@ -2004,7 +2004,7 @@ export default function CreatePage() {
                             >
                                 {!workspaceTeamId && (effectiveHomeHallMode === "discover" || (effectiveHomeHallMode === "both" && bothActiveHall === "discover")) ? <DiscoverHall /> : null}
                                 {!workspaceTeamId && (effectiveHomeHallMode === "inspirations" || (effectiveHomeHallMode === "both" && bothActiveHall === "inspirations")) ? (
-                                    <InspirationHall onUse={(item) => startPrompt(item.mode, fillablePrompt(item))} />
+                                    <InspirationHall showSources={inspirationSourcesVisible} onUse={(item) => startPrompt(item.mode, fillablePrompt(item))} />
                                 ) : null}
                             </Suspense>
                             {!workspaceTeamId && inspirationSourcesVisible && (effectiveHomeHallMode === "inspirations" || (effectiveHomeHallMode === "both" && bothActiveHall === "inspirations")) ? (
