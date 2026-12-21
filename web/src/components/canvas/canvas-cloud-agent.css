@@ -4842,8 +4842,8 @@ summary.agent-tool-step:hover {
 }
 .canvas-agent-panel .agent-answer-prose blockquote {
     margin-inline: 0;
-    border-left: 3px solid var(--chat-accent);
-    border-radius: 0 9px 9px 0;
+    border: 1px solid color-mix(in srgb, var(--chat-accent) 22%, transparent);
+    border-radius: 10px;
     background: var(--agent-surface-soft);
     padding: 9px 13px;
 }
