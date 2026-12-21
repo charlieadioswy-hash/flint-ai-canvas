@@ -631,7 +631,7 @@ export function AgentConversation({
     /** 未送达的插话转为下一轮发送，或放回队列编辑。 */
     onRequeueInterjection?: (messageId: string, mode: "send" | "edit") => void;
     /** 不传表示当前不该出现选项卡片（例如 ask_user 提问条已在展示）。 */
-    onReplyOption?: (text: string) => void;
+    onReplyOption?: (text: string) => void | Promise<boolean>;
     replyOptionsDisabled?: boolean;
     /** 可以重试的失败卡片（本轮失败且空闲时）；重试用新的幂等键重新发起一轮，会重新计费。 */
     retryableErrorId?: string | null;
@@ -648,50 +648,9 @@ export function AgentConversation({
     const [awayFromBottom, setAwayFromBottom] = useState(false);
     const [unseenCount, setUnseenCount] = useState(0);
     const lastUserId = messages.findLast((item) => item.role === "user")?.id;
-    const lastUserIndex = messages.findLastIndex((item) => item.role === "user");
-    const currentTurn = messages.slice(lastUserIndex + 1);
-    const latestAssistantId = currentTurn.findLast((item) => item.role === "assistant" && !item.reasoning)?.id;
     const localChoiceHistory = useRef(createAgentChoiceHistory());
-    const choiceHistory = { current: choiceHistoryState || localChoiceHistory.current };
+    const history = choiceHistoryState || localChoiceHistory.current;
     const [, refreshChoices] = useState(0);
-    // 发送失败移除临时气泡、忙碌期间卸载卡片，都不能重新激活已经越过的选择。
-    if (choiceHistory.current.userId !== lastUserId) {
-        for (const key of choiceHistory.current.seen) choiceHistory.current.expired.add(key);
-        for (const owner of choiceHistory.current.messageOwners.values()) choiceHistory.current.obsoleteMessages.add(owner);
-        choiceHistory.current.userId = lastUserId;
-    }
-    const activeChoiceKeys = useRef(new Set<string>());
-    activeChoiceKeys.current = new Set();
-    const choiceScope = (keys: string[], eligible: boolean, content: ReactNode, messageId?: string) => {
-        const history = choiceHistory.current;
-        for (const key of keys) {
-            history.seen.add(key);
-            if (messageId) history.messageOwners.set(key, messageId);
-            if (!eligible) history.expired.add(key);
-        }
-        const disabled = busy || replyOptionsDisabled || Boolean(approval) || !eligible || Boolean(messageId && history.obsoleteMessages.has(messageId)) || keys.some((key) => history.expired.has(key));
-        if (!disabled) for (const key of keys) activeChoiceKeys.current.add(key);
-        return (
-            <AgentChoiceContext.Provider
-                value={{
-                    disabled,
-                    choose: (action) => {
-                        if (disabled || keys.some((key) => !activeChoiceKeys.current.has(key) || choiceHistory.current.expired.has(key))) return;
-                        // 同步关闭当前所有选择，回调触发异步保存前就挡住双击与回车重复提交。
-                        for (const key of choiceHistory.current.seen) choiceHistory.current.expired.add(key);
-                        for (const owner of choiceHistory.current.messageOwners.values()) choiceHistory.current.obsoleteMessages.add(owner);
-                        activeChoiceKeys.current.clear();
-                        refreshChoices((value) => value + 1);
-                        action();
-                    },
-                }}
-            >
-                <fieldset disabled={disabled} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
-                    {content}
-                </fieldset>
-            </AgentChoiceContext.Provider>
-        );
-    };
     // 连续的工具记录折成一行（只报最新一步），计划/提问载体由输入区上方的固定条渲染。
     const segments = useMemo(() => buildAgentFeedSegments(messages), [messages]);
     // 只渲染最近的一小段历史：几千条消息全部挂到 DOM 会让画布拖动明显掉帧。
@@ -700,6 +659,36 @@ export function AgentConversation({
     const lastMessage = messages.at(-1);
     const replyOptionsEnabled = Boolean(onReplyOption) && !busy && !approval;
     const replyTarget = useMemo(() => (replyOptionsEnabled ? agentReplyOptionsTarget(messages) : null), [messages, replyOptionsEnabled]);
+    // 仅在提交渲染后更新可操作的回复，避免并发渲染或临时气泡清空当前按钮的点击权限。
+    const key = replyTarget ? `reply:${replyTarget.id}` : null;
+    const activeReply = useRef<string | null>(null);
+    const submitting = useRef<string | null>(null);
+    const choiceDisabled = replyOptionsDisabled || !key || history.expired.has(key) || submitting.current === key;
+    useLayoutEffect(() => {
+        if (history.userId !== lastUserId) {
+            for (const seen of history.seen) if (seen !== key) history.expired.add(seen);
+            history.userId = lastUserId;
+        }
+        if (key) history.seen.add(key);
+        activeReply.current = choiceDisabled ? null : key;
+        return () => {
+            activeReply.current = null;
+        };
+    }, [key, history, lastUserId, choiceDisabled]);
+    const choiceScope = (content: ReactNode) => (
+        <AgentChoiceContext.Provider
+            value={{
+                disabled: choiceDisabled,
+                choose: (action) => {
+                    if (!key || activeReply.current !== key || submitting.current || history.expired.has(key)) return;
+                    submitting.current = key;
+                    action();
+                },
+            }}
+        >
+            {content}
+        </AgentChoiceContext.Provider>
+    );
     const tail = segments.at(-1);
     const liveActivity = busy && !approval && activity === "running";
     const tailItem = tail?.kind === "activity" ? tail.items.at(-1) : tail?.item;
@@ -737,7 +726,19 @@ export function AgentConversation({
     const stableUndo = useCallback((target: AgentCanvasUndoTarget) => handlersRef.current.onUndo?.(target), []);
     const stableWithdraw = useCallback((messageId: string) => handlersRef.current.onWithdrawInterjection?.(messageId), []);
     const stableRequeue = useCallback((messageId: string, mode: "send" | "edit") => handlersRef.current.onRequeueInterjection?.(messageId, mode), []);
-    const stableReply = useCallback((text: string) => handlersRef.current.onReplyOption?.(text), []);
+    const stableReply = (text: string) => {
+        if (!key) return;
+        const finish = (accepted: boolean) => {
+            if (accepted) history.expired.add(key);
+            if (submitting.current === key) submitting.current = null;
+            refreshChoices((n) => n + 1);
+        };
+        const result = handlersRef.current.onReplyOption?.(text);
+        if (result && typeof result.then === "function") {
+            refreshChoices((n) => n + 1);
+            void result.then(finish, () => finish(false));
+        } else finish(true);
+    };
     const linkReferences = useLinkStableReferences(references);
     const showWelcome = messages.length === 0 && !busy && !approval;
 
@@ -813,8 +814,8 @@ export function AgentConversation({
                                 isStreaming={liveActivity && segment.item.streaming === true && segment.item === lastMessage}
                                 replyOptions={replyTarget?.id === segment.item.id ? replyTarget.options : null}
                                 onReplyOption={replyTarget?.id === segment.item.id && onReplyOption ? stableReply : undefined}
-                                replyOptionsDisabled={replyOptionsDisabled}
-                                replyOptionScope={replyTarget?.id === segment.item.id ? (content) => choiceScope([`reply:${segment.item.id}`], segment.item.id === latestAssistantId, content, segment.item.id) : undefined}
+                                replyOptionsDisabled={choiceDisabled}
+                                replyOptionScope={replyTarget?.id === segment.item.id ? choiceScope : undefined}
                                 onRetry={onRetryRun && retryableErrorId === segment.item.id ? stableRetry : undefined}
                                 retrying={retryingRun && retryableErrorId === segment.item.id}
                             />

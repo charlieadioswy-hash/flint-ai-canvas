@@ -690,3 +690,29 @@ test("结构化提问保留选择和回答动作，不被无正文载体处理�
     await act(async () => choice!.click());
     expect(answers).toEqual(["制作短片"]);
 });
+
+test("四个回复选项：同步重绘后可点，未发出可重试，双击只提交一次", async () => {
+    const messages: ComponentProps<typeof AgentConversation>["messages"] = [
+        { id: "user", role: "user", text: "写一个故事" },
+        { id: "assistant", role: "assistant", text: "你想先做哪一种？\n1. 扩写成一篇完整的万字恐怖小说。\n2. 改编成 12 集高能反转恐怖短剧。\n3. 制作专业影视分镜脚本及 AI 视频提示词。\n4. 设计主要角色、恐怖公寓及关键场景概念图。" },
+    ];
+    const onReplyOption = async (text: string) => {
+        sent.push(text);
+        return sent.length > 1;
+    };
+    await render(conversation({ messages, onReplyOption, replyOptionsDisabled: true }));
+    await render(conversation({ messages, onReplyOption }));
+    const options = () => host.querySelectorAll<HTMLButtonElement>("button.agent-reply-option");
+    expect(options()).toHaveLength(4);
+    await act(async () => {
+        options()[1].click();
+        options()[1].click();
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toContain("改编成");
+    expect(options()[0].disabled).toBe(false);
+    await act(async () => options()[0].click());
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toContain("扩写成");
+    expect(options()[2].disabled).toBe(true);
+});

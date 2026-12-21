@@ -74,7 +74,18 @@ func cloudAgentHandleCanvasListNodeTypes(repo *repository.Repository, userID str
 	if err := decodeCloudAgentJSONObject(call.Function.Arguments, &struct{}{}); err != nil {
 		return nil, cloudAgentJSONArgumentError(err)
 	}
-	return cloudAgentNodeTypes(), nil
+	result := cloudAgentNodeTypes()
+	if state != nil && state.Policy.Available != nil {
+		nodes := result["nodes"].([]map[string]any)
+		visible := nodes[:0]
+		for _, node := range nodes {
+			if state.Policy.Available.nodeAllowed(stringField(node, "type")) {
+				visible = append(visible, node)
+			}
+		}
+		result["nodes"] = visible
+	}
+	return result, nil
 }
 
 func cloudAgentHandleCanvasGetState(repo *repository.Repository, userID string, state *cloudAgentRuntime, call cloudAgentCall, services ...*Service) (any, error) {

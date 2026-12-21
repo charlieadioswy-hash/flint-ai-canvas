@@ -130,6 +130,27 @@ func expandCanonicalAgentRequest(source *canonicalAgentRequest, config providerC
 	return result, nil
 }
 
+// OpenAI disallows root oneOf in tool parameters. Keep nested schemas and
+// server validation unchanged; Responses otherwise makes optional fields required.
+func openAIWireFunction(fn map[string]any, responses bool) map[string]any {
+	if fn == nil {
+		return nil
+	}
+	out := cloneStringAnyMap(fn)
+	if responses && out["strict"] == nil {
+		out["strict"] = false
+	}
+	switch stringField(fn, "name") {
+	case "image_layer_split", "generate_media", "generate_media_batch":
+		if params, ok := fn["parameters"].(map[string]any); ok && params["oneOf"] != nil {
+			clean := cloneStringAnyMap(params)
+			delete(clean, "oneOf")
+			out["parameters"] = clean
+		}
+	}
+	return out
+}
+
 func canonicalAgentChatBody(source *canonicalAgentRequest, claude bool) map[string]interface{} {
 	messages := make([]interface{}, 0, len(source.Messages))
 	format := "chat"
@@ -179,6 +200,10 @@ func canonicalAgentChatBody(source *canonicalAgentRequest, claude bool) map[stri
 	}
 	tools := make([]interface{}, 0, len(source.Tools))
 	for _, tool := range source.Tools {
+		if fn, ok := tool["function"].(map[string]any); ok && !claude {
+			tool = cloneStringAnyMap(tool)
+			tool["function"] = openAIWireFunction(fn, false)
+		}
 		tools = append(tools, tool)
 	}
 	choice := source.ToolChoice
@@ -250,7 +275,10 @@ func canonicalAgentResponsesBody(source *canonicalAgentRequest) (map[string]inte
 	tools := make([]interface{}, 0, len(source.Tools))
 	for _, tool := range source.Tools {
 		function, _ := tool["function"].(map[string]interface{})
-		converted := cloneStringAnyMap(function)
+		converted := openAIWireFunction(function, true)
+		if converted == nil {
+			return nil, errors.New("Agent 工具定义无效")
+		}
 		converted["type"] = "function"
 		tools = append(tools, converted)
 	}

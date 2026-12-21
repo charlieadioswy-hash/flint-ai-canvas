@@ -1959,9 +1959,8 @@ export default function CreatePage() {
                                             selectMode(next);
                                         }}
                                     >
-                                        {agentMode ? (
-                                            <CreationAgentEntry />
-                                        ) : (
+                                        <CreationAgentEntry key={`${getActiveUserScope()}:${userId}`} active={agentMode} />
+                                        {!agentMode && (
                                             <div className="creation-empty-composer">
                                                 <CreationComposer {...composerProps} variant="empty" />
                                             </div>

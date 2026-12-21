@@ -2,6 +2,7 @@ import { getActiveUserScope } from "@/lib/user-scope";
 import { useUserStore } from "@/stores/use-user-store";
 
 export type CanvasAgentEntryDraft = {
+    autoSubmit?: boolean;
     text: string;
     skillIds: string[];
     files: Array<{ id: string; file: File }>;
@@ -14,7 +15,7 @@ const drafts = new Map<string, { scope: string; userId: string; expiresAt: numbe
 export function queueCanvasAgentEntry(canvasId: string, draft: CanvasAgentEntryDraft) {
     const userId = useUserStore.getState().user?.id;
     if (!canvasId || !userId) throw new Error("请登录后创建画布");
-    drafts.set(canvasId, { scope: getActiveUserScope(), userId, expiresAt: Date.now() + 10 * 60_000, draft: { text: draft.text, skillIds: [...draft.skillIds], files: [...draft.files] } });
+    drafts.set(canvasId, { scope: getActiveUserScope(), userId, expiresAt: Date.now() + 10 * 60_000, draft: { ...(draft.autoSubmit ? { autoSubmit: true } : {}), text: draft.text, skillIds: [...draft.skillIds], files: [...draft.files] } });
 }
 
 export function takeCanvasAgentEntry(canvasId: string): CanvasAgentEntryHandoff | null {

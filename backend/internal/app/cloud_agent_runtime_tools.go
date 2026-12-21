@@ -406,6 +406,11 @@ func (s *Service) advanceCloudAgentReadBatch(run *model.CloudAgentExecution, sta
 		if !cloudAgentBatchableReadTool(call.Function.Name) || !cloudAgentToolAllowed(state.Request, call.Function.Name) {
 			break
 		}
+		if ok, err := s.agentCallAvailable(run.UserID, call); err != nil {
+			return false, err
+		} else if !ok {
+			break
+		}
 		call = s.cloudAgentRefreshStepSnapshotHash(run, state, call)
 		state.Calls[index] = call
 		if call.Function.Name == agenttool.SkillReadFile || call.Function.Name == agenttool.ModelList {
@@ -489,7 +494,11 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 	if state.Approval != nil && state.Approval.Decision != "" && state.Approval.CallHash != "" && state.Approval.CallHash != cloudAgentApprovalCallHash(call) {
 		return s.terminateCloudAgent(run, "审批内容与待执行操作不一致，本轮已停止")
 	}
-	allowed := cloudAgentToolAllowed(state.Request, call.Function.Name)
+	available, availabilityErr := s.agentCallAvailable(run.UserID, call)
+	if availabilityErr != nil {
+		return availabilityErr
+	}
+	allowed := available && cloudAgentToolAllowed(state.Request, call.Function.Name)
 	binding, _ := cloudAgentRegistry().Lookup(call.Function.Name)
 	toolPolicy := agenttool.Of(call.Function.Name)
 	// 媒体工具在所有模式下都进入审批；其他写入只在 request_approval 下审批。
@@ -669,6 +678,8 @@ func (s *Service) advanceCloudAgentTool(run *model.CloudAgentExecution, state *c
 		var result any
 		var toolErr error
 		switch {
+		case !available:
+			toolErr = BadAuthRequest("当前功能未开放或账号没有可用模型，请勿重试或承诺执行")
 		case !allowed:
 			// 幻觉出来的工具名与"真被权限挡住"要分开反馈：前者模型根本不该发这个调用，
 			// 后者是授权边界问题。两者仍然一律拒绝，只是给模型的下一步更明确。

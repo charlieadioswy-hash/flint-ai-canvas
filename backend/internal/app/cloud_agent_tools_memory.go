@@ -159,6 +159,10 @@ func cloudAgentHandleSkillMarketSearch(repo *repository.Repository, userID strin
 	if err != nil {
 		return nil, err
 	}
+	scope, err := service.agentAvailabilityFor(userID)
+	if err != nil {
+		return nil, err
+	}
 	candidates := make([]cloudAgentSkill, 0, len(entries))
 	for _, entry := range entries {
 		candidates = append(candidates, cloudAgentSkill{ID: entry.SkillID, Name: entry.Name, Description: entry.Description})
@@ -189,6 +193,9 @@ func cloudAgentHandleSkillMarketSearch(repo *repository.Repository, userID strin
 			break
 		}
 		entry := entries[item.index]
+		if !scope.recommend(entry.Name, entry.Tag) {
+			continue
+		}
 		suggestion := cloudAgentMarketSuggestion{ID: entry.SkillID, Name: cloudAgentSkillCatalogText(entry.Name, 40), Summary: cloudAgentSkillCatalogText(entry.Description, 120), Tag: entry.Tag}
 		cloudAgentRememberMarketSuggestion(state, suggestion)
 		matches = append(matches, map[string]any{"skillId": suggestion.ID, "name": suggestion.Name, "summary": suggestion.Summary, "tag": suggestion.Tag, "installs": entry.AddedCount})
@@ -239,9 +246,19 @@ func cloudAgentHandleSkillRecommend(repo *repository.Repository, userID string, 
 	if err != nil {
 		return nil, err
 	}
+	service := cloudAgentToolService(services)
+	if service == nil {
+		service = &Service{repo: repo}
+	}
+	scope, err := service.agentAvailabilityFor(userID)
+	if err != nil {
+		return nil, err
+	}
 	known := make(map[string]cloudAgentMarketSuggestion, len(state.MarketSuggestions))
 	for _, suggestion := range state.MarketSuggestions {
-		known[suggestion.ID] = suggestion
+		if scope.recommend(suggestion.Name, suggestion.Tag) {
+			known[suggestion.ID] = suggestion
+		}
 	}
 	skills := make([]any, 0, len(args.SkillIDs))
 	seen := map[string]bool{}

@@ -15,18 +15,19 @@ const (
 )
 
 type cloudAgentPolicySnapshot struct {
-	SystemPolicyID       string `json:"systemPolicyId"`
-	SystemPolicyVersion  int    `json:"systemPolicyVersion"`
-	SystemPolicyHash     string `json:"systemPolicyHash"`
-	MediaPolicyID        string `json:"mediaPolicyId"`
-	MediaPolicyVersion   int    `json:"mediaPolicyVersion"`
-	MediaPolicyHash      string `json:"mediaPolicyHash"`
-	CapabilitySetVersion string `json:"capabilitySetVersion"`
-	CapabilitySetHash    string `json:"capabilitySetHash"`
-	ReasoningMode        string `json:"reasoningMode"`
-	CompilerVersion      string `json:"compilerVersion"`
-	ProfileRevision      string `json:"profileRevision,omitempty"`
-	ProfileHash          string `json:"profileHash,omitempty"`
+	Available            *agentAvailability `json:"available,omitempty"`
+	SystemPolicyID       string             `json:"systemPolicyId"`
+	SystemPolicyVersion  int                `json:"systemPolicyVersion"`
+	SystemPolicyHash     string             `json:"systemPolicyHash"`
+	MediaPolicyID        string             `json:"mediaPolicyId"`
+	MediaPolicyVersion   int                `json:"mediaPolicyVersion"`
+	MediaPolicyHash      string             `json:"mediaPolicyHash"`
+	CapabilitySetVersion string             `json:"capabilitySetVersion"`
+	CapabilitySetHash    string             `json:"capabilitySetHash"`
+	ReasoningMode        string             `json:"reasoningMode"`
+	CompilerVersion      string             `json:"compilerVersion"`
+	ProfileRevision      string             `json:"profileRevision,omitempty"`
+	ProfileHash          string             `json:"profileHash,omitempty"`
 }
 
 type cloudAgentProfileSnapshot struct {
@@ -66,9 +67,15 @@ func cloudAgentThinkingLevel(mode string, forceOff bool) string {
 }
 
 func cloudAgentCapabilityGuide() string {
+	return agentCapabilityGuide(nil)
+}
+func agentCapabilityGuide(a *agentAvailability) string {
 	var b strings.Builder
 	b.WriteString("节点能力速查（由服务端能力注册表生成，只用于自主路由，不是工具授权）：\n")
 	for _, descriptor := range canvasCapabilityRegistry.List() {
+		if a != nil && !a.nodeAllowed(descriptor.Type) {
+			continue
+		}
 		b.WriteString("- ")
 		b.WriteString(descriptor.Label)
 		b.WriteString("（")
@@ -109,6 +116,9 @@ func cloudAgentCapabilityGuide() string {
 
 // compileCloudAgentPolicies 编译行为合同、能力速查和本轮执行事实。
 func compileCloudAgentPolicies(req CloudAgentRequest, agentName string, canvasSummary string, profile cloudAgentProfileSnapshot, anchors ...cloudAgentCreativeAnchor) (string, cloudAgentPolicySnapshot, error) {
+	return compileScopedAgentPolicies(nil, req, agentName, canvasSummary, profile, anchors...)
+}
+func compileScopedAgentPolicies(a *agentAvailability, req CloudAgentRequest, agentName string, canvasSummary string, profile cloudAgentProfileSnapshot, anchors ...cloudAgentCreativeAnchor) (string, cloudAgentPolicySnapshot, error) {
 	system, media, err := prompts.LoadAgentPolicies()
 	if err != nil {
 		return "", cloudAgentPolicySnapshot{}, err
@@ -125,7 +135,7 @@ func compileCloudAgentPolicies(req CloudAgentRequest, agentName string, canvasSu
 	var b strings.Builder
 	b.WriteString(system.Text)
 	b.WriteString("\n\n")
-	b.WriteString(cloudAgentCapabilityGuide())
+	b.WriteString(agentCapabilityGuide(a))
 	// Behavior belongs to versioned policies; the compiler only projects facts.
 	context := map[string]any{
 		"source": "server_snapshot", "permissionMode": req.PermissionMode,
@@ -136,6 +146,10 @@ func compileCloudAgentPolicies(req CloudAgentRequest, agentName string, canvasSu
 			"maxGenerationTasks": req.Budget.MaxGenerationTasks, "maxVideoSeconds": req.Budget.MaxVideoSeconds,
 		},
 		"maxToolCalls": cloudAgentMaxToolCalls, "maxOutputBytes": cloudAgentMaxOutputBytes,
+	}
+	if a != nil {
+		context["available"] = a
+		snapshot.Available = a
 	}
 	if strings.TrimSpace(canvasSummary) != "" {
 		// Callers may provide a catalog for policy-contract tests or other

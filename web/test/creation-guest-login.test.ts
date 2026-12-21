@@ -48,3 +48,44 @@ test("游客启动 Agent 先登录，不创建画布或进入错误状态", asyn
     await callback("creation-agent-entry.tsx", "start", { ...env.scope, lock: { current: false } })();
     expect(env.events).toEqual([["auth", { preferDialog: true }]]);
 });
+
+test("首页 Agent 空内容不跳转，发送携带技能与文件并阻止重复提交", async () => {
+    const env = environment({ id: "owner" });
+    const file = new File(["image"], "ref.png");
+    const scope = {
+        ...env.scope,
+        lock: { current: false },
+        created: { current: null },
+        active: true,
+        style: { title: "已选画风", prompt: "来自画风库的描述" },
+        AGENT_PROMPT_MAX_CHARS: 16000,
+        loadingAsset: false,
+        userIdAtRender: "owner",
+        hydrated: true,
+        hasRemoteUserDataSyncSession: () => true,
+        canUseSkills: true,
+        selected: ["board"],
+        files: [{ file, id: "ref", url: "blob:preview" }],
+        setBusy: () => {},
+        setError: () => {},
+        t: (s: string) => s,
+        useCanvasStore: {
+            getState: () => ({
+                createDraftProject: () => {
+                    env.events.push("draft");
+                    return "one";
+                },
+            }),
+        },
+        queueCanvasAgentEntry: (id: string, d: unknown) => env.events.push([id, d]),
+        canvasDraftNavigationState: () => ({}),
+        workspacePath: (s: string) => s,
+        navigate: (path: string) => env.events.push(path),
+    };
+    await callback("creation-agent-entry.tsx", "start", { ...scope, text: "   " })();
+    expect(env.events).toEqual([]);
+    const go = callback("creation-agent-entry.tsx", "start", { ...scope, text: "  设计分镜  " });
+    await go();
+    await go();
+    expect(env.events).toEqual(["draft", ["one", { text: "设计分镜\n\n已选画风\n来自画风库的描述", skillIds: ["board"], files: [{ file, id: "ref" }], autoSubmit: true }], "/canvas/one?agent=1"]);
+});

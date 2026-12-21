@@ -115,3 +115,11 @@ test("交接只保存在内存，不写storage或history，也不携带额外凭
         }
     }
 });
+
+test("首页发送只交接一次，原有工作流入口仍只预填", () => {
+    queueCanvasAgentEntry("create-home", { ...draft(), autoSubmit: true });
+    queueCanvasAgentEntry("workflow", draft());
+    expect(takeCanvasAgentEntry("create-home")?.autoSubmit).toBe(true);
+    expect(takeCanvasAgentEntry("create-home")).toBeNull();
+    expect(takeCanvasAgentEntry("workflow")?.autoSubmit).toBeUndefined();
+});

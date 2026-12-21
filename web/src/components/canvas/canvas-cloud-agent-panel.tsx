@@ -328,6 +328,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     const [skills, setSkills] = useState<Skill[]>([]);
     // 读到技能库后才允许剔除失效技能；读失败保留已选。
     const [skillCatalogReady, setSkillCatalogReady] = useState(false);
+    const entrySend = useRef<{ canvas: string; conversation: string; text: string; ids: string[]; skills: string[]; scope: string } | null>(null);
     const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
     const [marketSkills, setMarketSkills] = useState<Skill[]>([]);
     const [skillSearch, setSkillSearch] = useState("");
@@ -764,7 +765,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                 submissionRequestRef.current ||
                 pendingSubmission.current ||
                 cloudOpeningRef.current ||
-                !insertAgentFiles)
+                !insertAgentFiles ||
+                !canSwitchConversation())
         )
             return;
         // 保存后的自动续问只能在对话空闲时发送，不能替用户回答问题或越过草稿和待确认请求。
@@ -806,7 +808,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
             const draft = prefillRequest.entryDraft;
             consumeDraftAttachments();
             newConversation();
-            setSelectedSkillIds(hasSkillLibraryAccess() ? draft.skillIds : []);
+            const skillsForEntry = hasSkillLibraryAccess() ? draft.skillIds : [];
+            setSelectedSkillIds(skillsForEntry);
             const inserted = addComposerFiles(draft.files.map((item) => item.file)) || [];
             let text = draft.text;
             draft.files.forEach((item) => {
@@ -814,6 +817,9 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                 text = text.split(`@[attachment:${item.id}]`).join(node ? canvasNodeMentionToken(node.nodeId) : item.file.name);
             });
             setPrompt(text);
+            if (draft.autoSubmit && inserted.length === draft.files.length && inserted.every((item) => item.nodeId) && skillsForEntry.length === draft.skillIds.length) {
+                entrySend.current = { canvas: canvasId, conversation: currentScope.current, text, ids: inserted.map((item) => item.nodeId), skills: skillsForEntry, scope: accountScope };
+            }
             prefilledSubmissionRef.current = null;
             setView("chat");
             return;
@@ -2751,6 +2757,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     };
 
     const handleComposerSubmit = (options?: { alternate: boolean }) => {
+        entrySend.current = null;
         const alternate = Boolean(options?.alternate);
         const draft = prompt.trim();
         const extras = currentComposerExtras();
@@ -2797,6 +2804,35 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
         }
         consumeDraft();
     };
+
+    // 首页明确发送的消息需要等新会话和附件就绪。用户修改、切换或上传失败时只保留草稿。
+    useEffect(() => {
+        const pending = entrySend.current;
+        if (!pending) return;
+        if (!accountIsCurrent() || pending.scope !== accountScope || pending.canvas !== canvasId || pending.conversation !== currentScope.current || hidden) {
+            entrySend.current = null;
+            return;
+        }
+        if (pending.conversation !== activeConversationId) return;
+        if (
+            prompt !== pending.text ||
+            pending.ids.length !== draftAttachments.length ||
+            pending.ids.some((id, i) => draftAttachments[i].nodeId !== id) ||
+            pending.skills.length !== selectedSkillIds.length ||
+            pending.skills.some((id, i) => selectedSkillIds[i] !== id) ||
+            composerAttachments.some((a) => a.status !== "ready" && a.status !== "pending" && a.status !== "uploading") ||
+            pendingNow?.request ||
+            running ||
+            busy ||
+            modelRestoreError
+        ) {
+            entrySend.current = null;
+            return;
+        }
+        if (attachmentBlockReason || composerSubmitDisabled || !online || !outboxReady || composerSubmitMode !== "send") return;
+        entrySend.current = null;
+        handleComposerSubmit();
+    });
 
     // 输入框里按 Esc：编辑排队消息时取消编辑；运行中连按两次停止本轮。
     const handleComposerEscape = () => {
@@ -3179,7 +3215,17 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                                         onRetryRun={retryableErrorId ? () => void retryFailedRun() : undefined}
                                         retryingRun={retryingRun}
                                         // ask_user 提问条在输入区上方时不再重复出选项卡片。
-                                        onReplyOption={pendingQuestion ? undefined : (text) => void submit(text)}
+                                        onReplyOption={
+                                            pendingQuestion
+                                                ? undefined
+                                                : async (text) => {
+                                                      const status = await submit(text);
+                                                      if (status === "skipped" && accountIsCurrent() && currentScope.current === conversationScope) {
+                                                          void appMessage.warning("本次选择尚未确认发送，请检查对话与画布同步状态。");
+                                                      }
+                                                      return status === "sent";
+                                                  }
+                                        }
                                         replyOptionsDisabled={
                                             otherAgentRunning ||
                                             Boolean(pendingSubmission.current?.request) ||

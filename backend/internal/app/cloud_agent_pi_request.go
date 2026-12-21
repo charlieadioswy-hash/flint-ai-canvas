@@ -107,7 +107,9 @@ func (s *Service) buildProfileConfig(profile cloudAgentProfileSnapshot) map[stri
 // buildFeaturesConfig projects real tool contracts; it grants no capabilities.
 func (s *Service) buildFeaturesConfig(state *cloudAgentRuntime) map[string]any {
 	approvalTools := []string{}
-	for _, name := range cloudAgentRegistry().Names() {
+	for _, tool := range state.Canonical.Tools {
+		fn, _ := tool["function"].(map[string]any)
+		name := stringField(fn, "name")
 		if cloudAgentToolAllowed(state.Request, name) && agenttool.Of(name).ApprovalRequired(state.Request.PermissionMode) {
 			approvalTools = append(approvalTools, name)
 		}
