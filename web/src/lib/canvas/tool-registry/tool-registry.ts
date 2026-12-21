@@ -37,9 +37,9 @@ export function getToolbarTools(toolbar: ToolbarId): ToolDefinition[] {
     return [...tools].sort((a, b) => a.defaultOrder - b.defaultOrder);
 }
 
-/** 获取添加节点菜单全部命令（按 defaultOrder 升序） */
+/** 后台配置与画布共用同一份菜单，包含动态注册的插件命令。 */
 export function getAddNodeMenuCommands(): AddNodeMenuCommand[] {
-    return [...addNodeMenuRegistry].sort((a, b) => a.defaultOrder - b.defaultOrder);
+    return [...addNodeMenuRegistry, ...getPluginNodeMenuCommands()].sort((a, b) => a.defaultOrder - b.defaultOrder);
 }
 
 /**
@@ -138,9 +138,9 @@ export function resolveNodeToolbarPlacement(tool: ToolDefinition, ctx: ToolConte
     };
 }
 
-/** 解析添加节点菜单命令——合并插件节点后按 applicable 过滤并排序。 */
+/** 管理员可以隐藏入口，开启时仍遵循原有工作区和插件的适用条件。 */
 export function resolveAddNodeMenuCommands(ctx: AddNodeMenuContext): AddNodeMenuCommand[] {
-    return [...getAddNodeMenuCommands(), ...getPluginNodeMenuCommands()].filter((command) => !command.applicable || command.applicable(ctx)).sort((a, b) => a.defaultOrder - b.defaultOrder);
+    return getAddNodeMenuCommands().filter((command) => ctx.addOptions?.[command.id] !== false && (!command.applicable || command.applicable(ctx)));
 }
 
 /**

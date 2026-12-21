@@ -156,7 +156,7 @@ const adminNavigation: AdminNavigationGroup[] = [
         label: "系统设置",
         items: [
             { path: "/admin/settings/appearance", keywords: "站点 外观 品牌 主题 Logo 皮肤", label: "站点及外观", shortLabel: "外观", icon: <Palette className="size-4" /> },
-            { path: "/admin/settings/features", keywords: "功能 开关 开放", label: "功能开放", shortLabel: "功能", icon: <ToggleLeft className="size-4" /> },
+            { path: "/admin/settings/features", keywords: "功能 开关 开放 自由画布 添加节点", label: "功能开放", shortLabel: "功能", icon: <ToggleLeft className="size-4" /> },
             { path: "/admin/settings/access", keywords: "登录 注册 验证码 认证", label: "登录与注册", shortLabel: "注册", icon: <ShieldCheck className="size-4" /> },
             { path: "/admin/settings/sms", keywords: "短信 阿里云 腾讯云 手机号 认证策略", label: "短信与验证码", shortLabel: "短信", icon: <KeyRound className="size-4" /> },
             { path: "/admin/settings/email", keywords: "邮件 SMTP 发信 邮箱", label: "邮件服务", shortLabel: "邮件", icon: <Mail className="size-4" /> },

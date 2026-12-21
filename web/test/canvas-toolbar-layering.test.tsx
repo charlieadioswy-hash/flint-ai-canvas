@@ -1,6 +1,7 @@
 import { afterAll, expect, test } from "bun:test";
 import { Window } from "happy-dom";
 import { readFileSync } from "node:fs";
+import type { CanvasAddOptions } from "@/types/canvas";
 
 const dom = new Window({ url: "http://localhost/" });
 // happy-dom rejects native animation cancellation promises during unmount.
@@ -71,7 +72,7 @@ function SelectedComposer() {
     );
 }
 
-async function fixture() {
+async function fixture(addOptions?: CanvasAddOptions) {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -81,6 +82,7 @@ async function fixture() {
         root.render(
             <CanvasOverlayLayerProvider>
                 <CanvasToolbar
+                    addOptions={addOptions}
                     selectedCount={1}
                     workspaceMode="professional"
                     canvasTool="box-select"
@@ -149,6 +151,18 @@ async function fixture() {
         },
     };
 }
+
+test("底部工具栏只显示后台开放的添加入口", async () => {
+    const f = await fixture({ video: false, assets: false });
+    try {
+        await f.click("添加节点");
+        expect(f.button("图片")).toBeDefined();
+        expect(() => f.button("视频")).toThrow("Missing button");
+        expect(() => f.button("素材库")).toThrow("Missing button");
+    } finally {
+        await f.dispose();
+    }
+});
 
 test.each([true, false])("focus entering the selected composer dismisses the add menu (trigger focused: %s)", async (focusTrigger) => {
     const f = await fixture();

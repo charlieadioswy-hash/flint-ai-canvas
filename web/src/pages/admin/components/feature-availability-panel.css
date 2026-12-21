@@ -249,6 +249,66 @@
     outline-offset: 2px;
 }
 
+[data-admin-root] .afp-canvas-options > summary {
+    cursor: pointer;
+    list-style: none;
+}
+
+[data-admin-root] .afp-canvas-options > summary::-webkit-details-marker {
+    display: none;
+}
+
+[data-admin-root] .afp-canvas-options > summary:focus-visible {
+    outline: 2px solid var(--admin-focus);
+    outline-offset: -2px;
+}
+
+[data-admin-root] .afp-canvas-options[open] .afp-canvas-chevron {
+    transform: rotate(180deg);
+}
+
+[data-admin-root] .afp-canvas-content {
+    display: grid;
+    gap: var(--space-3);
+    padding: var(--space-1) var(--space-4) var(--space-4);
+}
+
+[data-admin-root] .afp-canvas-content h3,
+[data-admin-root] .afp-canvas-hint {
+    margin: 0;
+    font-size: var(--fs-caption);
+    line-height: 1.55;
+    color: var(--admin-text-muted);
+}
+
+[data-admin-root] .afp-canvas-content h3 {
+    padding-bottom: var(--space-1);
+    color: var(--admin-text-secondary);
+    font-weight: 600;
+}
+
+[data-admin-root] .afp-canvas-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr));
+    column-gap: var(--space-4);
+}
+
+[data-admin-root] .afp-canvas-option {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-2);
+    padding: var(--space-2) 0;
+    border-top: 1px solid var(--admin-row-border);
+    color: var(--admin-text);
+    font-size: var(--fs-ui);
+    overflow-wrap: anywhere;
+}
+
+[data-admin-root] .afp-canvas-option > span:first-child {
+    color: var(--admin-text-secondary);
+}
+
 @media (max-width: 720px) {
     [data-admin-root] .afp-row {
         flex-direction: column;

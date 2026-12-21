@@ -54,6 +54,10 @@ export function isBuiltinCanvasNodeType(type: CanvasNodeTypeId): type is CanvasN
 
 export type CanvasNodeStatus = "idle" | "success" | "loading" | "error";
 export type CanvasWorkspaceMode = "simple" | "professional";
+
+/** 自由画布“添加节点”菜单的命令开关，只有显式关闭的入口会被隐藏。 */
+export type CanvasAddOptions = Readonly<Record<string, boolean>>;
+
 export type CanvasToolMode = "move" | "box-select";
 export type CanvasFolderStyle = "glass" | "stacked" | "midnight" | "paper" | "cinema" | "compact";
 export type CanvasFolderTheme = "aurora" | "obsidian" | "ember" | "pearl";

@@ -10,6 +10,7 @@ import { getAdminFeatureAvailability, updateAdminFeatureAvailability } from "@/s
 import { useUserStore, type FeatureAvailability, type HomeHallMode } from "@/stores/use-user-store";
 import { AdminStatusBadge } from "./admin-ui";
 import { InspirationFeedRow } from "./inspiration-feed-row";
+import { CanvasAddOptionsRow } from "./canvas-add-options-row";
 import "./feature-availability-panel.css";
 
 type FeatureKey =
@@ -26,6 +27,8 @@ type FeatureKey =
     | "videoWorkbenchEnabled"
     | "ecommerceEnabled"
     | "ecommerceVideoEnabled";
+
+type FeatureChange = { key: FeatureKey; value: boolean } | { key: "homeHallMode"; value: HomeHallMode } | { key: "freeCanvasAddOptions"; id: string; value: boolean };
 
 /** 跨分组的依赖：开关本身可以打开，但缺少这一项时功能只部分可用。 */
 type FeatureRequirement = { key: FeatureKey; effect: string };
@@ -71,7 +74,7 @@ const featureGroups: FeatureGroup[] = [
     {
         id: "creation",
         title: "创作功能",
-        description: "决定前台侧栏出现哪些创作入口",
+        description: "管理工作台入口和自由画布的添加选项",
         icon: <MonitorCog className="size-4" aria-hidden="true" />,
         rows: [
             {
@@ -232,14 +235,20 @@ export default function FeatureAvailabilityPanel() {
     const { message, modal } = App.useApp();
     const setGlobalFeatures = useUserStore((state) => state.setFeatures);
     const [savedFeatures, setSavedFeatures] = useState<FeatureAvailability | null>(null);
-    const [draftFeatures, setDraftFeatures] = useState<FeatureAvailability | null>(null);
+    const [pending, setPending] = useState<FeatureChange | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
-    const [savingKey, setSavingKey] = useState<FeatureKey | "homeHallMode" | null>(null);
     const [loadError, setLoadError] = useState("");
     const [saveError, setSaveError] = useState("");
     const requestVersionRef = useRef(0);
-    const saving = savingKey !== null;
+    const saving = pending !== null;
+    const savingKey = refreshing ? "refreshing" : (pending?.key ?? null);
+    const draftFeatures =
+        !savedFeatures || !pending
+            ? savedFeatures
+            : pending.key === "freeCanvasAddOptions"
+              ? { ...savedFeatures, freeCanvasAddOptions: { ...savedFeatures.freeCanvasAddOptions, [pending.id]: pending.value } }
+              : { ...savedFeatures, [pending.key]: pending.value };
 
     const load = useCallback(
         async (initial = false, announce = false) => {
@@ -252,7 +261,6 @@ export default function FeatureAvailabilityPanel() {
                 const value = parseFeatureAvailability(result.features);
                 if (requestVersion !== requestVersionRef.current) return;
                 setSavedFeatures(value);
-                setDraftFeatures(value);
                 setGlobalFeatures(value);
                 setSaveError("");
                 if (announce) message.success("已重新读取当前功能状态");
@@ -278,30 +286,33 @@ export default function FeatureAvailabilityPanel() {
         };
     }, [load]);
 
-    const setFeature = async (key: FeatureKey, enabled: boolean) => {
-        if (!savedFeatures || saving || savedFeatures[key] === enabled) return;
-        const previous = savedFeatures;
-        const expected = { ...savedFeatures, [key]: enabled };
-        setDraftFeatures(expected);
-        setSavingKey(key);
+    const saveChange = async (change: FeatureChange, success: string) => {
+        if (!savedFeatures || saving || refreshing) return;
+        setPending(change);
         setSaveError("");
         try {
-            const result = await updateAdminFeatureAvailability(toEditablePayload(expected));
+            // 每次只提交切换的那一项，其他管理员的更新以服务端返回值为准。
+            const patch = change.key === "freeCanvasAddOptions" ? { freeCanvasAddOptions: { [change.id]: change.value } } : { [change.key]: change.value };
+            const result = await updateAdminFeatureAvailability(patch);
             const value = parseFeatureAvailability(result.features);
-            if (!sameEditableFeatures(value, expected)) throw new Error("服务端返回的功能状态与本次保存内容不一致，请重新读取后核对");
+            const actual = change.key === "freeCanvasAddOptions" ? value.freeCanvasAddOptions?.[change.id] : value[change.key];
+            if (change.key === "freeCanvasAddOptions" && actual === undefined) throw new Error("后端未返回该节点开关，请检查后端版本并刷新状态");
+            if (actual !== change.value) throw new Error("服务端返回的功能状态与本次保存内容不一致，请重新读取后核对");
             setSavedFeatures(value);
-            setDraftFeatures(value);
             setGlobalFeatures(value);
-            const title = key === "frontendModelsEnabled" ? "模型来源" : featureByKey.get(key)?.title || "功能";
-            message.success(key === "frontendModelsEnabled" ? `${title}已切换为${enabled ? "前台模型目录" : "系统渠道"}` : `${title}已${enabled ? "开启" : "关闭"}，前台立即生效`);
+            message.success(success);
         } catch (error) {
             const errorMessage = error instanceof Error ? error.message : "保存功能开放配置失败";
-            setDraftFeatures(previous);
             setSaveError(`${errorMessage}。已恢复修改前状态。`);
             message.error(errorMessage);
         } finally {
-            setSavingKey(null);
+            setPending(null);
         }
+    };
+
+    const setFeature = (key: FeatureKey, enabled: boolean) => {
+        const title = key === "frontendModelsEnabled" ? "模型来源" : featureByKey.get(key)?.title || "功能";
+        return saveChange({ key, value: enabled }, key === "frontendModelsEnabled" ? `${title}已切换为${enabled ? "前台模型目录" : "系统渠道"}` : `${title}已${enabled ? "开启" : "关闭"}，前台立即生效`);
     };
 
     const requestFeatureChange = (key: FeatureKey, enabled: boolean) => {
@@ -331,30 +342,10 @@ export default function FeatureAvailabilityPanel() {
         void setFeature(key, enabled);
     };
 
-    const setHomeHallMode = async (mode: HomeHallMode) => {
-        if (!savedFeatures || saving || savedFeatures.homeHallMode === mode) return;
-        const previous = savedFeatures;
-        const expected: FeatureAvailability = { ...savedFeatures, homeHallMode: mode };
-        setDraftFeatures(expected);
-        setSavingKey("homeHallMode");
-        setSaveError("");
-        try {
-            const result = await updateAdminFeatureAvailability(toEditablePayload(expected));
-            const value = parseFeatureAvailability(result.features);
-            if (!sameEditableFeatures(value, expected)) throw new Error("服务端返回的功能状态与本次保存内容不一致，请重新读取后核对");
-            setSavedFeatures(value);
-            setDraftFeatures(value);
-            setGlobalFeatures(value);
-            const label = mode === "discover" ? "发现广场" : mode === "both" ? "双 Tab 并存" : "灵感大厅";
-            message.success(`首页模式已切换为「${label}」，前台立即生效`);
-        } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : "保存首页发现模式失败";
-            setDraftFeatures(previous);
-            setSaveError(`${errorMessage}。已恢复修改前状态。`);
-            message.error(errorMessage);
-        } finally {
-            setSavingKey(null);
-        }
+    const setHomeHallMode = (mode: HomeHallMode) => {
+        if (savedFeatures?.homeHallMode === mode) return;
+        const label = mode === "discover" ? "发现广场" : mode === "both" ? "双 Tab 并存" : "灵感大厅";
+        return saveChange({ key: "homeHallMode", value: mode }, `首页模式已切换为「${label}」，前台立即生效`);
     };
 
     if (loading && !draftFeatures) {
@@ -430,18 +421,26 @@ export default function FeatureAvailabilityPanel() {
                             <AdminStatusBadge label={`${enabled} / ${rows.length} 已开放`} tone={enabled === rows.length ? "success" : "neutral"} />
                         </header>
                         <div className="afp-list">
-                            {group.id === "models" ? <ModelSourceRow draft={draftFeatures} saving={saving} onChange={requestFeatureChange} /> : null}
+                            {group.id === "models" ? <ModelSourceRow draft={draftFeatures} saving={saving || refreshing} onChange={requestFeatureChange} /> : null}
                             {group.rows.map((row) => (
                                 <div key={row.key} className="afp-tree">
-                                    <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey === "homeHallMode" ? null : savingKey} onChange={requestFeatureChange} />
+                                    <FeatureRowView row={row} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} />
                                     {row.children?.map((child) => (
-                                        <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey === "homeHallMode" ? null : savingKey} onChange={requestFeatureChange} nested />
+                                        <FeatureRowView key={child.key} row={child} draft={draftFeatures} savingKey={savingKey} onChange={requestFeatureChange} nested />
                                     ))}
                                 </div>
                             ))}
+                            {group.id === "creation" && (
+                                <CanvasAddOptionsRow
+                                    options={draftFeatures.freeCanvasAddOptions}
+                                    disabled={saving || refreshing}
+                                    savingId={pending?.key === "freeCanvasAddOptions" ? pending.id : undefined}
+                                    onChange={(command, enabled) => void saveChange({ key: "freeCanvasAddOptions", id: command.id, value: enabled }, `自由画布「${command.label}」添加入口已${enabled ? "开启" : "关闭"}`)}
+                                />
+                            )}
                             {group.id === "assist" ? (
                                 <>
-                                    <HomeHallModeRow draft={draftFeatures} saving={saving} onChange={setHomeHallMode} />
+                                    <HomeHallModeRow draft={draftFeatures} saving={saving || refreshing} onChange={setHomeHallMode} />
                                     <InspirationFeedRow />
                                 </>
                             ) : null}
@@ -453,7 +452,7 @@ export default function FeatureAvailabilityPanel() {
     );
 }
 
-function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { row: FeatureRow; draft: FeatureAvailability; savingKey: FeatureKey | null; onChange: (key: FeatureKey, enabled: boolean) => void; nested?: boolean }) {
+function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { row: FeatureRow; draft: FeatureAvailability; savingKey: FeatureChange["key"] | "refreshing" | null; onChange: (key: FeatureKey, enabled: boolean) => void; nested?: boolean }) {
     const state = rowState(draft, row);
     const parentKey = parentByKey.get(row.key);
     const parentTitle = parentKey ? featureByKey.get(parentKey)?.title : "";
@@ -608,29 +607,6 @@ function HomeHallModeRow({ draft, saving, onChange }: { draft: FeatureAvailabili
     );
 }
 
-function toEditablePayload(features: FeatureAvailability) {
-    return {
-        shortDramaEnabled: features.shortDramaEnabled,
-        taskCenterEnabled: features.taskCenterEnabled,
-        creditsEnabled: features.creditsEnabled,
-        teamsEnabled: features.teamsEnabled,
-        customChannelsEnabled: features.customChannelsEnabled,
-        inspirationSourcesVisible: features.inspirationSourcesVisible,
-        imageWorkbenchEnabled: features.imageWorkbenchEnabled,
-        videoWorkbenchEnabled: features.videoWorkbenchEnabled,
-        ecommerceEnabled: features.ecommerceEnabled,
-        ecommerceVideoEnabled: features.ecommerceVideoEnabled,
-        frontendModelsEnabled: features.frontendModelsEnabled,
-        pluginCenterEnabled: features.pluginCenterEnabled,
-        systemPluginsVisibleToUsers: features.systemPluginsVisibleToUsers,
-        homeHallMode: features.homeHallMode,
-    };
-}
-
-function sameEditableFeatures(left: FeatureAvailability, right: FeatureAvailability) {
-    return editableFeatureKeys.every((key) => left[key] === right[key]) && left.homeHallMode === right.homeHallMode;
-}
-
 function normalizeHomeHallMode(value: unknown): HomeHallMode {
     return value === "discover" || value === "both" ? value : "inspirations";
 }
@@ -641,7 +617,11 @@ function parseFeatureAvailability(value: unknown): FeatureAvailability {
     for (const key of editableFeatureKeys) {
         if (typeof record[key] !== "boolean") throw new Error("功能开放配置响应缺少有效开关状态");
     }
+    // 新后端即使尚未配置也会返回 {}，缺少字段表示该服务还不支持节点开关。
+    const options = record.freeCanvasAddOptions;
+    if (options !== undefined && (!options || typeof options !== "object" || Array.isArray(options) || Object.values(options).some((enabled) => typeof enabled !== "boolean"))) throw new Error("自由画布添加选项格式无效");
     return {
+        freeCanvasAddOptions: options as FeatureAvailability["freeCanvasAddOptions"],
         welcomeEnabled: record.welcomeEnabled as boolean,
         shortDramaEnabled: record.shortDramaEnabled as boolean,
         taskCenterEnabled: record.taskCenterEnabled as boolean,

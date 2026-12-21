@@ -579,6 +579,7 @@ export function updateAdminFeatureAvailability(
             | "ecommerceEnabled"
             | "ecommerceVideoEnabled"
             | "homeHallMode"
+            | "freeCanvasAddOptions"
         >
     >,
 ) {

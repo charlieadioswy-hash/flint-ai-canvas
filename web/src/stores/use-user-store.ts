@@ -2,6 +2,7 @@ import { create } from "zustand";
 
 import { DEFAULT_DRAWING_ENGINE, type CanvasDrawingEngineSetting } from "@/lib/canvas/canvas-drawing-engine";
 import type { PublicUserGroup } from "@/services/api/user-groups";
+import type { CanvasAddOptions } from "@/types/canvas";
 
 export type LocalUser = {
     id: string;
@@ -49,6 +50,7 @@ export type FeatureAvailability = {
     ecommerceEnabled: boolean;
     ecommerceVideoEnabled: boolean;
     homeHallMode: HomeHallMode;
+    freeCanvasAddOptions?: CanvasAddOptions;
     configured?: boolean;
     updatedBy?: string;
     updatedAt?: string;
@@ -70,6 +72,7 @@ export const defaultFeatureAvailability: FeatureAvailability = {
     ecommerceEnabled: false,
     ecommerceVideoEnabled: false,
     homeHallMode: "inspirations",
+    freeCanvasAddOptions: {},
 };
 
 type UserStore = {

@@ -55,6 +55,7 @@ export const mainToolbarTools: ToolDefinition[] = [
         icon: <Plus />,
         defaultVisible: true,
         defaultOrder: 20,
+        applicable: (ctx) => ctx.canAddNodes !== false,
         expands: true,
         active: (ctx) => ctx.addPanelOpen,
         run: (ctx, event) => ctx.handlers.onToggleAddPanel(event!),
@@ -67,7 +68,7 @@ export const mainToolbarTools: ToolDefinition[] = [
         icon: <FolderOpen />,
         defaultVisible: true,
         defaultOrder: 25,
-        applicable: (ctx) => !ctx.isProjectLinked,
+        applicable: (ctx) => !ctx.isProjectLinked && ctx.addOptions?.assets !== false,
         run: (ctx) => ctx.handlers.onOpenMyAssets(),
     },
     {
@@ -78,7 +79,7 @@ export const mainToolbarTools: ToolDefinition[] = [
         icon: <PersonStanding />,
         defaultVisible: true,
         defaultOrder: 62,
-        applicable: (ctx) => Boolean(ctx.handlers.onOpenPoseLibrary),
+        applicable: (ctx) => Boolean(ctx.handlers.onOpenPoseLibrary) && ctx.addOptions?.["pose-library"] !== false,
         run: (ctx) => ctx.handlers.onOpenPoseLibrary?.(),
     },
     {

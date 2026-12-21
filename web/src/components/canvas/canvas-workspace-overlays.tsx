@@ -9,7 +9,7 @@ import { canvasOverlayBounds, observeCanvasOverlayBounds, placeCanvasNodePanel, 
 import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, subscribeCanvasViewportPreview } from "@/lib/canvas/canvas-live-viewport";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { workspaceTeamId } from "@/lib/workspace-routes";
-import { CanvasNodeType, type CanvasNodeData, type ConnectionHandle, type Position, type ViewportTransform } from "@/types/canvas";
+import { CanvasNodeType, type CanvasAddOptions, type CanvasNodeData, type ConnectionHandle, type Position, type ViewportTransform } from "@/types/canvas";
 import { useCanvasNodeResizeMotion } from "./canvas-node-resize-motion";
 
 export type PendingConnectionCreate = {
@@ -229,6 +229,7 @@ const CONNECTION_CREATE_OPTIONS: Array<{ type: ConnectionCreateNodeType; title: 
 ];
 
 export function CanvasConnectionCreateMenu({
+    addOptions,
     pending,
     viewport,
     viewportSize,
@@ -238,6 +239,7 @@ export function CanvasConnectionCreateMenu({
     onCreate,
     onClose,
 }: {
+    addOptions?: CanvasAddOptions;
     pending: PendingConnectionCreate;
     viewport: ViewportTransform;
     viewportSize: { width: number; height: number };
@@ -279,7 +281,10 @@ export function CanvasConnectionCreateMenu({
     const [activeOption, setActiveOption] = useState<string | null>(null);
     const lastPointerRef = useRef<Position | null>(null);
     const { bringToFront, zIndex } = useCanvasOverlayLayer("connection-create-menu", "var(--z-modal-overlay)");
-    const options = CONNECTION_CREATE_OPTIONS.filter((option) => (canCreateDrawing || option.type !== CanvasNodeType.Drawing) && (!workspaceTeamId || option.type !== CanvasNodeType.Model3D));
+    const options = CONNECTION_CREATE_OPTIONS.filter(({ type }) => {
+        const commandId = type === CanvasNodeType.Config ? "workflow" : type;
+        return addOptions?.[commandId] !== false && (canCreateDrawing || type !== CanvasNodeType.Drawing) && (!workspaceTeamId || type !== CanvasNodeType.Model3D);
+    });
     const active = options.find((option) => option.title === activeOption);
     const activeDisabledReason = active ? getDisabledReason(active.type) : "";
     const menuWidth = Math.min(288, viewportSize.width - 24);
@@ -289,8 +294,9 @@ export function CanvasConnectionCreateMenu({
     const initialPosition = getConnectionMenuPosition(pending.position, viewport, viewportSize, menuWidth, menuHeight, gap);
 
     useLayoutEffect(() => {
-        bringToFront();
-    }, [bringToFront]);
+        if (options.length === 0) onClose();
+        else bringToFront();
+    }, [bringToFront, onClose, options.length]);
 
     useLayoutEffect(() => {
         const container = containerRef.current;
@@ -303,8 +309,9 @@ export function CanvasConnectionCreateMenu({
         };
         update(viewport);
         return subscribeCanvasViewportPreview(container, update);
-    }, [containerRef, pending.position, viewport, viewportSize.height, viewportSize.width]);
+    }, [containerRef, pending.position, viewport, viewportSize.height, viewportSize.width, menuHeight]);
 
+    if (!options.length) return null;
     return (
         <motion.div
             ref={menuRef}

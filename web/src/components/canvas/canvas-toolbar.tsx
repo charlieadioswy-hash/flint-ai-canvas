@@ -19,7 +19,7 @@ import { readToolbarPrefs, resolveMainToolbarLayout, type ToolContext, type Tool
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { useTranslation } from "react-i18next";
 import { useMediaQuery } from "@/hooks/use-media-query";
-import type { CanvasNodeMetadata, CanvasNodeTypeId, CanvasToolMode, CanvasWorkspaceMode } from "@/types/canvas";
+import type { CanvasAddOptions, CanvasNodeMetadata, CanvasNodeTypeId, CanvasToolMode, CanvasWorkspaceMode } from "@/types/canvas";
 import "./canvas-bottom-toolbar.css";
 
 export function CanvasToolbar({
@@ -28,6 +28,7 @@ export function CanvasToolbar({
     canvasTool,
     onToolChange,
     isProjectLinked,
+    addOptions,
     canUndo,
     canRedo,
     appearance,
@@ -66,6 +67,7 @@ export function CanvasToolbar({
     canvasTool: CanvasToolMode;
     onToolChange: (tool: CanvasToolMode) => void;
     isProjectLinked: boolean;
+    addOptions?: CanvasAddOptions;
     canUndo: boolean;
     canRedo: boolean;
     appearance: CanvasAppearance;
@@ -248,6 +250,7 @@ export function CanvasToolbar({
         canvasTool,
         workspaceMode,
         isProjectLinked,
+        addOptions,
         canUndo,
         canRedo,
         extractingVideoFrames: false,
@@ -261,11 +264,11 @@ export function CanvasToolbar({
     };
 
     const mobile = useMediaQuery("(max-width: 767px)");
-    const { dock, more, destructive } = resolveMainToolbarLayout(ctx, prefs, mobile ? 1 : 4);
     const settingsCommand = { id: "tool-settings", label: t("canvasC.toolbar.settings", "工具栏设置"), icon: <Settings2 />, onClick: handlers.onToggleSettingsPanel };
 
     // 中央空白起点与主工具栏共用同一份命令解析，避免素材类型和插件节点逐渐分叉。
     const createCommands = useCanvasCreateCommands(ctx, runAddAction);
+    const { dock, more, destructive } = resolveMainToolbarLayout({ ...ctx, canAddNodes: createCommands.length > 0 }, prefs, mobile ? 1 : 4);
 
     return (
         <div
@@ -276,7 +279,7 @@ export function CanvasToolbar({
             onPointerDownCapture={bringToFront}
             onFocusCapture={bringToFront}
         >
-            <AnimatePresence>{panel === "add" ? <AddNodeMenu x={panelX} theme={theme} commands={createCommands} /> : null}</AnimatePresence>
+            <AnimatePresence>{panel === "add" && createCommands.length > 0 ? <AddNodeMenu x={panelX} theme={theme} commands={createCommands} /> : null}</AnimatePresence>
 
             {/* canvas-zoom-controls 按底部同排规则（canvasBottomRowLayout）写入 --canvas-main-toolbar-shift。 */}
             <FloatingDock

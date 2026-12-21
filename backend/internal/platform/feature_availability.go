@@ -3,6 +3,7 @@ package platform
 import (
 	"encoding/json"
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	"yingce/backend/internal/kernel"
@@ -13,6 +14,29 @@ import (
 )
 
 const featureAvailabilitySettingKey = "feature_availability"
+
+// 菜单还包含前端插件动态注册的命令，按稳定 ID 保存，不依赖显示名称和排序。
+var canvasAddOptionID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$`)
+
+type CanvasAddOptions map[string]bool
+
+// PATCH 按命令合并。拒绝 null，避免误清空所有开关或把单项误读为 false。
+func (options *CanvasAddOptions) UnmarshalJSON(data []byte) error {
+	var patch map[string]*bool
+	if err := json.Unmarshal(data, &patch); err != nil || patch == nil {
+		return errors.New("自由画布添加选项必须为开关对象")
+	}
+	if *options == nil {
+		*options = make(CanvasAddOptions, len(patch))
+	}
+	for id, enabled := range patch {
+		if enabled == nil {
+			return errors.New("自由画布添加选项必须为布尔值")
+		}
+		(*options)[id] = *enabled
+	}
+	return nil
+}
 
 const (
 	FeatureShortDrama            = "shortDrama"
@@ -61,6 +85,8 @@ type FeatureAvailability struct {
 	EcommerceEnabled             bool   `json:"ecommerceEnabled"`
 	EcommerceVideoEnabled        bool   `json:"ecommerceVideoEnabled"`
 	HomeHallMode                 string `json:"homeHallMode"`
+
+	FreeCanvasAddOptions CanvasAddOptions `json:"freeCanvasAddOptions"`
 }
 
 type PublicFeatureAvailability struct {
@@ -89,6 +115,7 @@ func DefaultFeatureAvailability() FeatureAvailability {
 		EcommerceEnabled:             false,
 		EcommerceVideoEnabled:        false,
 		HomeHallMode:                 HomeHallModeInspirations,
+		FreeCanvasAddOptions:         CanvasAddOptions{},
 	}
 }
 
@@ -124,6 +151,17 @@ func (s *Service) UpdateFeatureAvailability(actor *model.User, value FeatureAvai
 		return nil, kernel.BadAuthRequest("首页发现板块模式无效")
 	} else {
 		value.HomeHallMode = strings.TrimSpace(value.HomeHallMode)
+	}
+	if len(value.FreeCanvasAddOptions) > 128 {
+		return nil, kernel.BadAuthRequest("自由画布添加选项过多")
+	}
+	for id := range value.FreeCanvasAddOptions {
+		if !canvasAddOptionID.MatchString(id) {
+			return nil, kernel.BadAuthRequest("自由画布添加选项标识无效")
+		}
+	}
+	if value.FreeCanvasAddOptions == nil {
+		value.FreeCanvasAddOptions = CanvasAddOptions{}
 	}
 	encoded, err := json.Marshal(value)
 	if err != nil {

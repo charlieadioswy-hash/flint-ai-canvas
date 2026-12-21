@@ -3031,7 +3031,7 @@ paths:
     get:
       tags: [meta]
       summary: 登录用户读取功能开放状态
-      responses: { '200': { description: data.features 包括布尔值 teamsEnabled（默认 false）和 creditsEnabled } }
+      responses: { '200': { description: data.features 包括布尔值 teamsEnabled（默认 false）、creditsEnabled 和自由画布添加选项 freeCanvasAddOptions（命令 ID 到布尔值的映射） } }
   /admin/settings/features:
     get:
       tags: [admin]
@@ -3040,8 +3040,24 @@ paths:
     patch:
       tags: [admin]
       summary: 管理员修改功能开关并记录审计，未提交的字段保持原值
-      requestBody: { required: true, content: { application/json: { schema: { type: object, properties: { teamsEnabled: { type: boolean, default: false }, creditsEnabled: { type: boolean }, welcomeEnabled: { type: boolean }, homeHallMode: { type: string, enum: [inspirations, discover, both], default: inspirations } } } } } }
-      responses: { '200': { description: data.features 为保存后的完整设置，homeHallMode 为 inspirations、discover 或 both }, '403': { $ref: '#/components/responses/Error' } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                teamsEnabled: { type: boolean, default: false }
+                creditsEnabled: { type: boolean }
+                welcomeEnabled: { type: boolean }
+                homeHallMode: { type: string, enum: [inspirations, discover, both], default: inspirations }
+                freeCanvasAddOptions:
+                  type: object
+                  description: 按添加菜单命令 ID 合并，false 隐藏入口，true 恢复原有可见规则。省略的命令保持原设置。
+                  maxProperties: 128
+                  additionalProperties: { type: boolean }
+                  example: { video: false, structure-control-image: true }
+      responses: { '200': { description: data.features 为保存后的完整设置，homeHallMode 为 inspirations、discover 或 both }, '400': { $ref: '#/components/responses/Error' }, '403': { $ref: '#/components/responses/Error' } }
   /public/home-hall:
     get:
       tags: [meta]

@@ -1,5 +1,5 @@
 import { CanvasNodeContextMenu } from "@/components/canvas/canvas-context-menu";
-import { CanvasNodeType, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position } from "@/types/canvas";
+import { CanvasNodeType, type CanvasAddOptions, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position } from "@/types/canvas";
 
 type CanvasAssetCategory = NonNullable<NonNullable<CanvasNodeData["metadata"]>["assetCategory"]>;
 
@@ -8,6 +8,7 @@ type CanvasProjectContextMenuProps = {
     node: CanvasNodeData | null;
     workspaceMode: CanvasWorkspaceMode;
     isProjectLinked: boolean;
+    addOptions?: CanvasAddOptions;
     canUndo: boolean;
     canRedo: boolean;
     canPaste: boolean;
@@ -64,6 +65,7 @@ export function CanvasProjectContextMenu({ menu, node, screenToCanvas, ...props 
             node={node}
             workspaceMode={props.workspaceMode}
             isProjectLinked={props.isProjectLinked}
+            addOptions={props.addOptions}
             canUndo={props.canUndo}
             canRedo={props.canRedo}
             canPaste={props.canPaste}

@@ -272,7 +272,7 @@ export function CanvasFreeformEmptyState({
     commands: CanvasCreateCommand[];
     onOpenAgent: () => void;
     onSubmitPrompt?: (text: string) => void;
-    onUpload: () => void;
+    onUpload?: () => void;
     draftKey?: string;
     agentDisabled?: boolean;
 }) {
@@ -370,29 +370,33 @@ export function CanvasFreeformEmptyState({
                             {command.label}
                         </button>
                     ))}
-                    <button type="button" onClick={onUpload}>
-                        <Upload />
-                        导入素材
-                    </button>
-                    <Popover
-                        arrow={false}
-                        open={createOpen}
-                        onOpenChange={setCreateOpen}
-                        placement="bottom"
-                        trigger="click"
-                        content={
-                            <div className="w-[420px] max-w-[calc(100vw-48px)] p-1" onWheel={(event) => event.stopPropagation()}>
-                                <CanvasCreateMenu commands={createCommands} />
-                            </div>
-                        }
-                    >
-                        <button type="button" aria-expanded={createOpen} onClick={() => setCreateOpen(!createOpen)}>
-                            <Plus />
-                            {onSubmitPrompt ? "更多" : "直接创作"}
+                    {onUpload && (
+                        <button type="button" onClick={onUpload}>
+                            <Upload />
+                            导入素材
                         </button>
-                    </Popover>
+                    )}
+                    {createCommands.length > 0 && (
+                        <Popover
+                            arrow={false}
+                            open={createOpen}
+                            onOpenChange={setCreateOpen}
+                            placement="bottom"
+                            trigger="click"
+                            content={
+                                <div className="w-[420px] max-w-[calc(100vw-48px)] p-1" onWheel={(event) => event.stopPropagation()}>
+                                    <CanvasCreateMenu commands={createCommands} />
+                                </div>
+                            }
+                        >
+                            <button type="button" aria-expanded={createOpen} onClick={() => setCreateOpen(!createOpen)}>
+                                <Plus />
+                                {onSubmitPrompt ? "更多" : "直接创作"}
+                            </button>
+                        </Popover>
+                    )}
                 </div>
-                <p>双击空白处添加节点，也可直接拖入素材</p>
+                <p>{createCommands.length ? "双击空白处添加节点，也可直接拖入素材" : "可直接拖入素材"}</p>
             </div>
         </div>
     );

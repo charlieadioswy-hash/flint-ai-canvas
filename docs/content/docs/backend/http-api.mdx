@@ -216,6 +216,14 @@ LoRA 任务字段为 `metadata.providerOptions["liblib-image"].additionalNetwork
 
 所有云存储上传均登记存储位置。旧资源没有绑定时，仅在资源的供应商、Endpoint、Bucket 与平台配置完全一致，且当前用户的个人存储历史不匹配时，补齐平台归属后继续导出；明确个人配置版本、失效绑定或归属不明仍拒绝站内共享。补齐使用物理文件条件更新，不覆盖并发迁移或已有绑定。
 
+## 自由画布添加选项
+
+管理员通过 `GET /api/admin/settings/features` 读取 `data.features.freeCanvasAddOptions`。该对象按添加菜单的命令 ID 保存布尔值，默认为空对象。登录会话和 `GET /api/features` 下发同一配置。前端仅在值为 `false` 时隐藏对应入口，值为 `true` 或未配置时沿用原有的模式、空间和插件规则。
+
+向 `PATCH /api/admin/settings/features` 提交 `{"freeCanvasAddOptions":{"video":false}}` 可关闭「视频」，提交 `true` 可重新开放。按命令 ID 合并，省略项保持原值，保存后返回完整设置并记录管理员审计。「图片」使用 `image`，「结构控制生图」使用 `structure-control-image`，两者独立。连线创建的「生成配置」对应 `workflow`。配置最多保留 128 项，ID 匹配 `^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,95}$`。非法格式返回 400，非管理员写入返回 403。
+
+该设置仅管理自由画布的添加入口，不限制已有节点操作、画布数据写入或生成 API。
+
 ## 发现广场与首页展示模式
 
 `GET /api/public/home-hall` 可匿名读取首页展示模式，返回 `homeHallMode`（`inspirations`、`discover` 或 `both`）和 `inspirationSourcesVisible`。响应带 `Cache-Control: no-store`。旧配置没有该字段时按 `inspirations` 处理。

@@ -3,7 +3,7 @@ import type { MouseEvent } from "react";
 
 import type { CanvasAlignmentMode } from "@/lib/canvas/canvas-layout";
 import type { CanvasBackgroundMode } from "@/lib/canvas-theme";
-import type { CanvasNodeData, CanvasNodeMetadata, CanvasNodeTypeId, CanvasToolMode, CanvasWorkspaceMode } from "@/types/canvas";
+import type { CanvasAddOptions, CanvasNodeData, CanvasNodeMetadata, CanvasNodeTypeId, CanvasToolMode, CanvasWorkspaceMode } from "@/types/canvas";
 
 /** 工具栏标识——每个工具栏有独立的注册表与偏好 */
 export type ToolbarId = "main" | "selection" | "node-hover" | "add-node-menu";
@@ -138,6 +138,8 @@ export type ToolContext = {
     mergingVideos: boolean;
     /** 主工具栏面板开关状态（仅主工具栏使用） */
     addPanelOpen: boolean;
+    canAddNodes?: boolean;
+    addOptions?: CanvasAddOptions;
     appearancePanelOpen: boolean;
     settingsPanelOpen: boolean;
     handlers: ToolbarHandlers;
@@ -147,6 +149,8 @@ export type ToolContext = {
 export type AddNodeMenuContext = {
     workspaceMode: CanvasWorkspaceMode;
     isProjectLinked: boolean;
+    /** 只在自由画布传入。未配置的命令仍按原有工作区和插件规则显示。 */
+    addOptions?: CanvasAddOptions;
     /** 内置应用插件的启用状态；未声明时视为未提供 gating 信息。 */
     enabledPluginIds?: ReadonlySet<string>;
     handlers: Pick<

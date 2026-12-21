@@ -40,10 +40,9 @@ import { canvasNodeAssetCategory } from "@/lib/canvas/canvas-node-asset";
 import { isCanvasFolderNode } from "@/lib/canvas/canvas-frame";
 import { currentMediaVersion, hasMediaVersionHistory, listMediaVersions } from "@/lib/canvas/canvas-media-versions";
 import { formatRelativeTime } from "@/lib/relative-time";
-import { resolveAddNodeMenuCommands, type AddNodeMenuContext } from "@/lib/canvas/tool-registry";
+import { useCanvasCreateCommands } from "@/components/canvas/use-canvas-create-commands";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
-import { usePluginStore } from "@/stores/use-plugin-store";
-import { CanvasNodeType, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position } from "@/types/canvas";
+import { CanvasNodeType, type CanvasAddOptions, type CanvasFrameColor, type CanvasNodeData, type CanvasNodeMetadata, type CanvasNodeTypeId, type CanvasWorkspaceMode, type ContextMenuState, type Position } from "@/types/canvas";
 import "./canvas-context-menu.css";
 
 type CanvasAssetCategory = NonNullable<NonNullable<CanvasNodeData["metadata"]>["assetCategory"]>;
@@ -55,6 +54,7 @@ type CanvasNodeContextMenuProps = {
     node?: CanvasNodeData | null;
     workspaceMode?: CanvasWorkspaceMode;
     isProjectLinked?: boolean;
+    addOptions?: CanvasAddOptions;
     canUndo: boolean;
     canRedo: boolean;
     canPaste: boolean;
@@ -105,6 +105,7 @@ export function CanvasNodeContextMenu({
     node,
     workspaceMode = "professional",
     isProjectLinked = false,
+    addOptions,
     canUndo,
     canRedo,
     canPaste,
@@ -182,6 +183,36 @@ export function CanvasNodeContextMenu({
         action();
         onClose();
     };
+    const commands = useCanvasCreateCommands(
+        {
+            workspaceMode,
+            isProjectLinked,
+            addOptions,
+            handlers: {
+                onAddText: () => onAddNode(CanvasNodeType.Text),
+                onAddImage: (metadata) => onAddNode(CanvasNodeType.Image, metadata),
+                onAddVideo: () => onAddNode(CanvasNodeType.Video),
+                onAddAudio: () => onAddNode(CanvasNodeType.Audio),
+                onAddScript: () => onAddNode(CanvasNodeType.Script),
+                onAddFrame: () => onAddNode(CanvasNodeType.Frame),
+                onAddFolder,
+                onAddDrawing: () => onAddNode(CanvasNodeType.Drawing),
+                onAddExtensionNode: onAddNode,
+                onAddWorkflow: () => onAddNode(CanvasNodeType.Config),
+                onChooseStyle,
+                onOpenPrevis: () => {
+                    if (menu.type === "canvas") onOpenPrevis(menu.position);
+                },
+                onUpload,
+                onOpenMyAssets: onOpenAssets,
+                onOpenProjectCharacters,
+                onOpenPoseLibrary,
+            },
+        },
+        runAction,
+    );
+    const upload = commands.find((command) => command.id === "upload");
+    const assets = commands.find((command) => command.id === "assets");
     const nodeContent = typeof node?.metadata?.content === "string" ? node.metadata.content : "";
     const isImage = node?.type === CanvasNodeType.Image;
     const isText = node?.type === CanvasNodeType.Text;
@@ -280,10 +311,14 @@ export function CanvasNodeContextMenu({
                                     <MenuDivider />
                                 </>
                             ) : null}
-                            <MenuButton icon={<Plus className="size-4" />} label="添加节点" expanded={addOpen} onClick={() => setAddOpen((value) => !value)} />
-                            <MenuButton icon={<Upload className="size-4" />} label="上传到这里" onClick={() => runAction(onUpload)} />
-                            {!isProjectLinked ? <MenuButton icon={<FolderOpen className="size-4" />} label="从素材库插入" onClick={() => runAction(onOpenAssets)} /> : null}
-                            <MenuDivider />
+                            {commands.length > 0 && (
+                                <>
+                                    <MenuButton icon={<Plus className="size-4" />} label="添加节点" expanded={addOpen} onClick={() => setAddOpen((value) => !value)} />
+                                    {upload && <MenuButton icon={<Upload className="size-4" />} label="上传到这里" onClick={upload.onClick} />}
+                                    {assets && <MenuButton icon={<FolderOpen className="size-4" />} label="从素材库插入" onClick={assets.onClick} />}
+                                    <MenuDivider />
+                                </>
+                            )}
                             <MenuButton icon={<Undo2 className="size-4" />} label="撤销" shortcut="⌘Z" disabled={!canUndo} onClick={() => runAction(onUndo)} />
                             <MenuButton icon={<Redo2 className="size-4" />} label="重做" shortcut="⇧⌘Z" disabled={!canRedo} onClick={() => runAction(onRedo)} />
                             <MenuButton icon={<Clipboard className="size-4" />} label="粘贴" shortcut="⌘V" disabled={!canPaste} onClick={() => runAction(onPaste)} />
@@ -373,88 +408,15 @@ export function CanvasNodeContextMenu({
                 </div>
             </SpotlightSurface>
 
-            <AnimatePresence>
-                {menu.type === "canvas" && addOpen ? (
-                    <AddNodeContextMenu
-                        parentPosition={position}
-                        workspaceMode={workspaceMode}
-                        isProjectLinked={isProjectLinked}
-                        onAddNode={(type, metadata) => runAction(() => onAddNode(type, metadata))}
-                        onAddFolder={() => runAction(onAddFolder)}
-                        onChooseStyle={() => runAction(onChooseStyle)}
-                        onOpenPrevis={() => runAction(() => onOpenPrevis(menu.position))}
-                        onUpload={() => runAction(onUpload)}
-                        onOpenAssets={() => runAction(onOpenAssets)}
-                        onOpenProjectCharacters={() => runAction(onOpenProjectCharacters)}
-                        onOpenPoseLibrary={onOpenPoseLibrary ? () => runAction(onOpenPoseLibrary) : undefined}
-                    />
-                ) : null}
-            </AnimatePresence>
+            <AnimatePresence>{menu.type === "canvas" && addOpen && commands.length > 0 ? <AddNodeContextMenu parentPosition={position} commands={commands} /> : null}</AnimatePresence>
         </>,
         document.body,
     );
 }
 
-function AddNodeContextMenu({
-    parentPosition,
-    workspaceMode,
-    isProjectLinked,
-    onAddNode,
-    onAddFolder,
-    onChooseStyle,
-    onOpenPrevis,
-    onUpload,
-    onOpenAssets,
-    onOpenProjectCharacters,
-    onOpenPoseLibrary,
-}: {
-    parentPosition: { left: number; top: number };
-    workspaceMode: CanvasWorkspaceMode;
-    isProjectLinked: boolean;
-    onAddNode: (type: CanvasNodeTypeId, metadata?: Partial<CanvasNodeMetadata>) => void;
-    onAddFolder: () => void;
-    onChooseStyle: () => void;
-    onOpenPrevis: () => void;
-    onUpload: () => void;
-    onOpenAssets: () => void;
-    onOpenProjectCharacters: () => void;
-    onOpenPoseLibrary?: () => void;
-}) {
+function AddNodeContextMenu({ parentPosition, commands }: { parentPosition: { left: number; top: number }; commands: CanvasCreateCommand[] }) {
     const theme = canvasThemes[useActiveTheme()];
-    const installations = usePluginStore((state) => state.installations);
-    const pluginStates = usePluginStore((state) => state.pluginStates);
     const left = getSubmenuLeft(parentPosition.left);
-    const createContext: AddNodeMenuContext = {
-        workspaceMode,
-        isProjectLinked,
-        enabledPluginIds: new Set(installations.filter((item) => pluginStates[item.manifest.id]?.effectiveEnabled ?? item.enabled).map((item) => item.manifest.id)),
-        handlers: {
-            onAddText: () => onAddNode(CanvasNodeType.Text),
-            onAddImage: (metadata) => onAddNode(CanvasNodeType.Image, metadata),
-            onAddVideo: () => onAddNode(CanvasNodeType.Video),
-            onAddAudio: () => onAddNode(CanvasNodeType.Audio),
-            onAddScript: () => onAddNode(CanvasNodeType.Script),
-            onAddFrame: () => onAddNode(CanvasNodeType.Frame),
-            onAddFolder,
-            onAddDrawing: () => onAddNode(CanvasNodeType.Drawing),
-            onAddExtensionNode: onAddNode,
-            onAddWorkflow: () => onAddNode(CanvasNodeType.Config),
-            onChooseStyle,
-            onOpenPrevis,
-            onUpload,
-            onOpenMyAssets: onOpenAssets,
-            onOpenProjectCharacters,
-            onOpenPoseLibrary,
-        },
-    };
-    const commands: CanvasCreateCommand[] = resolveAddNodeMenuCommands(createContext).map((command) => ({
-        id: command.id,
-        label: command.label,
-        icon: command.icon,
-        badge: command.badge,
-        section: command.section,
-        onClick: () => command.run(createContext),
-    }));
 
     return (
         <SpotlightSurface

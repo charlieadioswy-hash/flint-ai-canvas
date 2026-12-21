@@ -2903,7 +2903,11 @@ function CanvasViewportPage() {
                       }),
               ])
             : [];
+    // 画布分组也使用 projectId，但其中仍是自由画布。短剧、项目和异形屏保留自己的入口。
+    const isFreeCanvas = currentProject?.starterMode !== "guided" && currentProject?.creationScene?.kind !== "irregular-screen" && (!currentProject?.projectId || Boolean(canvasGroup));
+    const addOptions = useUserStore((state) => (isFreeCanvas ? state.features.freeCanvasAddOptions : undefined));
     const freeformCreateCommands = useCanvasCreateCommands({
+        addOptions,
         workspaceMode,
         isProjectLinked: Boolean(shortDramaEnabled && currentProject?.projectId),
         handlers: {
@@ -2942,7 +2946,7 @@ function CanvasViewportPage() {
                 draftKey={`canvas-start:${canvasStorageScope}:${projectId}`}
                 commands={freeformCreateCommands}
                 onOpenAgent={openAgent}
-                onUpload={() => handleUploadRequest()}
+                onUpload={freeformCreateCommands.find((command) => command.id === "upload")?.onClick}
                 agentDisabled={Boolean(workspaceTeamId)}
                 onSubmitPrompt={(text) => {
                     setAgentPrefillRequest((current) => ({ id: (current?.id ?? 0) + 1, text, autoSubmit: true, target: { canvasId: projectId } }));
@@ -3432,7 +3436,7 @@ function CanvasViewportPage() {
                                                 onViewportPreviewChange={handleViewportPreviewChange}
                                                 onCanvasMouseDown={handleCanvasMouseDown}
                                                 boxSelectEnabled={!referencePickTargetId && canvasTool === "box-select"}
-                                                onCanvasDoubleClick={referencePickTargetId ? undefined : handleCanvasDoubleClick}
+                                                onCanvasDoubleClick={referencePickTargetId || !freeformCreateCommands.length ? undefined : handleCanvasDoubleClick}
                                                 onCanvasDeselect={referencePickTargetId ? undefined : deselectCanvas}
                                                 onContextMenu={referencePickTargetId ? undefined : handleCanvasContextMenu}
                                                 onDrop={handleDrop}
@@ -3542,6 +3546,7 @@ function CanvasViewportPage() {
 
                                     {!focusMode || focusDockRevealed ? (
                                         <CanvasToolbar
+                                            addOptions={addOptions}
                                             selectedCount={selectedNodeIds.size}
                                             workspaceMode={workspaceMode}
                                             canvasTool={canvasTool}
@@ -3697,6 +3702,7 @@ function CanvasViewportPage() {
 
                             {pendingConnectionCreate ? (
                                 <CanvasConnectionCreateMenu
+                                    addOptions={addOptions}
                                     pending={pendingConnectionCreate}
                                     viewport={viewport}
                                     viewportSize={size}
@@ -3868,6 +3874,7 @@ function CanvasViewportPage() {
                             ) : null}
 
                             <CanvasProjectContextMenu
+                                addOptions={addOptions}
                                 menu={contextMenu}
                                 node={contextMenuNode}
                                 workspaceMode={workspaceMode}

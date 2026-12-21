@@ -60,28 +60,30 @@ export function CanvasCreateMenu({ commands }: { commands: CanvasCreateCommand[]
                 ))}
             </header>
 
-            <div role="group" aria-label={t("canvasA.createMenu.nodesGroup")} className="mt-2 grid grid-cols-4 gap-1.5">
-                {nodeCommands.map((command) => (
-                    <button
-                        key={command.id}
-                        type="button"
-                        className="group relative flex h-[var(--canvas-create-node-height)] min-w-0 flex-col items-center justify-center gap-2 rounded-[var(--r-md)] px-1 outline-none transition-colors hover:bg-[var(--create-hover)] focus-visible:ring-2"
-                        title={command.badge ? t("canvasA.createMenu.commandWithBadge", { label: command.label, badge: command.badge }) : command.label}
-                        onMouseDown={(event) => event.stopPropagation()}
-                        onClick={command.onClick}
-                    >
-                        <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-[var(--create-chip)] transition-colors group-hover:bg-[var(--create-chip-hover)] [&_svg]:size-[18px] [&_svg]:stroke-[1.75]">{command.icon}</span>
-                        <span className="block w-full truncate text-center font-medium leading-none" style={{ fontSize: "var(--fs-caption)" }}>
-                            {command.label}
-                        </span>
-                        {command.badge ? (
-                            <span className="absolute right-1 top-1 rounded-[var(--r-xs)] px-1 font-medium leading-4" style={{ color: theme.node.muted, background: "var(--create-chip)", fontSize: "var(--fs-label)" }}>
-                                {command.badge}
+            {nodeCommands.length > 0 && (
+                <div role="group" aria-label={t("canvasA.createMenu.nodesGroup")} className="mt-2 grid grid-cols-4 gap-1.5">
+                    {nodeCommands.map((command) => (
+                        <button
+                            key={command.id}
+                            type="button"
+                            className="group relative flex h-[var(--canvas-create-node-height)] min-w-0 flex-col items-center justify-center gap-2 rounded-[var(--r-md)] px-1 outline-none transition-colors hover:bg-[var(--create-hover)] focus-visible:ring-2"
+                            title={command.badge ? t("canvasA.createMenu.commandWithBadge", { label: command.label, badge: command.badge }) : command.label}
+                            onMouseDown={(event) => event.stopPropagation()}
+                            onClick={command.onClick}
+                        >
+                            <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-[var(--create-chip)] transition-colors group-hover:bg-[var(--create-chip-hover)] [&_svg]:size-[18px] [&_svg]:stroke-[1.75]">{command.icon}</span>
+                            <span className="block w-full truncate text-center font-medium leading-none" style={{ fontSize: "var(--fs-caption)" }}>
+                                {command.label}
                             </span>
-                        ) : null}
-                    </button>
-                ))}
-            </div>
+                            {command.badge ? (
+                                <span className="absolute right-1 top-1 rounded-[var(--r-xs)] px-1 font-medium leading-4" style={{ color: theme.node.muted, background: "var(--create-chip)", fontSize: "var(--fs-label)" }}>
+                                    {command.badge}
+                                </span>
+                            ) : null}
+                        </button>
+                    ))}
+                </div>
+            )}
 
             {footerCommands.length ? (
                 <div role="group" aria-label={t("canvasA.createMenu.footerGroup")} className="mt-3 grid gap-1 rounded-[10px] p-1" style={{ background: "var(--create-track)", gridTemplateColumns: `repeat(${footerCommands.length}, minmax(0, 1fr))` }}>

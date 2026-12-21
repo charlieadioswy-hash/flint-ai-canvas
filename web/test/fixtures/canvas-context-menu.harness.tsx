@@ -1,6 +1,6 @@
 import { afterAll, expect, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { ContextMenuState } from "../../src/types/canvas";
+import type { CanvasAddOptions, ContextMenuState } from "../../src/types/canvas";
 
 const dom = new Window({ url: "http://localhost/" });
 // HappyDOM 的原生动画取消会产生未处理拒绝，让 Motion 使用 RAF 路径验证交互。
@@ -30,7 +30,7 @@ const { CanvasNodeContextMenu } = await import("../../src/components/canvas/canv
 const noop = () => {};
 afterAll(() => dom.happyDOM.abort());
 
-async function mount() {
+async function mount(addOptions?: CanvasAddOptions) {
     const host = document.createElement("div");
     document.body.append(host);
     const root = createRoot(host);
@@ -58,6 +58,7 @@ async function mount() {
                 </CanvasViewport>
                 {menu ? (
                     <CanvasNodeContextMenu
+                        addOptions={addOptions}
                         menu={menu}
                         canUndo={false}
                         canRedo={false}
@@ -148,6 +149,22 @@ test("长按空白打开新增浮层，松手保留，移动和第二指取消�
         await f.touch("pointercancel");
         await hold();
         expect(f.menu()).toBeNull();
+    } finally {
+        await f.cleanup();
+    }
+});
+
+test("右键和添加子菜单都遵守自由画布的开关", async () => {
+    const f = await mount({ upload: false, video: false, assets: false, style: false });
+    try {
+        await f.contextMenu();
+        expect(f.menu()?.textContent).not.toContain("上传到这里");
+        expect(f.menu()?.textContent).not.toContain("从素材库插入");
+        const add = Array.from(f.menu()!.querySelectorAll("button")).find((button) => button.textContent?.includes("添加节点"))!;
+        await act(async () => add.click());
+        const submenu = document.querySelectorAll(".canvas-context-panel")[1];
+        expect(submenu.textContent).toContain("图片");
+        for (const label of ["视频", "上传文件", "素材库", "项目画风"]) expect(submenu.textContent).not.toContain(label);
     } finally {
         await f.cleanup();
     }
