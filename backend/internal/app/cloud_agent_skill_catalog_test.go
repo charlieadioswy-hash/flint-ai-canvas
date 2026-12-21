@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"yingce/backend/internal/model"
 	"yingce/backend/internal/skills"
 )
 
@@ -80,6 +81,21 @@ func TestSkillMarketSearchFeedsOneRecommendationCard(t *testing.T) {
 	state := &cloudAgentRuntime{Request: agentTestRequest()}
 	search := cloudAgentCall{ID: "market-1"}
 	search.Function.Name, search.Function.Arguments = "skill_market_search", `{"keyword":"珠宝详情页"}`
+	features := defaultFeatureAvailability()
+	features.EcommerceEnabled = false
+	features.EcommerceVideoEnabled = false
+	admin := &model.User{ID: "user", Role: model.UserRoleAdmin}
+	if _, err := s.UpdateFeatureAvailability(admin, features); err != nil {
+		t.Fatal(err)
+	}
+	hidden, err := cloudAgentHandleSkillMarketSearch(s.repo, "user", state, search, s)
+	if err != nil || len(hidden.(map[string]any)["matches"].([]map[string]any)) != 0 || len(state.MarketSuggestions) != 0 {
+		t.Fatalf("closed ecommerce leaked a recommendation: %v", err)
+	}
+	features.EcommerceEnabled = true
+	if _, err := s.UpdateFeatureAvailability(admin, features); err != nil {
+		t.Fatal(err)
+	}
 	result, err := cloudAgentHandleSkillMarketSearch(s.repo, "user", state, search, s)
 	if err != nil {
 		t.Fatal(err)
