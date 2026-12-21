@@ -99,6 +99,17 @@
     }
   },
   {
+    "provider": "kling-v45-official", "models": ["kling-4.5-preview"],
+    "video": {
+      "references":{"promptMaxChars":52000,"minImages":0,"maxImages":2,"maxImageBytes":30000000,"maxVideos":0,"maxVideoBytes":0,"maxAudios":0,"maxAudioBytes":0},
+      "duration":{"selection":"range","min":3,"max":45,"step":1,"default":5},
+      "ratios":["16:9","9:16","1:1","4:3","3:4","21:9","adaptive"],"defaultRatio":"16:9",
+      "resolutions":["480p","1080p"],"defaultResolution":"480p",
+      "generateAudio":{"supported":false,"default":false},"watermark":{"supported":true,"default":false},
+      "operations":["text_to_video","image_to_video"],"defaultOperation":"text_to_video"
+    }
+  },
+  {
     "provider": "kling-v4-official", "models": ["kling-4.0"],
     "video": {
       "references":{"promptMaxChars":26000,"minImages":0,"maxImages":10,"maxImageBytes":30000000,"maxVideos":5,"maxVideoBytes":300000000,"maxTotalVideoDurationSeconds":30,"maxAudios":0,"maxAudioBytes":0},

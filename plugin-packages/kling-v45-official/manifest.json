@@ -1,0 +1,1479 @@
+{
+  "apiVersion": "yingce.plugin/v2",
+  "id": "kling-v45-official",
+  "name": "Kling 4.5 Preview 官方视频",
+  "version": "1.0.1",
+  "author": "FLINTWALK / 影策",
+  "description": "Kling 4.5 Preview 官方视频 独立请求协议插件。",
+  "documentation": "# Kling 4.5 Preview 官方视频\n\n中国区使用 https://api-beijing.klingai.com 和新版 API Key。仅文生与首尾帧图生，不启用全能参考或样片转正。\n\n后端从生成的 `kling-v45-official.yingce-plugin` 包加载，不依赖系统内置 `host:` 适配器。\n\n完整接口见 [docs/interface.md](docs/interface.md)。\n\n---\n\n# Kling 4.5 Preview 官方视频 接口字段\n\n## 协议身份\n\n- 插件 ID：`kling-v45-official`。\n- Provider ID：`kling-v45-official`。\n- 能力：`video`。\n- 默认 Base URL：``。\n- 鉴权驱动：`bearer`。\n- 创建：`POST /text-to-video/kling-4.5-preview`。\n- 查询：`GET /tasks`。\n\n## 配置字段\n\n| 字段 | 类型 | 必填 | 含义 |\n| --- | --- | --- | --- |\n| `apiKey` | secret | 是 | API Key |\n\n## 统一字段映射\n\n| 统一字段 | 类型 | 必填 | 上游映射 | 说明 |\n| --- | --- | --- | --- | --- |\n| `model` | string | 是 | `URL path` | kling-4.5-preview |\n| `prompt` | string | 是 | `prompt / contents[].text` | 导演模式。 |\n| `images` | media[] | 否 | `contents` | 首帧、可选尾帧。 |\n| `duration` | integer | 否 | `settings.duration` | 3–45 秒。 |\n| `resolution` | string | 否 | `settings.resolution` | 480p / 1080p。 |\n| `aspectRatio` | string | 否 | `settings.aspect_ratio` | 仅文生。 |\n| `watermark` | boolean | 否 | `options.watermark_info.enabled` | 水印。 |\n\n## 上游请求模板逐字段清单\n\n下表由插件请求模板生成，覆盖 body、query、headers 和 multipart 文件声明中的每个字段。\n\n| 上游位置 | 值或转换表达式 |\n| --- | --- |\n| `create.method` | `\"POST\"` |\n| `create.path` | `\"/text-to-video/kling-4.5-preview\"` |\n| `create.originPath` | `true` |\n| `create.contentType` | `\"application/json\"` |\n| `create.pathTemplate` | `{\"$if\":{\"condition\":{\"$gt\":[{\"$len\":{\"$sortByOrder\":{\"$ref\":\"request.images\"}}},0]},\"then\":\"/image-to-video/kling-4.5-preview\",\"else\":\"/text-to-video/kling-4.5-preview\"}}` |\n| `create.body.prompt` | `{\"$if\":{\"condition\":{\"$not\":{\"$gt\":[{\"$len\":{\"$sortByOrder\":{\"$ref\":\"request.images\"}}},0]}},\"then\":{\"$ref\":\"request.prompt\"},\"else\":null}}` |\n| `create.body.contents` | `{\"$if\":{\"condition\":{\"$gt\":[{\"$len\":{\"$sortByOrder\":{\"$ref\":\"request.images\"}}},0]},\"then\":{\"$concatArrays\":[[{\"type\":\"prompt\",\"text\":{\"$ref\":\"request.prompt\"}}],{\"$filter\":{\"from\":{\"$ref\":\"bindings.frames\"},\"as\":\"part\",\"where\":{\"$eq\":[{\"$ref\":\"part.type\"},\"first_frame\"]}}},{\"$filter\":{\"from\":{\"$ref\":\"bindings.frames\"},\"as\":\"part\",\"where\":{\"$eq\":[{\"$ref\":\"part.type\"},\"last_frame\"]}}}]},\"else\":null}}` |\n| `create.body.settings` | `{\"$omitEmpty\":{\"duration\":{\"$coalesce\":[{\"$ref\":\"request.output.duration\"},5]},\"resolution\":{\"$coalesce\":[{\"$ref\":\"request.output.resolution\"},\"480p\"]},\"aspect_ratio\":{\"$if\":{\"condition\":{\"$not\":{\"$gt\":[{\"$len\":{\"$sortByOrder\":{\"$ref\":\"request.images\"}}},0]}},\"then\":{\"$ref\":\"request.output.aspectRatio\"},\"else\":null}},\"prompt_mode\":\"director\"}}` |\n| `create.body.options.watermark_info.enabled` | `{\"$coalesce\":[{\"$ref\":\"request.output.watermark\"},false]}` |\n| `poll.method` | `\"GET\"` |\n| `poll.path` | `\"/tasks\"` |\n| `poll.originPath` | `true` |\n| `poll.query.task_ids` | `{\"$ref\":\"taskId\"}` |\n\n## Provider 扩展键\n\n- 无额外扩展键。\n\n动态模型或工作流允许使用文档声明的完整 `parameters/input/extra_body` 对象；该对象是协议本身的开放 schema，不会被宿主裁剪。\n\n## 响应映射逐字段清单\n\n| 映射位置 | 上游路径或转换表达式 |\n| --- | --- |\n| `response.taskId` | `{\"$first\":{\"$map\":{\"from\":[{\"$coalesce\":[{\"$if\":{\"condition\":{\"$ref\":\"taskId\"},\"then\":{\"$first\":{\"$filter\":{\"from\":{\"$ref\":\"response.data\"},\"as\":\"entry\",\"where\":{\"$eq\":[{\"$ref\":\"entry.id\"},{\"$ref\":\"taskId\"}]}}}},\"else\":{\"$ref\":\"response.data\"}}},{\"missing\":true}]}],\"as\":\"task\",\"in\":{\"$ref\":\"task.id\"}}}}` |\n| `response.status` | `{\"$first\":{\"$map\":{\"from\":[{\"$coalesce\":[{\"$if\":{\"condition\":{\"$ref\":\"taskId\"},\"then\":{\"$first\":{\"$filter\":{\"from\":{\"$ref\":\"response.data\"},\"as\":\"entry\",\"where\":{\"$eq\":[{\"$ref\":\"entry.id\"},{\"$ref\":\"taskId\"}]}}}},\"else\":{\"$ref\":\"response.data\"}}},{\"missing\":true}]}],\"as\":\"task\",\"in\":{\"$if\":{\"condition\":{\"$and\":[{\"$eq\":[{\"$ref\":\"response.code\"},0]},{\"$eq\":[{\"$ref\":\"task.id\"},{\"$toString\":{\"$ref\":\"task.id\"}}]},{\"$gt\":[{\"$len\":{\"$trim\":{\"$ref\":\"task.id\"}}},0]},{\"$in\":[{\"$ref\":\"task.status\"},[\"submitted\",\"processing\",\"succeeded\",\"failed\"]]},{\"$or\":[{\"$ne\":[{\"$ref\":\"task.status\"},\"succeeded\"]},{\"$gt\":[{\"$len\":{\"$filter\":{\"from\":{\"$ref\":\"task.outputs\"},\"as\":\"output\",\"where\":{\"$and\":[{\"$eq\":[{\"$ref\":\"output.type\"},\"video\"]},{\"$publicHttpsUrl\":{\"$if\":{\"condition\":{\"$ref\":\"request.output.watermark\"},\"then\":{\"$ref\":\"output.watermark_url\"},\"else\":{\"$ref\":\"output.url\"}}}}]}}}},0]}]}]},\"then\":{\"$if\":{\"condition\":{\"$eq\":[{\"$ref\":\"task.status\"},\"submitted\"]},\"then\":\"pending\",\"else\":{\"$ref\":\"task.status\"}}},\"else\":\"failed\"}}}}}` |\n| `response.message` | `{\"$first\":{\"$map\":{\"from\":[{\"$coalesce\":[{\"$if\":{\"condition\":{\"$ref\":\"taskId\"},\"then\":{\"$first\":{\"$filter\":{\"from\":{\"$ref\":\"response.data\"},\"as\":\"entry\",\"where\":{\"$eq\":[{\"$ref\":\"entry.id\"},{\"$ref\":\"taskId\"}]}}}},\"else\":{\"$ref\":\"response.data\"}}},{\"missing\":true}]}],\"as\":\"task\",\"in\":{\"$coalesce\":[{\"$ref\":\"task.message\"},{\"$ref\":\"response.message\"},\"可灵 4.5 任务异常\"]}}}}` |\n| `response.videos` | `{\"$first\":{\"$map\":{\"from\":[{\"$coalesce\":[{\"$if\":{\"condition\":{\"$ref\":\"taskId\"},\"then\":{\"$first\":{\"$filter\":{\"from\":{\"$ref\":\"response.data\"},\"as\":\"entry\",\"where\":{\"$eq\":[{\"$ref\":\"entry.id\"},{\"$ref\":\"taskId\"}]}}}},\"else\":{\"$ref\":\"response.data\"}}},{\"missing\":true}]}],\"as\":\"task\",\"in\":{\"$if\":{\"condition\":{\"$and\":[{\"$and\":[{\"$eq\":[{\"$ref\":\"response.code\"},0]},{\"$eq\":[{\"$ref\":\"task.id\"},{\"$toString\":{\"$ref\":\"task.id\"}}]},{\"$gt\":[{\"$len\":{\"$trim\":{\"$ref\":\"task.id\"}}},0]},{\"$in\":[{\"$ref\":\"task.status\"},[\"submitted\",\"processing\",\"succeeded\",\"failed\"]]},{\"$or\":[{\"$ne\":[{\"$ref\":\"task.status\"},\"succeeded\"]},{\"$gt\":[{\"$len\":{\"$filter\":{\"from\":{\"$ref\":\"task.outputs\"},\"as\":\"output\",\"where\":{\"$and\":[{\"$eq\":[{\"$ref\":\"output.type\"},\"video\"]},{\"$publicHttpsUrl\":{\"$if\":{\"condition\":{\"$ref\":\"request.output.watermark\"},\"then\":{\"$ref\":\"output.watermark_url\"},\"else\":{\"$ref\":\"output.url\"}}}}]}}}},0]}]}]},{\"$eq\":[{\"$ref\":\"task.status\"},\"succeeded\"]}]},\"then\":{\"$map\":{\"from\":{\"$filter\":{\"from\":{\"$ref\":\"task.outputs\"},\"as\":\"output\",\"where\":{\"$and\":[{\"$eq\":[{\"$ref\":\"output.type\"},\"video\"]},{\"$publicHttpsUrl\":{\"$if\":{\"condition\":{\"$ref\":\"request.output.watermark\"},\"then\":{\"$ref\":\"output.watermark_url\"},\"else\":{\"$ref\":\"output.url\"}}}}]}}},\"as\":\"output\",\"in\":{\"url\":{\"$if\":{\"condition\":{\"$ref\":\"request.output.watermark\"},\"then\":{\"$ref\":\"output.watermark_url\"},\"else\":{\"$ref\":\"output.url\"}}},\"id\":{\"$ref\":\"output.id\"}}}},\"else\":null}}}}}` |\n| `response.usage` | `{\"$first\":{\"$map\":{\"from\":[{\"$coalesce\":[{\"$if\":{\"condition\":{\"$ref\":\"taskId\"},\"then\":{\"$first\":{\"$filter\":{\"from\":{\"$ref\":\"response.data\"},\"as\":\"entry\",\"where\":{\"$eq\":[{\"$ref\":\"entry.id\"},{\"$ref\":\"taskId\"}]}}}},\"else\":{\"$ref\":\"response.data\"}}},{\"missing\":true}]}],\"as\":\"task\",\"in\":{\"$ref\":\"task.usage\"}}}}` |\n| `response.errorPaths[0]` | `\"code\"` |\n| `response.resultEphemeral` | `true` |\n\n## 响应与错误\n\n插件把上游 task/status/text/media/usage 映射为统一结果。临时媒体 URL 标记为 ephemeral，由宿主立即下载持久化。HTTP 错误、业务 code 和 error object 保持失败语义，不包装成成功。\n\n## 兼容边界\n\nhttps://klingai.com/document-api/api/video/4-5-preview/text-to-video · 通过 data.id 查询 /tasks，输出视频 ID 与任务 ID 不可混用。\n\n<!-- YINGCE_MANIFEST_CONTRACT_START -->\n## Manifest 完整接口定义\n\n以下 JSON 与插件包内实际 `manifest.json` 逐字段一致，覆盖插件身份、权限、配置、鉴权、参数、校验、创建、Agent、查询、取消、结果下载、响应和 Agent 响应映射。`documentation` 字段的值就是当前完整文档；为避免文档在自身内部无限递归，JSON 中仅用等义占位文本表示正文。\n\n```json\n{\n  \"apiVersion\": \"yingce.plugin/v2\",\n  \"id\": \"kling-v45-official\",\n  \"name\": \"Kling 4.5 Preview 官方视频\",\n  \"version\": \"1.0.1\",\n  \"author\": \"FLINTWALK / 影策\",\n  \"description\": \"Kling 4.5 Preview 官方视频 独立请求协议插件。\",\n  \"documentation\": \"<当前插件的完整 documentation，由 README.md 与 docs/interface.md 拼接而成；为避免 JSON 递归，此处不重复展开正文。>\",\n  \"permissions\": [\n    \"generation.run\",\n    \"media.read\"\n  ],\n  \"configuration\": {\n    \"fields\": [\n      {\n        \"name\": \"apiKey\",\n        \"type\": \"secret\",\n        \"label\": \"API Key\",\n        \"required\": true\n      }\n    ]\n  },\n  \"contributes\": {\n    \"providers\": [\n      {\n        \"id\": \"kling-v45-official\",\n        \"label\": \"Kling 4.5 Preview 官方视频\",\n        \"capabilities\": [\n          \"video\"\n        ],\n        \"scopes\": [\n          \"admin.system-channel\",\n          \"user.custom-channel\",\n          \"canvas\",\n          \"creation\",\n          \"agent\"\n        ],\n        \"baseUrl\": \"\",\n        \"requiresPublicMediaUrls\": true,\n        \"detachedPolling\": true,\n        \"auth\": {\n          \"type\": \"bearer\",\n          \"field\": \"apiKey\"\n        },\n        \"videoModes\": {\n          \"kling-4.5-preview\": {\n            \"text_to_video\": {\n              \"maxImages\": 0,\n              \"inputRoles\": [],\n              \"ratios\": [\n                \"16:9\",\n                \"9:16\",\n                \"21:9\",\n                \"4:3\",\n                \"3:4\",\n                \"1:1\",\n                \"adaptive\"\n              ]\n            },\n            \"image_to_video\": {\n              \"maxImages\": 2,\n              \"inputRoles\": [\n                \"first_frame\",\n                \"last_frame\"\n              ],\n              \"ratios\": []\n            }\n          }\n        },\n        \"videoOutputs\": {\n          \"kling-4.5-preview\": {\n            \"resolutions\": [\n              \"480p\",\n              \"1080p\"\n            ],\n            \"minSeconds\": 3,\n            \"maxSeconds\": 45,\n            \"generateAudio\": false\n          }\n        },\n        \"parameters\": [\n          {\n            \"name\": \"model\",\n            \"type\": \"string\",\n            \"required\": true,\n            \"mapping\": \"URL path\",\n            \"description\": \"kling-4.5-preview\"\n          },\n          {\n            \"name\": \"prompt\",\n            \"type\": \"string\",\n            \"required\": true,\n            \"mapping\": \"prompt / contents[].text\",\n            \"description\": \"导演模式。\"\n          },\n          {\n            \"name\": \"images\",\n            \"type\": \"media[]\",\n            \"required\": false,\n            \"mapping\": \"contents\",\n            \"description\": \"首帧、可选尾帧。\"\n          },\n          {\n            \"name\": \"duration\",\n            \"type\": \"integer\",\n            \"required\": false,\n            \"mapping\": \"settings.duration\",\n            \"description\": \"3–45 秒。\"\n          },\n          {\n            \"name\": \"resolution\",\n            \"type\": \"string\",\n            \"required\": false,\n            \"mapping\": \"settings.resolution\",\n            \"description\": \"480p / 1080p。\"\n          },\n          {\n            \"name\": \"aspectRatio\",\n            \"type\": \"string\",\n            \"required\": false,\n            \"mapping\": \"settings.aspect_ratio\",\n            \"description\": \"仅文生。\"\n          },\n          {\n            \"name\": \"watermark\",\n            \"type\": \"boolean\",\n            \"required\": false,\n            \"mapping\": \"options.watermark_info.enabled\",\n            \"description\": \"水印。\"\n          }\n        ],\n        \"requestBindings\": [\n          {\n            \"name\": \"operation\",\n            \"value\": {\n              \"$if\": {\n                \"condition\": {\n                  \"$gt\": [\n                    {\n                      \"$len\": {\n                        \"$sortByOrder\": {\n                          \"$ref\": \"request.images\"\n                        }\n                      }\n                    },\n                    0\n                  ]\n                },\n                \"then\": \"image_to_video\",\n                \"else\": \"text_to_video\"\n              }\n            }\n          },\n          {\n            \"name\": \"frames\",\n            \"value\": {\n              \"$map\": {\n                \"from\": {\n                  \"$sortByOrder\": {\n                    \"$ref\": \"request.images\"\n                  }\n                },\n                \"as\": \"media\",\n                \"in\": {\n                  \"type\": {\n                    \"$if\": {\n                      \"condition\": {\n                        \"$in\": [\n                          {\n                            \"$ref\": \"media.role\"\n                          },\n                          [\n                            \"\",\n                            \"reference\",\n                            \"reference_image\"\n                          ]\n                        ]\n                      },\n                      \"then\": {\n                        \"$if\": {\n                          \"condition\": {\n                            \"$eq\": [\n                              {\n                                \"$ref\": \"mediaIndex\"\n                              },\n                              0\n                            ]\n                          },\n                          \"then\": \"first_frame\",\n                          \"else\": \"last_frame\"\n                        }\n                      },\n                      \"else\": {\n                        \"$ref\": \"media.role\"\n                      }\n                    }\n                  },\n                  \"url\": {\n                    \"$ref\": \"media.url\"\n                  },\n                  \"id\": {\n                    \"$concat\": [\n                      \"Image\",\n                      {\n                        \"$add\": [\n                          {\n                            \"$ref\": \"mediaIndex\"\n                          },\n                          1\n                        ]\n                      }\n                    ]\n                  }\n                }\n              }\n            }\n          }\n        ],\n        \"validations\": [\n          {\n            \"assert\": {\n              \"$eq\": [\n                {\n                  \"$ref\": \"request.model\"\n                },\n                \"kling-4.5-preview\"\n              ]\n            },\n            \"message\": \"可灵 4.5 · 仅支持 kling-4.5-preview。\"\n          },\n          {\n            \"assert\": {\n              \"$and\": [\n                {\n                  \"$gt\": [\n                    {\n                      \"$len\": {\n                        \"$trim\": {\n                          \"$ref\": \"request.prompt\"\n                        }\n                      }\n                    },\n                    0\n                  ]\n                },\n                {\n                  \"$lte\": [\n                    {\n                      \"$add\": [\n                        {\n                          \"$multiply\": [\n                            11,\n                            {\n                              \"$len\": {\n                                \"$ref\": \"request.prompt\"\n                              }\n                            }\n                          ]\n                        },\n                        {\n                          \"$multiply\": [\n                            15,\n                            {\n                              \"$countMatches\": [\n                                {\n                                  \"$ref\": \"request.prompt\"\n                                },\n                                \"[^\\\\x00-\\\\x7f]\"\n                              ]\n                            }\n                          ]\n                        }\n                      ]\n                    },\n                    572000\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 提示词必填，英文最多 52000 字符，非英文最多 22000 字符，混合输入按比例折算。\"\n          },\n          {\n            \"assert\": {\n              \"$or\": [\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.operation\"\n                    },\n                    null\n                  ]\n                },\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.operation\"\n                    },\n                    \"\"\n                  ]\n                },\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.operation\"\n                    },\n                    {\n                      \"$if\": {\n                        \"condition\": {\n                          \"$gt\": [\n                            {\n                              \"$len\": {\n                                \"$sortByOrder\": {\n                                  \"$ref\": \"request.images\"\n                                }\n                              }\n                            },\n                            0\n                          ]\n                        },\n                        \"then\": \"image_to_video\",\n                        \"else\": \"text_to_video\"\n                      }\n                    }\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 请核对文生视频或图生视频与素材是否匹配。\"\n          },\n          {\n            \"assert\": {\n              \"$and\": [\n                {\n                  \"$eq\": [\n                    {\n                      \"$len\": {\n                        \"$ref\": \"request.videos\"\n                      }\n                    },\n                    0\n                  ]\n                },\n                {\n                  \"$eq\": [\n                    {\n                      \"$len\": {\n                        \"$ref\": \"request.audios\"\n                      }\n                    },\n                    0\n                  ]\n                },\n                {\n                  \"$eq\": [\n                    {\n                      \"$len\": {\n                        \"$ref\": \"request.inputs\"\n                      }\n                    },\n                    {\n                      \"$len\": {\n                        \"$sortByOrder\": {\n                          \"$ref\": \"request.images\"\n                        }\n                      }\n                    }\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 只支持文本及首尾帧图片。\"\n          },\n          {\n            \"assert\": {\n              \"$or\": [\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.output.count\"\n                    },\n                    null\n                  ]\n                },\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.output.count\"\n                    },\n                    1\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 每次只生成一个视频。\"\n          },\n          {\n            \"assert\": {\n              \"$or\": [\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.output.duration\"\n                    },\n                    null\n                  ]\n                },\n                {\n                  \"$and\": [\n                    {\n                      \"$gte\": [\n                        {\n                          \"$ref\": \"request.output.duration\"\n                        },\n                        3\n                      ]\n                    },\n                    {\n                      \"$lte\": [\n                        {\n                          \"$ref\": \"request.output.duration\"\n                        },\n                        45\n                      ]\n                    }\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 时长须为 3–45 秒。\"\n          },\n          {\n            \"assert\": {\n              \"$or\": [\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.output.resolution\"\n                    },\n                    null\n                  ]\n                },\n                {\n                  \"$in\": [\n                    {\n                      \"$ref\": \"request.output.resolution\"\n                    },\n                    [\n                      \"480p\",\n                      \"1080p\"\n                    ]\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 只支持 480p 或 1080p。\"\n          },\n          {\n            \"assert\": {\n              \"$or\": [\n                {\n                  \"$gt\": [\n                    {\n                      \"$len\": {\n                        \"$sortByOrder\": {\n                          \"$ref\": \"request.images\"\n                        }\n                      }\n                    },\n                    0\n                  ]\n                },\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.output.aspectRatio\"\n                    },\n                    null\n                  ]\n                },\n                {\n                  \"$eq\": [\n                    {\n                      \"$ref\": \"request.output.aspectRatio\"\n                    },\n                    \"\"\n                  ]\n                },\n                {\n                  \"$in\": [\n                    {\n                      \"$ref\": \"request.output.aspectRatio\"\n                    },\n                    [\n                      \"16:9\",\n                      \"9:16\",\n                      \"21:9\",\n                      \"4:3\",\n                      \"3:4\",\n                      \"1:1\",\n                      \"adaptive\"\n                    ]\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 不支持此画面比例。\"\n          },\n          {\n            \"assert\": {\n              \"$or\": [\n                {\n                  \"$eq\": [\n                    {\n                      \"$len\": {\n                        \"$sortByOrder\": {\n                          \"$ref\": \"request.images\"\n                        }\n                      }\n                    },\n                    0\n                  ]\n                },\n                {\n                  \"$and\": [\n                    {\n                      \"$eq\": [\n                        {\n                          \"$len\": {\n                            \"$filter\": {\n                              \"from\": {\n                                \"$ref\": \"bindings.frames\"\n                              },\n                              \"as\": \"part\",\n                              \"where\": {\n                                \"$eq\": [\n                                  {\n                                    \"$ref\": \"part.type\"\n                                  },\n                                  \"first_frame\"\n                                ]\n                              }\n                            }\n                          }\n                        },\n                        1\n                      ]\n                    },\n                    {\n                      \"$lte\": [\n                        {\n                          \"$len\": {\n                            \"$filter\": {\n                              \"from\": {\n                                \"$ref\": \"bindings.frames\"\n                              },\n                              \"as\": \"part\",\n                              \"where\": {\n                                \"$eq\": [\n                                  {\n                                    \"$ref\": \"part.type\"\n                                  },\n                                  \"last_frame\"\n                                ]\n                              }\n                            }\n                          }\n                        },\n                        1\n                      ]\n                    },\n                    {\n                      \"$eq\": [\n                        {\n                          \"$add\": [\n                            {\n                              \"$len\": {\n                                \"$filter\": {\n                                  \"from\": {\n                                    \"$ref\": \"bindings.frames\"\n                                  },\n                                  \"as\": \"part\",\n                                  \"where\": {\n                                    \"$eq\": [\n                                      {\n                                        \"$ref\": \"part.type\"\n                                      },\n                                      \"first_frame\"\n                                    ]\n                                  }\n                                }\n                              }\n                            },\n                            {\n                              \"$len\": {\n                                \"$filter\": {\n                                  \"from\": {\n                                    \"$ref\": \"bindings.frames\"\n                                  },\n                                  \"as\": \"part\",\n                                  \"where\": {\n                                    \"$eq\": [\n                                      {\n                                        \"$ref\": \"part.type\"\n                                      },\n                                      \"last_frame\"\n                                    ]\n                                  }\n                                }\n                              }\n                            }\n                          ]\n                        },\n                        {\n                          \"$len\": {\n                            \"$sortByOrder\": {\n                              \"$ref\": \"request.images\"\n                            }\n                          }\n                        }\n                      ]\n                    }\n                  ]\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 需要一张首帧，可选一张尾帧。\"\n          },\n          {\n            \"assert\": {\n              \"$eq\": [\n                {\n                  \"$len\": {\n                    \"$filter\": {\n                      \"from\": {\n                        \"$sortByOrder\": {\n                          \"$ref\": \"request.images\"\n                        }\n                      },\n                      \"as\": \"media\",\n                      \"where\": {\n                        \"$and\": [\n                          {\n                            \"$publicHttpsUrl\": {\n                              \"$ref\": \"media.url\"\n                            }\n                          },\n                          {\n                            \"$in\": [\n                              {\n                                \"$ref\": \"media.mimeType\"\n                              },\n                              [\n                                \"image/jpeg\",\n                                \"image/png\"\n                              ]\n                            ]\n                          },\n                          {\n                            \"$gte\": [\n                              {\n                                \"$ref\": \"media.metadata.width\"\n                              },\n                              300\n                            ]\n                          },\n                          {\n                            \"$gte\": [\n                              {\n                                \"$ref\": \"media.metadata.height\"\n                              },\n                              300\n                            ]\n                          },\n                          {\n                            \"$lte\": [\n                              {\n                                \"$multiply\": [\n                                  2,\n                                  {\n                                    \"$ref\": \"media.metadata.width\"\n                                  }\n                                ]\n                              },\n                              {\n                                \"$multiply\": [\n                                  5,\n                                  {\n                                    \"$ref\": \"media.metadata.height\"\n                                  }\n                                ]\n                              }\n                            ]\n                          },\n                          {\n                            \"$lte\": [\n                              {\n                                \"$multiply\": [\n                                  2,\n                                  {\n                                    \"$ref\": \"media.metadata.height\"\n                                  }\n                                ]\n                              },\n                              {\n                                \"$multiply\": [\n                                  5,\n                                  {\n                                    \"$ref\": \"media.metadata.width\"\n                                  }\n                                ]\n                              }\n                            ]\n                          },\n                          {\n                            \"$gt\": [\n                              {\n                                \"$ref\": \"media.metadata.bytes\"\n                              },\n                              0\n                            ]\n                          },\n                          {\n                            \"$lte\": [\n                              {\n                                \"$ref\": \"media.metadata.bytes\"\n                              },\n                              30000000\n                            ]\n                          }\n                        ]\n                      }\n                    }\n                  }\n                },\n                {\n                  \"$len\": {\n                    \"$sortByOrder\": {\n                      \"$ref\": \"request.images\"\n                    }\n                  }\n                }\n              ]\n            },\n            \"message\": \"可灵 4.5 · 请使用 HTTPS 的 JPG/PNG 图片，最大 30 MB，短边至少 300px，宽高比 2:5 至 5:2。\"\n          }\n        ],\n        \"create\": {\n          \"method\": \"POST\",\n          \"path\": \"/text-to-video/kling-4.5-preview\",\n          \"originPath\": true,\n          \"contentType\": \"application/json\",\n          \"pathTemplate\": {\n            \"$if\": {\n              \"condition\": {\n                \"$gt\": [\n                  {\n                    \"$len\": {\n                      \"$sortByOrder\": {\n                        \"$ref\": \"request.images\"\n                      }\n                    }\n                  },\n                  0\n                ]\n              },\n              \"then\": \"/image-to-video/kling-4.5-preview\",\n              \"else\": \"/text-to-video/kling-4.5-preview\"\n            }\n          },\n          \"body\": {\n            \"prompt\": {\n              \"$if\": {\n                \"condition\": {\n                  \"$not\": {\n                    \"$gt\": [\n                      {\n                        \"$len\": {\n                          \"$sortByOrder\": {\n                            \"$ref\": \"request.images\"\n                          }\n                        }\n                      },\n                      0\n                    ]\n                  }\n                },\n                \"then\": {\n                  \"$ref\": \"request.prompt\"\n                },\n                \"else\": null\n              }\n            },\n            \"contents\": {\n              \"$if\": {\n                \"condition\": {\n                  \"$gt\": [\n                    {\n                      \"$len\": {\n                        \"$sortByOrder\": {\n                          \"$ref\": \"request.images\"\n                        }\n                      }\n                    },\n                    0\n                  ]\n                },\n                \"then\": {\n                  \"$concatArrays\": [\n                    [\n                      {\n                        \"type\": \"prompt\",\n                        \"text\": {\n                          \"$ref\": \"request.prompt\"\n                        }\n                      }\n                    ],\n                    {\n                      \"$filter\": {\n                        \"from\": {\n                          \"$ref\": \"bindings.frames\"\n                        },\n                        \"as\": \"part\",\n                        \"where\": {\n                          \"$eq\": [\n                            {\n                              \"$ref\": \"part.type\"\n                            },\n                            \"first_frame\"\n                          ]\n                        }\n                      }\n                    },\n                    {\n                      \"$filter\": {\n                        \"from\": {\n                          \"$ref\": \"bindings.frames\"\n                        },\n                        \"as\": \"part\",\n                        \"where\": {\n                          \"$eq\": [\n                            {\n                              \"$ref\": \"part.type\"\n                            },\n                            \"last_frame\"\n                          ]\n                        }\n                      }\n                    }\n                  ]\n                },\n                \"else\": null\n              }\n            },\n            \"settings\": {\n              \"$omitEmpty\": {\n                \"duration\": {\n                  \"$coalesce\": [\n                    {\n                      \"$ref\": \"request.output.duration\"\n                    },\n                    5\n                  ]\n                },\n                \"resolution\": {\n                  \"$coalesce\": [\n                    {\n                      \"$ref\": \"request.output.resolution\"\n                    },\n                    \"480p\"\n                  ]\n                },\n                \"aspect_ratio\": {\n                  \"$if\": {\n                    \"condition\": {\n                      \"$not\": {\n                        \"$gt\": [\n                          {\n                            \"$len\": {\n                              \"$sortByOrder\": {\n                                \"$ref\": \"request.images\"\n                              }\n                            }\n                          },\n                          0\n                        ]\n                      }\n                    },\n                    \"then\": {\n                      \"$ref\": \"request.output.aspectRatio\"\n                    },\n                    \"else\": null\n                  }\n                },\n                \"prompt_mode\": \"director\"\n              }\n            },\n            \"options\": {\n              \"watermark_info\": {\n                \"enabled\": {\n                  \"$coalesce\": [\n                    {\n                      \"$ref\": \"request.output.watermark\"\n                    },\n                    false\n                  ]\n                }\n              }\n            }\n          }\n        },\n        \"poll\": {\n          \"method\": \"GET\",\n          \"path\": \"/tasks\",\n          \"originPath\": true,\n          \"query\": {\n            \"task_ids\": {\n              \"$ref\": \"taskId\"\n            }\n          }\n        },\n        \"response\": {\n          \"taskId\": {\n            \"$first\": {\n              \"$map\": {\n                \"from\": [\n                  {\n                    \"$coalesce\": [\n                      {\n                        \"$if\": {\n                          \"condition\": {\n                            \"$ref\": \"taskId\"\n                          },\n                          \"then\": {\n                            \"$first\": {\n                              \"$filter\": {\n                                \"from\": {\n                                  \"$ref\": \"response.data\"\n                                },\n                                \"as\": \"entry\",\n                                \"where\": {\n                                  \"$eq\": [\n                                    {\n                                      \"$ref\": \"entry.id\"\n                                    },\n                                    {\n                                      \"$ref\": \"taskId\"\n                                    }\n                                  ]\n                                }\n                              }\n                            }\n                          },\n                          \"else\": {\n                            \"$ref\": \"response.data\"\n                          }\n                        }\n                      },\n                      {\n                        \"missing\": true\n                      }\n                    ]\n                  }\n                ],\n                \"as\": \"task\",\n                \"in\": {\n                  \"$ref\": \"task.id\"\n                }\n              }\n            }\n          },\n          \"status\": {\n            \"$first\": {\n              \"$map\": {\n                \"from\": [\n                  {\n                    \"$coalesce\": [\n                      {\n                        \"$if\": {\n                          \"condition\": {\n                            \"$ref\": \"taskId\"\n                          },\n                          \"then\": {\n                            \"$first\": {\n                              \"$filter\": {\n                                \"from\": {\n                                  \"$ref\": \"response.data\"\n                                },\n                                \"as\": \"entry\",\n                                \"where\": {\n                                  \"$eq\": [\n                                    {\n                                      \"$ref\": \"entry.id\"\n                                    },\n                                    {\n                                      \"$ref\": \"taskId\"\n                                    }\n                                  ]\n                                }\n                              }\n                            }\n                          },\n                          \"else\": {\n                            \"$ref\": \"response.data\"\n                          }\n                        }\n                      },\n                      {\n                        \"missing\": true\n                      }\n                    ]\n                  }\n                ],\n                \"as\": \"task\",\n                \"in\": {\n                  \"$if\": {\n                    \"condition\": {\n                      \"$and\": [\n                        {\n                          \"$eq\": [\n                            {\n                              \"$ref\": \"response.code\"\n                            },\n                            0\n                          ]\n                        },\n                        {\n                          \"$eq\": [\n                            {\n                              \"$ref\": \"task.id\"\n                            },\n                            {\n                              \"$toString\": {\n                                \"$ref\": \"task.id\"\n                              }\n                            }\n                          ]\n                        },\n                        {\n                          \"$gt\": [\n                            {\n                              \"$len\": {\n                                \"$trim\": {\n                                  \"$ref\": \"task.id\"\n                                }\n                              }\n                            },\n                            0\n                          ]\n                        },\n                        {\n                          \"$in\": [\n                            {\n                              \"$ref\": \"task.status\"\n                            },\n                            [\n                              \"submitted\",\n                              \"processing\",\n                              \"succeeded\",\n                              \"failed\"\n                            ]\n                          ]\n                        },\n                        {\n                          \"$or\": [\n                            {\n                              \"$ne\": [\n                                {\n                                  \"$ref\": \"task.status\"\n                                },\n                                \"succeeded\"\n                              ]\n                            },\n                            {\n                              \"$gt\": [\n                                {\n                                  \"$len\": {\n                                    \"$filter\": {\n                                      \"from\": {\n                                        \"$ref\": \"task.outputs\"\n                                      },\n                                      \"as\": \"output\",\n                                      \"where\": {\n                                        \"$and\": [\n                                          {\n                                            \"$eq\": [\n                                              {\n                                                \"$ref\": \"output.type\"\n                                              },\n                                              \"video\"\n                                            ]\n                                          },\n                                          {\n                                            \"$publicHttpsUrl\": {\n                                              \"$if\": {\n                                                \"condition\": {\n                                                  \"$ref\": \"request.output.watermark\"\n                                                },\n                                                \"then\": {\n                                                  \"$ref\": \"output.watermark_url\"\n                                                },\n                                                \"else\": {\n                                                  \"$ref\": \"output.url\"\n                                                }\n                                              }\n                                            }\n                                          }\n                                        ]\n                                      }\n                                    }\n                                  }\n                                },\n                                0\n                              ]\n                            }\n                          ]\n                        }\n                      ]\n                    },\n                    \"then\": {\n                      \"$if\": {\n                        \"condition\": {\n                          \"$eq\": [\n                            {\n                              \"$ref\": \"task.status\"\n                            },\n                            \"submitted\"\n                          ]\n                        },\n                        \"then\": \"pending\",\n                        \"else\": {\n                          \"$ref\": \"task.status\"\n                        }\n                      }\n                    },\n                    \"else\": \"failed\"\n                  }\n                }\n              }\n            }\n          },\n          \"message\": {\n            \"$first\": {\n              \"$map\": {\n                \"from\": [\n                  {\n                    \"$coalesce\": [\n                      {\n                        \"$if\": {\n                          \"condition\": {\n                            \"$ref\": \"taskId\"\n                          },\n                          \"then\": {\n                            \"$first\": {\n                              \"$filter\": {\n                                \"from\": {\n                                  \"$ref\": \"response.data\"\n                                },\n                                \"as\": \"entry\",\n                                \"where\": {\n                                  \"$eq\": [\n                                    {\n                                      \"$ref\": \"entry.id\"\n                                    },\n                                    {\n                                      \"$ref\": \"taskId\"\n                                    }\n                                  ]\n                                }\n                              }\n                            }\n                          },\n                          \"else\": {\n                            \"$ref\": \"response.data\"\n                          }\n                        }\n                      },\n                      {\n                        \"missing\": true\n                      }\n                    ]\n                  }\n                ],\n                \"as\": \"task\",\n                \"in\": {\n                  \"$coalesce\": [\n                    {\n                      \"$ref\": \"task.message\"\n                    },\n                    {\n                      \"$ref\": \"response.message\"\n                    },\n                    \"可灵 4.5 任务异常\"\n                  ]\n                }\n              }\n            }\n          },\n          \"videos\": {\n            \"$first\": {\n              \"$map\": {\n                \"from\": [\n                  {\n                    \"$coalesce\": [\n                      {\n                        \"$if\": {\n                          \"condition\": {\n                            \"$ref\": \"taskId\"\n                          },\n                          \"then\": {\n                            \"$first\": {\n                              \"$filter\": {\n                                \"from\": {\n                                  \"$ref\": \"response.data\"\n                                },\n                                \"as\": \"entry\",\n                                \"where\": {\n                                  \"$eq\": [\n                                    {\n                                      \"$ref\": \"entry.id\"\n                                    },\n                                    {\n                                      \"$ref\": \"taskId\"\n                                    }\n                                  ]\n                                }\n                              }\n                            }\n                          },\n                          \"else\": {\n                            \"$ref\": \"response.data\"\n                          }\n                        }\n                      },\n                      {\n                        \"missing\": true\n                      }\n                    ]\n                  }\n                ],\n                \"as\": \"task\",\n                \"in\": {\n                  \"$if\": {\n                    \"condition\": {\n                      \"$and\": [\n                        {\n                          \"$and\": [\n                            {\n                              \"$eq\": [\n                                {\n                                  \"$ref\": \"response.code\"\n                                },\n                                0\n                              ]\n                            },\n                            {\n                              \"$eq\": [\n                                {\n                                  \"$ref\": \"task.id\"\n                                },\n                                {\n                                  \"$toString\": {\n                                    \"$ref\": \"task.id\"\n                                  }\n                                }\n                              ]\n                            },\n                            {\n                              \"$gt\": [\n                                {\n                                  \"$len\": {\n                                    \"$trim\": {\n                                      \"$ref\": \"task.id\"\n                                    }\n                                  }\n                                },\n                                0\n                              ]\n                            },\n                            {\n                              \"$in\": [\n                                {\n                                  \"$ref\": \"task.status\"\n                                },\n                                [\n                                  \"submitted\",\n                                  \"processing\",\n                                  \"succeeded\",\n                                  \"failed\"\n                                ]\n                              ]\n                            },\n                            {\n                              \"$or\": [\n                                {\n                                  \"$ne\": [\n                                    {\n                                      \"$ref\": \"task.status\"\n                                    },\n                                    \"succeeded\"\n                                  ]\n                                },\n                                {\n                                  \"$gt\": [\n                                    {\n                                      \"$len\": {\n                                        \"$filter\": {\n                                          \"from\": {\n                                            \"$ref\": \"task.outputs\"\n                                          },\n                                          \"as\": \"output\",\n                                          \"where\": {\n                                            \"$and\": [\n                                              {\n                                                \"$eq\": [\n                                                  {\n                                                    \"$ref\": \"output.type\"\n                                                  },\n                                                  \"video\"\n                                                ]\n                                              },\n                                              {\n                                                \"$publicHttpsUrl\": {\n                                                  \"$if\": {\n                                                    \"condition\": {\n                                                      \"$ref\": \"request.output.watermark\"\n                                                    },\n                                                    \"then\": {\n                                                      \"$ref\": \"output.watermark_url\"\n                                                    },\n                                                    \"else\": {\n                                                      \"$ref\": \"output.url\"\n                                                    }\n                                                  }\n                                                }\n                                              }\n                                            ]\n                                          }\n                                        }\n                                      }\n                                    },\n                                    0\n                                  ]\n                                }\n                              ]\n                            }\n                          ]\n                        },\n                        {\n                          \"$eq\": [\n                            {\n                              \"$ref\": \"task.status\"\n                            },\n                            \"succeeded\"\n                          ]\n                        }\n                      ]\n                    },\n                    \"then\": {\n                      \"$map\": {\n                        \"from\": {\n                          \"$filter\": {\n                            \"from\": {\n                              \"$ref\": \"task.outputs\"\n                            },\n                            \"as\": \"output\",\n                            \"where\": {\n                              \"$and\": [\n                                {\n                                  \"$eq\": [\n                                    {\n                                      \"$ref\": \"output.type\"\n                                    },\n                                    \"video\"\n                                  ]\n                                },\n                                {\n                                  \"$publicHttpsUrl\": {\n                                    \"$if\": {\n                                      \"condition\": {\n                                        \"$ref\": \"request.output.watermark\"\n                                      },\n                                      \"then\": {\n                                        \"$ref\": \"output.watermark_url\"\n                                      },\n                                      \"else\": {\n                                        \"$ref\": \"output.url\"\n                                      }\n                                    }\n                                  }\n                                }\n                              ]\n                            }\n                          }\n                        },\n                        \"as\": \"output\",\n                        \"in\": {\n                          \"url\": {\n                            \"$if\": {\n                              \"condition\": {\n                                \"$ref\": \"request.output.watermark\"\n                              },\n                              \"then\": {\n                                \"$ref\": \"output.watermark_url\"\n                              },\n                              \"else\": {\n                                \"$ref\": \"output.url\"\n                              }\n                            }\n                          },\n                          \"id\": {\n                            \"$ref\": \"output.id\"\n                          }\n                        }\n                      }\n                    },\n                    \"else\": null\n                  }\n                }\n              }\n            }\n          },\n          \"usage\": {\n            \"$first\": {\n              \"$map\": {\n                \"from\": [\n                  {\n                    \"$coalesce\": [\n                      {\n                        \"$if\": {\n                          \"condition\": {\n                            \"$ref\": \"taskId\"\n                          },\n                          \"then\": {\n                            \"$first\": {\n                              \"$filter\": {\n                                \"from\": {\n                                  \"$ref\": \"response.data\"\n                                },\n                                \"as\": \"entry\",\n                                \"where\": {\n                                  \"$eq\": [\n                                    {\n                                      \"$ref\": \"entry.id\"\n                                    },\n                                    {\n                                      \"$ref\": \"taskId\"\n                                    }\n                                  ]\n                                }\n                              }\n                            }\n                          },\n                          \"else\": {\n                            \"$ref\": \"response.data\"\n                          }\n                        }\n                      },\n                      {\n                        \"missing\": true\n                      }\n                    ]\n                  }\n                ],\n                \"as\": \"task\",\n                \"in\": {\n                  \"$ref\": \"task.usage\"\n                }\n              }\n            }\n          },\n          \"errorPaths\": [\n            \"code\"\n          ],\n          \"resultEphemeral\": true\n        }\n      }\n    ]\n  }\n}\n```\n<!-- YINGCE_MANIFEST_CONTRACT_END -->\n",
+  "permissions": [
+    "generation.run",
+    "media.read"
+  ],
+  "configuration": {
+    "fields": [
+      {
+        "name": "apiKey",
+        "type": "secret",
+        "label": "API Key",
+        "required": true
+      }
+    ]
+  },
+  "contributes": {
+    "providers": [
+      {
+        "id": "kling-v45-official",
+        "label": "Kling 4.5 Preview 官方视频",
+        "capabilities": [
+          "video"
+        ],
+        "scopes": [
+          "admin.system-channel",
+          "user.custom-channel",
+          "canvas",
+          "creation",
+          "agent"
+        ],
+        "baseUrl": "",
+        "requiresPublicMediaUrls": true,
+        "detachedPolling": true,
+        "auth": {
+          "type": "bearer",
+          "field": "apiKey"
+        },
+        "videoModes": {
+          "kling-4.5-preview": {
+            "text_to_video": {
+              "maxImages": 0,
+              "inputRoles": [],
+              "ratios": [
+                "16:9",
+                "9:16",
+                "21:9",
+                "4:3",
+                "3:4",
+                "1:1",
+                "adaptive"
+              ]
+            },
+            "image_to_video": {
+              "maxImages": 2,
+              "inputRoles": [
+                "first_frame",
+                "last_frame"
+              ],
+              "ratios": []
+            }
+          }
+        },
+        "videoOutputs": {
+          "kling-4.5-preview": {
+            "resolutions": [
+              "480p",
+              "1080p"
+            ],
+            "minSeconds": 3,
+            "maxSeconds": 45,
+            "generateAudio": false
+          }
+        },
+        "parameters": [
+          {
+            "name": "model",
+            "type": "string",
+            "required": true,
+            "mapping": "URL path",
+            "description": "kling-4.5-preview"
+          },
+          {
+            "name": "prompt",
+            "type": "string",
+            "required": true,
+            "mapping": "prompt / contents[].text",
+            "description": "导演模式。"
+          },
+          {
+            "name": "images",
+            "type": "media[]",
+            "required": false,
+            "mapping": "contents",
+            "description": "首帧、可选尾帧。"
+          },
+          {
+            "name": "duration",
+            "type": "integer",
+            "required": false,
+            "mapping": "settings.duration",
+            "description": "3–45 秒。"
+          },
+          {
+            "name": "resolution",
+            "type": "string",
+            "required": false,
+            "mapping": "settings.resolution",
+            "description": "480p / 1080p。"
+          },
+          {
+            "name": "aspectRatio",
+            "type": "string",
+            "required": false,
+            "mapping": "settings.aspect_ratio",
+            "description": "仅文生。"
+          },
+          {
+            "name": "watermark",
+            "type": "boolean",
+            "required": false,
+            "mapping": "options.watermark_info.enabled",
+            "description": "水印。"
+          }
+        ],
+        "requestBindings": [
+          {
+            "name": "operation",
+            "value": {
+              "$if": {
+                "condition": {
+                  "$gt": [
+                    {
+                      "$len": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                "then": "image_to_video",
+                "else": "text_to_video"
+              }
+            }
+          },
+          {
+            "name": "frames",
+            "value": {
+              "$map": {
+                "from": {
+                  "$sortByOrder": {
+                    "$ref": "request.images"
+                  }
+                },
+                "as": "media",
+                "in": {
+                  "type": {
+                    "$if": {
+                      "condition": {
+                        "$in": [
+                          {
+                            "$ref": "media.role"
+                          },
+                          [
+                            "",
+                            "reference",
+                            "reference_image"
+                          ]
+                        ]
+                      },
+                      "then": {
+                        "$if": {
+                          "condition": {
+                            "$eq": [
+                              {
+                                "$ref": "mediaIndex"
+                              },
+                              0
+                            ]
+                          },
+                          "then": "first_frame",
+                          "else": "last_frame"
+                        }
+                      },
+                      "else": {
+                        "$ref": "media.role"
+                      }
+                    }
+                  },
+                  "url": {
+                    "$ref": "media.url"
+                  },
+                  "id": {
+                    "$concat": [
+                      "Image",
+                      {
+                        "$add": [
+                          {
+                            "$ref": "mediaIndex"
+                          },
+                          1
+                        ]
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        ],
+        "validations": [
+          {
+            "assert": {
+              "$eq": [
+                {
+                  "$ref": "request.model"
+                },
+                "kling-4.5-preview"
+              ]
+            },
+            "message": "可灵 4.5 · 仅支持 kling-4.5-preview。"
+          },
+          {
+            "assert": {
+              "$and": [
+                {
+                  "$gt": [
+                    {
+                      "$len": {
+                        "$trim": {
+                          "$ref": "request.prompt"
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                {
+                  "$lte": [
+                    {
+                      "$add": [
+                        {
+                          "$multiply": [
+                            11,
+                            {
+                              "$len": {
+                                "$ref": "request.prompt"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "$multiply": [
+                            15,
+                            {
+                              "$countMatches": [
+                                {
+                                  "$ref": "request.prompt"
+                                },
+                                "[^\\x00-\\x7f]"
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    572000
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 提示词必填，英文最多 52000 字符，非英文最多 22000 字符，混合输入按比例折算。"
+          },
+          {
+            "assert": {
+              "$or": [
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.operation"
+                    },
+                    null
+                  ]
+                },
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.operation"
+                    },
+                    ""
+                  ]
+                },
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.operation"
+                    },
+                    {
+                      "$if": {
+                        "condition": {
+                          "$gt": [
+                            {
+                              "$len": {
+                                "$sortByOrder": {
+                                  "$ref": "request.images"
+                                }
+                              }
+                            },
+                            0
+                          ]
+                        },
+                        "then": "image_to_video",
+                        "else": "text_to_video"
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 请核对文生视频或图生视频与素材是否匹配。"
+          },
+          {
+            "assert": {
+              "$and": [
+                {
+                  "$eq": [
+                    {
+                      "$len": {
+                        "$ref": "request.videos"
+                      }
+                    },
+                    0
+                  ]
+                },
+                {
+                  "$eq": [
+                    {
+                      "$len": {
+                        "$ref": "request.audios"
+                      }
+                    },
+                    0
+                  ]
+                },
+                {
+                  "$eq": [
+                    {
+                      "$len": {
+                        "$ref": "request.inputs"
+                      }
+                    },
+                    {
+                      "$len": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      }
+                    }
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 只支持文本及首尾帧图片。"
+          },
+          {
+            "assert": {
+              "$or": [
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.output.count"
+                    },
+                    null
+                  ]
+                },
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.output.count"
+                    },
+                    1
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 每次只生成一个视频。"
+          },
+          {
+            "assert": {
+              "$or": [
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.output.duration"
+                    },
+                    null
+                  ]
+                },
+                {
+                  "$and": [
+                    {
+                      "$gte": [
+                        {
+                          "$ref": "request.output.duration"
+                        },
+                        3
+                      ]
+                    },
+                    {
+                      "$lte": [
+                        {
+                          "$ref": "request.output.duration"
+                        },
+                        45
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 时长须为 3–45 秒。"
+          },
+          {
+            "assert": {
+              "$or": [
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.output.resolution"
+                    },
+                    null
+                  ]
+                },
+                {
+                  "$in": [
+                    {
+                      "$ref": "request.output.resolution"
+                    },
+                    [
+                      "480p",
+                      "1080p"
+                    ]
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 只支持 480p 或 1080p。"
+          },
+          {
+            "assert": {
+              "$or": [
+                {
+                  "$gt": [
+                    {
+                      "$len": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.output.aspectRatio"
+                    },
+                    null
+                  ]
+                },
+                {
+                  "$eq": [
+                    {
+                      "$ref": "request.output.aspectRatio"
+                    },
+                    ""
+                  ]
+                },
+                {
+                  "$in": [
+                    {
+                      "$ref": "request.output.aspectRatio"
+                    },
+                    [
+                      "16:9",
+                      "9:16",
+                      "21:9",
+                      "4:3",
+                      "3:4",
+                      "1:1",
+                      "adaptive"
+                    ]
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 不支持此画面比例。"
+          },
+          {
+            "assert": {
+              "$or": [
+                {
+                  "$eq": [
+                    {
+                      "$len": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                {
+                  "$and": [
+                    {
+                      "$eq": [
+                        {
+                          "$len": {
+                            "$filter": {
+                              "from": {
+                                "$ref": "bindings.frames"
+                              },
+                              "as": "part",
+                              "where": {
+                                "$eq": [
+                                  {
+                                    "$ref": "part.type"
+                                  },
+                                  "first_frame"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        1
+                      ]
+                    },
+                    {
+                      "$lte": [
+                        {
+                          "$len": {
+                            "$filter": {
+                              "from": {
+                                "$ref": "bindings.frames"
+                              },
+                              "as": "part",
+                              "where": {
+                                "$eq": [
+                                  {
+                                    "$ref": "part.type"
+                                  },
+                                  "last_frame"
+                                ]
+                              }
+                            }
+                          }
+                        },
+                        1
+                      ]
+                    },
+                    {
+                      "$eq": [
+                        {
+                          "$add": [
+                            {
+                              "$len": {
+                                "$filter": {
+                                  "from": {
+                                    "$ref": "bindings.frames"
+                                  },
+                                  "as": "part",
+                                  "where": {
+                                    "$eq": [
+                                      {
+                                        "$ref": "part.type"
+                                      },
+                                      "first_frame"
+                                    ]
+                                  }
+                                }
+                              }
+                            },
+                            {
+                              "$len": {
+                                "$filter": {
+                                  "from": {
+                                    "$ref": "bindings.frames"
+                                  },
+                                  "as": "part",
+                                  "where": {
+                                    "$eq": [
+                                      {
+                                        "$ref": "part.type"
+                                      },
+                                      "last_frame"
+                                    ]
+                                  }
+                                }
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "$len": {
+                            "$sortByOrder": {
+                              "$ref": "request.images"
+                            }
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 需要一张首帧，可选一张尾帧。"
+          },
+          {
+            "assert": {
+              "$eq": [
+                {
+                  "$len": {
+                    "$filter": {
+                      "from": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      },
+                      "as": "media",
+                      "where": {
+                        "$and": [
+                          {
+                            "$publicHttpsUrl": {
+                              "$ref": "media.url"
+                            }
+                          },
+                          {
+                            "$in": [
+                              {
+                                "$ref": "media.mimeType"
+                              },
+                              [
+                                "image/jpeg",
+                                "image/png"
+                              ]
+                            ]
+                          },
+                          {
+                            "$gte": [
+                              {
+                                "$ref": "media.metadata.width"
+                              },
+                              300
+                            ]
+                          },
+                          {
+                            "$gte": [
+                              {
+                                "$ref": "media.metadata.height"
+                              },
+                              300
+                            ]
+                          },
+                          {
+                            "$lte": [
+                              {
+                                "$multiply": [
+                                  2,
+                                  {
+                                    "$ref": "media.metadata.width"
+                                  }
+                                ]
+                              },
+                              {
+                                "$multiply": [
+                                  5,
+                                  {
+                                    "$ref": "media.metadata.height"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "$lte": [
+                              {
+                                "$multiply": [
+                                  2,
+                                  {
+                                    "$ref": "media.metadata.height"
+                                  }
+                                ]
+                              },
+                              {
+                                "$multiply": [
+                                  5,
+                                  {
+                                    "$ref": "media.metadata.width"
+                                  }
+                                ]
+                              }
+                            ]
+                          },
+                          {
+                            "$gt": [
+                              {
+                                "$ref": "media.metadata.bytes"
+                              },
+                              0
+                            ]
+                          },
+                          {
+                            "$lte": [
+                              {
+                                "$ref": "media.metadata.bytes"
+                              },
+                              30000000
+                            ]
+                          }
+                        ]
+                      }
+                    }
+                  }
+                },
+                {
+                  "$len": {
+                    "$sortByOrder": {
+                      "$ref": "request.images"
+                    }
+                  }
+                }
+              ]
+            },
+            "message": "可灵 4.5 · 请使用 HTTPS 的 JPG/PNG 图片，最大 30 MB，短边至少 300px，宽高比 2:5 至 5:2。"
+          }
+        ],
+        "create": {
+          "method": "POST",
+          "path": "/text-to-video/kling-4.5-preview",
+          "originPath": true,
+          "contentType": "application/json",
+          "pathTemplate": {
+            "$if": {
+              "condition": {
+                "$gt": [
+                  {
+                    "$len": {
+                      "$sortByOrder": {
+                        "$ref": "request.images"
+                      }
+                    }
+                  },
+                  0
+                ]
+              },
+              "then": "/image-to-video/kling-4.5-preview",
+              "else": "/text-to-video/kling-4.5-preview"
+            }
+          },
+          "body": {
+            "prompt": {
+              "$if": {
+                "condition": {
+                  "$not": {
+                    "$gt": [
+                      {
+                        "$len": {
+                          "$sortByOrder": {
+                            "$ref": "request.images"
+                          }
+                        }
+                      },
+                      0
+                    ]
+                  }
+                },
+                "then": {
+                  "$ref": "request.prompt"
+                },
+                "else": null
+              }
+            },
+            "contents": {
+              "$if": {
+                "condition": {
+                  "$gt": [
+                    {
+                      "$len": {
+                        "$sortByOrder": {
+                          "$ref": "request.images"
+                        }
+                      }
+                    },
+                    0
+                  ]
+                },
+                "then": {
+                  "$concatArrays": [
+                    [
+                      {
+                        "type": "prompt",
+                        "text": {
+                          "$ref": "request.prompt"
+                        }
+                      }
+                    ],
+                    {
+                      "$filter": {
+                        "from": {
+                          "$ref": "bindings.frames"
+                        },
+                        "as": "part",
+                        "where": {
+                          "$eq": [
+                            {
+                              "$ref": "part.type"
+                            },
+                            "first_frame"
+                          ]
+                        }
+                      }
+                    },
+                    {
+                      "$filter": {
+                        "from": {
+                          "$ref": "bindings.frames"
+                        },
+                        "as": "part",
+                        "where": {
+                          "$eq": [
+                            {
+                              "$ref": "part.type"
+                            },
+                            "last_frame"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                },
+                "else": null
+              }
+            },
+            "settings": {
+              "$omitEmpty": {
+                "duration": {
+                  "$coalesce": [
+                    {
+                      "$ref": "request.output.duration"
+                    },
+                    5
+                  ]
+                },
+                "resolution": {
+                  "$coalesce": [
+                    {
+                      "$ref": "request.output.resolution"
+                    },
+                    "480p"
+                  ]
+                },
+                "aspect_ratio": {
+                  "$if": {
+                    "condition": {
+                      "$not": {
+                        "$gt": [
+                          {
+                            "$len": {
+                              "$sortByOrder": {
+                                "$ref": "request.images"
+                              }
+                            }
+                          },
+                          0
+                        ]
+                      }
+                    },
+                    "then": {
+                      "$ref": "request.output.aspectRatio"
+                    },
+                    "else": null
+                  }
+                },
+                "prompt_mode": "director"
+              }
+            },
+            "options": {
+              "watermark_info": {
+                "enabled": {
+                  "$coalesce": [
+                    {
+                      "$ref": "request.output.watermark"
+                    },
+                    false
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "poll": {
+          "method": "GET",
+          "path": "/tasks",
+          "originPath": true,
+          "query": {
+            "task_ids": {
+              "$ref": "taskId"
+            }
+          }
+        },
+        "response": {
+          "taskId": {
+            "$first": {
+              "$map": {
+                "from": [
+                  {
+                    "$coalesce": [
+                      {
+                        "$if": {
+                          "condition": {
+                            "$ref": "taskId"
+                          },
+                          "then": {
+                            "$first": {
+                              "$filter": {
+                                "from": {
+                                  "$ref": "response.data"
+                                },
+                                "as": "entry",
+                                "where": {
+                                  "$eq": [
+                                    {
+                                      "$ref": "entry.id"
+                                    },
+                                    {
+                                      "$ref": "taskId"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "$ref": "response.data"
+                          }
+                        }
+                      },
+                      {
+                        "missing": true
+                      }
+                    ]
+                  }
+                ],
+                "as": "task",
+                "in": {
+                  "$ref": "task.id"
+                }
+              }
+            }
+          },
+          "status": {
+            "$first": {
+              "$map": {
+                "from": [
+                  {
+                    "$coalesce": [
+                      {
+                        "$if": {
+                          "condition": {
+                            "$ref": "taskId"
+                          },
+                          "then": {
+                            "$first": {
+                              "$filter": {
+                                "from": {
+                                  "$ref": "response.data"
+                                },
+                                "as": "entry",
+                                "where": {
+                                  "$eq": [
+                                    {
+                                      "$ref": "entry.id"
+                                    },
+                                    {
+                                      "$ref": "taskId"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "$ref": "response.data"
+                          }
+                        }
+                      },
+                      {
+                        "missing": true
+                      }
+                    ]
+                  }
+                ],
+                "as": "task",
+                "in": {
+                  "$if": {
+                    "condition": {
+                      "$and": [
+                        {
+                          "$eq": [
+                            {
+                              "$ref": "response.code"
+                            },
+                            0
+                          ]
+                        },
+                        {
+                          "$eq": [
+                            {
+                              "$ref": "task.id"
+                            },
+                            {
+                              "$toString": {
+                                "$ref": "task.id"
+                              }
+                            }
+                          ]
+                        },
+                        {
+                          "$gt": [
+                            {
+                              "$len": {
+                                "$trim": {
+                                  "$ref": "task.id"
+                                }
+                              }
+                            },
+                            0
+                          ]
+                        },
+                        {
+                          "$in": [
+                            {
+                              "$ref": "task.status"
+                            },
+                            [
+                              "submitted",
+                              "processing",
+                              "succeeded",
+                              "failed"
+                            ]
+                          ]
+                        },
+                        {
+                          "$or": [
+                            {
+                              "$ne": [
+                                {
+                                  "$ref": "task.status"
+                                },
+                                "succeeded"
+                              ]
+                            },
+                            {
+                              "$gt": [
+                                {
+                                  "$len": {
+                                    "$filter": {
+                                      "from": {
+                                        "$ref": "task.outputs"
+                                      },
+                                      "as": "output",
+                                      "where": {
+                                        "$and": [
+                                          {
+                                            "$eq": [
+                                              {
+                                                "$ref": "output.type"
+                                              },
+                                              "video"
+                                            ]
+                                          },
+                                          {
+                                            "$publicHttpsUrl": {
+                                              "$if": {
+                                                "condition": {
+                                                  "$ref": "request.output.watermark"
+                                                },
+                                                "then": {
+                                                  "$ref": "output.watermark_url"
+                                                },
+                                                "else": {
+                                                  "$ref": "output.url"
+                                                }
+                                              }
+                                            }
+                                          }
+                                        ]
+                                      }
+                                    }
+                                  }
+                                },
+                                0
+                              ]
+                            }
+                          ]
+                        }
+                      ]
+                    },
+                    "then": {
+                      "$if": {
+                        "condition": {
+                          "$eq": [
+                            {
+                              "$ref": "task.status"
+                            },
+                            "submitted"
+                          ]
+                        },
+                        "then": "pending",
+                        "else": {
+                          "$ref": "task.status"
+                        }
+                      }
+                    },
+                    "else": "failed"
+                  }
+                }
+              }
+            }
+          },
+          "message": {
+            "$first": {
+              "$map": {
+                "from": [
+                  {
+                    "$coalesce": [
+                      {
+                        "$if": {
+                          "condition": {
+                            "$ref": "taskId"
+                          },
+                          "then": {
+                            "$first": {
+                              "$filter": {
+                                "from": {
+                                  "$ref": "response.data"
+                                },
+                                "as": "entry",
+                                "where": {
+                                  "$eq": [
+                                    {
+                                      "$ref": "entry.id"
+                                    },
+                                    {
+                                      "$ref": "taskId"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "$ref": "response.data"
+                          }
+                        }
+                      },
+                      {
+                        "missing": true
+                      }
+                    ]
+                  }
+                ],
+                "as": "task",
+                "in": {
+                  "$coalesce": [
+                    {
+                      "$ref": "task.message"
+                    },
+                    {
+                      "$ref": "response.message"
+                    },
+                    "可灵 4.5 任务异常"
+                  ]
+                }
+              }
+            }
+          },
+          "videos": {
+            "$first": {
+              "$map": {
+                "from": [
+                  {
+                    "$coalesce": [
+                      {
+                        "$if": {
+                          "condition": {
+                            "$ref": "taskId"
+                          },
+                          "then": {
+                            "$first": {
+                              "$filter": {
+                                "from": {
+                                  "$ref": "response.data"
+                                },
+                                "as": "entry",
+                                "where": {
+                                  "$eq": [
+                                    {
+                                      "$ref": "entry.id"
+                                    },
+                                    {
+                                      "$ref": "taskId"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "$ref": "response.data"
+                          }
+                        }
+                      },
+                      {
+                        "missing": true
+                      }
+                    ]
+                  }
+                ],
+                "as": "task",
+                "in": {
+                  "$if": {
+                    "condition": {
+                      "$and": [
+                        {
+                          "$and": [
+                            {
+                              "$eq": [
+                                {
+                                  "$ref": "response.code"
+                                },
+                                0
+                              ]
+                            },
+                            {
+                              "$eq": [
+                                {
+                                  "$ref": "task.id"
+                                },
+                                {
+                                  "$toString": {
+                                    "$ref": "task.id"
+                                  }
+                                }
+                              ]
+                            },
+                            {
+                              "$gt": [
+                                {
+                                  "$len": {
+                                    "$trim": {
+                                      "$ref": "task.id"
+                                    }
+                                  }
+                                },
+                                0
+                              ]
+                            },
+                            {
+                              "$in": [
+                                {
+                                  "$ref": "task.status"
+                                },
+                                [
+                                  "submitted",
+                                  "processing",
+                                  "succeeded",
+                                  "failed"
+                                ]
+                              ]
+                            },
+                            {
+                              "$or": [
+                                {
+                                  "$ne": [
+                                    {
+                                      "$ref": "task.status"
+                                    },
+                                    "succeeded"
+                                  ]
+                                },
+                                {
+                                  "$gt": [
+                                    {
+                                      "$len": {
+                                        "$filter": {
+                                          "from": {
+                                            "$ref": "task.outputs"
+                                          },
+                                          "as": "output",
+                                          "where": {
+                                            "$and": [
+                                              {
+                                                "$eq": [
+                                                  {
+                                                    "$ref": "output.type"
+                                                  },
+                                                  "video"
+                                                ]
+                                              },
+                                              {
+                                                "$publicHttpsUrl": {
+                                                  "$if": {
+                                                    "condition": {
+                                                      "$ref": "request.output.watermark"
+                                                    },
+                                                    "then": {
+                                                      "$ref": "output.watermark_url"
+                                                    },
+                                                    "else": {
+                                                      "$ref": "output.url"
+                                                    }
+                                                  }
+                                                }
+                                              }
+                                            ]
+                                          }
+                                        }
+                                      }
+                                    },
+                                    0
+                                  ]
+                                }
+                              ]
+                            }
+                          ]
+                        },
+                        {
+                          "$eq": [
+                            {
+                              "$ref": "task.status"
+                            },
+                            "succeeded"
+                          ]
+                        }
+                      ]
+                    },
+                    "then": {
+                      "$map": {
+                        "from": {
+                          "$filter": {
+                            "from": {
+                              "$ref": "task.outputs"
+                            },
+                            "as": "output",
+                            "where": {
+                              "$and": [
+                                {
+                                  "$eq": [
+                                    {
+                                      "$ref": "output.type"
+                                    },
+                                    "video"
+                                  ]
+                                },
+                                {
+                                  "$publicHttpsUrl": {
+                                    "$if": {
+                                      "condition": {
+                                        "$ref": "request.output.watermark"
+                                      },
+                                      "then": {
+                                        "$ref": "output.watermark_url"
+                                      },
+                                      "else": {
+                                        "$ref": "output.url"
+                                      }
+                                    }
+                                  }
+                                }
+                              ]
+                            }
+                          }
+                        },
+                        "as": "output",
+                        "in": {
+                          "url": {
+                            "$if": {
+                              "condition": {
+                                "$ref": "request.output.watermark"
+                              },
+                              "then": {
+                                "$ref": "output.watermark_url"
+                              },
+                              "else": {
+                                "$ref": "output.url"
+                              }
+                            }
+                          },
+                          "id": {
+                            "$ref": "output.id"
+                          }
+                        }
+                      }
+                    },
+                    "else": null
+                  }
+                }
+              }
+            }
+          },
+          "usage": {
+            "$first": {
+              "$map": {
+                "from": [
+                  {
+                    "$coalesce": [
+                      {
+                        "$if": {
+                          "condition": {
+                            "$ref": "taskId"
+                          },
+                          "then": {
+                            "$first": {
+                              "$filter": {
+                                "from": {
+                                  "$ref": "response.data"
+                                },
+                                "as": "entry",
+                                "where": {
+                                  "$eq": [
+                                    {
+                                      "$ref": "entry.id"
+                                    },
+                                    {
+                                      "$ref": "taskId"
+                                    }
+                                  ]
+                                }
+                              }
+                            }
+                          },
+                          "else": {
+                            "$ref": "response.data"
+                          }
+                        }
+                      },
+                      {
+                        "missing": true
+                      }
+                    ]
+                  }
+                ],
+                "as": "task",
+                "in": {
+                  "$ref": "task.usage"
+                }
+              }
+            }
+          },
+          "errorPaths": [
+            "code"
+          ],
+          "resultEphemeral": true
+        }
+      }
+    ]
+  }
+}

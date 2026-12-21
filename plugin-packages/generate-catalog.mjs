@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { packageDirectories } from "./package-directories.mjs";
 import { dashscopeHappywanVideoSpec } from "./dashscope-happywan-video/protocol.mjs";
+import { klingV45Spec } from "./kling-v45-official/protocol.mjs";
 import { klingV4Spec } from "./kling-v4-official/protocol.mjs";
 import { manchuangSeedanceSpec } from "./manchuang-seedance/protocol.mjs";
 import { videoOrderSpec } from "./video-order-v1/protocol.mjs";
@@ -98,6 +99,7 @@ function add(spec) {
   specs.push(spec);
 }
 
+add(klingV45Spec({ ref, omit, coalesce, addNumbers, multiply, map, filter, eq, ne, gt, gte, lte, and, len, trim, conditional, first, sorted }));
 add(klingV4Spec({ ref, omit, coalesce, addNumbers, multiply, map, filter, eq, ne, gt, gte, lte, and, len, trim, at, conditional, first, sorted }));
 add(dashscopeHappywanVideoSpec({ ref, omit, coalesce, map, filter, eq, ne, gt, gte, lte, and, len, trim, lower, at, conditional, sorted, bearer, jsonCreate, asyncResponse }));
 add(manchuangSeedanceSpec({ ref, omit, coalesce, map, filter, eq, gt, len, trim, sorted, bearer, jsonCreate, asyncResponse }));
