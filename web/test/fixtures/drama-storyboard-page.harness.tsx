@@ -29,6 +29,13 @@ mock.module("@/pages/projects/studio/drama-media-action-context", () => ({
     ),
 }));
 mock.module("@/stores/use-user-store", () => ({ useUserStore: userStore }));
+const FixtureSelect = ({ ariaLabel, options, onChange, ...props }: { ariaLabel?: string; options: { value: string; label: string }[]; onChange: (value: string) => void }) =>
+    createElement(
+        "select",
+        { ...props, ...(ariaLabel ? { "aria-label": ariaLabel } : {}), onChange: (event: { target: { value: string } }) => onChange(event.target.value) },
+        options.map((option) => createElement("option", { key: option.value, value: option.value }, option.label)),
+    );
+mock.module("@/components/ui/base/select", () => ({ Select: FixtureSelect }));
 mock.module("antd", () => ({
     App: {
         useApp: () => ({
@@ -42,12 +49,7 @@ mock.module("antd", () => ({
         }),
     },
     Button: ({ children, loading: _loading, type: _type, size: _size, icon: _icon, ...props }: Record<string, unknown>) => createElement("button", props, children as ReactNode),
-    Select: ({ options, onChange, ...props }: { options: { value: string; label: string }[]; onChange: (value: string) => void }) =>
-        createElement(
-            "select",
-            { ...props, onChange: (event: { target: { value: string } }) => onChange(event.target.value) },
-            options.map((option) => createElement("option", { key: option.value, value: option.value }, option.label)),
-        ),
+    Select: FixtureSelect,
     InputNumber: ({ onChange, ...props }: { onChange?: (value: number) => void }) => createElement("input", { ...props, type: "number", onInput: (event: { target: { value: string } }) => onChange?.(Number(event.target.value)) }),
     Input: ({ onChange, autoFocus: _autoFocus, onPressEnter: _onPressEnter, suffix: _suffix, ...props }: { onChange: (event: { target: { value: string } }) => void; autoFocus?: boolean; onPressEnter?: unknown; suffix?: ReactNode }) =>
         createElement("input", { ...props, onInput: onChange }),

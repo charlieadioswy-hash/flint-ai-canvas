@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Dropdown, Input, InputNumber, Select, Slider } from "antd";
+import { Dropdown, Input, InputNumber, Slider } from "antd";
+import { Select } from "@/components/ui/base/select";
 import { DIRECTOR_TEMPLATES } from "@/lib/drama/director";
 import { ChevronDown, Film, TriangleAlert } from "lucide-react";
 
@@ -312,7 +313,7 @@ export function StoryboardRules({
                 <span className="drama-sbrules-label">分镜模板</span>
                 <div className="drama-sbrules-segment">
                     <Select<NonNullable<DramaStoryboardSettings["directorTemplate"]>>
-                        aria-label="分镜模板"
+                        ariaLabel="分镜模板"
                         value={rules.directorTemplate || ""}
                         options={DIRECTOR_TEMPLATES.map(({ value, label }) => ({ value, label }))}
                         onChange={(directorTemplate) => set({ directorTemplate })}

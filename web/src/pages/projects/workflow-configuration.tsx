@@ -1,10 +1,11 @@
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { Check, ImageIcon, Maximize2, SlidersHorizontal } from "lucide-react";
-import { Button, Input, Select } from "antd";
+import { Check, ImageIcon, Maximize2, SlidersHorizontal, ChevronLeft, ChevronRight, ChevronDown, Search, Palette, X, Crosshair } from "lucide-react";
+import { Button, Input } from "antd";
+import { Select } from "@/components/ui/base/select";
 
 import { AppModal } from "@/components/ui/product/app-modal";
-import { CanvasStylePickerModal, canvasStylePresets, userStylePreset } from "@/components/canvas/canvas-style-picker-modal";
+import { canvasStylePresets, userStylePreset } from "@/components/canvas/canvas-style-picker-modal";
 import { dramaChoiceKey, dramaResolutionAfterModelChange, dramaVideoRatioIssue, dramaVideoResolutionIssue } from "@/lib/drama/model-choice";
 import { dramaStyleTagsForType, filterDramaStylePresets, type DramaStyleTag } from "@/lib/drama/drama-styles";
 import { DRAMA_STYLE_PROMPT_MAX_LENGTH } from "@/lib/drama/style-limits";
@@ -51,7 +52,6 @@ export function WorkflowConfiguration({
     const fixedShotCount = settings.storyboard?.shotCountMode === "fixed";
     const durationLabel = episodeDurationLabel(settings.storyboard?.shotCountMode);
     const schemes = useAssetSchemes();
-    const [libraryOpen, setLibraryOpen] = useState(false);
     const [tag, setTag] = useState<"all" | DramaStyleTag>("all");
     const [chosenMode, setChosenMode] = useState<"preset" | "custom">();
     const custom = (chosenMode ?? settings.styleSelection?.mode) === "custom";
@@ -78,17 +78,71 @@ export function WorkflowConfiguration({
     const typeLabel = dramaTypeLabel(settings.dramaType);
     const tags = dramaStyleTagsForType(settings.dramaType);
     const activeTag = tags.some((item) => item.key === tag) ? tag : "all";
-    // 只在当前题材内置顶，保留目录中其他预设的相对顺序。
-    const availableStyles = filterDramaStylePresets(settings.dramaType, activeTag);
-    const selectedIndex = availableStyles.findIndex((item) => item.id === style?.id);
-    if (selectedIndex > 0) availableStyles.unshift(...availableStyles.splice(selectedIndex, 1));
+    const [query, setQuery] = useState("");
+    const [selectedSample, setSelectedSample] = useState("");
+    const [initialStyle] = useState(style?.id);
+    const grid = useRef<HTMLDivElement>(null);
+    const preview = useRef<HTMLDivElement>(null);
+    const styleFields = useRef<HTMLFieldSetElement>(null);
+    // 仅初次进入时置顶已保存的风格，点击新卡片不会打乱阅读位置。
+    const availableStyles = filterDramaStylePresets(settings.dramaType, activeTag).filter((item) => `${item.name} ${item.description}`.toLowerCase().includes(query.trim().toLowerCase()));
+    const initialIndex = availableStyles.findIndex((item) => item.id === initialStyle);
+    if (initialIndex > 0) availableStyles.unshift(...availableStyles.splice(initialIndex, 1));
+    const samples = previewImages.filter((item) => !unavailableImages.has(item.url));
+    const sampleIndex = Math.max(
+        0,
+        samples.findIndex((item) => item.url === selectedSample),
+    );
+    const currentSample = samples[sampleIndex];
+    const chooseSample = (url: string) => {
+        setSelectedSample(url);
+        if (previewImage) setPreviewImage(url);
+    };
+    const moveSample = (delta: number) => {
+        if (samples.length) chooseSample(samples[(sampleIndex + delta + samples.length) % samples.length].url);
+    };
+    const clearFilter = () => {
+        setTag("all");
+        setQuery("");
+    };
+    const locateStyle = () => {
+        clearFilter();
+        setChosenMode(style ? "preset" : "custom");
+        requestAnimationFrame(() => {
+            const target = styleFields.current?.querySelector<HTMLElement>('.drama-workflow-style-options [aria-pressed="true"],textarea');
+            target?.scrollIntoView?.({ block: "nearest" });
+            target?.focus({ preventScroll: true });
+        });
+    };
+    useEffect(() => {
+        if (grid.current) grid.current.scrollTop = 0;
+    }, [activeTag, query]);
+    useEffect(() => {
+        setSelectedSample("");
+        setPreviewImage(undefined);
+        if (preview.current) preview.current.scrollTop = 0;
+    }, [settings.styleSelection?.mode, style?.id, libraryStyle?.id]);
+    useEffect(() => {
+        if (!previewImage) return;
+        const onKey = (event: KeyboardEvent) => {
+            if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+                event.preventDefault();
+                moveSample(event.key === "ArrowLeft" ? -1 : 1);
+            }
+        };
+        window.addEventListener("keydown", onKey);
+        return () => window.removeEventListener("keydown", onKey);
+    });
     const videoOption = catalog.data?.options.video.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(settings.models.video));
     const imageChoice = dramaChoiceKey(settings.models.characterImage) ? settings.models.characterImage : settings.models.image;
     const imageOption = catalog.data?.options.image.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(imageChoice));
     const ratioIssue = dramaVideoRatioIssue(videoOption, settings.aspectRatio);
     const resolutionIssue = dramaVideoResolutionIssue(videoOption, settings.videoResolution);
 
-    useEffect(() => setTag("all"), [settings.dramaType]);
+    useEffect(() => {
+        clearFilter();
+        setChosenMode(undefined);
+    }, [settings.dramaType]);
 
     useEffect(() => {
         if (styleOnly) return;
@@ -136,6 +190,7 @@ export function WorkflowConfiguration({
         <details className="drama-workflow-more" open={parametersOpen} onToggle={(event) => setParametersOpen(event.currentTarget.open)}>
             <summary>
                 <SlidersHorizontal aria-hidden="true" /> 制作参数
+                <ChevronDown className="wf-caret" />
             </summary>
             <fieldset disabled={disabled || styleOnly} inert={disabled || styleOnly}>
                 <div ref={ratioField} className="drama-workflow-config-field">
@@ -189,7 +244,10 @@ export function WorkflowConfiguration({
                     </label>
                 ))}
                 <details className="drama-workflow-more" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
-                    <summary>更多参数</summary>
+                    <summary>
+                        更多参数
+                        <ChevronDown className="wf-caret" />
+                    </summary>
                     <DramaTextSteps
                         models={settings.models}
                         onModelsChange={(change) => patch({ models: { ...settings.models, ...change } })}
@@ -211,14 +269,33 @@ export function WorkflowConfiguration({
         </details>
     );
 
+    const arrows =
+        samples.length > 1 ? (
+            <div className="wf-arrows">
+                <button type="button" aria-label="上一张样图" onClick={() => moveSample(-1)}>
+                    <ChevronLeft size={17} />
+                </button>
+                <span>
+                    {sampleIndex + 1} / {samples.length}
+                </span>
+                <button type="button" aria-label="下一张样图" onClick={() => moveSample(1)}>
+                    <ChevronRight size={17} />
+                </button>
+            </div>
+        ) : null;
     return (
         <section className="drama-workflow-configuration" aria-label="风格设置">
             <div className="drama-workflow-config-form drama-workflow-drawing-form thin-scrollbar">
+                <header className="wf-heading">
+                    <SlidersHorizontal size={17} />
+                    <h2>基础设置</h2>
+                    <span>{scope === "episode" ? "仅本集" : "作品默认"}</span>
+                </header>
                 <fieldset disabled={disabled || styleOnly} inert={disabled || styleOnly}>
                     <label>
                         <span>对白语言</span>
                         <Select
-                            aria-label="对白语言"
+                            ariaLabel="对白语言"
                             disabled={disabled || styleOnly}
                             value={settings.language}
                             options={[...new Set([...LANGUAGES, settings.language].filter(Boolean))].map((value) => ({ value, label: value }))}
@@ -238,7 +315,7 @@ export function WorkflowConfiguration({
                     <label>
                         <span>场景绘图模板</span>
                         <Select
-                            aria-label="场景绘图模板"
+                            ariaLabel="场景绘图模板"
                             value={schemes.data?.sceneSchemes?.find((item) => item.prompt.trim() === settings.assets.scenePrompt.trim())?.id || "custom"}
                             disabled={disabled || !schemes.data}
                             options={[...(schemes.data?.sceneSchemes?.map((item) => ({ value: item.id, label: item.name })) || []), { value: "custom", label: "自定义模板", disabled: true }]}
@@ -251,86 +328,123 @@ export function WorkflowConfiguration({
                         </Button>
                     ) : null}
                     <details className="drama-workflow-more">
-                        <summary>绘图模板提示词与画幅</summary>
+                        <summary>
+                            绘图模板提示词与画幅
+                            <ChevronDown className="wf-caret" />
+                        </summary>
                         <AssetSchemePicker value={settings.assets} imageModel={imageOption} layout="compact" onChange={(assets) => patch({ assets })} />
                     </details>
                 </fieldset>
-                <fieldset disabled={disabled} inert={disabled}>
-                    <legend>绘图风格</legend>
-                    {typeLabel ? (
-                        <p className="drama-workflow-notice">
-                            剧集类型 · {typeLabel}
-                            {!custom && style ? `　已选画风 · ${style.name}` : ""}
-                        </p>
-                    ) : null}
-                    <div className="drama-workflow-style-modes" role="group" aria-label="风格来源">
-                        <button type="button" aria-pressed={!custom} onClick={() => setChosenMode("preset")}>
-                            预设风格
-                        </button>
-                        <button type="button" aria-pressed={custom} onClick={() => setChosenMode("custom")}>
-                            自定义风格
-                        </button>
-                    </div>
-                    {custom ? (
-                        <>
-                            <label>
-                                <span>风格名称</span>
-                                <Input value={settings.styleName} maxLength={60} onChange={(event) => patch({ styleName: event.target.value, styleSelection: { mode: "custom" } })} />
-                            </label>
-                            <label>
-                                <span>风格说明</span>
-                                <Input.TextArea
-                                    value={settings.stylePrompt}
-                                    count={{ max: DRAMA_STYLE_PROMPT_MAX_LENGTH, show: true, strategy: (value) => Array.from(value).length }}
-                                    autoSize={{ minRows: 5, maxRows: 12 }}
-                                    onChange={(event) => patch({ stylePrompt: event.target.value, styleSelection: { mode: "custom" } })}
-                                    placeholder="描述画面质感、色调、光线与服化道"
-                                />
-                            </label>
-                        </>
-                    ) : (
-                        <>
-                            <div className="drama-workflow-style-categories" role="group" aria-label="风格标签">
-                                {tags.map((item) => (
-                                    <button key={item.key} type="button" aria-pressed={activeTag === item.key} onClick={() => setTag(item.key)}>
-                                        {item.label}
-                                    </button>
-                                ))}
-                            </div>
-                            <div className="drama-workflow-style-options" role="group" aria-label="预设风格">
-                                {availableStyles.map((item) => (
-                                    <button key={item.id} type="button" aria-pressed={item.id === style?.id} title={item.description} onClick={() => patch(dramaPresetSettings(item))}>
-                                        {item.cover && !unavailableImages.has(item.cover) ? (
-                                            <img src={item.cover} alt="" loading="lazy" onError={() => imageFailed(item.cover!)} />
-                                        ) : (
-                                            <span className="drama-workflow-style-placeholder">
-                                                <ImageIcon aria-hidden="true" />
-                                                <span>{item.cover ? "样图不可用" : "暂无样图"}</span>
-                                            </span>
-                                        )}
-                                        <strong>{item.name}</strong>
-                                        {item.id === style?.id ? <Check className="drama-workflow-style-check" aria-hidden="true" /> : null}
-                                    </button>
-                                ))}
-                            </div>
-                        </>
-                    )}
-                    <div className="drama-workflow-style-library-actions">
-                        <Button size="small" disabled={disabled} onClick={() => setLibraryOpen(true)}>
-                            风格库 / 我的风格
-                        </Button>
-                    </div>
-                </fieldset>
                 {productionParameters}
             </div>
-            <div className="drama-workflow-style-preview">
+            <fieldset ref={styleFields} disabled={disabled} inert={disabled} className="wf-browser" aria-label="绘图风格">
+                <header className="wf-heading">
+                    <Palette size={18} />
+                    <h2>绘图风格</h2>
+                    {typeLabel && <span>{typeLabel}</span>}
+                </header>
+                <div className="drama-workflow-style-modes" role="group" aria-label="风格来源">
+                    <button type="button" aria-pressed={!custom} onClick={() => setChosenMode("preset")}>
+                        预设风格
+                    </button>
+                    <button type="button" aria-pressed={custom} onClick={() => setChosenMode("custom")}>
+                        自定义风格
+                    </button>
+                </div>
+                {custom ? (
+                    <>
+                        <label>
+                            <span>风格名称</span>
+                            <Input value={settings.styleName} maxLength={60} onChange={(event) => patch({ styleName: event.target.value, styleSelection: { mode: "custom" } })} />
+                        </label>
+                        <label>
+                            <span>风格说明</span>
+                            <Input.TextArea
+                                value={settings.stylePrompt}
+                                count={{ max: DRAMA_STYLE_PROMPT_MAX_LENGTH, show: true, strategy: (value) => Array.from(value).length }}
+                                autoSize={{ minRows: 5, maxRows: 12 }}
+                                onChange={(event) => patch({ stylePrompt: event.target.value, styleSelection: { mode: "custom" } })}
+                                placeholder="描述画面质感、色调、光线与服化道"
+                            />
+                        </label>
+                    </>
+                ) : (
+                    <>
+                        <label className="wf-search">
+                            <Search size={16} />
+                            <input type="search" aria-label="搜索预设风格" placeholder="搜索画风名称或描述" value={query} onChange={(e) => setQuery(e.target.value)} />
+                            {query && (
+                                <button type="button" aria-label="清空搜索" onClick={() => setQuery("")}>
+                                    <X size={15} />
+                                </button>
+                            )}
+                        </label>
+                        <div className="drama-workflow-style-categories" role="group" aria-label="风格标签">
+                            {tags.map((item) => (
+                                <button key={item.key} type="button" aria-pressed={activeTag === item.key} onClick={() => setTag(item.key)}>
+                                    {item.label}
+                                </button>
+                            ))}
+                        </div>
+                        <div className="wf-results">
+                            <span aria-live="polite">共 {availableStyles.length} 种风格</span>
+                            {(activeTag !== "all" || query) && (
+                                <button type="button" onClick={clearFilter}>
+                                    清除筛选
+                                </button>
+                            )}
+                        </div>
+                        <div ref={grid} className="drama-workflow-style-options thin-scrollbar" role="group" aria-label="预设风格">
+                            {availableStyles.map((item) => (
+                                <button key={item.id} type="button" aria-pressed={item.id === style?.id} title={item.description} onClick={() => patch(dramaPresetSettings(item))}>
+                                    {item.cover && !unavailableImages.has(item.cover) ? (
+                                        <img src={item.cover} alt="" loading="lazy" onError={() => imageFailed(item.cover!)} />
+                                    ) : (
+                                        <span className="drama-workflow-style-placeholder">
+                                            <ImageIcon aria-hidden="true" />
+                                            <span>{item.cover ? "样图不可用" : "暂无样图"}</span>
+                                        </span>
+                                    )}
+                                    <strong>{item.name}</strong>
+                                    {item.id === style?.id ? <Check className="drama-workflow-style-check" aria-hidden="true" /> : null}
+                                </button>
+                            ))}
+                            {!availableStyles.length && (
+                                <div className="wf-no-results">
+                                    <Search size={22} />
+                                    没有匹配的画风
+                                    <Button size="small" onClick={clearFilter}>
+                                        查看全部风格
+                                    </Button>
+                                </div>
+                            )}
+                        </div>
+                    </>
+                )}
+                <button type="button" className="wf-mobile-preview" onClick={() => preview.current?.scrollIntoView({ block: "start" })}>
+                    查看风格预览
+                </button>
+                <button type="button" className="wf-locate" onClick={locateStyle} title="定位当前选择">
+                    <Crosshair size={15} />
+                    <span>当前：{settings.styleName || "未选择"}</span>
+                    <ChevronRight size={14} />
+                </button>
+            </fieldset>
+            <div ref={preview} className="drama-workflow-style-preview thin-scrollbar">
                 <header>
                     <div>
-                        <h2>风格预览</h2>
-                        <p>{settings.styleName || "选择风格查看效果"}</p>
+                        <h2>{settings.styleName || "风格预览"}</h2>
+                        <p>{style?.description || libraryStyle?.description || (settings.stylePrompt ? "自定义风格" : "选择风格查看效果")}</p>
                     </div>
-                    <span className="drama-workflow-sample-label">参考示意</span>
+                    {arrows}
                 </header>
+                {currentSample && (
+                    <button type="button" className="wf-hero" aria-label="放大当前样图" onClick={() => setPreviewImage(currentSample.url)}>
+                        <img src={currentSample.url} alt={currentSample.label} onError={() => imageFailed(currentSample.url)} />
+                        <span>{currentSample.illustrative ? "同类示意" : "参考样图"}</span>
+                        <Maximize2 size={17} />
+                    </button>
+                )}
                 {previewImages.length ? (
                     <div className="drama-workflow-style-gallery">
                         {previewImages.map(({ url, label, illustrative }, index) => (
@@ -338,9 +452,13 @@ export function WorkflowConfiguration({
                                 key={url}
                                 type="button"
                                 disabled={unavailableImages.has(url)}
-                                onClick={() => setPreviewImage(url)}
-                                aria-label={unavailableImages.has(url) ? `${label}参考样图暂不可用` : `放大${label}参考示意 ${index + 1}`}
-                                title={illustrative ? `同表现形式与题材示意：${label}` : label}
+                                aria-pressed={currentSample?.url === url}
+                                onClick={() => {
+                                    if (currentSample?.url === url) setPreviewImage(url);
+                                    else chooseSample(url);
+                                }}
+                                aria-label={unavailableImages.has(url) ? `${label}参考样图暂不可用` : `预览${label}参考示意 ${index + 1}`}
+                                title={currentSample?.url === url ? "点击放大" : illustrative ? `同表现形式与题材示意：${label}` : label}
                             >
                                 {unavailableImages.has(url) ? (
                                     <span className="drama-workflow-style-image-error">
@@ -350,7 +468,6 @@ export function WorkflowConfiguration({
                                 ) : (
                                     <>
                                         <img src={url} alt={`${label}参考示意 ${index + 1}`} loading={index ? "lazy" : "eager"} onError={() => imageFailed(url)} />
-                                        <Maximize2 aria-hidden="true" />
                                     </>
                                 )}
                             </button>
@@ -364,11 +481,12 @@ export function WorkflowConfiguration({
                     </div>
                 )}
                 <div className="drama-workflow-style-description">
-                    <h3>{settings.styleName || "尚未选择风格"}</h3>
-                    <p>{style?.description || libraryStyle?.description || "选择风格，为角色、场景和镜头建立统一画风。"}</p>
                     {settings.stylePrompt ? (
                         <details>
-                            <summary>查看完整风格说明</summary>
+                            <summary>
+                                查看完整风格说明
+                                <ChevronDown className="wf-caret" size={16} />
+                            </summary>
                             <p>{settings.stylePrompt}</p>
                         </details>
                     ) : null}
@@ -380,17 +498,8 @@ export function WorkflowConfiguration({
             </div>
             <AppModal open={Boolean(previewImage)} title={`${settings.styleName || "风格"}参考样图`} onCancel={() => setPreviewImage(undefined)} footer={null} width="min(1100px, calc(100vw - 32px))">
                 <img className="drama-workflow-style-lightbox" src={previewImage} alt={`${settings.styleName}参考样图`} />
+                {arrows}
             </AppModal>
-            <CanvasStylePickerModal
-                open={libraryOpen && !disabled}
-                value={libraryStyle?.id}
-                onClose={() => setLibraryOpen(false)}
-                onSelect={(selected) => {
-                    patch({ styleName: selected.title, stylePrompt: dramaLibraryStyleInstructions(selected), styleSelection: { mode: "custom" } });
-                    setChosenMode("custom");
-                    setLibraryOpen(false);
-                }}
-            />
         </section>
     );
 }

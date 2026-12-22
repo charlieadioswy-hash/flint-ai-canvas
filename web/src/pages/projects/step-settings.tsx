@@ -2,7 +2,8 @@ import { memo, useEffect, useMemo } from "react";
 import { useRecommendedDramaSettingsPreset } from "@/lib/drama/platform-preset";
 import { useSkillLibraryAccess } from "@/lib/skill-access";
 import { useUserStore } from "@/stores/use-user-store";
-import { Button, Select } from "antd";
+import { Button } from "antd";
+import { Select } from "@/components/ui/base/select";
 import { TriangleAlert } from "lucide-react";
 
 import { dramaChoiceKey, dramaVideoResolutionTiers, dramaVideoResolutionValue } from "@/lib/drama/model-choice";
@@ -97,7 +98,7 @@ export const DramaTextSteps = memo(function DramaTextSteps({
         const options = THINKING_REQUEST_OPTIONS.filter((option) => option.value === value || option.value === "auto" || (option.value === "deep" && canUseDeep) || levels?.some((level) => level === option.value)).map((option) =>
             levels?.length === 0 && option.value === "auto" ? { ...option, label: "按线路模型默认" } : option,
         );
-        return <Select aria-label={`${label}思考等级`} disabled={!levels && !saved} placeholder="请选择文本模型" value={value} options={options} onChange={(level: ThinkingRequest) => onThinkingChange(step, level)} />;
+        return <Select ariaLabel={`${label}思考等级`} disabled={!levels && !saved} placeholder="请选择文本模型" value={value} options={options} onChange={(level: ThinkingRequest) => onThinkingChange(step, level)} />;
     };
     return (
         <div className="drama-steps" role="list" aria-label="文字步骤">

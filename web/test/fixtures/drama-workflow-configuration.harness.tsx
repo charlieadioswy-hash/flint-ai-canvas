@@ -35,17 +35,17 @@ mock.module("antd", () => ({
         TextArea: ({ autoSize: _autoSize, count, ...props }: { count?: { max: number; strategy: (value: string) => number }; value: string }) =>
             createElement("textarea", { ...props, "data-count-max": count?.max, "data-count": count?.strategy(props.value) }),
     }),
-    Select: ({ options, onChange, ...props }: { options: Array<{ value: string; label: string; disabled?: boolean }>; onChange: (value: string) => void }) =>
+}));
+mock.module("@/components/ui/base/select", () => ({
+    Select: ({ ariaLabel, options, onChange, ...props }: { ariaLabel: string; options: Array<{ value: string; label: string; disabled?: boolean }>; onChange: (value: string) => void }) =>
         createElement(
             "select",
-            { ...props, onChange: (event: Event) => onChange((event.target as HTMLSelectElement).value) },
+            { ...props, "aria-label": ariaLabel, onChange: (event: Event) => onChange((event.target as HTMLSelectElement).value) },
             options.map((item) => createElement("option", { key: item.value, value: item.value, disabled: item.disabled }, item.label)),
         ),
 }));
 mock.module("@/components/ui/product/app-modal", () => ({ AppModal: () => null }));
 mock.module("@/components/canvas/canvas-style-picker-modal", () => ({
-    CanvasStylePickerModal: ({ open, onSelect }: { open: boolean; onSelect: (style: { title: string; prompt: string; profile: { negativePrompt: string } }) => void }) =>
-        open ? <button onClick={() => onSelect({ title: "我的水墨风格", prompt: "水墨留白", profile: { negativePrompt: "过度锐化" } })}>使用我的水墨风格</button> : null,
     canvasStylePresets: [],
     userStylePreset: () => undefined,
 }));
@@ -240,7 +240,7 @@ test("补图预设的封面加载失败时，只有对应的卡片图片与预�
     }
 });
 
-test("剧集类型限定预设风格，仍可套用我的风格", async () => {
+test("剧集类型限定预设风格，不再提供风格库入口", async () => {
     const current = findDramaStyle("live-campus")!;
     const next = findDramaStyle("live-family")!;
     const comic = findDramaStyle("2d-manhua")!;
@@ -262,12 +262,8 @@ test("剧集类型限定预设风格，仍可套用我的风格", async () => {
         await click(cards().find((item) => item.textContent?.includes(next.name))!);
         expect(view.changes.at(-1)).toMatchObject({ styleName: next.name, stylePrompt: next.prompt, styleSelection: { mode: "preset", presetId: next.id } });
 
-        const button = (label: string) => [...view.host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.trim() === label)!;
-        await click(button("风格库 / 我的风格"));
-        await click(button("使用我的水墨风格"));
-        expect(view.changes.at(-1)).toMatchObject({ styleName: "我的水墨风格", styleSelection: { mode: "custom" } });
-        expect(view.changes.at(-1)?.stylePrompt).toContain("水墨留白");
-        expect(view.changes.at(-1)?.stylePrompt).toContain("过度锐化");
+        expect(view.host.textContent).not.toContain("风格库 / 我的风格");
+        expect(view.host.textContent).toContain("自定义风格");
     } finally {
         await view.close();
     }
