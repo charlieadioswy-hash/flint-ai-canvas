@@ -1,4 +1,5 @@
 import { useSkillLibraryAccess } from "@/lib/skill-access";
+import { AGENT_PINNED_SKILL_LIMIT } from "@/lib/canvas/agent-outbox";
 import { lazy, Suspense, useEffect, useState, type ReactNode } from "react";
 import { Button, Checkbox, Input } from "antd";
 import { ArrowLeft, BookMarked, Check, ChevronRight, Cpu, Gauge, LockKeyhole, Search, ShieldCheck, Sparkles, Wrench, Blocks, CirclePlay, X } from "lucide-react";
@@ -16,8 +17,7 @@ import type { AiConfig } from "@/stores/use-config-store";
 
 const MCPManager = lazy(() => import("@/components/mcp/mcp-manager"));
 
-/** 对话固定的技能上限；与技能商店弹窗一致，后端另有含点名在内的 16 个硬上限。 */
-export const AGENT_PINNED_SKILL_LIMIT = 8;
+export { AGENT_PINNED_SKILL_LIMIT };
 
 export type AgentContextKey = "canvas" | "resources" | "generation_history" | "skills" | "project";
 export type SettingsSection = "home" | "profile" | "memories" | "skills" | "mcp" | "context" | "budget";

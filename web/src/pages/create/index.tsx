@@ -153,10 +153,10 @@ function writeComposerPref(key: string, value: boolean) {
 
 export default function CreatePage() {
     const { t } = useTranslation();
-    const [agentMode, setAgentMode] = useState(false);
     const { message: toast, modal } = App.useApp();
     const navigate = useNavigate();
     const location = useLocation();
+    const [agentMode, setAgentMode] = useState(location.hash === "#agent");
     const [openingCanvas, setOpeningCanvas] = useState(false);
     const openingCanvasRef = useRef(false);
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
@@ -1429,7 +1429,7 @@ export default function CreatePage() {
         if (!canSelectConversation) return activeId;
         const emptyConversation = reuseEmpty && isEmpty ? activeConversation : undefined;
         const next = emptyConversation || newConversation();
-        setAgentMode(false);
+        setAgentMode(reuseEmpty && location.hash === "#agent");
         followLatestMessageRef.current = true;
         if (emptyConversation) {
             setLaunchpadCondensed(false);
@@ -1959,7 +1959,7 @@ export default function CreatePage() {
                                             selectMode(next);
                                         }}
                                     >
-                                        <CreationAgentEntry key={`${getActiveUserScope()}:${userId}`} active={agentMode} />
+                                        <CreationAgentEntry key={`${getActiveUserScope()}:${userId}`} active={agentMode} showSources={inspirationSourcesVisible} />
                                         {!agentMode && (
                                             <div className="creation-empty-composer">
                                                 <CreationComposer {...composerProps} variant="empty" />

@@ -1,0 +1,247 @@
+.flint-styles {
+    display: flex;
+    flex-direction: column;
+    height: min(770px, 88dvh);
+    background: var(--background);
+    color: var(--foreground);
+    padding: 24px;
+    gap: 16px;
+    border-radius: var(--radius-2xl);
+}
+.flint-styles :is(header, nav, footer, .flint-style-info > div) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+.flint-styles header {
+    padding-right: 40px;
+}
+.flint-styles header .ant-input-affix-wrapper {
+    width: min(260px, 35%);
+}
+.flint-styles h2,
+.flint-styles h3 {
+    margin: 0 auto 0 0;
+    font-size: var(--fs-title);
+    font-weight: 600;
+}
+.flint-styles h3 {
+    font-size: 18px;
+}
+.flint-styles button:not(.ant-btn) {
+    cursor: pointer;
+    flex: none;
+    color: inherit;
+    border-radius: var(--radius-lg);
+    padding: 7px 12px;
+    font-size: var(--fs-ui);
+    white-space: nowrap;
+}
+.flint-styles button:focus-visible {
+    outline: 2px solid var(--foreground);
+    outline-offset: -2px;
+}
+.flint-styles nav {
+    gap: 4px;
+    overflow: auto;
+    scrollbar-width: none;
+}
+.flint-styles > nav {
+    border-bottom: 1px solid var(--border);
+    column-gap: 24px;
+    flex: none;
+}
+.flint-styles > nav button:not(.ant-btn) {
+    font-size: var(--fs-body);
+    color: var(--muted-foreground);
+    border-radius: 0;
+    padding: 6px 0 12px;
+    border-bottom: 2px solid transparent;
+}
+.flint-styles > nav button[aria-pressed="true"]:not(.ant-btn) {
+    color: var(--foreground);
+    border-color: currentColor;
+    font-weight: 600;
+}
+.flint-styles section nav button:is([aria-pressed="true"], :hover),
+.flint-style-info button:hover {
+    background: var(--control-selected-bg);
+}
+.flint-style-content {
+    display: grid;
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+    gap: 24px;
+    flex: 1;
+    min-height: 0;
+}
+.flint-style-content section,
+.flint-style-content aside {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    gap: 12px;
+}
+.flint-style-content nav {
+    flex: none;
+}
+.flint-style-grid {
+    overflow: auto;
+    scrollbar-width: thin;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-content: start;
+    padding: 3px;
+    overscroll-behavior: contain;
+}
+.flint-styles .flint-style-grid button:not(.ant-btn) {
+    width: calc((100% - 24px) / 3);
+    position: relative;
+    overflow: hidden;
+    border-radius: var(--radius-xl);
+    padding: 0;
+    aspect-ratio: 1.6;
+    background: var(--muted);
+    text-align: left;
+    color: white;
+}
+.flint-style-grid button[aria-pressed="true"] {
+    box-shadow:
+        0 0 0 1px var(--background),
+        0 0 0 3px var(--foreground);
+}
+.flint-style-grid img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 34%;
+}
+.flint-style-grid span {
+    position: absolute;
+    inset: auto 0 0;
+    padding: 32px 12px 10px;
+    background: linear-gradient(transparent, rgb(0 0 0 / 76%));
+    font-weight: 550;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.flint-style-grid svg {
+    position: absolute;
+    right: 10px;
+    top: 10px;
+    background: var(--foreground);
+    color: var(--background);
+    border-radius: 50%;
+    padding: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .flint-style-grid img {
+        transition: transform 0.25s ease;
+    }
+    .flint-style-grid button:hover img {
+        transform: scale(1.05);
+    }
+}
+.flint-style-content aside {
+    padding: 12px;
+    background: var(--muted);
+    border-radius: var(--radius-2xl);
+}
+.flint-style-image {
+    width: 100%;
+    height: 49%;
+    object-fit: contain;
+    border-radius: var(--radius-xl);
+    background: color-mix(in srgb, var(--foreground) 5%, transparent);
+}
+.flint-style-info {
+    padding-inline: 6px;
+    overflow: auto;
+    flex: 1;
+    scrollbar-width: thin;
+}
+.flint-style-info p {
+    font-size: var(--fs-ui);
+    line-height: 1.8;
+    white-space: pre-wrap;
+    margin: 10px 0;
+}
+.flint-style-info small {
+    color: var(--muted-foreground);
+    font-size: var(--fs-caption);
+}
+.flint-styles .flint-style-info button:not(.ant-btn) {
+    padding: 7px;
+}
+.flint-styles footer button {
+    height: 40px;
+    flex: 1;
+}
+.flint-style-empty {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    color: var(--muted-foreground);
+}
+@media (max-width: 850px) {
+    .flint-styles {
+        padding: 14px;
+        gap: 10px;
+        height: 90dvh;
+    }
+    .flint-style-content {
+        grid-template-columns: 100%;
+        grid-template-rows: minmax(0, 1fr) minmax(0, 1fr);
+        gap: 10px;
+    }
+    .flint-style-grid {
+        gap: 8px;
+    }
+    .flint-styles .flint-style-grid button:not(.ant-btn) {
+        width: calc((100% - 16px) / 3);
+        aspect-ratio: 1.15;
+    }
+    .flint-style-grid span {
+        padding: 20px 6px 6px;
+    }
+    .flint-style-content aside {
+        display: grid;
+        grid-template-columns: 36% 1fr;
+        grid-template-rows: minmax(0, 1fr) auto;
+        gap: 8px;
+    }
+    .flint-style-image {
+        height: 100%;
+    }
+    .flint-styles footer {
+        grid-column: 1/-1;
+    }
+    .flint-styles header {
+        flex-wrap: wrap;
+        padding: 0;
+    }
+    .flint-styles header .ant-input-affix-wrapper {
+        width: 100%;
+        order: 1;
+    }
+    .flint-styles header button {
+        margin-right: 40px;
+    }
+    .flint-styles > nav {
+        gap: 14px;
+    }
+    .flint-styles nav button:not(.ant-btn) {
+        padding: 6px;
+    }
+    .flint-styles .flint-style-info > div {
+        flex-wrap: wrap;
+        gap: 0;
+    }
+    .flint-styles h3 {
+        font-size: var(--fs-body);
+    }
+}

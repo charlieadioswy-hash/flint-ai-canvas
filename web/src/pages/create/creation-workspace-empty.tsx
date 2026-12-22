@@ -15,6 +15,7 @@ import { workspacePath } from "@/lib/workspace-routes";
 import { useUserStore } from "@/stores/use-user-store";
 import { modeLabels } from "./creation-types";
 import { useRecentCanvases } from "./creation-recent-canvases";
+import { guideBySkill } from "./creation-agent-catalog";
 import { useTranslation } from "react-i18next";
 import { translate } from "@/i18n";
 
@@ -119,25 +120,25 @@ const BENTO_SKILLS: Array<{ title: string; mode: CreationMode; cover: string; pr
     {
         title: "人物三视图",
         mode: "image",
-        cover: "/skill-covers/character-choice.webp",
+        cover: guideBySkill.get("zen-drama-assets")?.imageUrl || "/skill-covers/character-choice.webp",
         prompt: "生成角色三视图（正、侧、背同尺度全身设定与头肩特写），人物身份特征保持一致：",
     },
     {
         title: "分镜九宫格",
         mode: "image",
-        cover: "/skill-covers/shot-board.webp",
+        cover: guideBySkill.get("zen-drama-storyboard")?.imageUrl || "/skill-covers/shot-board.webp",
         prompt: "生成同一场景的多机位分镜九宫格，冻结动作只改变镜头方位、高度和景别：",
     },
     {
         title: "商品卖点",
         mode: "image",
-        cover: "/skill-covers/product-opening.webp",
+        cover: guideBySkill.get("commerce-product-image")?.imageUrl || "/skill-covers/product-opening.webp",
         prompt: "围绕商品核心卖点设计高质感主图套系与光影氛围：",
     },
     {
         title: "短剧叙事",
         mode: "text",
-        cover: "/skill-covers/series-pitch.webp",
+        cover: guideBySkill.get("laoli-script-adaptation")?.imageUrl || "/skill-covers/series-pitch.webp",
         prompt: "帮我策划一个短剧故事大纲并拆分第 1 集的分场与核心冲突：",
     },
 ];
@@ -315,7 +316,7 @@ export function CreationEmptySuggest({ onStartPrompt, onOpenLibrary, onRequireLo
             {/* Middle: Featured Skills 2x2 */}
             <div className="creation-bento-skills">
                 <header className="creation-bento-skills-head">
-                    <h3>创作技能</h3>
+                    <h3>快捷创作</h3>
                     {canUseSkills ? (
                         <Link to={workspacePath("/skills")} className="creation-bento-skills-more">
                             全部技能 &gt;

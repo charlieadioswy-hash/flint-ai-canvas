@@ -1,4 +1,4 @@
-import { workspacePath } from "@/lib/workspace-routes";
+import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { useTranslation } from "react-i18next";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { App } from "antd";
@@ -12,15 +12,17 @@ import { useSkillLibraryAccess } from "@/lib/skill-access";
 import type { Skill } from "@/services/api/skills";
 import type { CanvasStylePreset } from "@/components/canvas/canvas-style-picker-modal";
 import { agentAttachmentFileKey, checkAgentAttachmentFiles } from "@/lib/canvas/agent-composer-attachments";
-import { AGENT_PROMPT_MAX_CHARS } from "@/lib/canvas/agent-outbox";
+import { AGENT_PINNED_SKILL_LIMIT, AGENT_PROMPT_MAX_CHARS } from "@/lib/canvas/agent-outbox";
 import { queueCanvasAgentEntry } from "@/services/canvas-agent-entry";
 import type { InsertAssetPayload } from "@/components/canvas/asset-picker-modal";
+import { guideBySkill, homeStyles, skillImage } from "./creation-agent-catalog";
+import { ChoiceImage, CreationAgentChooser, type AgentPanel } from "./creation-agent-chooser";
 
 const Picker = lazy(() => import("@/components/canvas/asset-picker-modal").then((m) => ({ default: m.AssetPickerModal })));
 const StylePicker = lazy(() => import("@/components/canvas/canvas-style-picker-modal").then((m) => ({ default: m.CanvasStylePickerModal })));
 const SkillPicker = lazy(() => import("./creation-agent-skills"));
 type Picture = { id: string; file: File; url: string };
-export function CreationAgentEntry({ active = true }: { active?: boolean }) {
+export function CreationAgentEntry({ active = true, showSources = false }: { active?: boolean; showSources?: boolean }) {
     const { t } = useTranslation();
     const navigate = useNavigate();
     const { openAuth } = useAuthEntry();
@@ -28,6 +30,7 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
     const hydrated = useCanvasStore((s) => s.hydrated);
     const userIdAtRender = useUserStore((s) => s.user?.id);
     const canUseSkills = useSkillLibraryAccess();
+    const showSkills = canUseSkills || (!userIdAtRender && !workspaceTeamId);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const lock = useRef(false);
@@ -45,6 +48,34 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
     const [skillsOpen, setSkillsOpen] = useState(false);
     const [styleOpen, setStyleOpen] = useState(false);
     const [style, setStyle] = useState<CanvasStylePreset>();
+    const [panel, setPanel] = useState<AgentPanel | null>(null);
+    const entry = useRef<HTMLElement>(null);
+    const example = guideBySkill.get(skills.at(-1)?.skillId || "")?.example || homeStyles.find((s) => s.id === style?.id)?.example;
+    const closePanel = () => {
+        setPanel(null);
+        input.current?.focus({ preventScroll: true });
+    };
+    const fillExample = (value: string) => {
+        if (!text.trim()) setText(value);
+        closePanel();
+    };
+    const selectSkill = (skill: Skill) => {
+        if (!canUseSkills || !skill.isAdded) return;
+        if (selected.includes(skill.skillId)) setSkills(skills.filter((s) => s.skillId !== skill.skillId));
+        else if (skills.length >= AGENT_PINNED_SKILL_LIMIT) {
+            void message.warning(`最多选用 ${AGENT_PINNED_SKILL_LIMIT} 个技能，请先移除一个`);
+            return;
+        } else setSkills([...skills, skill]);
+        closePanel();
+    };
+    useEffect(() => {
+        if (!panel) return;
+        const outside = (event: PointerEvent) => {
+            if (!entry.current?.contains(event.target as Node)) setPanel(null);
+        };
+        document.addEventListener("pointerdown", outside);
+        return () => document.removeEventListener("pointerdown", outside);
+    }, [panel]);
     const alive = useRef(true);
     useEffect(() => {
         alive.current = true;
@@ -56,6 +87,7 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
     useEffect(() => {
         if (active) input.current?.focus({ preventScroll: true });
         else {
+            setPanel(null);
             setPicker(false);
             setSkillsOpen(false);
             setStyleOpen(false);
@@ -148,9 +180,18 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
     if (!active) return null;
     return (
         <section
+            ref={entry}
             className="creation-agent-entry"
             data-drag={drag}
             aria-label={t("create.agentEntry.region")}
+            onKeyDown={(event) => {
+                if (panel && event.key === "Escape" && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    if (panel.preview) setPanel({ kind: panel.kind });
+                    else closePanel();
+                }
+            }}
             onDragOver={(event) => {
                 if (event.dataTransfer.types.includes("Files")) {
                     event.preventDefault();
@@ -182,18 +223,6 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
                         e.target.value = "";
                     }}
                 />
-                <button
-                    className="cae-add"
-                    type="button"
-                    title="上传参考图，可拖入或粘贴"
-                    aria-label="上传参考图"
-                    disabled={busy || loadingAsset}
-                    onClick={() => {
-                        if (login()) upload.current?.click();
-                    }}
-                >
-                    {loadingAsset ? <LoaderCircle className="animate-spin" /> : <Plus />}
-                </button>
                 {files.map((pic) => (
                     <span className="cae-thumb" key={pic.id}>
                         <img src={pic.url} alt={pic.file.name} />
@@ -212,24 +241,45 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
                 ))}
                 {canUseSkills &&
                     skills.map((skill) => (
-                        <button key={skill.skillId} type="button" className="cae-skill" title="移除技能" onClick={() => setSkills((prev) => prev.filter((s) => s.skillId !== skill.skillId))}>
-                            <Zap size={14} />
-                            {skill.skillName}
-                            <X size={14} />
-                        </button>
+                        <span className="cae-choice" key={skill.skillId}>
+                            <button type="button" title={skill.skillName} onClick={() => setPanel({ kind: "skill" })}>
+                                <ChoiceImage src={skillImage(skill)} />
+                                <span>{guideBySkill.get(skill.skillId)?.title || skill.skillName}</span>
+                            </button>
+                            <button type="button" aria-label={`移除技能 ${skill.skillName}`} onClick={() => selectSkill(skill)}>
+                                <X size={14} />
+                            </button>
+                        </span>
                     ))}
                 {style && (
-                    <button className="cae-skill" type="button" title="移除风格" onClick={() => setStyle(undefined)}>
-                        <Palette size={14} />
-                        {style.title}
-                        <X size={14} />
+                    <span className="cae-choice">
+                        <button type="button" title="更换风格" onClick={() => setPanel({ kind: "style" })}>
+                            <ChoiceImage src={style.imageUrl} />
+                            <span>{style.title}</span>
+                        </button>
+                        <button
+                            type="button"
+                            aria-label={`移除风格 ${style.title}`}
+                            onClick={() => {
+                                setStyle(undefined);
+                                closePanel();
+                            }}
+                        >
+                            <X size={14} />
+                        </button>
+                    </span>
+                )}
+                {example && !text.trim() && (
+                    <button type="button" className="cae-fill" onClick={() => fillExample(example)}>
+                        填入示例
                     </button>
                 )}
             </div>
             <textarea
                 ref={input}
                 aria-label="Agent 创作需求"
-                placeholder="说说你的创意，或上传参考图，让 Agent 帮你完成创作…"
+                placeholder={example ? `例如，${example}` : showSkills ? "写下创意，或输入 / 选择技能…" : "描述你的创意，或选择一种画面风格…"}
+                onFocus={() => setPanel(null)}
                 value={text}
                 maxLength={AGENT_PROMPT_MAX_CHARS}
                 disabled={busy}
@@ -242,6 +292,11 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
                     }
                 }}
                 onKeyDown={(e) => {
+                    if (e.key === "/" && !text && !e.nativeEvent.isComposing && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                        e.preventDefault();
+                        setPanel({ kind: showSkills ? "skill" : "style" });
+                        return;
+                    }
                     if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                         e.preventDefault();
                         if (text.trim() && !e.repeat) void start();
@@ -249,24 +304,27 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
                 }}
             />
             <div className="cae-tools">
-                {canUseSkills && (
-                    <button
-                        type="button"
-                        onClick={() => {
-                            if (login()) setSkillsOpen(true);
-                        }}
-                    >
+                <button
+                    className="cae-add"
+                    type="button"
+                    title="上传参考图，可拖入或粘贴"
+                    aria-label="上传参考图"
+                    disabled={busy || loadingAsset}
+                    onClick={() => {
+                        setPanel(null);
+                        if (login()) upload.current?.click();
+                    }}
+                >
+                    {loadingAsset ? <LoaderCircle className="animate-spin" /> : <Plus />}
+                </button>
+                {showSkills && (
+                    <button type="button" aria-expanded={panel?.kind === "skill"} onClick={() => (panel?.kind === "skill" ? closePanel() : setPanel({ kind: "skill" }))}>
                         <Zap />
                         技能
                         <ChevronDown />
                     </button>
                 )}
-                <button
-                    type="button"
-                    onClick={() => {
-                        if (login()) setStyleOpen(true);
-                    }}
-                >
+                <button type="button" aria-expanded={panel?.kind === "style"} onClick={() => (panel?.kind === "style" ? closePanel() : setPanel({ kind: "style" }))}>
                     <Palette />
                     风格
                     <ChevronDown />
@@ -274,6 +332,7 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
                 <button
                     type="button"
                     onClick={() => {
+                        setPanel(null);
                         if (login()) setPicker(true);
                     }}
                     disabled={loadingAsset}
@@ -286,22 +345,63 @@ export function CreationAgentEntry({ active = true }: { active?: boolean }) {
                     {busy ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
                 </button>
             </div>
+            <CreationAgentChooser
+                key={panel?.kind || "quick"}
+                panel={panel}
+                onPanel={(next) => (next ? setPanel(next) : closePanel())}
+                showSources={showSources}
+                showSkills={showSkills}
+                canUseSkills={canUseSkills}
+                skills={skills}
+                onSkill={selectSkill}
+                styleId={style?.id}
+                onStyle={(preset) => {
+                    setStyle(preset);
+                    closePanel();
+                }}
+                onExample={text.trim() ? undefined : fillExample}
+                onLibrary={(kind) => {
+                    setPanel(null);
+                    if (kind === "skill" && !login()) return;
+                    if (kind === "skill" && canUseSkills) setSkillsOpen(true);
+                    if (kind === "style") setStyleOpen(true);
+                }}
+            />
             {error && (
                 <p className="creation-agent-error" role="alert">
                     {error}
                 </p>
             )}
             <Suspense fallback={null}>
-                {canUseSkills && skillsOpen && <SkillPicker selected={skills} onChange={setSkills} onClose={() => setSkillsOpen(false)} />}
+                {canUseSkills && skillsOpen && (
+                    <SkillPicker
+                        selected={skills}
+                        onChange={setSkills}
+                        onClose={() => {
+                            setSkillsOpen(false);
+                            closePanel();
+                        }}
+                    />
+                )}
                 {styleOpen && (
                     <StylePicker
                         open
+                        gallery={homeStyles}
+                        requestLogin={
+                            userIdAtRender
+                                ? undefined
+                                : () => {
+                                      setStyleOpen(false);
+                                      login();
+                                  }
+                        }
                         value={style?.id}
                         currentProfile={style?.profile}
                         onClose={() => setStyleOpen(false)}
                         onSelect={(preset) => {
                             setStyle(preset);
                             setStyleOpen(false);
+                            closePanel();
                         }}
                     />
                 )}

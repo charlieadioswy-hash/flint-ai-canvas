@@ -4,6 +4,7 @@ import { Check, Clock3, Copy, Eye, Palette, Pencil, Plus, Search, SlidersHorizon
 import { App, Button, Input } from "antd";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { nanoid } from "nanoid";
+import "./style-gallery.css";
 
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
 import { StyleProfileEditorModal } from "@/components/canvas/style-profile-editor-modal";
@@ -480,6 +481,8 @@ type StyleLibraryItem = SystemStyleLibraryItem | UserStyleLibraryItem;
 type StyleEditorState = { profile: StyleProfileSnapshot; entityId?: string };
 
 type StyleCenterProps = {
+    gallery?: CanvasStylePreset[];
+    requestLogin?: () => void;
     open: boolean;
     value?: string;
     currentProfile?: StyleProfileSnapshot | null;
@@ -503,7 +506,7 @@ export function CanvasStyleManager() {
     return <StyleCenter open managing />;
 }
 
-function StyleCenter({ open, value, currentProfile, startInEditor = false, applying = false, managing = false, onClose, onSelect }: StyleCenterProps) {
+function StyleCenter({ open, gallery, requestLogin, value, currentProfile, startInEditor = false, applying = false, managing = false, onClose, onSelect }: StyleCenterProps) {
     const { message, modal } = App.useApp();
     const queryClient = useQueryClient();
     const theme = canvasThemes[useActiveTheme()];
@@ -514,7 +517,8 @@ function StyleCenter({ open, value, currentProfile, startInEditor = false, apply
     const [systemFavoriteIds, setSystemFavoriteIds] = useState<string[]>([]);
     const [recentIds, setRecentIds] = useState<string[]>([]);
     const [editor, setEditor] = useState<StyleEditorState | null>(null);
-    const profilesQuery = useQuery({ queryKey: ["style-profiles"], queryFn: listStyleProfiles, enabled: open });
+    const [focused, focus] = useState(value);
+    const profilesQuery = useQuery({ queryKey: ["style-profiles"], queryFn: listStyleProfiles, enabled: open && !requestLogin });
 
     useEffect(() => {
         if (!open) return;
@@ -528,13 +532,13 @@ function StyleCenter({ open, value, currentProfile, startInEditor = false, apply
 
     const userItems = useMemo<UserStyleLibraryItem[]>(
         () =>
-            (profilesQuery.data?.profiles || []).flatMap((entity) => {
+            (requestLogin ? [] : profilesQuery.data?.profiles || []).flatMap((entity) => {
                 const preset = userStylePreset(entity);
                 return preset ? [{ kind: "user" as const, preset, entity }] : [];
             }),
-        [profilesQuery.data?.profiles],
+        [profilesQuery.data?.profiles, requestLogin],
     );
-    const systemItems = useMemo<SystemStyleLibraryItem[]>(() => canvasStylePresets.map((preset) => ({ kind: "system", preset })), []);
+    const systemItems = useMemo<SystemStyleLibraryItem[]>(() => [...(gallery || []), ...canvasStylePresets].map((preset) => ({ kind: "system", preset })), [gallery]);
     const categories = useMemo(() => ["全部", ...Array.from(new Set(canvasStylePresets.map((preset) => preset.category)))], []);
 
     useEffect(() => {
@@ -562,12 +566,13 @@ function StyleCenter({ open, value, currentProfile, startInEditor = false, apply
                           ...userItems.filter((item) => item.kind === "user" && item.entity.lastUsedAt).sort((a, b) => String(b.entity.lastUsedAt).localeCompare(String(a.entity.lastUsedAt))),
                           ...recentIds.flatMap((id) => systemItems.filter((item) => item.preset.id === id)),
                       ];
-        if (tab === "system" && category !== "全部") source = source.filter((item) => item.preset.category === category);
+        if (gallery && tab === "system") source = source.filter(({ preset }) => (category === "经典" ? !gallery.includes(preset) : gallery.includes(preset) && (category === "全部" || preset.category === category)));
+        else if (tab === "system" && category !== "全部") source = source.filter((item) => item.preset.category === category);
         if (keyword) {
             source = source.filter(({ preset }) => [preset.title, preset.category, preset.description, ...preset.tags, ...(preset.aliases || [])].join(" ").toLocaleLowerCase("zh-CN").includes(keyword));
         }
         return source;
-    }, [category, query, recentIds, systemFavoriteIds, systemItems, tab, userItems]);
+    }, [category, query, recentIds, systemFavoriteIds, systemItems, tab, userItems, gallery]);
 
     const saveMutation = useMutation({
         mutationFn: ({ profile, apply }: { profile: StyleProfileSnapshot; apply: boolean }) =>
@@ -623,7 +628,108 @@ function StyleCenter({ open, value, currentProfile, startInEditor = false, apply
         modal.confirm({ title: `删除“${entity.name}”？`, content: "项目中已经保存的快照不会被删除，但该风格将从“我的风格”中移除。", okText: "删除", cancelText: "取消", okButtonProps: { danger: true }, onOk: () => deleteMutation.mutateAsync(entity.id) });
     }
 
-    const library = (
+    const current = visibleItems.find(({ preset }) => preset.id === focused) || visibleItems[0];
+    const favorite = current && (current.kind === "user" ? current.entity.favorite : systemFavoriteIds.includes(current.preset.id));
+    const library = gallery ? (
+        <div className="flint-styles">
+            <header>
+                <h2>风格库</h2>
+                <Input allowClear prefix={<Search size={16} />} value={query} placeholder="搜索风格、质感" aria-label="搜索当前风格库" onChange={(e) => setQuery(e.target.value)} />
+                <Button icon={<Plus size={16} />} onClick={requestLogin || createNewStyle}>
+                    自定义风格
+                </Button>
+            </header>
+            <nav aria-label="风格集合">
+                {(["system", "mine", "favorites", "recent"] as const).map((key, i) => (
+                    <button
+                        type="button"
+                        key={key}
+                        aria-pressed={tab === key}
+                        onClick={() => {
+                            if (key === "mine" && requestLogin) return requestLogin();
+                            setTab(key);
+                            setQuery("");
+                            setCategory("全部");
+                        }}
+                    >
+                        {["精选风格", "我的风格", "收藏", "最近使用"][i]}
+                    </button>
+                ))}
+            </nav>
+            <div className="flint-style-content">
+                <section>
+                    {tab === "system" && (
+                        <nav aria-label="风格分类">
+                            {["全部", ...new Set(gallery.map((p) => p.category)), "经典"].map((name) => (
+                                <button type="button" key={name} aria-pressed={category === name} onClick={() => setCategory(name)}>
+                                    {name}
+                                </button>
+                            ))}
+                        </nav>
+                    )}
+                    <div className="flint-style-grid" key={tab + category + query}>
+                        {visibleItems.map(({ preset: p }) => (
+                            <button type="button" key={p.id} aria-pressed={current?.preset.id === p.id} onClick={() => focus(p.id)}>
+                                <img src={p.imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" />
+                                <span>{p.title}</span>
+                                {value === p.id && <Check size={18} />}
+                            </button>
+                        ))}
+                    </div>
+                </section>
+                {current ? (
+                    <aside key={current.preset.id}>
+                        <img className="flint-style-image" src={current.preset.imageUrl} alt={current.preset.title} referrerPolicy="no-referrer" />
+                        <div className="flint-style-info">
+                            <div>
+                                <h3>{current.preset.title}</h3>
+                                <button
+                                    type="button"
+                                    aria-label={favorite ? "取消收藏" : "收藏风格"}
+                                    aria-pressed={!!favorite}
+                                    onClick={() => (current.kind === "user" ? favoriteMutation.mutate({ id: current.entity.id, favorite: !favorite }) : toggleSystemFavorite(current.preset.id))}
+                                >
+                                    <Star size={19} fill={favorite ? "currentColor" : "none"} />
+                                </button>
+                                {current.kind === "user" && (
+                                    <>
+                                        <button type="button" aria-label="编辑风格" onClick={() => setEditor({ profile: editableCopy(current.preset.profile!, current.entity.id), entityId: current.entity.id })}>
+                                            <Pencil size={16} />
+                                        </button>
+                                        <button type="button" aria-label="删除风格" onClick={() => confirmDelete(current.entity)}>
+                                            <Trash2 size={16} />
+                                        </button>
+                                    </>
+                                )}
+                            </div>
+                            <small>{current.preset.description}</small>
+                            <p>{current.preset.prompt}</p>
+                            {"credit" in current.preset && <small>示例图 · {String(current.preset.credit)} · CC BY 4.0</small>}
+                        </div>
+                        <footer>
+                            <Button onClick={requestLogin || (() => copyPreset(current.preset))} icon={<Copy size={14} />}>
+                                复制编辑
+                            </Button>
+                            <Button type="primary" onClick={() => selectItem(current)}>
+                                使用此风格
+                            </Button>
+                        </footer>
+                    </aside>
+                ) : (
+                    <div className="flint-style-empty">
+                        {query ? "当前分类没有匹配的风格" : tab === "mine" ? (profilesQuery.isLoading ? "正在加载…" : profilesQuery.isError ? "加载失败" : "还没有自定义风格") : tab === "favorites" ? "点击星标收藏喜欢的风格" : "尚未使用风格库中的风格"}
+                        {query ? (
+                            <Button onClick={() => setQuery("")}>清空搜索</Button>
+                        ) : tab === "mine" ? (
+                            <Button onClick={() => (profilesQuery.isError ? void profilesQuery.refetch() : createNewStyle())}>{profilesQuery.isError ? "重试" : "新建风格"}</Button>
+                        ) : (
+                            <Button onClick={() => setTab("system")}>浏览精选</Button>
+                        )}
+                    </div>
+                )}
+            </div>
+        </div>
+    ) : (
         <div className="canvas-style-center-shell flex min-h-0 flex-col overflow-hidden" style={{ color: theme.node.text, background: theme.node.panel, height: managing ? "100%" : undefined }}>
             <header className={`flex min-h-16 flex-col gap-3 border-b px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 ${managing ? "" : "pr-12 sm:pr-14"}`} style={{ borderColor: theme.node.stroke }}>
                 <div className="min-w-0">
@@ -716,7 +822,16 @@ function StyleCenter({ open, value, currentProfile, startInEditor = false, apply
             {managing ? (
                 library
             ) : (
-                <AppModal rootClassName="canvas-style-picker-modal" open={open} title={null} footer={null} centered width="min(1240px, calc(100vw - 24px))" onCancel={onClose} flush>
+                <AppModal
+                    rootClassName={gallery ? "flint-style-dialog" : "canvas-style-picker-modal"}
+                    open={open}
+                    title={null}
+                    footer={null}
+                    centered
+                    width={gallery ? "min(1120px, calc(100vw - 24px))" : "min(1240px, calc(100vw - 24px))"}
+                    onCancel={onClose}
+                    flush
+                >
                     {library}
                 </AppModal>
             )}

@@ -10,6 +10,8 @@ import { canvasResourceMentionToken, type CanvasResourceReference } from "@/lib/
 import { agentPageContextKey, isAgentPageContext, type AgentPageContext } from "@/lib/agent-page-context";
 
 export const AGENT_OUTBOX_MAX_ITEMS = 5;
+/** 首页与画布共用的对话固定技能上限。 */
+export const AGENT_PINNED_SKILL_LIMIT = 8;
 /** 与后端 validateCloudAgentRequest 的提示词上限一致。 */
 export const AGENT_PROMPT_MAX_CHARS = 16000;
 /** 与后端 cloudAgentInterjectionMaxRunes 一致。 */
