@@ -195,8 +195,9 @@ test("首次可手写精修提示词并切换画面调整，AI 建议不会覆�
     expect(findButton("提交精修").disabled).toBe(true);
     await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="评估文本模型"]')!.click());
     const alternate = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="listbox"] button')).find((option) => option.textContent?.includes("新评估模型"));
+    expect(alternate?.getAttribute("role")).toBe("option");
     await act(async () => alternate!.click());
-    await act(async () => document.querySelector<HTMLButtonElement>('[role="option"]')!.click());
+    expect(document.querySelector('[role="listbox"]')).toBeNull();
     expect(host.textContent).toContain("新评估模型");
     await act(async () => findButton("重试上次对位与校对").click());
     expect(submissions.slice(1)).toEqual([textModels[1]]);
