@@ -136,6 +136,14 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
                     ) : (
                         restorePrompt !== undefined && !controls.optimizeBeforeGeneration && <p className="screen-creation-hint">生成时使用当前提示词。若修改过分步描述或参考图，可恢复分步描述后重新优化。</p>
                     )}
+                    {controls.previousPrompts && (
+                        <details className="screen-wizard-details">
+                            <summary>查看本次优化前的原稿</summary>
+                            <p className="screen-wizard-prompt">{controls.previousPrompts.positive}</p>
+                            {controls.previousPrompts.negative && <p className="screen-wizard-prompt">负向提示词　{controls.previousPrompts.negative}</p>}
+                        </details>
+                    )}
+                    {controls.promptIssue && <p role="alert">{controls.promptIssue}</p>}
                     <ScreenWizardPromptEditor
                         draft={Boolean(cached || controls.optimizeBeforeGeneration)}
                         restorePrompt={restorePrompt}

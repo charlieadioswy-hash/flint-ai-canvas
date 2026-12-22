@@ -74,22 +74,22 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
     if (pending.outcome) throw new Error("精修检查点缺少待提交的提示词");
 
     const previous = screenRefinementEditTarget(run);
-    let rawImage = pending.rawImage;
-    if (!rawImage) {
-        const operationId = operationID("edit", pending.round);
-        rawImage = run.manual
-            ? await dependencies.edit(config, run.imageModel, { ...input, manual: run.manual, editMode: run.editMode, referenceMode: run.referenceMode, operationId, current: previous, editPrompt: pending.editPrompt }, signal)
-            : await dependencies.recoverEdit({ projectId: input.projectId, operationId }, signal);
-        if (!rawImage) {
-            // The automatic workflow saved a pending round before submitting the image request.
-            await checkpoint({ ...run, status: "awaiting-prompt", rounds: run.rounds.slice(0, -1), plan: { summary: run.summary ?? "", editPrompt: pending.editPrompt } });
-            return run;
-        }
-        pending = { ...pending, rawImage, imageModel: run.imageModel, createdAt: new Date().toISOString() };
-        await checkpoint(updateRound(pending));
-    }
     let image = pending.image;
     if (!image) {
+        let rawImage = pending.rawImage;
+        if (!rawImage) {
+            const operationId = operationID("edit", pending.round);
+            rawImage = run.manual
+                ? await dependencies.edit(config, run.imageModel, { ...input, manual: run.manual, editMode: run.editMode, referenceMode: run.referenceMode, operationId, current: previous, editPrompt: pending.editPrompt }, signal)
+                : await dependencies.recoverEdit({ projectId: input.projectId, operationId }, signal);
+            if (!rawImage) {
+                // The automatic workflow saved a pending round before submitting the image request.
+                await checkpoint({ ...run, status: "awaiting-prompt", rounds: run.rounds.slice(0, -1), plan: { summary: run.summary ?? "", editPrompt: pending.editPrompt } });
+                return run;
+            }
+            pending = { ...pending, rawImage, imageModel: run.imageModel, createdAt: new Date().toISOString() };
+            await checkpoint(updateRound(pending));
+        }
         try {
             const presets = modelCapabilityConfigFor(config, pending.imageModel || run.imageModel).image?.size.presets;
             image = await dependencies.register({ original: run.base, candidate: rawImage, uv: input.uv, mask: input.mask, frame: input.frame, presets }, signal);

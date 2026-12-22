@@ -45,6 +45,7 @@ export type ScreenCreationRefinement = {
     onStart: (selection: RefinementSelection) => void;
     onSubmitPrompt: (prompt: string, selection: RefinementSelection) => void;
     onResume: () => void;
+    onEndRound?: () => void;
     retryTextModels?: string[];
     onRetryRegistration?: (textModel: string) => void;
     replacement?: {
@@ -118,6 +119,8 @@ export type ScreenCreationWorkspaceProps = {
     automaticPrompt?: string;
     optimizeBeforeGeneration?: boolean;
     cachedOptimization?: { positive: string; negative: string };
+    promptIssue?: string;
+    previousPrompts?: { positive: string; negative: string };
     promptOptimizationUnavailableReason?: string;
     promptOptimizationPicker?: { config: AiConfig; value: string; choices: string[]; requirements?: ModelRequirements; onChange: (model: string) => void };
     promptOptimization?: {

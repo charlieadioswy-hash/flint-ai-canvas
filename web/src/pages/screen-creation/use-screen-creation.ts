@@ -10,6 +10,7 @@ import { emptyScreenWizardFields, screenWizardAutomaticPrompt, screenWizardPromp
 import type { ScreenUVGeometry } from "@/lib/canvas/irregular-screen-geometry";
 import {
     applyScreenGenerationCompletion,
+    pendingScreenRefinementStage,
     screenDraftImage,
     screenRefinementPrompt,
     screenRefinementRoundId,
@@ -22,7 +23,7 @@ import {
 import { prepareScreenUV, prepareScreenSubject, prepareScreenDisplayMask } from "./screen-wizard-media";
 import { forkScreenProjectDraft, switchScreenProjectDraft, setScreenProjectDelivery, updateScreenProjectDraft, updateScreenProjectRefinement } from "./screen-project-storage";
 import { exportScreenVersion } from "./screen-delivery";
-import { screenWizardLiblibPromptError, screenWizardEffectivePrompt, screenWizardLiblibPromptLengthError, screenWizardLiblibTriggerError } from "./screen-wizard-prompt-optimization";
+import { ScreenPromptTooLongError, screenWizardLiblibPromptError, screenWizardEffectivePrompt, screenWizardLiblibPromptLengthError, screenWizardLiblibTriggerError } from "./screen-wizard-prompt-optimization";
 import { hasScreenPromptChinese } from "./screen-wizard-prompt-translation";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, screenPromptOptimizationRequirements, type ScreenPromptOptimizationTracking, type ScreenPromptReferenceRole } from "./screen-wizard-prompt-task";
 import { screenProjectVersionNodes } from "./screen-project-library";
@@ -201,6 +202,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const [optimizingPrompt, setOptimizingPrompt] = useState(false);
     const [optimizedPrompt, setOptimizedPrompt] = useState<{ context: string; input: ScreenPrompts; output: ScreenPrompts }>();
     const [optimizedPromptFingerprint, setOptimizedPromptFingerprint] = useState<string>();
+    const [oversizedDraft, setOversizedDraft] = useState<{ original: ScreenPrompts; reason?: string }>();
     const [uploading, setUploading] = useState(false);
     const [loading, setLoading] = useState(Boolean(canvasId));
     const [loadFailed, setLoadFailed] = useState(false);
@@ -259,6 +261,7 @@ export function useScreenCreation(): ScreenStudioProps {
         delete fields.referenceMode;
         setFields(fields);
         setOptimizedPromptFingerprint(draft.optimizedPromptFingerprint);
+        setOversizedDraft(draft.promptBeforeOverflow ? { original: draft.promptBeforeOverflow } : undefined);
         setStep(draft.step);
         setCompleted(draft.completedSteps || []);
         setDeliveryWidth(draft.deliveryWidth || 1280);
@@ -293,6 +296,7 @@ export function useScreenCreation(): ScreenStudioProps {
         setBusy(false);
         setOptimizingPrompt(false);
         setOptimizedPrompt(undefined);
+        setOversizedDraft(undefined);
         setOptimizedPromptFingerprint(undefined);
         setUploading(false);
         setLoadFailed(false);
@@ -661,7 +665,7 @@ export function useScreenCreation(): ScreenStudioProps {
             ? {
                   sceneContext: optimizationSceneContext,
                   context: JSON.stringify([userId, canvasId, draftKey.current, optimizationModel.model, optimizationModel.referenceRoles, optimizationSceneContext]),
-                  hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => referenceLabels[role]).join("、")}` : ""}优化。`,
+                  hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => referenceLabels[role]).join("、")}` : ""}优化。${protocol === "liblib-image" ? "英文提示词超长时会自动精简一次，可能额外消耗文本积分。" : ""}`,
                   run: async (input: ScreenPrompts, requestSignal: AbortSignal, automatic?: { projectId?: string }) => {
                       const signal = AbortSignal.any([requestSignal, workingSignal]);
                       signal.throwIfAborted();
@@ -715,6 +719,16 @@ export function useScreenCreation(): ScreenStudioProps {
               }
             : undefined;
     const optimizationContext = promptOptimization?.context;
+    const recordLongPrompt = (failure: ScreenPromptTooLongError) => {
+        if (!promptOptimization) return;
+        const { positive, negative } = failure.prompts;
+        // Save as an edited result so shortening it by hand does not trigger another paid optimization.
+        setOptimizedPrompt(undefined);
+        setOptimizedPromptFingerprint(screenPromptFingerprint(promptOptimization.sceneContext, { positive: screenGenerationText(positive), negative }));
+        setOversizedDraft({ original: editorPrompts, reason: failure.message });
+        setError("");
+        setStatusText("");
+    };
     const manuallyOptimized = Boolean(optimizedPromptFingerprint && optimizationSceneContext && optimizedPromptFingerprint === screenPromptFingerprint(optimizationSceneContext, generationPrompts));
     const needsEnglish = protocol === "liblib-image" && (hasScreenPromptChinese(generationPrompts.positive) || hasScreenPromptChinese(generationPrompts.negative));
     // Once the editor has applied an optimization, later edits are the user's final copy.
@@ -741,6 +755,7 @@ export function useScreenCreation(): ScreenStudioProps {
         step,
         fields,
         ...(optimizedPromptFingerprint ? { optimizedPromptFingerprint } : {}),
+        ...(oversizedDraft ? { promptBeforeOverflow: oversizedDraft.original } : {}),
         completedSteps,
         model,
         size,
@@ -922,6 +937,12 @@ export function useScreenCreation(): ScreenStudioProps {
                     signal.throwIfAborted();
                     setOptimizedPrompt({ context: promptOptimization.context, input: editorPrompts, output: input });
                 } catch (failure) {
+                    if (!signal.aborted && session.isActive() && failure instanceof ScreenPromptTooLongError) {
+                        recordLongPrompt(failure);
+                        changeFields({ promptOverride: failure.prompts.positive, manualPrompt: true });
+                        setAdvancedValue((previous) => ({ ...previous, negativePrompt: failure.prompts.negative }));
+                        return;
+                    }
                     throw new Error(signal.aborted ? "生成输入已更新，请核对后重新生成" : `提示词优化失败。${errorText(failure)}`, { cause: failure });
                 }
             }
@@ -1044,11 +1065,11 @@ export function useScreenCreation(): ScreenStudioProps {
         } else setSelectedResultId(id);
     };
     type RefinementModels = Parameters<ScreenCreationRefinement["onStart"]>[0];
-    const refine = async (selection?: ({ action: "start" } & RefinementModels) | ({ action: "submit"; prompt: string } & RefinementModels) | { action: "replace"; model: string } | { action: "register"; textModel: string }) => {
+    const refine = async (selection?: ({ action: "start" } & RefinementModels) | ({ action: "submit"; prompt: string } & RefinementModels) | { action: "replace"; model: string } | { action: "register"; textModel: string } | { action: "end" }) => {
         const session = lifetime.current;
-        if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || needsRecovery) return;
-        if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame || !refinementOptions) return;
-        if (selection?.action !== "register" && refinementUnavailable) return;
+        if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || !refinementBase?.storageKey) return;
+        const ending = selection?.action === "end";
+        if (!ending && (needsRecovery || (selection?.action !== "register" && refinementUnavailable))) return;
         if (!selection && refinementRun?.status !== "running") return;
         const baseId = refinementBase.id;
         const signal = session.signal;
@@ -1056,7 +1077,7 @@ export function useScreenCreation(): ScreenStudioProps {
         lock.current = token;
         setBusy(true);
         setError("");
-        setStatusText(selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、线稿图与创作要求…");
+        setStatusText(ending ? "正在保存精修进度…" : selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、线稿图与创作要求…");
         let activeRun: ScreenRefinementRun | undefined;
         const saveCheckpoint = async (previous: ScreenRefinementRun | undefined, next: ScreenRefinementRun) => {
             session.assertActive();
@@ -1072,6 +1093,14 @@ export function useScreenCreation(): ScreenStudioProps {
             // Flush asset promotion before freezing resource keys for idempotent task requests.
             await saveRemoteUserDataNow(canvasId);
             session.assertActive();
+            if (ending) {
+                if (!refinementRun || !pendingScreenRefinementStage(refinementRun)) throw new Error("本轮尚无可保留的精修图");
+                await saveCheckpoint(refinementRun, { ...refinementRun, status: "stopped", plan: undefined, summary: "已保留精修图和提示词，可修改后重新提交。" });
+                setRefinementModelIssue(undefined);
+                setStatusText("");
+                return;
+            }
+            if (!refinementDraft?.uv || !refinementFrame || !refinementOptions) throw new Error("请重新选择可精修的底图");
             const synced = useCanvasStore.getState().openProject(canvasId);
             const savedBase = synced?.nodes.find((node) => screenVersionId(node) === baseId && node.metadata?.status === "success")?.metadata;
             const savedSnapshot = savedBase?.screenVersionSnapshot;
@@ -1150,7 +1179,11 @@ export function useScreenCreation(): ScreenStudioProps {
             }
         } catch (failure) {
             if (!session.isActive()) return;
-            setError(errorText(failure));
+            const stage = pendingScreenRefinementStage(activeRun);
+            const reason = errorText(failure);
+            if (ending && activeRun?.status === "stopped") setError(`本轮已在本地结束，云端保存失败。${reason}`);
+            else if (stage) setError(`${stage === "registration" ? "对位" : "校对"}阶段中断。${reason}`);
+            else setError(reason);
             setStatusText("");
             if (activeRun?.status === "running" && failure instanceof ScreenRefinementModelUnavailableError) {
                 setRefinementModelIssue({ baseId, checkpoint: activeRun, capability: failure.capability });
@@ -1195,7 +1228,10 @@ export function useScreenCreation(): ScreenStudioProps {
     };
     const changeFields = (patch: Partial<ScreenWizardFields>) => {
         setFields((previous) => ({ ...previous, ...patch }));
-        if (patch.manualPrompt === false) setOptimizedPromptFingerprint(undefined);
+        if (patch.manualPrompt === false) {
+            setOptimizedPromptFingerprint(undefined);
+            setOversizedDraft(undefined);
+        }
         // Agent 可在任意步骤补充描述，不影响已确认的屏幕结构。
         const styles = ["productionStyle", "styleTags", "visualStyle"];
         const keys = Object.keys(patch);
@@ -1312,6 +1348,7 @@ export function useScreenCreation(): ScreenStudioProps {
                       onStart: (models) => void refine({ action: "start", ...models }),
                       onSubmitPrompt: (prompt, models) => void refine({ action: "submit", prompt, ...models }),
                       onResume: () => void refine(),
+                      onEndRound: pendingScreenRefinementStage(refinementRun) ? () => void refine({ action: "end" }) : undefined,
                       retryTextModels,
                       onRetryRegistration: retryTextModels?.length ? (textModel) => void refine({ action: "register", textModel }) : undefined,
                       replacement: modelIssue ? { capability: modelIssue.capability, models: replacementModels, onReplace: (model) => void refine({ action: "replace", model }) } : undefined,
@@ -1371,6 +1408,8 @@ export function useScreenCreation(): ScreenStudioProps {
         automaticPrompt,
         optimizeBeforeGeneration,
         cachedOptimization: needsRecovery ? undefined : currentOptimization?.output,
+        promptIssue: !needsRecovery && useEditorText && promptIssue ? (manuallyOptimized && oversizedDraft?.reason) || promptIssue : undefined,
+        previousPrompts: protocol === "liblib-image" && fields.manualPrompt ? oversizedDraft?.original : undefined,
         promptOptimizationUnavailableReason: promptOptimizationIssue || undefined,
         promptOptimizationPicker: {
             config: baseConfig,
@@ -1391,8 +1430,15 @@ export function useScreenCreation(): ScreenStudioProps {
                     const output = await promptOptimization.run(input, signal);
                     signal.throwIfAborted();
                     session.assertActive();
+                    setOversizedDraft(undefined);
                     setOptimizedPromptFingerprint(screenPromptFingerprint(promptOptimization.sceneContext, { ...output, positive: screenGenerationText(output.positive) }));
                     return output;
+                } catch (failure) {
+                    if (!signal.aborted && session.isActive() && failure instanceof ScreenPromptTooLongError) {
+                        recordLongPrompt(failure);
+                        return failure.prompts;
+                    }
+                    throw failure;
                 } finally {
                     if (lock.current === token) {
                         lock.current = null;

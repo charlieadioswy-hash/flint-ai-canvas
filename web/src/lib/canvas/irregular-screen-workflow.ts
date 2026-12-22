@@ -35,7 +35,7 @@ export type ScreenRefinementRun = {
     textModel: string;
     base: IrregularScreenImage;
     rounds: ScreenRefinementRound[];
-    status: "running" | "awaiting-prompt" | "complete" | "failed";
+    status: "running" | "awaiting-prompt" | "complete" | "failed" | "stopped";
     summary?: string;
     plan?: { summary: string; editPrompt: string };
     bestRound?: number;
@@ -43,6 +43,13 @@ export type ScreenRefinementRun = {
 
 export function screenRefinementPrompt(run: ScreenRefinementRun | undefined) {
     return run?.rounds.at(-1)?.editPrompt ?? run?.plan?.editPrompt ?? "";
+}
+
+export function pendingScreenRefinementStage(run?: ScreenRefinementRun) {
+    const round = run?.rounds.at(-1);
+    if (run?.status !== "running" || !round || round.outcome) return;
+    if (round.image) return "review";
+    if (round.rawImage) return "registration";
 }
 
 export function screenRefinementRoundId(baseVersionId: string, round: number, runId?: string) {
@@ -53,6 +60,7 @@ export type ScreenProjectDraft = {
     step: ScreenProjectStep;
     fields: ScreenWizardFields;
     optimizedPromptFingerprint?: string;
+    promptBeforeOverflow?: { positive: string; negative: string };
     completedSteps?: ScreenProjectStep[];
     model: string;
     size?: string;

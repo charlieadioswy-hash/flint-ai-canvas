@@ -2,6 +2,7 @@ import { expect, mock, spyOn, test } from "bun:test";
 import { AxiosError } from "axios";
 import { emptyScreenWizardFields } from "../src/lib/canvas/irregular-screen-fields";
 import { runScreenAgentTurn, ScreenAgentPendingError, type ScreenAgentTurnInput } from "../src/pages/screen-creation/screen-agent-task";
+import { ScreenPromptTooLongError } from "../src/pages/screen-creation/screen-wizard-prompt-optimization";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
 import { runBackendGenerationTask } from "../src/services/api/generation-task";
 import { ApiError, apiClient } from "../src/services/api/request";
@@ -511,6 +512,94 @@ test("a submission conflict recovers only a text task with the exact operation a
         expect(submit).toHaveBeenCalledTimes(3);
     } finally {
         apiClient.defaults.adapter = originalAdapter;
+        wait.mockRestore();
+    }
+});
+
+const liblibInput = {
+    positive: "未来机车",
+    negative: "模糊",
+    structure: "uv" as const,
+    supportsNegative: true,
+    reservedPositiveCharacters: 157,
+    composeImagePositive: (positive: string) => ["A".repeat(155), positive].filter(Boolean).join("\n\n"),
+    triggerWords: ["X".repeat(31), "Y".repeat(9)],
+};
+const oversized = { positive: "a".repeat(1875), negative: "blur" };
+
+test("英文超长只追加一次纯文字精简，按结构和触发词预留后的长度验收", async () => {
+    const prepare = mock(async () => ({ storageKey: "resource:uv", url: "", width: 1280, height: 720 }));
+    const shortened = { positive: "a".repeat(1801), negative: "blur" };
+    const run = mock(async (_options: Parameters<typeof runBackendGenerationTask>[0]) => ({ text: JSON.stringify({ ...shortened, negative: "unexpected change" }) }));
+    run.mockResolvedValueOnce({ text: JSON.stringify(oversized) });
+    const result = await optimizeScreenWizardPrompts(config, vision, liblibInput, [{ role: "structure", prepare }], new AbortController().signal, run);
+    expect(result).toEqual(shortened);
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[1][0]).toMatchObject({ mode: "text", referenceImages: [], config: { model: vision }, metadata: { source: "irregular-screen-prompt-shorten" } });
+    expect(run.mock.calls[1][0].prompt).toContain("1801 characters");
+    expect(run.mock.calls[1][0].prompt).toContain(oversized.positive);
+});
+
+test("仅负向超长时保留已合规的正向正文，取消精简时不回填过期结果", async () => {
+    const original = { positive: "One motorcycle.", negative: "x".repeat(2001) };
+    const controller = new AbortController();
+    const run = mock(async () => ({ text: JSON.stringify(original) }));
+    const optimize = () => optimizeScreenWizardPrompts(config, plain, liblibInput, [], controller.signal, run);
+    run.mockResolvedValueOnce({ text: JSON.stringify(original) }).mockResolvedValueOnce({ text: JSON.stringify({ positive: "Two cars.", negative: "No blur." }) });
+    expect(await optimize()).toEqual({ positive: original.positive, negative: "No blur." });
+    run.mockResolvedValueOnce({ text: JSON.stringify(original) }).mockImplementationOnce(async () => {
+        controller.abort(new Error("输入已更改"));
+        throw new Error("取消请求");
+    });
+    await expect(optimize()).rejects.toThrow("输入已更改");
+    expect(run).toHaveBeenCalledTimes(4);
+});
+
+test("再次超限或精简请求失败时保留可编辑英文稿，原始返回格式错误时不重试", async () => {
+    const after = { positive: "b".repeat(1840), negative: "blur" };
+    const run = mock(async () => ({ text: "invalid" }));
+    const optimize = () => optimizeScreenWizardPrompts(config, plain, liblibInput, [], new AbortController().signal, run);
+    run.mockResolvedValueOnce({ text: JSON.stringify(oversized) }).mockResolvedValueOnce({ text: JSON.stringify(after) });
+    const error = await optimize().catch((failure) => failure);
+    expect(error).toBeInstanceOf(ScreenPromptTooLongError);
+    expect(error.prompts).toEqual(after);
+    expect(error.message).toContain("精简 39 个字符");
+    expect(run).toHaveBeenCalledTimes(2);
+    run.mockResolvedValueOnce({ text: JSON.stringify(oversized) }).mockRejectedValueOnce(new Error("请求超时"));
+    const timeout = await optimize().catch((failure) => failure);
+    expect(timeout.prompts).toEqual(oversized);
+    expect(timeout.message).toContain("请求超时");
+    expect(timeout.message).toContain("精简 74 个字符");
+    expect(run).toHaveBeenCalledTimes(4);
+    await expect(optimize()).rejects.toThrow("格式无效");
+    expect(run).toHaveBeenCalledTimes(5);
+});
+
+test("自动优化恢复超长结果后复用同项目精简任务，不再次请求优化或精简", async () => {
+    const tracking = { projectId: "screen", clientOperationId: "screen-prompt-overflow", resume: true, retryFailed: true };
+    const completed: GenerationTask = { ...tracking, type: "canvas_text", id: "original", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "", resultJson: JSON.stringify({ text: JSON.stringify(oversized) }) };
+    const tasks = new Map([[tracking.clientOperationId, completed]]);
+    const lookup = spyOn(taskCenter, "findGenerationTaskByClientOperation").mockImplementation(async (projectId, operationId) => {
+        expect(projectId).toBe(tracking.projectId);
+        return tasks.get(operationId);
+    });
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockImplementation(async (_id, options) => options!.initialTask!);
+    const output = { positive: "A future motorcycle.", negative: "blur" };
+    const run = mock(async ({ clientOperationId, projectId }: Parameters<typeof runBackendGenerationTask>[0]) => {
+        expect(clientOperationId).toBeTruthy();
+        expect(clientOperationId).not.toBe(tracking.clientOperationId);
+        expect(projectId).toBe(tracking.projectId);
+        const result = { text: JSON.stringify(output) };
+        tasks.set(clientOperationId!, { ...completed, clientOperationId, id: "shortened", resultJson: JSON.stringify(result) });
+        return result;
+    });
+    try {
+        for (let attempt = 0; attempt < 2; attempt++) expect(await optimizeScreenWizardPrompts(config, plain, liblibInput, [], new AbortController().signal, run, tracking)).toEqual(output);
+        expect(run).toHaveBeenCalledTimes(1);
+        expect(wait.mock.calls.at(-1)?.[0]).toBe("shortened");
+    } finally {
+        lookup.mockRestore();
         wait.mockRestore();
     }
 });

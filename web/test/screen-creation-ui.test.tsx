@@ -533,20 +533,41 @@ test("refinement round status distinguishes active generation and review from sa
     const image = { storageKey: "resource:base", width: 1280, height: 720 };
     const base = { id: "base", url: "blob:base", snapshot: { draft, prompt: "Original", modelLabel: "F.1", createdAt: "2026-12-01" } };
     const pending = { round: 1, editPrompt: "Refine" };
-    for (const [round, active, paused] of [
-        [pending, "生成中", "等待生成"],
-        [{ ...pending, rawImage: { ...image, storageKey: "resource:raw" } }, "校对中", "待校对"],
+    const rawImage = { ...image, storageKey: "resource:raw" };
+    for (const [round, active, paused, resume] of [
+        [pending, "生成中", "等待生成", "继续精修"],
+        [{ ...pending, rawImage }, "对位中", "待对位", "继续对位与校对"],
+        [{ ...pending, rawImage, image }, "校对中", "待校对", "继续校对"],
     ] as const) {
         const run: ScreenRefinementRun = { base: image, imageModel: "image", textModel: "vision", status: "running", rounds: [round] };
-        const refinement = { ...refinementFixture(), models: [], textModels: [], run };
+        const refinement = { ...refinementFixture(), models: [], textModels: [], run, onEndRound: noop };
         for (const [busy, label] of [
             [true, active],
             [false, paused],
         ] as const) {
             const markup = render({ step: 5, results: [base], selectedResultId: base.id, refinement, busy });
             expect(markup).toContain(`<strong>第 1 轮</strong> · ${label}`);
+            expect(markup.includes("结束本轮并修改")).toBe(!busy && round !== pending);
+            if (!busy) expect(buttonAttributes(markup, resume)).not.toContain("disabled");
         }
     }
+    const review = { step: 5 as const, results: [base], selectedResultId: base.id };
+    const run: ScreenRefinementRun = { base: image, imageModel: "image", textModel: "vision", status: "running", rounds: [{ ...pending, rawImage, image }] };
+    const refinement = { ...refinementFixture(), run, onEndRound: noop };
+    const unavailable = render({ ...review, refinement: { ...refinement, unavailableReason: "模型下线", replacement: { capability: "text", models: refinement.textModels, onReplace: noop } } });
+    expect(buttonAttributes(unavailable, "结束本轮并修改")).not.toContain("disabled");
+    expect(unavailable).toContain("已提交的校对任务不会取消");
+    const stopped = render({ ...review, refinement: { ...refinement, run: { ...run, status: "stopped" } } });
+    expect(stopped).toContain("本轮已结束");
+    expect(stopped).toContain("未校对");
+    expect(stopped).not.toContain("结束本轮并修改");
+    expect(stopped).toMatch(/<textarea(?![^>]*readonly)[^>]*>Refine<\/textarea>/i);
+    expect(buttonAttributes(stopped, "提交精修")).not.toContain("disabled");
+    const unreviewed = { ...base, id: "round", refinementBaseId: base.id, refinementRound: 1, refinementRawOnly: true };
+    const preview = render({ ...review, results: [unreviewed, base], selectedResultId: unreviewed.id, refinement: { ...refinement, run: { ...run, status: "stopped", rounds: [{ ...pending, rawImage }] } } });
+    expect(preview).toContain("下载此轮成图");
+    expect(preview).not.toContain("选定此版并导出");
+    expect(preview).not.toContain("将此版带入画布");
 });
 
 test("version review shows only the active base's refinement thumbnails below its preview", () => {
