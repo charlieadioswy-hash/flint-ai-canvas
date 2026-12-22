@@ -23,7 +23,7 @@ import { cropDataUrl, splitDataUrl, upscaleDataUrl } from "@/lib/canvas/canvas-i
 import { isValidGridSplit, layoutGridSplitCells } from "@/lib/canvas/canvas-grid-split";
 import { audioMetadata, buildSourceImageLayerNodeResult, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { commitProducedModel } from "@/lib/canvas/produced-model";
-import { findAvailableGenerationGroupPosition, imageGenerationChildPosition, imageGenerationGroupSize } from "@/lib/canvas/canvas-generation-layout";
+import { findAvailableGenerationGroupPosition, imageGenerationChildPosition, layoutPendingImageBatch } from "@/lib/canvas/canvas-generation-layout";
 import { canvasGenerationPromptMetadata } from "@/lib/canvas/canvas-generation-submission";
 import { cancelIncompleteImageBatch, reconcileImageBatchRoot } from "@/lib/canvas/canvas-image-batch-retry";
 import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
@@ -840,7 +840,7 @@ export function useCanvasMediaTools({
             const targetIds = requestedCount > 1 ? childIds : [rootId];
             const imageSize = { width: node.width, height: node.height };
             const preferredPosition = { x: node.position.x + node.width + 96, y: node.position.y };
-            const rootPosition = findAvailableGenerationGroupPosition(nodesRef.current, preferredPosition, imageGenerationGroupSize(imageSize, imageSize, childIds.length));
+            const { rootPosition, childPositions } = layoutPendingImageBatch(nodesRef.current, preferredPosition, imageSize, childIds.length, "region");
             const rootNode: CanvasNodeData = {
                 id: rootId,
                 type: CanvasNodeType.Image,
@@ -863,7 +863,7 @@ export function useCanvasMediaTools({
                 id,
                 type: CanvasNodeType.Image,
                 title: translate("canvasPage.mediaTools.titleIndexed", { title: userPrompt.slice(0, 28) || translate("canvasPage.mediaTools.regionEditResult"), index: index + 1 }),
-                position: imageGenerationChildPosition(rootNode.position, rootNode.width, imageSize, index),
+                position: childPositions[index],
                 width: node.width,
                 height: node.height,
                 metadata: {
@@ -922,11 +922,8 @@ export function useCanvasMediaTools({
                 );
                 if (controller.signal.aborted) {
                     setNodes((current) => {
-                        const cancelled = cancelIncompleteImageBatch(rootId, childIds, current, []);
-                        if (cancelled.removedIds.length) {
-                            const removed = new Set(cancelled.removedIds);
-                            setConnections((connections) => connections.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)));
-                        }
+                        const cancelled = cancelIncompleteImageBatch(rootId, childIds, current);
+                        setConnections(cancelled.updateConnections);
                         return cancelled.nodes.map((item) => {
                             if (item.id !== rootId) return item;
                             if (item.metadata?.content) return item;

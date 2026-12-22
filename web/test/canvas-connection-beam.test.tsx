@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { CanvasConnectionBeam, ConnectionPath } from "../src/components/canvas/canvas-connections";
 import { CANVAS_CONNECTION_STROKE_WIDTH, canvasThemes } from "../src/lib/canvas-theme";
 import { CanvasNodeType } from "../src/types/canvas";
+import { imageBatchDashPattern } from "../src/lib/canvas/canvas-image-batch";
 
 const from = { id: "from", title: "来源", type: CanvasNodeType.Text, position: { x: 0, y: 0 }, width: 200, height: 100 };
 const to = { ...from, id: "to", position: { x: 500, y: 200 } };
@@ -22,6 +23,31 @@ test("dragging hides static beams while preserving the connection hit target", (
     expect(markup).not.toContain("data-connection-beam");
     expect(markup).toContain('data-connection-id="edge"');
     expect(markup).toContain('stroke-width="16"');
+});
+
+test("普通多图分组始终用虚线，保留完整命中区域，悬停高亮不叠加参考图流光", () => {
+    const root = { ...from, type: CanvasNodeType.Image, metadata: { isBatchRoot: true } };
+    const child = { ...to, type: CanvasNodeType.Image, metadata: { batchRootId: root.id } };
+    const full = renderToStaticMarkup(<ConnectionPath connection={connection} from={root} to={child} active={false} onSelect={() => {}} />);
+    const active = renderToStaticMarkup(<ConnectionPath connection={connection} from={root} to={child} active visualMode="hover-only" onSelect={() => {}} />);
+    for (const markup of [full, active]) {
+        expect(markup).toContain('stroke-dasharray="6 5"');
+        expect(markup).toContain('stroke-width="16"');
+        expect(markup).not.toContain("data-connection-beam");
+    }
+    expect(imageBatchDashPattern(0.5)).toEqual([12, 10]);
+    const dragging = renderToStaticMarkup(<ConnectionPath connection={connection} from={root} to={child} active hideVisual onSelect={() => {}} />);
+    expect(dragging).not.toContain("stroke-dasharray");
+    expect(dragging).toContain('data-connection-id="edge"');
+});
+
+test("子图直接参考和图层组仍用实线", () => {
+    const root = { ...from, type: CanvasNodeType.Image, metadata: { isBatchRoot: true } };
+    for (const metadata of [{ batchRootId: "other" }, { batchRootId: root.id, imageLayer: { groupId: root.id, outputIndex: 0, kind: "base" as const } }]) {
+        const child = { ...to, type: CanvasNodeType.Image, metadata };
+        const markup = renderToStaticMarkup(<ConnectionPath connection={connection} from={root} to={child} active={false} onSelect={() => {}} />);
+        expect(markup).not.toContain("stroke-dasharray");
+    }
 });
 
 test("both themes use neutral gray droplets with zoom-compensated widths", () => {

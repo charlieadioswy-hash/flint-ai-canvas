@@ -890,6 +890,7 @@ function CanvasViewportPage() {
         getCanvasCenter,
         screenToCanvas,
         setNodes,
+        setConnections,
         setSelectedNodeIds,
         setSelectedConnectionId,
         setContextMenu,

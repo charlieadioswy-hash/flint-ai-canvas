@@ -123,23 +123,56 @@ describe("canvas image batch retry", () => {
         const root = imageNode("root", "loading", { isBatchRoot: true, batchChildIds: ["done", "pending"], imageBatchExpanded: false });
         const done = imageNode("done", "success", { batchRootId: root.id, content: "image:done" });
         const pending = imageNode("pending", "loading", { batchRootId: root.id });
-        const retired = retireImageBatchChildren(root, [root, done, pending], [{ id: "c1", fromNodeId: root.id, toNodeId: done.id }, { id: "c2", fromNodeId: root.id, toNodeId: pending.id }]);
+        const ref = imageNode("ref", "success", { content: "image:ref" });
+        const retired = retireImageBatchChildren(
+            root,
+            [root, done, pending, ref],
+            [
+                { id: "input", fromNodeId: ref.id, toNodeId: root.id },
+                { id: "c1", fromNodeId: root.id, toNodeId: done.id },
+                { id: "c2", fromNodeId: root.id, toNodeId: pending.id },
+            ],
+        );
         expect(retired.removedIds).toEqual(["pending"]);
-        expect(retired.nodes.map((node) => node.id)).toEqual(["root", "done"]);
+        expect(retired.nodes.map((node) => node.id)).toEqual(["root", "done", "ref"]);
         expect(retired.nodes.find((node) => node.id === "done")?.metadata?.batchRootId).toBeUndefined();
         expect(retired.nodes.find((node) => node.id === "root")?.metadata).toMatchObject({ imageBatchExpanded: true, status: "idle" });
-        expect(retired.connections.map((item) => item.id)).toEqual(["c1"]);
+        expect(retired.connections.map(({ fromNodeId, toNodeId }) => [fromNodeId, toNodeId])).toEqual([
+            ["ref", "root"],
+            ["ref", "done"],
+        ]);
+        expect(retired.nodes.find((node) => node.id === done.id)?.position).toEqual(done.position);
     });
 
     test("取消生成时删除没有结果的子图并展开剩余批次", () => {
         const root = imageNode("root", "loading", { isBatchRoot: true, batchChildIds: ["done", "pending"] });
         const done = imageNode("done", "success", { batchRootId: root.id, content: "image:done" });
         const pending = imageNode("pending", "loading", { batchRootId: root.id });
-        const cancelled = cancelIncompleteImageBatch(root.id, ["done", "pending"], [root, done, pending], [{ id: "c2", fromNodeId: root.id, toNodeId: pending.id }]);
+        const cancelled = cancelIncompleteImageBatch(
+            root.id,
+            ["done", "pending"],
+            [root, done, pending],
+            [
+                { id: "c1", fromNodeId: root.id, toNodeId: done.id },
+                { id: "c2", fromNodeId: root.id, toNodeId: pending.id },
+            ],
+        );
+        expect(cancelled.connections).toEqual([]);
         expect(cancelled.removedIds).toEqual(["pending"]);
         expect(cancelled.nodes.map((node) => node.id)).toEqual(["root", "done"]);
         expect(cancelled.nodes.find((node) => node.id === "root")?.metadata?.batchChildIds).toBeUndefined();
         expect(cancelled.nodes.find((node) => node.id === "done")?.metadata?.batchRootId).toBeUndefined();
+    });
+
+    test("取消时尚有两张结果，保留分组及分组线", () => {
+        const ids = ["first", "second", "pending"];
+        const root = imageNode("root", "loading", { isBatchRoot: true, batchChildIds: ids });
+        const children = ids.map((id) => imageNode(id, id === "pending" ? "loading" : "success", { batchRootId: root.id, content: id === "pending" ? undefined : id }));
+        const connections = ids.map((id) => ({ id, fromNodeId: root.id, toNodeId: id }));
+        const cancelled = cancelIncompleteImageBatch(root.id, ids, [root, ...children], connections);
+        expect(cancelled.nodes[0].metadata?.batchChildIds).toEqual(["first", "second"]);
+        expect(cancelled.nodes[1].metadata?.batchRootId).toBe(root.id);
+        expect(cancelled.connections).toEqual(connections.slice(0, 2));
     });
 
     test("删除最后一个失败子图后清除批量根节点的失败状态", () => {
