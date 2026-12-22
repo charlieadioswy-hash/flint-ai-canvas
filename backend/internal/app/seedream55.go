@@ -10,6 +10,13 @@ import (
 
 const seedream55Model = "doubao-seedream-5-5-261028"
 
+func seedream55PixelLimits(protocol, modelKey string) *ImagePixelLimits {
+	if protocol != string(model.ChannelInterfaceVolcengineArkImage) || modelKey != seedream55Model {
+		return nil
+	}
+	return &ImagePixelLimits{Min: 921600, Max: 4624220}
+}
+
 // Sizes follow the official Seedream 5.5 API's 1K / 1.5K / 2K table.
 func seedream55ImagePresets() []ImageSizePreset {
 	rows := []struct {
@@ -37,7 +44,8 @@ func seedream55ImagePresets() []ImageSizePreset {
 }
 
 func validateSeedream55Input(input canvasGenerationInput) error {
-	if input.Config.InterfaceType != string(model.ChannelInterfaceVolcengineArkImage) || input.Config.Model != seedream55Model {
+	limits := seedream55PixelLimits(input.Config.InterfaceType, input.Config.Model)
+	if limits == nil {
 		return nil
 	}
 	if len(input.ReferenceImages) > 10 || input.Mask != nil {
@@ -63,8 +71,8 @@ func validateSeedream55Input(input canvasGenerationInput) error {
 	widthText, heightText, ok := strings.Cut(strings.ToLower(size), "x")
 	width, widthErr := strconv.ParseInt(widthText, 10, 64)
 	height, heightErr := strconv.ParseInt(heightText, 10, 64)
-	if !ok || widthErr != nil || heightErr != nil || width <= 0 || height <= 0 || width > 100000 || height > 100000 || width*height < 921600 || width*height > 4624220 || width > 16*height || height > 16*width {
-		return BadAuthRequest("Seedream 5.5 输出尺寸须为 1K/1.5K/2K，或 921600–4624220 像素且宽高比在 1:16–16:1 之间")
+	if !ok || widthErr != nil || heightErr != nil || width <= 0 || height <= 0 || width > 100000 || height > 100000 || width*height < limits.Min || width*height > limits.Max || width > 16*height || height > 16*width {
+		return BadAuthRequest(fmt.Sprintf("Seedream 5.5 输出尺寸须为 1K/1.5K/2K，或 %d–%d 像素且宽高比在 1:16–16:1 之间", limits.Min, limits.Max))
 	}
 	return nil
 }

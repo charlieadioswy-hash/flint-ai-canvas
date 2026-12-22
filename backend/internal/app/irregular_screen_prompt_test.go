@@ -112,6 +112,7 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 						if source == screenPromptOptimizationSource {
 							for _, want := range []string{
 								screenPromptOptimizationContract,
+								`"positiveZh" and "negativeZh"`,
 								"The image model generates artwork from text without a subject photo.",
 								"Use a visual style reference only to describe palette, rendering technique, textures and lighting",
 								"If no subject photo is attached, derive the subject only from the text.",

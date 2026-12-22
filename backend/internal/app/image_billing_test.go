@@ -110,6 +110,47 @@ func TestImageBillingSeedream55InputAndLayerReservation(t *testing.T) {
 	}
 }
 
+func TestSeedream55CatalogPixelLimitsFollowPriceTier(t *testing.T) {
+	s, _ := imageBillingService(t)
+	const other = "doubao-seedream-5-0-pro-260628"
+	const protocol = model.ChannelInterfaceVolcengineArkImage
+	for _, tc := range []struct {
+		name, product, provider, override string
+		limited                           bool
+	}{
+		{"product alias", "seedream55-product", seedream55Model, "", true},
+		{"tier selects 5.5", "other-product", other, seedream55Model, true},
+		{"tier overrides 5.5", seedream55Model, seedream55Model, other, false},
+		{"product name alone", seedream55Model, other, "", false},
+		{"product fallback", seedream55Model, "", "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile := DefaultModelCapabilityConfigForModel(string(protocol), firstNonEmpty(tc.provider, tc.product))
+			cm := &model.ChannelModel{
+				ModelKey: tc.product, ProviderModelKey: tc.provider, ChannelLabel: "图片精修", Protocol: protocol, Capability: "image",
+				CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, profile),
+				PriceTiers:           []model.ChannelModelPriceTier{{ID: "edit", ProviderModelKey: tc.override, SelectorJSON: `{"operation":"image_to_image"}`, BillingMode: "fixed_request", Enabled: true, PriceConfigured: true}},
+			}
+			public, err := s.sanitizeChannelModel(cm)
+			if err != nil || len(public.PriceTiers) != 1 {
+				t.Fatalf("catalog tiers=%+v err=%v", public.PriceTiers, err)
+			}
+			limits := public.PriceTiers[0].ImagePixelLimits
+			if (limits != nil) != tc.limited || (limits != nil && (limits.Min != 921600 || limits.Max != 4624220)) {
+				t.Fatalf("limits=%+v, limited=%v", limits, tc.limited)
+			}
+			input := canvasGenerationInput{Mode: "image", Config: providerConfig{InterfaceType: string(protocol), Model: channelModelProviderKey(cm, &cm.PriceTiers[0]), ChannelModelKey: tc.product}}
+			for _, size := range []string{"1280x640", "1024x720", "3840x1600", "1376x688", "2048x1440", "3264x1360", "1280x720"} {
+				input.Config.Size = size
+				rejected := tc.limited && (size == "1280x640" || size == "1024x720" || size == "3840x1600")
+				if err := validateSeedream55Input(input); (err != nil) != rejected {
+					t.Errorf("size %s: rejected=%v err=%v", size, rejected, err)
+				}
+			}
+		})
+	}
+}
+
 func TestImageBillingOfficialCapabilityKeepsLowResolutionPresets(t *testing.T) {
 	s, _ := imageBillingService(t)
 	defaults := DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkImage), seedream55Model)

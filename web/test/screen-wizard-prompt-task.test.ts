@@ -327,17 +327,45 @@ test("submits the optimizer as a backend text task with the existing screen imag
 
 test("attaches the line drawing and subject with distinct roles and readable fallback names", async () => {
     const references = (["subject", "structure"] as const).map((role): ScreenPromptReference => ({ role, prepare: async () => ({ storageKey: "resource:" + role, url: "", width: 1280, height: 720 }) }));
-    const positive = "Two light carved wooden dancers embrace on the pedestal, cheek to cheek. The front lip overlaps the center fold.";
+    const positive = "两位浅色木雕舞者在圆台上相拥，圆台前沿遮住中央折角。";
     const result = await optimizeScreenWizardPrompts(config, visionPair, { positive: "一对木雕舞者在圆台上", negative: "", structure: "uv", supportsNegative: false }, references, new AbortController().signal, async (options) => {
         expect(options.mode).toBe("text");
         expect(options.referenceImages?.map(({ storageKey }) => storageKey)).toEqual(["resource:structure", "resource:subject"]);
         expect(options.referenceImages?.map(({ name }) => name)).toEqual(["屏幕线稿图", "主体参考"]);
         expect(options.prompt).toContain("Image 1 is the UV projection guide");
         expect(options.prompt).toContain("Image 2 is the subject reference for this text step only");
-        expect(options.prompt).toContain("Use self-contained English prose");
+        expect(options.prompt).toContain("Use self-contained Simplified Chinese prose");
         return { text: JSON.stringify({ positive, negative: "" }) };
     });
     expect(result).toEqual({ positive, negative: "" });
+});
+
+test("手动优化一次取得中英文，超长时只精简英文，保留中文稿", async () => {
+    const input = { positive: "木雕", negative: "模糊", structure: "uv", purpose: "edit" } as const;
+    const first = { positive: "a".repeat(2001), negative: "blur", positiveZh: "圆台上的双人木雕", negativeZh: "模糊" };
+    const run = mock<typeof runBackendGenerationTask>()
+        .mockResolvedValueOnce({ text: JSON.stringify(first) })
+        .mockResolvedValueOnce({ text: JSON.stringify({ positive: "Two carved figures on a pedestal.", negative: "" }) });
+    const result = await optimizeScreenWizardPrompts(config, plain, input, [], new AbortController().signal, run);
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(run.mock.calls[0][0].prompt).toContain("positiveZh");
+    expect(run.mock.calls[1][0].prompt).not.toContain(first.positiveZh);
+    expect(result).toEqual({ positive: "Two carved figures on a pedestal.", negative: "blur", draft: { positive: first.positiveZh, negative: first.negativeZh } });
+    await expect(optimizeScreenWizardPrompts(config, plain, input, [], new AbortController().signal, async () => ({ text: '{"positive":"Figures","negative":"blur"}' }))).rejects.toThrow("中文稿");
+});
+
+test("手改中文后只翻译当前正负向文字，不上传参考图或重新编排场景", async () => {
+    const input = { positive: "一只灰熊", negative: "模糊", structuredPositive: "两只熊", structure: "uv", purpose: "translate" } as const;
+    const prepare = mock(async () => ({ storageKey: "resource:subject", url: "", width: 1280, height: 720 }));
+    const result = await optimizeScreenWizardPrompts(config, plain, input, [{ role: "subject", prepare }], new AbortController().signal, async (options) => {
+        expect(options.metadata?.source).toBe("irregular-screen-prompt-translate");
+        expect(options.referenceImages).toEqual([]);
+        expect(options.prompt).toContain(input.positive);
+        expect(options.prompt).not.toContain(input.structuredPositive);
+        return { text: '{"positive":"One grizzly bear.","negative":"blur"}' };
+    });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(result).toEqual({ positive: "One grizzly bear.", negative: "blur" });
 });
 
 test("保留风格与主体，图片名额不足时仅允许线稿降级为实测结构", async () => {

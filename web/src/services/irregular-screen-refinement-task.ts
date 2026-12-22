@@ -1,7 +1,11 @@
 import { irregularScreenContentRect, parseIrregularScreenOutputSize, type IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import { screenModelDefaults, screenReferenceSizes } from "@/lib/canvas/irregular-screen-model";
 import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
-import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
+import { buildImageResolutionOptions } from "@/lib/image-resolution-tiers";
+import { imageTierAvailable } from "@/lib/image-size-presets";
+import { preserveImageSettings } from "@/lib/media-settings";
+import { modelCapabilityConfigFor, type ImagePixelLimits } from "@/lib/model-capabilities";
+import { priceTiersForCurrentSelection } from "@/lib/model-pricing";
 import { defaultImageParamsForModel, modelCompatibilityError, modelGenerationParameterError } from "@/lib/model-selection";
 import { GenerationPromptLimitError, parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
 import { resolveAspectRatio, resolveImageRequestSize, resolveSize } from "@/services/api/image-validation";
@@ -69,13 +73,21 @@ function readyScreenModels(config: AiConfig, capability: "text" | "image") {
     return selectableModelsByCapability(config, capability).filter((model) => resolveModelChannel(config, model).scope === "system" && ready(config, model));
 }
 
-function alignedCustomSize(ratio: string, frame: Frame) {
+function alignedCustomSize(ratio: string, frame: Frame, limits?: ImagePixelLimits) {
     try {
-        const aligned = parseIrregularScreenOutputSize(resolveSize(undefined, ratio))!;
         // For explicit custom rasters the image validator uses a 16-pixel grid. Scale the reduced ratio as a unit.
         const [width, height] = ratio.split(":").map((part) => Number(part) * 16);
         const unit = Math.max(width, height);
         const closest = Math.round(Math.max(frame.width, frame.height) / unit);
+        if (limits) {
+            // Scale both edges by the same integer so the edit can be registered to the original.
+            const min = Math.ceil(Math.sqrt(limits.min / (width * height)));
+            const max = Math.floor(Math.sqrt(limits.max / (width * height)));
+            if (min > max) return [];
+            const factor = Math.max(min, Math.min(closest, max));
+            return [`${width * factor}x${height * factor}`];
+        }
+        const aligned = parseIrregularScreenOutputSize(resolveSize(undefined, ratio))!;
         const standard = Math.ceil(Math.max(aligned.width, aligned.height) / unit);
         return Array.from(new Set([closest, standard, standard - 1]))
             .filter((factor) => factor > 0)
@@ -89,26 +101,64 @@ function editSize(config: AiConfig, model: string, frame: Frame, referenceCount:
     const profile = modelCapabilityConfigFor(config, model).image;
     if (!profile || profile.size.parameter === "none" || profile.parameters?.every((field) => field.name !== "size" || field.enabled === false)) return;
     if (profile.references.maxImageBytes > 0 && largestReferenceBytes > profile.references.maxImageBytes) return;
-    const { protocol, defaults: providerDefaults } = screenModelDefaults(config, model);
+    const { protocol, cost, defaults: providerDefaults } = screenModelDefaults(config, model);
     if (protocol === "liblib-image" && (referenceCount > 1 || !providerDefaults.family || !(providerDefaults.templateUuid || providerDefaults.imageToImageTemplateUuid) || providerDefaults.denoisingStrength === undefined)) return;
     const pixels = `${frame.width}x${frame.height}`;
     if (!screenRefinementFrameMatches(frame, frame)) return;
     const ratio = resolveAspectRatio(pixels);
     const defaults = defaultImageParamsForModel(config, model);
+    // Pixel models remap a size to the selected resolution at submission. Keep the two together,
+    // preferring the closest declared scale for the frame rather than the model's default tier.
+    const tiered = profile.size.parameter === "size" && profile.resolution.supported && profile.size.presets?.length;
+    const distance = (preset: Frame) => Math.abs(Math.log((preset.width * preset.height) / (frame.width * frame.height)));
+    const presets = tiered
+        ? (profile.size.presets ?? [])
+              .filter((preset) => imageTierAvailable(profile, preset.tier) && (screenRefinementFrameMatches(preset, frame) || screenRefinementPresetMatches(preset, frame, profile.size.presets)))
+              .sort((a, b) => distance(a) - distance(b))
+        : [];
     const configured = screenReferenceSizes(profile);
-    const custom = profile.size.parameter === "size" && profile.size.allowCustom ? alignedCustomSize(ratio, frame) : [];
-    const candidates = profile.size.parameter === "size" ? [pixels, ...configured, ratio, ...custom] : [ratio, ...configured];
-    let roundedPreset: string | undefined;
+    // A price tier may route the same product to another upstream. Generate candidates for
+    // the available ranges, then validate each against the tier its actual edit request selects.
+    const priceTiers = cost?.logicalPriceTiers ?? [];
+    const tierLimits = priceTiers.map((tier) => tier.imagePixelLimits).filter((limits) => limits !== undefined);
+    const profileLimits = priceTiers.length ? undefined : profile.size.pixelLimits;
+    const custom: string[] = [];
+    if (profile.size.parameter === "size" && profile.size.allowCustom) {
+        for (const limits of tierLimits) custom.push(...alignedCustomSize(ratio, frame, limits));
+        // A generic size (e.g. 2048×1024) must not displace the closest legal 1K edit.
+        if (!priceTiers.length || tierLimits.length < priceTiers.length) custom.push(...alignedCustomSize(ratio, frame, profileLimits));
+    }
+    const candidates = profile.size.parameter === "size" ? [pixels, ...presets.map((preset) => preset.size), ...configured, ratio, ...custom] : [ratio, ...configured];
+    let roundedPreset: Pick<AiConfig, "size" | "imageResolution"> | undefined;
     for (const size of new Set(candidates)) {
         if (modelCompatibilityError(config, model, { capability: "image", input: inputSummary(referenceCount), imageSize: size })) continue;
-        if (modelGenerationParameterError(config, model, "image", { ...defaults, size, count: "1", transparentBackground: "false" })) continue;
+        const tier = presets.find((preset) => preset.size === size)?.tier ?? presets[0]?.tier ?? (tiered ? buildImageResolutionOptions([size])[0]?.tier : undefined);
+        const imageResolution = profile.resolution.values.find((value) => value.toLowerCase() === tier?.toLowerCase()) ?? defaults.imageResolution;
+        const selection = { size, imageResolution };
+        const params = { ...defaults, ...selection, count: "1", transparentBackground: "false" } as const;
+        if (modelGenerationParameterError(config, model, "image", params)) continue;
         try {
-            const request = resolveImageRequestSize(profile, defaults.quality, size);
+            let limits = profileLimits;
+            if (tierLimits.length) {
+                const [matched] = priceTiersForCurrentSelection(priceTiers, "image", { ...config, ...params, model, imageModel: model }, { capability: "image", input: inputSummary(referenceCount) });
+                if (!matched) continue;
+                limits = matched.imagePixelLimits;
+            }
+            // Task submission can remap a pixel size to the selected tier's preset. Check that actual raster.
+            const effectiveSize = limits ? preserveImageSettings(profile, selection).size : size;
+            const request = resolveImageRequestSize(profile, defaults.quality, effectiveSize);
             if (!request) continue;
-            if (request.parameter === "aspect_ratio" && resolveAspectRatio(request.value.replace(":", "x")) === ratio) return size;
+            if (request.parameter === "aspect_ratio" && resolveAspectRatio(request.value.replace(":", "x")) === ratio) return selection;
             const raster = parseIrregularScreenOutputSize(request.value);
-            if (raster && screenRefinementFrameMatches(raster, frame)) return size;
-            if (raster && screenRefinementPresetMatches(raster, frame, profile.size.presets)) roundedPreset ??= size;
+            if (!raster) continue;
+            // The task API accepts explicit pixels, not a ratio expanded only by the local validator.
+            if (limits && (effectiveSize !== request.value || raster.width * raster.height < limits.min || raster.width * raster.height > limits.max)) continue;
+            if (screenRefinementFrameMatches(raster, frame)) return selection;
+            if (screenRefinementPresetMatches(raster, frame, profile.size.presets)) {
+                // Keep the original tier when a 16:9 frame maps to its rounded 1K preset (1424×800).
+                if (size === pixels && effectiveSize !== size) return selection;
+                roundedPreset ??= selection;
+            }
         } catch {
             // A custom request must satisfy the target provider's size rules before it is selectable.
         }
@@ -368,8 +418,8 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
             const references = uv && orderedRefinementReferences(refinementReferenceRoles(input, false));
             const referenceImages = references ? references.map(({ reference }) => reference) : [screenReference(input.current, "Current artwork to edit in place")];
             const largestReferenceBytes = Math.max(0, ...referenceImages.map(({ bytes }) => bytes || 0));
-            const size = editSize(editConfig, imageModel, input.frame, referenceImages.length, largestReferenceBytes);
-            if (!readyScreenModels(editConfig, "image").includes(imageModel) || !size) throw new ScreenRefinementModelUnavailableError("image", "精修生图模型已不可用或不支持本次画幅、参考图数量或文件大小");
+            const selection = editSize(editConfig, imageModel, input.frame, referenceImages.length, largestReferenceBytes);
+            if (!readyScreenModels(editConfig, "image").includes(imageModel) || !selection) throw new ScreenRefinementModelUnavailableError("image", "精修生图模型已不可用或不支持本次画幅、参考图数量或文件大小");
             const prompt =
                 references && uv
                     ? [
@@ -383,7 +433,7 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
                 projectId: input.projectId,
                 clientOperationId: input.operationId,
                 mode: "image",
-                config: { ...editConfig, size },
+                config: { ...editConfig, ...selection },
                 prompt,
                 referenceImages,
                 signal,

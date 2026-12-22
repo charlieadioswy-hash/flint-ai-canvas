@@ -1,4 +1,5 @@
 import { imageSizeRequest, type ImageCapabilityConfig } from "@/lib/model-capabilities";
+import { SEEDREAM_55_PIXEL_LIMITS } from "@/lib/seedream-image-presets";
 import type { ReferenceImage } from "@/types/image";
 
 const QUALITY_BASE: Record<string, number> = {
@@ -19,7 +20,7 @@ const IMAGE_MIN_PIXELS = 655360;
 const IMAGE_MAX_PIXELS = 8294400;
 const IMAGE_MAX_EDGE = 3840;
 const IMAGE_MAX_RATIO = 3;
-const VOLCENGINE_ARK_IMAGE_MAX_PIXELS = 4624220;
+const VOLCENGINE_ARK_IMAGE_MAX_PIXELS = SEEDREAM_55_PIXEL_LIMITS.max;
 
 export function normalizeQuality(quality: string) {
     const value = quality.trim().toLowerCase();
@@ -123,8 +124,8 @@ export function resolveImageRequestSize(profile: ImageCapabilityConfig, quality:
         }
     }
     const dimensions = parseImageDimensions(request.value);
-    // 模型声明的精确预设（如 1920x1080）不应被自定义尺寸的 16 像素对齐规则拒绝。
-    if (request.parameter === "size" && dimensions && profile.size.values.includes(request.value)) {
+    // 开放像素参数的模型只在 presets 中保留精确尺寸，这些尺寸也不受自定义输入的 16 像素对齐限制。
+    if (request.parameter === "size" && dimensions && (profile.size.values.includes(request.value) || profile.size.presets?.some((preset) => preset.size === request.value))) {
         validateImageSize(dimensions.width, dimensions.height, false);
         return request;
     }

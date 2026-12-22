@@ -5,7 +5,7 @@ import { imagePresetForRatio, imageSizePresets, imageResolutionTiers } from "@/l
 import { definitionForRelease, modelProtocolSupportsTokenBilling, type ModelProtocolDefinition } from "@/lib/model-protocols";
 import type { ChannelModel } from "@/services/api/wallet";
 import type { ModelTag } from "@/lib/model-tags";
-import { imageParameterAppliesTo, initializeImageRatioDefaults, resolveImageParameters, standardImageSizeEncoding } from "@/lib/image-parameters";
+import { commonImageParameter, imageParameterAppliesTo, initializeImageRatioDefaults, resolveImageParameters, standardImageSizeEncoding } from "@/lib/image-parameters";
 import { findProtocolWorkflow, resolveWorkflowVideoScreenSpec } from "@/lib/video-screen-specs";
 import { defaultPriceTier, legacyPriceTierToForm, normalizeUpstreamModelKey, priceTierToForm, skuSelectorFromForm, tokenRuleClockMinutes, type PriceTierFormValues, type TokenPriceRuleFormValues } from "./channel-model-price-tier-form";
 import { validImagePricingForm } from "@/lib/image-usage-pricing";
@@ -105,17 +105,26 @@ export function duplicateChannelModelValues(item: ChannelModel, protocols: Model
     };
 }
 
+function newModelCapability(protocol: string | undefined, upstreamModel: string, definitions?: ModelProtocolDefinition["imageParameters"]) {
+    const capabilityConfig = defaultModelCapabilityConfig(protocol, upstreamModel);
+    if (capabilityConfig.image && definitions && (!definitions.length || definitions.some((field) => imageParameterAppliesTo(field, upstreamModel)))) {
+        capabilityConfig.image.parameters = [];
+        if (!capabilityConfig.image.resolution.supported || !definitions.some((p) => imageParameterAppliesTo(p, upstreamModel) && p.name === "size" && p.encoding === "pixels" && !p.values?.length)) capabilityConfig.image.size.presets = undefined;
+        if (protocol === "volcengine-ark-image" && capabilityConfig.image.maxOutputs === 1) {
+            // Seedream 5.5 不接受 auto 尺寸。单请求只出一张，画布仍需要 count 选择拆单张数。
+            capabilityConfig.image.parameters.push({ ...commonImageParameter("size")!, encoding: "pixels", default: capabilityConfig.image.size.default });
+            capabilityConfig.image.parameters.push({ ...commonImageParameter("count")!, max: 1, default: 1 });
+        }
+    }
+    return capabilityConfig;
+}
+
 // Clear incompatible selectors, but never silently convert prices or billing units.
 export function changeChannelModelCapability(values: ChannelModelFormValues, protocols: ModelProtocolDefinition[]): ChannelModelFormValues {
     const capability = values.capability;
     const protocol = protocols.find((p) => p.value === values.protocol && p.capability === capability && p.enabled !== false)?.value || protocols.find((p) => p.capability === capability && p.enabled !== false)?.value;
     const upstreamModel = values.providerModelKey?.trim() || values.modelKey.trim();
-    const capabilityConfig = capability === "audio" ? undefined : defaultModelCapabilityConfig(protocol, upstreamModel);
-    const definitions = protocols.find((p) => p.value === protocol)?.imageParameters;
-    if (capabilityConfig?.image && definitions && (!definitions.length || definitions.some((field) => imageParameterAppliesTo(field, upstreamModel)))) {
-        capabilityConfig.image.parameters = [];
-        if (!capabilityConfig.image.resolution.supported || !definitions.some((p) => imageParameterAppliesTo(p, upstreamModel) && p.name === "size" && p.encoding === "pixels" && !p.values?.length)) capabilityConfig.image.size.presets = undefined;
-    }
+    const capabilityConfig = capability === "audio" ? undefined : newModelCapability(protocol, upstreamModel, protocols.find((p) => p.value === protocol)?.imageParameters);
     return updateChannelModelUpstreamCapabilities(
         {
             ...values,
@@ -140,7 +149,7 @@ export function changeChannelModelCapability(values: ChannelModelFormValues, pro
     );
 }
 
-export function changeChannelModelProtocol(values: ChannelModelFormValues, protocol: string, protocols: ModelProtocolDefinition[] = []): ChannelModelFormValues {
+export function changeChannelModelProtocol(values: ChannelModelFormValues, protocol: string, protocols: ModelProtocolDefinition[] = [], useModelDefaults = false): ChannelModelFormValues {
     const family = protocols.find((p) => p.value === protocol);
     const protocolRelease = family?.releases?.find((release) => release.current)?.sha256;
     const target = definitionForRelease(family, protocolRelease);
@@ -162,7 +171,7 @@ export function changeChannelModelProtocol(values: ChannelModelFormValues, proto
         capabilityConfig,
         priceTiers: resetImageProfile ? values.priceTiers.map((tier) => ({ ...tier, imageResolution: "*", quality: "*", imageSelector: {} })) : values.priceTiers,
     };
-    const resolved = updateChannelModelUpstreamCapabilities(next, protocols);
+    const resolved = updateChannelModelUpstreamCapabilities(next, protocols, undefined, useModelDefaults);
     if (!resetImageProfile && values.capability === "image" && resolved.capabilityConfig?.image?.parameters && !values.capabilityConfig?.image?.parameters) {
         return {
             ...resolved,
@@ -175,7 +184,7 @@ export function changeChannelModelProtocol(values: ChannelModelFormValues, proto
     return resolved;
 }
 
-export function updateChannelModelUpstreamCapabilities(values: ChannelModelFormValues, protocols: ModelProtocolDefinition[] = [], previousModel?: string): ChannelModelFormValues {
+export function updateChannelModelUpstreamCapabilities(values: ChannelModelFormValues, protocols: ModelProtocolDefinition[] = [], previousModel?: string, useModelDefaults = false): ChannelModelFormValues {
     const target = definitionForRelease(
         protocols.find((p) => p.value === values.protocol),
         values.protocolRelease,
@@ -217,12 +226,17 @@ export function updateChannelModelUpstreamCapabilities(values: ChannelModelFormV
         if (modeLimits !== video.modeLimits) return { ...values, capabilityConfig: { ...values.capabilityConfig, video: { ...video, modeLimits } } };
     }
     if (values.capability === "image" && (definitions || values.capabilityConfig?.image?.parameters || standardImageSizeEncoding(target?.create))) {
-        const profile = values.capabilityConfig || defaultModelCapabilityConfig(values.protocol, values.providerModelKey || values.modelKey);
+        const upstream = values.providerModelKey?.trim() || values.modelKey.trim();
+        // 火山协议的图片参数随型号变化。仅在未定制的新表单里换掉先前协议的通用限制。
+        const profile =
+            useModelDefaults && values.protocol === "volcengine-ark-image"
+                ? { ...values.capabilityConfig, version: 1, image: newModelCapability(values.protocol, upstream, definitions).image }
+                : values.capabilityConfig || defaultModelCapabilityConfig(values.protocol, upstream);
         if (profile.image) {
             const fresh = profile.image.parameters?.length === 0;
-            const resolved = resolveImageParameters(profile.image, definitions || [], values.providerModelKey?.trim() || values.modelKey.trim(), values.protocol, target?.create);
+            const resolved = resolveImageParameters(profile.image, definitions || [], upstream, values.protocol, target?.create);
             const image = fresh ? initializeImageRatioDefaults(resolved, resolved.parameters!, undefined, undefined, values.protocol) : resolved;
-            return JSON.stringify(image) === JSON.stringify(profile.image) ? values : { ...values, capabilityConfig: { ...profile, image } };
+            return JSON.stringify(image) === JSON.stringify(values.capabilityConfig?.image) ? values : { ...values, capabilityConfig: { ...profile, image } };
         }
     }
     if (values.capability !== "image" || values.protocol !== "cangyuan-midjourney-v82") return values;

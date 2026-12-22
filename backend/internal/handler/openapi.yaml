@@ -2713,6 +2713,18 @@ paths:
                                     type: string
                                     maxLength: 500
                                     default: ""
+                                  priceTiers:
+                                    type: array
+                                    items:
+                                      type: object
+                                      properties:
+                                        imagePixelLimits:
+                                          type: object
+                                          description: 当前档位实际使用的上游对显式输出宽高的总像素限制，包含上下限。未声明时省略。
+                                          required: [min, max]
+                                          properties:
+                                            min: { type: integer, format: int64, minimum: 1 }
+                                            max: { type: integer, format: int64, minimum: 1 }
         "401":
           $ref: "#/components/responses/Error"
   /model-catalog/quote:

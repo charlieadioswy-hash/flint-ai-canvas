@@ -1,6 +1,7 @@
 import { http } from "@/services/api/request";
 import type { ModelTag } from "@/lib/model-tags";
 import type { ImageResolutionOption } from "@/lib/image-resolution-tiers";
+import type { ImagePixelLimits } from "@/lib/model-capabilities";
 import type { TokenPriceRule } from "@/services/api/wallet";
 
 export type InputConstraint = { min: number; max: number };
@@ -58,6 +59,7 @@ export type PublicLogicalModel = {
 
 export type PublicLogicalModelPriceTier = {
     imagePricing?: import("./wallet").ImagePricing | null;
+    imagePixelLimits?: ImagePixelLimits;
     selector: Record<string, string>;
     resolution: string;
     videoSeconds: number;
@@ -230,6 +232,7 @@ export type PublicChannelModelAvailabilityDay = {
 
 export type PublicChannelModelPriceTier = {
     imagePricing?: import("./wallet").ImagePricing | null;
+    imagePixelLimits?: ImagePixelLimits;
     id: string;
     selector?: Record<string, string>;
     resolution: string;

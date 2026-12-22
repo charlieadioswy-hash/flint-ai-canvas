@@ -696,6 +696,11 @@ func taskModelLookupError(message string, cause error) error {
 	return err
 }
 
+// 目录发布的规格限制和任务实际执行必须按相同的优先级选择上游模型。
+func channelModelProviderKey(cm *model.ChannelModel, tier *model.ChannelModelPriceTier) string {
+	return firstNonEmpty(tier.ProviderModelKey, cm.ProviderModelKey, cm.ModelKey)
+}
+
 // resolveSystemChannelModelSelection 是系统渠道任务的 admission 边界。
 // 客户端只负责表达创作参数；模型协议、能力合同、价格档和上游模型标识必须从服务端记录重建，
 // 避免出现“按一个规格校验/计费，却按另一个规格执行”的跨阶段漂移。
@@ -902,7 +907,7 @@ func (s *Service) resolveSystemChannelModelSelection(access *userGroupAccess, in
 	nextConfig["model"] = channelModel.ModelKey
 	nextConfig["channelModelKey"] = channelModel.ModelKey
 	nextConfig["priceTierId"] = priceTier.ID
-	nextConfig["providerModelKey"] = firstNonEmpty(priceTier.ProviderModelKey, channelModel.ProviderModelKey, channelModel.ModelKey)
+	nextConfig["providerModelKey"] = channelModelProviderKey(channelModel, priceTier)
 	nextConfig["interfaceType"] = string(channelModel.Protocol)
 	nextConfig["protocolRelease"], nextConfig["priceRevision"], nextConfig["profileRevision"] = channelModel.ProtocolRelease, channelModel.PriceVersion, channelModel.CapabilityVersion
 	nextConfig["apiFormat"] = channelAPIFormatForProtocol(channel.APIFormat, channelModel.Protocol)

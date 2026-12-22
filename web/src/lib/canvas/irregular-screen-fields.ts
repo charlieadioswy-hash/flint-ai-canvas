@@ -24,7 +24,8 @@ export type ScreenWizardFields = {
     useSubject: boolean;
     lighting: string;
     atmosphere?: string;
-    finish: string;
+    /** Historical drafts stored interior materials separately from the scene. */
+    finish?: string;
     /** Older drafts recorded whether their subject was sent to image generation. */
     referenceMode?: "joint" | "structure";
     legacyPrompt: string;
@@ -49,14 +50,17 @@ export function emptyScreenWizardFields(): ScreenWizardFields {
         pop: false,
         useSubject: true,
         lighting: "",
-        finish: "",
         legacyPrompt: "",
         promptOverride: "",
     };
 }
 
-export function screenWizardPrompt(fields: ScreenWizardFields): string {
-    return fields.manualPrompt || fields.promptOverride.trim() ? fields.promptOverride : screenWizardStructuredPrompt(fields);
+export function screenSceneDescription(fields: ScreenWizardFields) {
+    return fields.finish?.trim() ? [fields.space, "屏内材质：" + fields.finish.trim()].filter(Boolean).join("\n") : fields.space;
+}
+
+export function screenWizardPrompt(fields: ScreenWizardFields, language: "en" | "zh" = "en"): string {
+    return fields.manualPrompt || fields.promptOverride.trim() ? fields.promptOverride : screenWizardStructuredPrompt(fields, language);
 }
 
 export const screenDisplayBoundaryConstraint = "MANDATORY. Lock the display outline, openings, and padding. All content MUST fit inside the active area. Never extend, crop, or resize the display.";
@@ -80,32 +84,33 @@ export function screenWizardAutomaticPrompt({ hasUV, geometry, geometryControlle
         .join("\n\n");
 }
 
-export function screenWizardStructuredPrompt(fields: ScreenWizardFields): string {
+export function screenWizardStructuredPrompt(fields: ScreenWizardFields, language: "en" | "zh" = "en"): string {
+    const zh = language === "zh";
     const parts = [
-        ["Scene", fields.scene],
-        ["Production style", fields.productionStyle || ""],
-        ["Style tags", fields.styleTags?.join(", ") || ""],
-        ["Visual style", fields.visualStyle || ""],
-        ["Space and depth", fields.space],
-        ["Frame material", fields.frameMaterial],
-        ["Frame shape", fields.frameShape],
+        [zh ? "画面主题" : "Scene", fields.scene],
+        [zh ? "制作风格" : "Production style", fields.productionStyle || ""],
+        [zh ? "类型标签" : "Style tags", fields.styleTags?.join(zh ? "、" : ", ") || ""],
+        [zh ? "自定义画风" : "Visual style", fields.visualStyle || ""],
+        [zh ? "场景描述" : "Space and depth", zh ? screenSceneDescription(fields) : fields.space],
+        [zh ? "边框材质" : "Frame material", fields.frameMaterial],
+        [zh ? "边框造型" : "Frame shape", fields.frameShape],
         ...(fields.useSubject
             ? [
-                  ["Subject", fields.subject],
-                  ["Action", fields.action || ""],
-                  ["Subject position", fields.position],
-                  ["Subject scale", fields.scale],
-                  ["Foreground", fields.foreground],
-                  ["Midground", fields.midground],
-                  ["Background", fields.background],
+                  [zh ? "主体" : "Subject", fields.subject],
+                  [zh ? "动作" : "Action", fields.action || ""],
+                  [zh ? "主体位置" : "Subject position", fields.position],
+                  [zh ? "主体尺度" : "Subject scale", fields.scale],
+                  [zh ? "前景" : "Foreground", fields.foreground],
+                  [zh ? "中景" : "Midground", fields.midground],
+                  [zh ? "远景" : "Background", fields.background],
               ]
             : []),
-        ["Lighting", fields.lighting],
-        ["Atmosphere", fields.atmosphere || ""],
-        ["Surface finish", fields.finish],
+        [zh ? "光影" : "Lighting", fields.lighting],
+        [zh ? "氛围" : "Atmosphere", fields.atmosphere || ""],
+        ["Surface finish", zh ? "" : fields.finish || ""],
     ];
-    const text = parts.filter(([, value]) => value.trim()).map(([key, value]) => key + ": " + value.trim());
-    if (fields.useSubject && fields.pop) text.push("Let the subject extend in front of the inner frame while remaining inside the physical screen silhouette.");
+    const text = parts.filter(([, value]) => value.trim()).map(([key, value]) => key + (zh ? "：" : ": ") + value.trim());
+    if (fields.useSubject && fields.pop) text.push(zh ? "主体探出内框平面，整体保持在屏幕轮廓内。" : "Let the subject extend in front of the inner frame while remaining inside the physical screen silhouette.");
     return [fields.legacyPrompt.trim(), ...text].filter(Boolean).join("\n");
 }
 

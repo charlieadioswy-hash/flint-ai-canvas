@@ -60,6 +60,7 @@ export type ScreenProjectDraft = {
     step: ScreenProjectStep;
     fields: ScreenWizardFields;
     optimizedPromptFingerprint?: string;
+    liblibTranslation?: { source: string; positive: string; negative: string; editable?: boolean };
     promptBeforeOverflow?: { positive: string; negative: string };
     completedSteps?: ScreenProjectStep[];
     model: string;

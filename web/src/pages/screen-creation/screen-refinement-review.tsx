@@ -158,7 +158,7 @@ export function ScreenRefinementReview({
                     )}
                 </>
             ) : (
-                <p>直接填写提示词，或让 AI 提供一次建议，编辑后再提交。每次生成一张精修图。</p>
+                <p>首次精修时，留空可让 AI 提供一次建议，也可以直接手写。每次生成一张精修图。</p>
             )}
             {!running && (models.length > 0 || reviewModels.length > 0) && (
                 <fieldset className="screen-review-actions" disabled={busy}>
@@ -190,14 +190,21 @@ export function ScreenRefinementReview({
                     <label htmlFor={promptId}>精修提示词</label>
                     <Input.TextArea
                         id={promptId}
+                        aria-describedby={!run && prompt.trim() ? promptId + "-hint" : undefined}
                         value={prompt}
                         placeholder={editMode === "composition" ? "例如，将熊猫移到前景，校正地面透视" : "例如，减弱边框反光，增强木纹细节"}
                         autoSize={{ minRows: 4, maxRows: 10 }}
                         readOnly={running || busy}
                         onChange={(event) => edit({ prompt: event.target.value })}
                     />
+                    {!run && prompt.trim() && (
+                        <p id={promptId + "-hint"} className="screen-creation-hint" role="status">
+                            已有手写提示词，AI 建议已停用，避免覆盖你的内容。{canSubmit ? "可点击「提交精修」，或清空输入框后获取首次建议。" : "若想获取首次建议，请先清空输入框。"}
+                        </p>
+                    )}
                 </div>
             )}
+            {!run && !busy && !unavailableReason && !canSubmit && <p>请先选择可用的{!selectedImageModel ? "精修模型" : "评估文本模型"}。</p>}
             {!running && (
                 <fieldset className="screen-review-actions" disabled={busy}>
                     {!run && (

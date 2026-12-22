@@ -89,6 +89,21 @@ describe("AI optimization for irregular-screen prompts", () => {
         expect(() => parseScreenPromptOptimization(JSON.stringify({ positive: output, negative: "No split platform." }), request)).toThrow("未将限制写入正向");
     });
 
+    test("翻译只更新含中文的字段，不改写英文手稿或擅自添加负向词", () => {
+        const output = '{"positive":"A dancer.","negative":"Blur."}';
+        const options = { ...input, purpose: "translate" } as const;
+        expect(parseScreenPromptOptimization(output, { ...options, positive: "One dancer." })).toEqual({ positive: "One dancer.", negative: "Blur." });
+        expect(parseScreenPromptOptimization(output, { ...options, negative: "" })).toEqual({ positive: "A dancer.", negative: "" });
+    });
+
+    test("普通生图手动优化只回填中文，自动生成仍可读取已受理的旧英文任务", () => {
+        const options = { ...input, supportsNegative: false, purpose: "edit" } as const;
+        const legacy = '{"positive":"A dancer.","negative":""}';
+        expect(parseScreenPromptOptimization('{"positive":"一位舞者。","negative":""}', options).positive).toBe("一位舞者。");
+        expect(() => parseScreenPromptOptimization(legacy, options)).toThrow("中文稿");
+        expect(parseScreenPromptOptimization(legacy, { ...options, purpose: "generate" }).positive).toBe("A dancer.");
+    });
+
     test("accepts English JSON including a markdown fence and a deliberately empty negative", () => {
         const result = parseScreenPromptOptimization('```json\n{"positive":"Two wooden dancers on the pedestal.","negative":"Blur, overexposure."}\n```', input);
         expect(result).toEqual({ positive: "Two wooden dancers on the pedestal.", negative: "Blur, overexposure." });

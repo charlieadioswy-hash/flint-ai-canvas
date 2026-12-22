@@ -1,7 +1,7 @@
 import { Button } from "antd";
 import { Expand, Frame, Layers3, Palette, ScanLine, UserRound } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
-import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
+import { screenSceneDescription, type ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 import { Checkbox } from "@/components/ui/base/checkbox";
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
 import { ImageUpload, WizardFieldHelp, WizardText } from "./screen-creation-inputs";
@@ -41,9 +41,9 @@ const stepContent = [
 ];
 
 const lightingPresets = [
-    { name: "暖金主光", file: "golden-hour", text: "Warm golden key light from above with a soft shadow behind the subject." },
-    { name: "冷蓝轮廓", file: "blue-backlight", text: "Cool blue rim light from the rear with a soft frontal fill." },
-    { name: "侧面柔光", file: "rembrandt", text: "Soft side lighting with gentle shadows that reveal surface texture and frame depth." },
+    { name: "暖金主光", file: "golden-hour", text: "暖金色主光从上方照下，在主体后方投下柔和的阴影。" },
+    { name: "冷蓝轮廓", file: "blue-backlight", text: "冷蓝色光从后方勾勒主体轮廓，正面用柔光补亮。" },
+    { name: "侧面柔光", file: "rembrandt", text: "柔光从侧面照入，以浅淡的阴影突出表面纹理和边框的纵深。" },
 ];
 
 const subjectHelp = {
@@ -232,7 +232,7 @@ function WizardPanel(props: ScreenWizardProps) {
                         <StepIcon size={17} aria-hidden />
                         {info.title}
                     </h2>
-                    <p>{step === 4 && controls.optimizeBeforeGeneration ? "点击生成单帧时，尚未优化的提示词将先由 AI 优化并译为英文，再生成图片。" : info.hint}</p>
+                    <p>{step === 4 && controls.optimizeBeforeGeneration ? (controls.translateBeforeGeneration ? "点击生成单帧时，将先把修改后的提示词译为英文，再生成图片。" : "点击生成单帧时，尚未优化的提示词将先由 AI 优化，再生成图片。") : info.hint}</p>
                 </div>
                 <fieldset disabled={disabled} className="screen-wizard-fields">
                     {step === 1 && (
@@ -281,9 +281,10 @@ function WizardPanel(props: ScreenWizardProps) {
                     {step === 2 && <ScreenStyleFields fields={fields} onChange={onChange} />}
                     {step === 3 && (
                         <>
+                            <WizardText label="主题" required={!fields.legacyPrompt.trim()} value={fields.scene} setValue={(scene) => onChange({ scene })} placeholder="例如，八音盒里的芭蕾舞" />
                             <div className="screen-wizard-duo">
-                                <WizardText label="主题" required={!fields.legacyPrompt.trim()} value={fields.scene} setValue={(scene) => onChange({ scene })} placeholder="例如，八音盒里的芭蕾舞" />
                                 <WizardText label="边框材质" value={fields.frameMaterial} setValue={(frameMaterial) => onChange({ frameMaterial })} placeholder="例如，雕花胡桃木或拉丝金属" />
+                                <WizardText label="边框造型" value={fields.frameShape} setValue={(frameShape) => onChange({ frameShape })} placeholder="例如，双层边框沿转角连续衔接" />
                             </div>
                             {!fields.useSubject && (subject || fields.subject || fields.position || fields.scale || fields.foreground || fields.midground || fields.background || fields.pop) && (
                                 <div className="screen-wizard-choices">
@@ -294,7 +295,14 @@ function WizardPanel(props: ScreenWizardProps) {
                                 </div>
                             )}
                             <WizardText label="主体" multi value={fields.subject} setValue={(subject) => subjectChange({ subject })} placeholder="例如，身穿白色纱裙的木雕舞者" />
-                            <WizardText label="场景" multi value={fields.space} setValue={(space) => onChange({ space })} placeholder="描述屏内空间，例如圆台后方是逐层延伸的拱门" />
+                            <WizardText
+                                label="场景描述"
+                                multi
+                                value={screenSceneDescription(fields)}
+                                setValue={(space) => onChange({ space })}
+                                placeholder="例如，圆台后方是逐层延伸的拱门，地面铺着哑光深灰石材"
+                                hint="可在这里补充屏内墙面、地面或主体的质感和反光。外框用料填在「边框材质」。"
+                            />
                             <WizardText label="动作" value={fields.action || ""} setValue={(action) => subjectChange({ action })} placeholder="例如，舞者踮脚旋转，右手向观众伸出" />
                             <h3 className="screen-field-group">光影与氛围</h3>
                             <div className="screen-wizard-duo">
@@ -347,17 +355,6 @@ function WizardPanel(props: ScreenWizardProps) {
                                     </div>
                                 </div>
                             )}
-                            <details className="screen-wizard-details">
-                                <summary>边框造型与表面材质</summary>
-                                <WizardText label="边框造型" value={fields.frameShape} setValue={(frameShape) => onChange({ frameShape })} placeholder="例如，双层边框沿转角连续衔接" />
-                                <WizardText
-                                    label="表面材质"
-                                    value={fields.finish}
-                                    setValue={(finish) => onChange({ finish })}
-                                    placeholder="例如，墙面为细纹磨砂混凝土"
-                                    hint="写明屏内画面中墙面、地面或主体的材质，可补充纹理和反光效果。外框的材质请在上方「边框材质」填写。例如，地面为哑光深灰石材，墙面为细纹磨砂混凝土。"
-                                />
-                            </details>
                             <details className="screen-wizard-details">
                                 <summary>主体位置、前中远景与探出效果</summary>
                                 <div className="screen-wizard-duo">

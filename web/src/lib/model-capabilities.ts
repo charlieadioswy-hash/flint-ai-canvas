@@ -4,7 +4,7 @@ import { projectImageParameters, normalizeImageParameters, imageParameterRequest
 import type { ImageResolutionOption, ImageResolutionTier } from "@/lib/image-resolution-tiers";
 import { imagePresetForRatio } from "@/lib/image-size-presets";
 import { kemeiSeedreamPresets } from "./kemei-image-presets";
-import { seedream55ImagePresets } from "./seedream-image-presets";
+import { SEEDREAM_55_PIXEL_LIMITS, seedream55ImagePresets } from "./seedream-image-presets";
 import { type WorkflowVideoFieldLike, workflowImageCapabilityConfig, workflowVideoCapabilityConfig } from "./model-capabilities-workflow";
 import videoModelPresets from "../../../backend/internal/app/video_model_presets.json";
 import { resolveWorkflowVideoScreenSpec } from "./video-screen-specs";
@@ -64,6 +64,7 @@ export type TextCapabilityConfig = {
 };
 
 export type ImageSizeParameter = "none" | "size" | "aspect_ratio";
+export type ImagePixelLimits = { min: number; max: number };
 export type ImageResponseFormat = "auto" | "b64_json" | "url";
 
 /** 与后端 ImageLayeringCapabilityConfig 对齐；只有后台对当前渠道显式开启后才在画布出现。 */
@@ -110,6 +111,7 @@ export type ImageCapabilityConfig = {
         values: string[];
         default: string;
         allowCustom: boolean;
+        pixelLimits?: ImagePixelLimits;
         presets?: ImageResolutionOption[];
         defaultTier?: string;
         defaultRatio?: string;
@@ -458,6 +460,7 @@ export function defaultImageCapabilityConfig(protocol?: ModelProtocol, model = "
             const presets = seedream55ImagePresets();
             image.references.maxImages = 10;
             image.size = { parameter: "size", values: presets.map((preset) => preset.size), default: "2048x2048", allowCustom: true, presets };
+            if (protocol === "volcengine-ark-image") image.size.pixelLimits = SEEDREAM_55_PIXEL_LIMITS;
             image.resolution = { supported: true, values: ["1k", "1.5k", "2k"], default: "2k" };
             image.maxOutputs = 1;
         }
@@ -732,6 +735,8 @@ export function modelCapabilityConfigFor(
                   size: {
                       ...fallback.image!.size,
                       ...configuredSize,
+                      // The product key used to build the fallback can point to a different upstream.
+                      pixelLimits: configuredSize?.pixelLimits,
                       values,
                       default: defaultValue,
                       allowCustom,

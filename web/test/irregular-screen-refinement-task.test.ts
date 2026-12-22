@@ -1,5 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
+import { defaultImageCapabilityConfig, modelCapabilityConfigFor } from "../src/lib/model-capabilities";
+import { systemChannelModelChannels } from "../src/lib/user-session";
 import { GenerationPromptLimitError, runBackendGenerationTask } from "../src/services/api/generation-task";
 import { apiClient, ApiError } from "../src/services/api/request";
 import * as taskCenter from "../src/services/api/task-center";
@@ -260,6 +261,106 @@ test("精修优先使用等比画幅，无等比选项时使用模型声明的�
     profile.size.values.push("1920x1080");
     await editScreenRefinement(modelConfig, matching, { ...input, operationId: "next" }, signal, run);
     expect(requests[1].input?.config).toMatchObject({ size: "1920x1080" });
+});
+
+test.each(["doubao-seedream-5-5-261028", "seedream55-product"])("Seedream 精修 %s 按底图选择尺寸和档位，最终请求不被模型默认分辨率改写", async (model) => {
+    const protocol = "volcengine-ark-image";
+    const profile = defaultImageCapabilityConfig(protocol, "doubao-seedream-5-5-261028");
+    // 已有的渠道保留 1K 超宽预设，开放尺寸参数没有单独的像素枚举。
+    profile.size.presets = profile.size.presets!.map((preset) => (preset.size === "1568x672" ? { ...preset, width: 2048, height: 878, size: "2048x878" } : preset));
+    profile.parameters = [
+        { name: "size", label: "尺寸", type: "string", default: "1024x1024", encoding: "pixels" },
+        { name: "imageResolution", label: "分辨率", type: "string", values: ["1k", "1.5k", "2k"], default: "1k" },
+        { name: "count", label: "数量", type: "integer", min: 1, max: 1 },
+    ];
+    const channel = createModelChannel({
+        id: "ark",
+        scope: "system",
+        baseUrl: "https://ark.example",
+        apiKey: "system",
+        interfaceType: protocol,
+        models: [model],
+        modelCosts: [{ model, capability: "image", protocol, billingMode: "fixed_request", unitPriceMicrocredits: 1, capabilityConfig: { version: 1, image: profile } }],
+    });
+    const selected = encodeChannelModel(channel.id, model);
+    const modelConfig = { ...config, channels: [text, channel], imageModel: selected };
+    const signal = new AbortController().signal;
+    const cases = [
+        [2048, 2048, "2048x2048", "2k"],
+        [2048, 1152, "2048x1152", "1.5k"],
+        [2816, 1584, "2816x1584", "2k"],
+        [1920, 1080, "2048x1152", "1.5k"],
+        [2160, 3840, "1584x2816", "2k"],
+        [2048, 878, "2048x878", "1k"],
+        [2752, 1536, "2752x1536", "2k"],
+        [1024, 1024, "1024x1024", "1k"],
+        [1280, 640, "1376x688", "1k"],
+        [1280, 720, "1424x800", "1k"],
+        [720, 1280, "800x1424", "1k"],
+        [1024, 720, "2048x1440", "2k"],
+        [3840, 1600, "3264x1360", "2k"],
+        [1600, 3840, "1360x3264", "2k"],
+        [1440, 640, "1440x640", "1k"],
+    ] as const;
+    for (const [width, height, size, imageResolution] of cases) {
+        const frame = { width, height };
+        const input = { ...review, frame, current: { ...review.current, ...frame }, referenceMode: "multi" as const, manual: true, editPrompt: "Brighten the scene." };
+        const { requests, run } = backendFixture({ images: [image("refined")] });
+        expect(pickScreenRefinementModels(modelConfig, frame, 4).imageModels).toContain(selected);
+        await editScreenRefinement(modelConfig, selected, input, signal, run);
+        expect(requests[0].input?.config).toMatchObject({ size, imageResolution, count: "1", imageParameters: { size, imageResolution, count: 1 } });
+        expect(requests[0].input?.referenceImages).toHaveLength(4);
+    }
+    // This ratio has no 16-pixel grid multiple within the permitted pixel count.
+    const unsupported = { width: 1001, height: 720 };
+    expect(pickScreenRefinementModels(modelConfig, unsupported, 4).imageModels).not.toContain(selected);
+    const { requests, run } = backendFixture({ images: [image("refined")] });
+    await expect(editScreenRefinement(modelConfig, selected, { ...review, frame: unsupported, editPrompt: "Brighten the scene." }, signal, run, async () => undefined)).rejects.toBeInstanceOf(ScreenRefinementModelUnavailableError);
+    expect(requests).toHaveLength(0);
+});
+
+test("方舟精修按实际图生图价格档校验像素，不依赖产品名或其他档位的上游", async () => {
+    const protocol = "volcengine-ark-image";
+    const canonical = "doubao-seedream-5-5-261028";
+    const profile = defaultImageCapabilityConfig(protocol, canonical);
+    // The catalog publishes these on each price tier, outside the editable capability settings.
+    delete profile.size.pixelLimits;
+    profile.parameters = [
+        { name: "size", label: "尺寸", type: "string", default: "1024x1024", encoding: "pixels", pricing: true },
+        { name: "imageResolution", label: "分辨率", type: "string", values: ["1k", "1.5k", "2k"], default: "1k", pricing: true },
+    ];
+    const tier = { resolution: "*", videoSeconds: 0, billingMode: "fixed_request", unitPriceMicrocredits: 1, inputTokenPriceMicrocredits: 0, outputTokenPriceMicrocredits: 0, cachedTokenPriceMicrocredits: 0 };
+    const limits = { min: 921600, max: 4624220 };
+    const models = ["seedream55-product", canonical].map((modelKey) => ({
+        id: modelKey,
+        modelKey,
+        protocol,
+        capability: "image",
+        displayName: "图像精修",
+        icon: "",
+        available: true,
+        pricingMode: "fixed_request",
+        priceLabel: "",
+        capabilityConfig: { version: 1, image: profile },
+        priceTiers: [
+            { ...tier, id: "default", imagePixelLimits: modelKey === canonical ? limits : undefined },
+            { ...tier, id: "edit", selector: { operation: "image_to_image" }, imagePixelLimits: modelKey === canonical ? undefined : limits },
+        ],
+    }));
+    const [channel] = systemChannelModelChannels([{ id: "ark", name: "Ark", displayName: "Ark", models }]);
+    const modelConfig = { ...config, channels: [text, channel] };
+    const frame = { width: 1280, height: 640 };
+    for (const [key, size] of [
+        ["seedream55-product", "1376x688"],
+        [canonical, "1280x640"],
+    ]) {
+        const selected = encodeChannelModel(channel.id, key);
+        expect(modelCapabilityConfigFor(modelConfig, selected).image?.size.pixelLimits).toBeUndefined();
+        const { requests, run } = backendFixture({ images: [image("refined")] });
+        expect(pickScreenRefinementModels(modelConfig, frame).imageModels).toContain(selected);
+        await editScreenRefinement(modelConfig, selected, { ...review, frame, current: { ...review.current, ...frame }, editPrompt: "Brighten the scene." }, new AbortController().signal, run);
+        expect(requests[0].input?.config).toMatchObject({ size, imageResolution: "1k", imageParameters: { size } });
+    }
 });
 
 test("画面调整允许屏内位移与透视变化，出图和校对均保留物理边界", async () => {

@@ -37,7 +37,7 @@ export async function prepareScreenProjectExample(operationId: string): Promise<
             scene: "八音盒内厅",
             frameMaterial: "雕花胡桃木",
             frameShape: "双层雕花边框，转角处连续衔接。",
-            space: "两侧内厅沿折角延伸，圆台在前，拱窗位于后墙。",
+            space: "两侧内厅沿折角延伸，圆台在前，拱窗位于后墙。木纹清晰，金属装饰保留适度反射。",
             subject: "双人木雕",
             position: "圆台中央",
             traits: ["造型", "姿态"],
@@ -45,7 +45,6 @@ export async function prepareScreenProjectExample(operationId: string): Promise<
             midground: "双人木雕",
             background: "拱窗与木质内厅",
             lighting: "暖金主光从顶部照亮木雕。",
-            finish: "木纹清晰，金属装饰保留适度反射。",
             useSubject: true,
         },
     };

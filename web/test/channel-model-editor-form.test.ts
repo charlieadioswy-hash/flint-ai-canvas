@@ -136,6 +136,31 @@ describe("channel model editor drafts", () => {
         expect(next.capabilityConfig?.image).toMatchObject({ references: { maxImages: 10, maskSupported: false }, maxOutputs: 1, size: { default: "2048x2048" } });
         expect(next.priceTiers[0].unitPrice).toBe(19);
     });
+    test("先选火山原厂再填写 Seedream 5.5 型号与先填型号使用相同能力，管理员定制保留", async () => {
+        const manifest = await Bun.file(new URL("../../plugin-packages/volcengine-ark-seedream/manifest.json", import.meta.url)).json();
+        const provider = manifest.contributes.providers[0];
+        const ark = { ...definition(provider.id, "image"), create: "POST /api/v3/images/generations", imageParameters: provider.imageParameters };
+        const modelKey = "doubao-seedream-5-5-261028";
+        const draft = { ...initialChannelModelValues(null, [ark]), capability: "image" as const };
+        const selected = changeChannelModelCapability(draft, [ark]);
+        const next = updateChannelModelUpstreamCapabilities({ ...selected, modelKey }, [ark], "", true);
+        const direct = changeChannelModelCapability({ ...draft, modelKey }, [ark]);
+        expect(next.capabilityConfig?.image).toEqual(direct.capabilityConfig?.image);
+        expect(next.capabilityConfig?.image).toMatchObject({ references: { maxImages: 10, maskSupported: false }, maxOutputs: 1 });
+        expect(next.capabilityConfig?.image?.size.presets).toHaveLength(24);
+        expect(next.capabilityConfig?.image?.size.default).toBe(defaultModelCapabilityConfig(ark.value, modelKey).image!.size.default);
+        expect(next.capabilityConfig?.image?.parameters?.find((field) => field.name === "count")).toMatchObject({ max: 1, default: 1 });
+        expect(next.priceTiers).toBe(selected.priceTiers);
+        const generic = changeChannelModelCapability({ ...draft, modelKey }, protocols);
+        const switched = changeChannelModelProtocol(generic, ark.value, [...protocols, ark], true);
+        expect(switched.capabilityConfig?.image).toEqual(direct.capabilityConfig?.image);
+        selected.capabilityConfig!.image!.references.maxImages = 4;
+        expect(updateChannelModelUpstreamCapabilities({ ...selected, modelKey }, [ark], "").capabilityConfig?.image?.references.maxImages).toBe(4);
+        const saved = structuredClone(direct.capabilityConfig!);
+        saved.image!.parameters!.find((field) => field.name === "imageResolution")!.default = "1k";
+        const reopened = initialChannelModelValues({ modelKey, protocol: ark.value, capability: "image", capabilityConfig: saved } as ChannelModel, [ark]);
+        expect(reopened.capabilityConfig?.image?.resolution.default).toBe("1k");
+    });
     test("new drafts select an enabled protocol and never share price state", () => {
         const first = initialChannelModelValues(null, protocols);
         first.priceTiers[0].unitPrice = 42;

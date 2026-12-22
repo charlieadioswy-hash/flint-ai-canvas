@@ -123,7 +123,8 @@ function ReviewChecks({ projectId, versionId, busy, usesMask }: { projectId?: st
     const [error, setError] = useState("");
     return (
         <fieldset className="screen-review-checks" disabled={busy}>
-            <legend>校对要点</legend>
+            <legend>校对要点 · 人工自查（选填）</legend>
+            <p className="screen-creation-hint">勾选结果只记录在当前版本，不影响下载或交付，也不会改变 AI 自动校对结果。</p>
             {(Object.entries(checkLabels) as [ScreenReviewCheck, string][]).map(([key, label]) => (
                 <Checkbox
                     key={key}
@@ -220,13 +221,23 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                     <h2>
                         {canReviewForDelivery ? "此版交付素材" : "此轮精修素材"} <small>{version(item)}</small>
                     </h2>
-                    <p>合成 PNG{size ? " · " + size.width + " × " + size.height : ""}</p>
-                    {draft?.uv && <p>线稿对位图{draft.mask ? "、显示范围蒙版" : " · 仅使用线稿图"}</p>}
+                    {canReviewForDelivery && draft?.uv ? (
+                        <>
+                            <p className="screen-creation-hint">点击「选定此版并导出」，以下文件会打包为一个 ZIP。</p>
+                            <ul>
+                                <li>合成图.png{size ? " · " + size.width + " × " + size.height : ""}</li>
+                                <li>线稿对位图.png</li>
+                                {draft.mask && <li>显示范围蒙版.png</li>}
+                            </ul>
+                        </>
+                    ) : (
+                        <p>{canReviewForDelivery ? "此历史版本仅支持单图下载。" : "此轮尚未通过自动校对，仅支持单图下载。"}</p>
+                    )}
                     {snapshot && canReviewForDelivery ? (
                         <ReviewChecks key={`checks:${item.id}`} projectId={projectId} versionId={item.id} busy={busy} usesMask={Boolean(draft?.mask)} />
                     ) : (
                         <>
-                            <h3>校对要点</h3>
+                            <h3>人工自查参考（选填）</h3>
                             <ul>
                                 {Object.values(checkLabels).map((label) => (
                                     <li key={label}>{label}</li>

@@ -116,10 +116,12 @@ export function ScreenWizardGeneration({ controls, originalUV, deliveryWidth, on
 export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pick<ScreenWizardProps, "fields" | "onChange" | "controls">) {
     const disabled = controls.busy || controls.uploading || controls.loading;
     const { protocol } = screenModelDefaults(controls.config, controls.model);
-    const prompt = screenWizardPrompt(fields);
-    const restorePrompt = fields.manualPrompt || fields.promptOverride.trim() ? screenWizardStructuredPrompt(fields) : undefined;
+    const prompt = screenWizardPrompt(fields, "zh");
+    const restorePrompt = fields.manualPrompt || fields.promptOverride.trim() ? screenWizardStructuredPrompt(fields, "zh") : undefined;
     const picker = controls.promptOptimizationPicker;
     const cached = controls.cachedOptimization;
+    const preview = controls.submissionPreview;
+    const [showPreview, setShowPreview] = useState(false);
     const triggerWords = (controls.advanced.additionalNetwork || []).flatMap((selection) => controls.profile?.lora?.models.find((entry) => liblibLoraModelId(entry.id) === liblibLoraModelId(selection.modelId))?.triggerWords || []);
     const triggers = [...new Set(triggerWords)].filter((word) => !(cached?.positive ?? prompt).includes(word));
     return (
@@ -127,15 +129,8 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
             <details className="screen-wizard-prompt-disclosure" open>
                 <summary>画面提示词</summary>
                 <fieldset disabled={disabled} className="screen-wizard-fields">
-                    {cached ? (
-                        <details className="screen-wizard-details">
-                            <summary>生成时将复用上次 AI 优化结果，点击查看</summary>
-                            <p className="screen-wizard-prompt">{cached.positive}</p>
-                            {cached.negative && <p className="screen-wizard-prompt">负向提示词　{cached.negative}</p>}
-                        </details>
-                    ) : (
-                        restorePrompt !== undefined && !controls.optimizeBeforeGeneration && <p className="screen-creation-hint">生成时使用当前提示词。若修改过分步描述或参考图，可恢复分步描述后重新优化。</p>
-                    )}
+                    <p className="screen-creation-hint">{protocol === "liblib-image" ? "可用中文编辑，Liblib 使用英文发送稿。手动优化后再改中文，生成时只翻译，不再改写。" : "可用中文编辑，手动优化后会直接使用你修改的提示词。"}</p>
+                    {restorePrompt !== undefined && !controls.optimizeBeforeGeneration && !cached && <p className="screen-creation-hint">若修改过分步描述或参考图，可恢复分步描述后重新优化。</p>}
                     {controls.previousPrompts && (
                         <details className="screen-wizard-details">
                             <summary>查看本次优化前的原稿</summary>
@@ -145,7 +140,8 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
                     )}
                     {controls.promptIssue && <p role="alert">{controls.promptIssue}</p>}
                     <ScreenWizardPromptEditor
-                        draft={Boolean(cached || controls.optimizeBeforeGeneration)}
+                        translateBeforeGeneration={controls.translateBeforeGeneration}
+                        englishCorrection={controls.englishCorrection}
                         restorePrompt={restorePrompt}
                         prompt={prompt}
                         negativePrompt={protocol === "liblib-image" ? controls.advanced.negativePrompt : ""}
@@ -171,22 +167,35 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
                         onOptimize={controls.promptOptimization?.run}
                         optimizationContext={controls.promptOptimization?.context}
                         optimizationHint={controls.promptOptimization?.hint}
-                        optimizationUnavailableReason={controls.promptOptimization ? undefined : controls.promptOptimizationUnavailableReason || "暂无可用的文本模型，可直接编辑提示词。"}
+                        optimizationUnavailableReason={controls.promptOptimizationUnavailableReason || (!controls.promptOptimization ? "暂无可用的文本模型，可直接编辑提示词。" : undefined)}
                         showNegative={protocol === "liblib-image"}
                         onChange={(positive, negative, action) => {
+                            setShowPreview(action === "translate");
                             if (action === "restore") onChange({ promptOverride: "", manualPrompt: false });
                             else if (action === "optimize" || positive !== prompt) onChange({ promptOverride: positive, manualPrompt: true });
                             if (protocol === "liblib-image" && negative !== controls.advanced.negativePrompt) controls.setAdvanced({ negativePrompt: negative });
                         }}
                     />
-                    {triggers.length > 0 && <p className="screen-wizard-prompt">LoRA 触发词　{triggers.join("、")}</p>}
-                    {controls.automaticPrompt && (
-                        <div className="screen-creation-field">
-                            <span>自动加入的结构约束</span>
-                            <div className="screen-wizard-prompt" lang="en">
-                                {controls.automaticPrompt}
-                            </div>
-                        </div>
+                    {preview ? (
+                        <details className="screen-wizard-details" open={showPreview}>
+                            <summary>最终发送内容预览</summary>
+                            {cached && <p className="screen-creation-hint">生成时将复用上次 AI 处理结果。</p>}
+                            <p className="screen-wizard-prompt">{preview.positive}</p>
+                            {preview.negative && <p className="screen-wizard-prompt">负向提示词　{preview.negative}</p>}
+                        </details>
+                    ) : (
+                        <>
+                            {controls.optimizeBeforeGeneration && <p className="screen-creation-hint">{controls.translateBeforeGeneration ? "点击「翻译并预览」可在生成前核对英文发送稿。" : "点击「AI 优化提示词」可在生成前预览最终发送内容。"}</p>}
+                            {triggers.length > 0 && <p className="screen-wizard-prompt">LoRA 触发词　{triggers.join("、")}</p>}
+                            {controls.automaticPrompt && (
+                                <details className="screen-wizard-details">
+                                    <summary>自动加入的结构约束</summary>
+                                    <p className="screen-wizard-prompt" lang="en">
+                                        {controls.automaticPrompt}
+                                    </p>
+                                </details>
+                            )}
+                        </>
                     )}
                 </fieldset>
             </details>
