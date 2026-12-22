@@ -21,7 +21,6 @@ import { opensModelParameters } from "../components/channel-model-editor-form";
 import { ChannelModelHealthCell, channelModelHealthKey } from "../components/channel-model-health";
 import { ChannelModelRepriceDialog } from "../components/channel-model-reprice-dialog";
 import { ChannelModelBatchEditDialog } from "../components/channel-model-batch-edit-dialog";
-import { ModelGroupOrderDialog } from "./model-group-order-dialog";
 import { GroupModelOrderDialog } from "./group-model-order-dialog";
 import { useConfigStore } from "@/stores/use-config-store";
 import { saveModelGroupOrder } from "@/services/api/model-group-order";
@@ -79,7 +78,6 @@ export function AllChannelModelsPanel({
     const [dragItems, setDragItems] = useState<AdminChannelModelListItem[]>([]);
     const [hoverGroup, setHoverGroup] = useState("");
     const [movingGroup, setMovingGroup] = useState("");
-    const [orderOpen, setOrderOpen] = useState(false);
     const [sortingGroup, setSortingGroup] = useState("");
     const groupOrder = useConfigStore((state) => state.config.displayGroupOrder);
     const { references } = useAdminContext();
@@ -397,9 +395,6 @@ export function AllChannelModelsPanel({
                         <Button size="small" disabled={!groupFilter} title={groupFilter ? "调整当前组的模型顺序" : "请先选择一个分组"} icon={<ListOrdered className="size-3.5" />} onClick={() => setSortingGroup(groupFilter)}>
                             组内排序
                         </Button>
-                        <Button size="small" icon={<ListOrdered className="size-3.5" />} onClick={() => setOrderOpen(true)}>
-                            目录排序
-                        </Button>
                     </>
                 }
                 toolbarActive={hasFilters}
@@ -512,15 +507,6 @@ export function AllChannelModelsPanel({
                 </div>
             ) : null}
             {sortingGroup && <GroupModelOrderDialog group={sortingGroup} onClose={() => setSortingGroup("")} onSaved={refreshSavedModels} />}
-            <ModelGroupOrderDialog
-                open={orderOpen}
-                groups={groupNames}
-                initialOrder={groupOrder ?? []}
-                onClose={() => setOrderOpen(false)}
-                onSaved={(order) => {
-                    useConfigStore.getState().updateConfig("displayGroupOrder", order);
-                }}
-            />
             {batchEditItems.length > 0 && (
                 <ChannelModelBatchEditDialog
                     items={batchEditItems}

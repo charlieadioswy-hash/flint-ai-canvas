@@ -705,8 +705,7 @@ html:not(.dark) .creation-mode-pill-indicator {
     align-items: center;
     gap: 6px !important;
 }
-.creation-home .creation-mode-card .creation-chat-control,
-.creation-home .creation-mode-card .creation-voice-trigger.ant-btn {
+.creation-home .creation-mode-card .creation-chat-control {
     flex: 0 0 auto !important;
     white-space: nowrap !important;
     border: 0 !important;
@@ -723,14 +722,8 @@ html:not(.dark) .creation-mode-pill-indicator {
     width: 14px;
     height: 14px;
 }
-.creation-home .creation-mode-card .creation-voice-trigger.ant-btn {
-    width: 31px !important;
-    min-width: 31px !important;
-    padding: 0 !important;
-}
 .creation-home .creation-mode-card .creation-chat-control:hover,
-.creation-home .creation-mode-card .creation-chat-control[aria-expanded="true"],
-.creation-home .creation-mode-card .creation-voice-trigger.ant-btn:hover {
+.creation-home .creation-mode-card .creation-chat-control[aria-expanded="true"] {
     background: color-mix(in srgb, var(--user-ink) 6%, transparent) !important;
     color: var(--user-ink) !important;
 }
@@ -1587,23 +1580,6 @@ html:not(.dark) .creation-bento-tile:hover {
         width: 100%;
     }
 }
-/* 语音输入与 composer 其他控件同为 34px 浅底按钮（同 8px 圆角），只在悬停时加深表面。 */
-.app-user-workspace .creation-voice-trigger.ant-btn {
-    width: var(--button-height) !important;
-    min-width: var(--button-height) !important;
-    height: var(--button-height) !important;
-    border-radius: var(--button-radius) !important;
-    background: var(--button-tonal-bg) !important;
-    color: var(--button-ghost-fg) !important;
-    transition:
-        background-color var(--button-motion),
-        color var(--button-motion) !important;
-}
-.app-user-workspace .creation-voice-trigger.ant-btn:hover,
-.app-user-workspace .creation-voice-trigger.ant-btn:focus-visible {
-    background: var(--button-tonal-hover-bg) !important;
-    color: var(--button-ghost-hover-fg) !important;
-}
 .app-user-workspace .creation-chat-control > svg:first-child {
     transition: color var(--button-motion);
     color: currentColor;
@@ -1657,7 +1633,6 @@ html:not(.dark) .creation-bento-tile:hover {
     }
     .app-user-workspace .creation-chat-composer,
     .app-user-workspace .creation-chat-control,
-    .app-user-workspace .creation-voice-trigger.ant-btn,
     .app-user-workspace .creation-submit-action {
         transition: none !important;
         transform: none !important;

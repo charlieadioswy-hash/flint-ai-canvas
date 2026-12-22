@@ -121,7 +121,6 @@ test("目录加载失败提供重试而不误跳配置，恢复后可选择模�
     await click("重新加载");
     expect(reloads).toBe(1);
     await click("分组B");
-    await click("线路B");
     expect(changes).toEqual(["picker-test::image-b"]);
 });
 
@@ -129,9 +128,7 @@ test("目录刷新失败保留缓存模型的正常选择", async () => {
     useModelCatalogStore.setState({ status: "error" });
     const { changes } = await mount();
     expect(menu().textContent).toContain("仍可选择已加载模型");
-    await act(async () => menu().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }) as unknown as KeyboardEvent));
     await click("分组B");
-    await click("线路B");
     expect(changes).toEqual(["picker-test::image-b"]);
     expect(reloads).toBe(0);
 });
@@ -181,7 +178,6 @@ test("模型菜单仅在打开时计算目录，键盘重新打开定位到新�
     expect(otherModelLabelReads).toBeGreaterThan(0);
     expect(button("线路A").getAttribute("aria-selected")).toBe("true");
     await click("分组B");
-    await click("线路B");
     expect(changes).toEqual(["picker-test::image-b"]);
     expect(document.querySelector(".canvas-model-picker-menu")).toBeNull();
 
@@ -190,4 +186,73 @@ test("模型菜单仅在打开时计算目录，键盘重新打开定位到新�
     await act(async () => menu().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as KeyboardEvent));
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
+});
+
+test("按后台顺序直接列出同名不同渠道，点击只提交目标渠道", async () => {
+    const duplicate = { ...channel, id: "other", modelCosts: channel.modelCosts!.map((item) => ({ ...item, channelLabel: "备选" + item.channelLabel })) };
+    const { changes } = await mount("", { config: { ...config, displayGroupOrder: ["分组B", "分组A"], channels: [channel, duplicate], imageModels: [...config.imageModels!, "other::image-b"] } });
+    const rows = menu().querySelectorAll('[role="option"]');
+    expect(rows[0].textContent).toContain("分组B");
+    expect(rows[1].textContent).toContain("分组B");
+    await click("备选线路B");
+    expect(changes).toEqual(["other::image-b"]);
+    expect(menu()).toBeNull();
+});
+
+test("打开后直接显示全部选项，无搜索框，支持方向键移动焦点", async () => {
+    const { changes } = await mount();
+    expect(menu().querySelector("input")).toBeNull();
+    const rows = menu().querySelectorAll<HTMLButtonElement>('[role="option"]');
+    expect(rows).toHaveLength(2);
+    rows[0].focus();
+    await act(async () => rows[0].dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }) as unknown as KeyboardEvent));
+    expect(document.activeElement).toBe(rows[1]);
+    await act(async () => rows[1].click());
+    expect(changes).toEqual(["picker-test::image-b"]);
+});
+
+test("管理端按类型置顶并保存，用户列表采用回传顺序", async () => {
+    const initialOrder = ["分组A", "视频", "分组B", "空分组"];
+    let saved: string[] = [];
+    let closed = false;
+    mock.module("@/services/api/model-group-order", () => ({
+        getModelGroupOrder: async () => ({ order: initialOrder }),
+        saveModelGroupOrder: async (order: string[]) => {
+            saved = order;
+            return { order };
+        },
+    }));
+    mock.module("@/services/api/wallet", () => ({
+        listAdminAllChannelModels: async () => ({ models: initialOrder.slice(0, 3).map((displayName, index) => ({ displayName, capability: index === 1 ? "video" : "image", channelEnabled: true, enabled: true })) }),
+    }));
+    const { ModelGroupOrderDialog } = await import("../../src/pages/admin/channels/model-group-order-dialog");
+    const { App } = await import("antd");
+    useConfigStore.setState({ config });
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    roots.push(root);
+    await act(async () =>
+        root.render(
+            <ConfigProvider theme={{ token: { motion: false } }}>
+                <App>
+                    <ModelGroupOrderDialog
+                        onClose={() => {
+                            closed = true;
+                        }}
+                    />
+                </App>
+            </ConfigProvider>,
+        ),
+    );
+    const images = Array.from(document.querySelectorAll("label")).find((node) => node.textContent === "图片")!;
+    await act(async () => images.querySelector("input")!.click());
+    expect(document.querySelector('[aria-label="置顶 视频"]')).toBeNull();
+    await act(async () => document.querySelector<HTMLButtonElement>('[aria-label="置顶 分组B"]')!.click());
+    const save = Array.from(document.querySelectorAll("button")).find((node) => node.textContent === "保存顺序")!;
+    await act(async () => save.click());
+    expect(saved).toEqual(["分组B", "视频", "分组A", "空分组"]);
+    expect(closed).toBe(true);
+    await mount("", { live: true });
+    expect(menu().querySelector('[role="option"]')?.textContent).toContain("分组B");
 });

@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
-import { Check, ChevronDown, ChevronLeft, Coins } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { Check, ChevronDown, Coins } from "lucide-react";
 import { Popover } from "antd";
 import { usePopoverAnchorAlign } from "@/hooks/use-popover-anchor-align";
 
@@ -15,8 +15,8 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useModelCatalogStore } from "@/stores/use-model-catalog-store";
 import { ModelLogo } from "@/components/model-logo";
+import { systemModelLogo } from "@/lib/model-logo-id";
 import { ModelTags } from "@/components/model-tags";
-import { referenceCapabilityTag } from "@/lib/model-tags";
 import { quoteModel, type LogicalModelQuote, type PublicChannelModelAvailability } from "@/services/api/logical-models";
 
 type ModelPickerProps = {
@@ -86,7 +86,6 @@ export function ModelPicker({
     const menuOpen = useRef(open);
     const popoverRef = usePopoverAnchorAlign(open);
     const [availableHeight, setAvailableHeight] = useState(0);
-    const [activeGroupKey, setActiveGroupKey] = useState<string | null>(null);
     const menuRef = useRef<HTMLDivElement>(null);
     const triggerRef = useRef<HTMLButtonElement>(null);
     // 画布编辑器里的弹窗要和节点面板同色；其余入口跟随工作台浮层表面。
@@ -114,6 +113,7 @@ export function ModelPicker({
         return () => (groups ??= groupModelsForPicker(config, options));
     }, [config, options]);
     const optionGroups = open ? getOptionGroups() : [];
+    const rows = optionGroups.flatMap((group) => group.models.map((item) => ({ group, item })));
     const storedCurrent = value?.trim() || "";
     // 参数档位会在选中模型后由调用方归一到其能力配置，不能因为旧模型留下的参数而禁止切换。
     const selectionRequirements = requirements ? { ...requirements, videoSeconds: undefined, imageSize: undefined, options: undefined } : undefined;
@@ -190,10 +190,6 @@ export function ModelPicker({
         if (nextOpen && disabled) return;
         if (nextOpen && !options.length && !catalogPending) onMissingConfig?.();
         if (nextOpen) window.dispatchEvent(new CustomEvent("model-picker-open", { detail: pickerId }));
-        if (nextOpen) {
-            const optionGroups = getOptionGroups();
-            setActiveGroupKey(optionGroups.find((group) => group.models.some((item) => item.models.includes(current)))?.key ?? null);
-        }
         setOpen(nextOpen);
     };
     const focusMenuOption = (last = false) => {
@@ -209,10 +205,6 @@ export function ModelPicker({
         setPickerOpen(true);
         focusMenuOption(event.key === "ArrowUp");
     };
-    const showModelGroups = () => {
-        setActiveGroupKey(null);
-        focusMenuOption();
-    };
     const handleMenuKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
         if (event.key === "Escape") {
             event.preventDefault();
@@ -220,26 +212,21 @@ export function ModelPicker({
             triggerRef.current?.focus({ preventScroll: true });
             return;
         }
-        if (event.key === "ArrowLeft" && activeGroupKey !== null) {
-            event.preventDefault();
-            showModelGroups();
-            return;
-        }
         if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
         const buttons = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>("[data-model-picker-item]:not(:disabled)"));
         if (!buttons.length) return;
         event.preventDefault();
         const activeIndex = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : event.key === "ArrowUp" ? Math.max(0, activeIndex - 1) : Math.min(buttons.length - 1, activeIndex + 1);
+        const nextIndex = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1 : event.key === "ArrowUp" ? (activeIndex < 0 ? buttons.length - 1 : Math.max(0, activeIndex - 1)) : Math.min(buttons.length - 1, activeIndex + 1);
         focusPickerOption(buttons[nextIndex]);
     };
     const renderMenu = () => (
         <div
             ref={menuRef}
             data-canvas-no-zoom
-            className={cn("canvas-model-picker-menu creation-model-picker-menu max-w-[calc(100vw-24px)]", activeGroupKey === null ? "is-brand-list" : "is-model-list")}
+            className="canvas-model-picker-menu creation-model-picker-menu"
             style={{ "--canvas-model-picker-available-height": `${availableHeight}px` } as CSSProperties}
-            role="listbox"
+            role="group"
             aria-label={placeholder}
             onKeyDown={handleMenuKeyDown}
             onMouseDown={(event) => event.stopPropagation()}
@@ -255,179 +242,60 @@ export function ModelPicker({
                     ) : null}
                 </div>
             ) : null}
-            {optionGroups.length ? (
-                activeGroupKey === null ? (
-                    <div className="canvas-model-picker-brands" aria-label="选择产品模型">
-                        {optionGroups.map((group) => {
-                            const groupCurrent = group.models.find((item) => item.models.includes(current));
+            {rows.length ? (
+                <div className="canvas-model-picker-model-pane" role="listbox" aria-label={placeholder}>
+                    {rows.map(({ group, item }) => {
+                        const selected = item.models.includes(current);
+                        const usable = modelDisabledReason ? item.models.filter((value) => !modelDisabledReason(value)) : item.models;
+                        const model = usable.length ? compatibleModelInGroup(config, usable, selectionRequirements, selected ? current : undefined) : undefined;
+                        const displayModel = model || (selected ? current : item.models[0]);
+                        const disabledReason = model ? "" : usable.length ? modelCompatibilityError(config, usable[0], selectionRequirements) || "当前输入不符合该模型能力" : modelDisabledReason?.(item.models[0]) || "该模型不可用";
+                        const product = group.kind === "product";
+                        const label = product && group.label !== "未分类" ? group.label : product ? modelOptionName(displayModel) : item.label;
+                        const detail = product ? item.label : group.scope === "我的模型" ? group.label : "";
+                        const draft = capability === "video" && model && onVideoDraftModeChange ? videoDraftCapabilityFor(config, displayModel) : undefined;
+                        return (draft ? [false, true] : [false]).map((isDraft) => {
+                            const checked = selected && selectedVideoDraft === isDraft;
                             return (
                                 <button
-                                    key={group.key}
+                                    key={JSON.stringify([group.key, item.key, isDraft])}
                                     type="button"
                                     data-model-picker-item
-                                    className={cn("canvas-model-picker-brand", groupCurrent && "is-active")}
-                                    aria-pressed={Boolean(groupCurrent)}
+                                    role="option"
+                                    aria-selected={checked}
+                                    aria-disabled={Boolean(disabledReason)}
+                                    disabled={Boolean(disabledReason)}
+                                    className="canvas-model-picker-option disabled:cursor-not-allowed disabled:opacity-45"
                                     onClick={() => {
-                                        setActiveGroupKey(group.key);
-                                        focusMenuOption();
+                                        if (!model || !menuOpen.current) return;
+                                        onChange(model);
+                                        onVideoDraftModeChange?.(isDraft);
+                                        setOpen(false);
+                                        window.requestAnimationFrame(() => triggerRef.current?.focus());
                                     }}
                                 >
-                                    <span className="canvas-model-picker-brand-icon">
-                                        <ModelLogo icon={group.icon} size={22} />
+                                    <ModelLabel
+                                        config={isDraft && draft ? { ...config, vquality: draft.resolution, videoDraftMode: true } : config}
+                                        model={displayModel}
+                                        capability={capability}
+                                        theme={theme}
+                                        creationVariant
+                                        showConfiguredModelName={showConfiguredModelName}
+                                        label={isDraft ? videoDraftOptionLabel(label) : label}
+                                        channelLabel={detail !== label ? detail : ""}
+                                        requirements={requirements}
+                                        showPrice={showOptionPrices && creditsEnabled}
+                                        disabledReason={disabledReason}
+                                        showDescription
+                                    />
+                                    <span className="canvas-model-picker-option-check" aria-hidden="true">
+                                        {checked ? <Check size={14} strokeWidth={2.6} /> : null}
                                     </span>
-                                    <span className="canvas-model-picker-brand-copy">
-                                        <span className="flex items-center gap-2 min-w-0">
-                                            <strong className="truncate">{group.label}</strong>
-                                            {group.scope === "我的模型" ? (
-                                                <span className="shrink-0 rounded px-2 py-0.5 text-[var(--fs-label)] font-medium leading-none bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25">个人渠道</span>
-                                            ) : null}
-                                        </span>
-                                        <small className="canvas-model-picker-brand-meta">
-                                            <span className="canvas-model-picker-brand-subtext">
-                                                {group.models.length} 个{group.kind === "product" ? "渠道" : "模型"}
-                                                {group.scope ? ` · ${group.scope}` : ""}
-                                            </span>
-                                        </small>
-                                    </span>
-                                    <ChevronDown className="canvas-model-picker-brand-arrow" aria-hidden="true" />
                                 </button>
                             );
-                        })}
-                    </div>
-                ) : (
-                    <div className="canvas-model-picker-two-pane">
-                        <div className="canvas-model-picker-brand-rail" aria-label="产品模型">
-                            {optionGroups.map((group) => {
-                                return (
-                                    <button key={group.key} type="button" className={cn("canvas-model-picker-brand", activeGroupKey === group.key && "is-active")} aria-pressed={activeGroupKey === group.key} onClick={() => setActiveGroupKey(group.key)}>
-                                        <span className="canvas-model-picker-brand-icon">
-                                            <ModelLogo icon={group.icon} size={22} />
-                                        </span>
-                                        <span className="canvas-model-picker-brand-copy">
-                                            <span className="flex items-center gap-2 min-w-0">
-                                                <strong className="truncate">{group.label}</strong>
-                                                {group.scope === "我的模型" ? (
-                                                    <span className="shrink-0 rounded px-2 py-0.5 text-[var(--fs-label)] font-medium leading-none bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25">个人渠道</span>
-                                                ) : null}
-                                            </span>
-                                            <small className="canvas-model-picker-brand-meta">
-                                                <span className="canvas-model-picker-brand-subtext">
-                                                    {group.models.length} 个{group.kind === "product" ? "渠道" : "模型"}
-                                                    {group.scope ? ` · ${group.scope}` : ""}
-                                                </span>
-                                            </small>
-                                        </span>
-                                        <ChevronDown className="canvas-model-picker-brand-arrow" aria-hidden="true" />
-                                    </button>
-                                );
-                            })}
-                        </div>
-                        {optionGroups
-                            .filter((group) => group.key === activeGroupKey)
-                            .map((group) => (
-                                <section key={group.key} className="canvas-model-picker-group canvas-model-picker-model-pane min-w-0">
-                                    <button type="button" className="canvas-model-picker-return" onClick={showModelGroups}>
-                                        <ChevronLeft aria-hidden="true" />
-                                        返回模型列表
-                                    </button>
-                                    <div className="grid min-w-0 gap-1">
-                                        {group.models.map((modelGroup) => {
-                                            const selected = modelGroup.models.includes(current);
-                                            const usable = modelDisabledReason ? modelGroup.models.filter((item) => !modelDisabledReason(item)) : modelGroup.models;
-                                            const model = usable.length ? compatibleModelInGroup(config, usable, selectionRequirements, selected ? current : undefined) : undefined;
-                                            const displayModel = model || (selected ? current : modelGroup.models[0]);
-                                            const disabledReason = model
-                                                ? ""
-                                                : usable.length
-                                                  ? modelCompatibilityError(config, usable[0], selectionRequirements) || "当前输入不符合该模型能力"
-                                                  : modelDisabledReason?.(modelGroup.models[0]) || "该模型不可用";
-                                            const baseOptionLabel = group.kind === "product" ? modelGroup.label : undefined;
-                                            const regularSelected = selected && !selectedVideoDraft;
-                                            const regularOption = (
-                                                <button
-                                                    key={modelGroup.key}
-                                                    type="button"
-                                                    data-model-picker-item
-                                                    role="option"
-                                                    aria-selected={regularSelected}
-                                                    aria-disabled={Boolean(disabledReason)}
-                                                    disabled={Boolean(disabledReason)}
-                                                    className="canvas-model-picker-option disabled:cursor-not-allowed disabled:opacity-45"
-                                                    style={{ background: regularSelected ? theme.toolbar.activeBg : "transparent", color: theme.node.text }}
-                                                    onClick={() => {
-                                                        if (!model || !menuOpen.current) return;
-                                                        onChange(model);
-                                                        onVideoDraftModeChange?.(false);
-                                                        setOpen(false);
-                                                        window.requestAnimationFrame(() => triggerRef.current?.focus());
-                                                    }}
-                                                >
-                                                    <ModelLabel
-                                                        config={config}
-                                                        model={displayModel}
-                                                        capability={capability}
-                                                        theme={theme}
-                                                        creationVariant
-                                                        showConfiguredModelName={showConfiguredModelName}
-                                                        label={baseOptionLabel}
-                                                        requirements={requirements}
-                                                        showPrice={showOptionPrices && creditsEnabled}
-                                                        disabledReason={disabledReason}
-                                                        showDescription
-                                                    />
-                                                    <span className="canvas-model-picker-option-check ml-1 shrink-0" aria-hidden="true">
-                                                        {regularSelected ? <Check className="size-full" style={{ color: theme.node.activeStroke }} /> : null}
-                                                    </span>
-                                                </button>
-                                            );
-                                            const draftCapability = capability === "video" && model && onVideoDraftModeChange ? videoDraftCapabilityFor(config, displayModel) : undefined;
-                                            if (!draftCapability || !onVideoDraftModeChange) return regularOption;
-                                            const draftSelected = selected && selectedVideoDraft;
-                                            return (
-                                                <Fragment key={`${modelGroup.key}:draft`}>
-                                                    {regularOption}
-                                                    <button
-                                                        type="button"
-                                                        data-model-picker-item
-                                                        role="option"
-                                                        aria-selected={draftSelected}
-                                                        aria-disabled={Boolean(disabledReason)}
-                                                        disabled={Boolean(disabledReason)}
-                                                        className="canvas-model-picker-option disabled:cursor-not-allowed disabled:opacity-45"
-                                                        style={{ background: draftSelected ? theme.toolbar.activeBg : "transparent", color: theme.node.text }}
-                                                        onClick={() => {
-                                                            if (!model) return;
-                                                            onChange(model);
-                                                            onVideoDraftModeChange(true);
-                                                            setOpen(false);
-                                                            window.requestAnimationFrame(() => triggerRef.current?.focus());
-                                                        }}
-                                                    >
-                                                        <ModelLabel
-                                                            config={{ ...config, vquality: draftCapability.resolution, videoDraftMode: true }}
-                                                            model={displayModel}
-                                                            capability={capability}
-                                                            theme={theme}
-                                                            creationVariant
-                                                            showConfiguredModelName={showConfiguredModelName}
-                                                            label={videoDraftOptionLabel(baseOptionLabel ?? pickerModelDisplayName(config, displayModel, showConfiguredModelName))}
-                                                            requirements={requirements}
-                                                            showPrice={showOptionPrices && creditsEnabled}
-                                                            disabledReason={disabledReason}
-                                                            showDescription
-                                                        />
-                                                        <span className="canvas-model-picker-option-check ml-1 shrink-0" aria-hidden="true">
-                                                            {draftSelected ? <Check className="size-full" style={{ color: theme.node.activeStroke }} /> : null}
-                                                        </span>
-                                                    </button>
-                                                </Fragment>
-                                            );
-                                        })}
-                                    </div>
-                                </section>
-                            ))}
-                    </div>
-                )
+                        });
+                    })}
+                </div>
             ) : (
                 <div className="canvas-model-picker-empty" style={{ color: theme.node.muted }}>
                     <span role={catalogPending ? "status" : undefined}>{catalogPending ? catalogMessage : emptyModelLabel(config, capability)}</span>
@@ -544,6 +412,7 @@ export function ModelLabel({
     creationVariant,
     showConfiguredModelName,
     label,
+    channelLabel,
     requirements,
     showPrice,
     disabledReason,
@@ -556,6 +425,7 @@ export function ModelLabel({
     creationVariant: boolean;
     showConfiguredModelName: boolean;
     label?: string;
+    channelLabel?: string;
     requirements?: ModelRequirements;
     showPrice: boolean;
     disabledReason?: string;
@@ -567,35 +437,37 @@ export function ModelLabel({
     const logicalSpec = logicalCost?.logicalCapabilitySpec;
     const videoProfile = capability === "video" ? modelCapabilityConfigFor(config, model).video : undefined;
     const videoSummary = videoProfile ? [videoProfile.durationSupported === false ? "" : formatDurationSummary(videoProfile), videoProfile.resolutions.map((item) => item.toUpperCase()).join("/")].filter(Boolean).join(" · ") : "";
-    // 文本模型同样标出能识别几张图、几个视频；未开启识图 / 视频识别时上限为 0，不出标签。
-    const textReferences = capability === "text" ? modelCapabilityConfigFor(config, model).text?.references : undefined;
-    const capabilityTag = referenceCapabilityTag(videoProfile?.references ?? textReferences);
-    const modelTags = capabilityTag ? [capabilityTag, ...(logicalCost?.tags || [])] : logicalCost?.tags;
-    const capabilitySummary = disabledReason || logicalCost?.description?.trim() || (isDirectSystemModel(config, model) ? "" : logicalSpec ? logicalCapabilitySummary(logicalSpec) : videoProfile ? videoSummary : meta.description);
+    const modelTags = logicalCost?.tags;
+    const description = logicalCost?.description?.trim();
+    const capabilitySummary = disabledReason || (isDirectSystemModel(config, model) ? videoSummary || description : description || (logicalSpec ? logicalCapabilitySummary(logicalSpec) : videoProfile ? videoSummary : meta.description));
+    const summary = [channelLabel, capabilitySummary].filter(Boolean).join(" · ");
+    const name = label || pickerModelDisplayName(config, model, showConfiguredModelName);
     return (
         <span className="flex w-full min-w-0 items-center gap-2 overflow-hidden py-0">
             <span className="canvas-model-picker-option-logo grid size-6 shrink-0 place-items-center">
                 <ModelIcon config={config} model={model} />
             </span>
-            <span className="min-w-0 flex-1 overflow-hidden">
+            <span className="canvas-model-picker-info min-w-0 flex-1 overflow-hidden" data-capability={capability}>
                 <span className="canvas-model-picker-option-heading">
-                    <span className="canvas-model-picker-option-title flex min-w-0 items-center gap-2 overflow-hidden">
-                        <span className="canvas-model-picker-option-name text-[var(--fs-label)] font-medium leading-none truncate !flex-initial max-w-full" title={label || pickerModelDisplayName(config, model, showConfiguredModelName)}>
-                            {label || pickerModelDisplayName(config, model, showConfiguredModelName)}
-                        </span>
-                        {channel.scope !== "system" ? <span className="shrink-0 rounded px-2 py-0.5 text-[var(--fs-label)] font-medium leading-none bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25">个人</span> : null}
-                        {showPrice ? (
-                            <span className="canvas-model-picker-option-price">
-                                {/* 候选模型展示自身价目；当前参数的精确报价只在选中后的触发器显示。 */}
-                                <ModelPrice price={modelMenuPrice(config, model, capability, true, requirements)} />
-                            </span>
-                        ) : null}
+                    <span className="canvas-model-picker-option-name" title={name}>
+                        {name}
                     </span>
+                    {channel.scope !== "system" ? <span className="shrink-0 rounded px-2 py-0.5 text-[var(--fs-label)] font-medium leading-none bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25">个人</span> : null}
                 </span>
-                <span className={cn("canvas-model-picker-description mt-1 block", showDescription && "is-visible")} style={{ color: theme.node.muted }}>
-                    {capabilitySummary}
-                </span>
-                <ModelTags tags={modelTags} />
+                {showPrice ? (
+                    <span className="canvas-model-picker-option-price">
+                        {/* 候选模型展示自身价目，当前参数的精确报价只在选中后的触发器显示。 */}
+                        <ModelPrice price={modelMenuPrice(config, model, capability, true, requirements)} />
+                    </span>
+                ) : null}
+                {showDescription && (summary || modelTags?.length) ? (
+                    <span className="canvas-model-picker-details" title={description && description !== capabilitySummary ? [summary, description].filter(Boolean).join(" · ") : summary}>
+                        {summary ? <span className={cn("canvas-model-picker-description", disabledReason && "is-disabled")}>{summary}</span> : null}
+                        <ModelTags tags={modelTags} />
+                    </span>
+                ) : (
+                    <ModelTags tags={modelTags} />
+                )}
             </span>
             {!creationVariant && meta.time ? (
                 <span className="shrink-0 rounded-full px-2 py-0.5 text-[var(--fs-tiny)] tabular-nums" style={{ background: theme.toolbar.itemHover, color: theme.node.muted }}>
@@ -618,12 +490,6 @@ function logicalCapabilitySummary(spec: NonNullable<NonNullable<AiConfig["channe
         camera_motion: "运镜调整",
         style_transfer: "风格迁移",
     };
-    const inputLabels: Record<string, { label: string; unit: string }> = {
-        image: { label: spec.capability === "text" ? "图片理解" : "参考图片", unit: "张" },
-        video: { label: spec.capability === "text" ? "视频理解" : "参考视频", unit: "个" },
-        audio: { label: "参考音频", unit: "个" },
-        mask: { label: "蒙版", unit: "张" },
-    };
     const optionLabels: Record<string, string> = {
         size: "画面比例",
         aspectRatio: "画面比例",
@@ -639,12 +505,11 @@ function logicalCapabilitySummary(spec: NonNullable<NonNullable<AiConfig["channe
     };
     const values: string[] = [];
     values.push(...(spec.operations || []).map((operation) => operationLabels[operation] || operation));
-    for (const [name, constraint] of Object.entries(spec.inputs || {})) {
-        if (constraint.max <= 0) continue;
-        const definition = inputLabels[name];
-        if (!definition) continue;
-        values.push(spec.capability === "text" ? `支持${definition.label}` : `${definition.label}最多 ${constraint.max}${definition.unit}`);
+    if (spec.capability === "text") {
+        if (spec.inputs?.image?.max) values.push("支持图片理解");
+        if (spec.inputs?.video?.max) values.push("支持视频理解");
     }
+    if (spec.inputs?.mask?.max) values.push(`蒙版最多 ${spec.inputs.mask.max}张`);
     for (const [name, constraint] of Object.entries(spec.options || {})) {
         const label = optionLabels[name];
         if (!label) continue;
@@ -690,19 +555,21 @@ function modelMenuPrice(config: AiConfig, model: string, capability?: ModelCapab
 }
 
 function pickerModelDisplayName(config: AiConfig, model: string, showConfiguredModelName: boolean) {
-    const name = showConfiguredModelName ? configuredModelDisplayName(config, model) : modelDisplayName(config, model);
-    return isDirectSystemModel(config, model) ? `${name} · ${modelChannelLabel(config, model)}` : name;
+    return showConfiguredModelName || isDirectSystemModel(config, model) ? configuredModelDisplayName(config, model) : modelDisplayName(config, model);
 }
 
 function pickerModelOptionLabel(config: AiConfig, model: string, showConfiguredModelName: boolean) {
     const displayName = showConfiguredModelName ? configuredModelDisplayName(config, model) : modelDisplayName(config, model);
     const channel = resolveModelChannel(config, model);
-    return channel.scope === "system" ? pickerModelDisplayName(config, model, showConfiguredModelName) : `${displayName}（${channel.name}）`;
+    if (isDirectSystemModel(config, model)) {
+        const name = configuredModelDisplayName(config, model);
+        const detail = modelChannelLabel(config, model);
+        return name === detail ? name : `${name} · ${detail}`;
+    }
+    return channel.scope === "system" ? displayName : `${displayName}（${channel.name}）`;
 }
 
-// 触发器文案两段拆分，与 pickerModelDisplayName / pickerModelOptionLabel 一一对应（default 变体
-// 直连系统模型也要带「· 渠道标签」，渠道模型带「（渠道名）」），仅把次要段拆进独立 span。
-// 展示名与模型名相同（未设置展示名）时省去第二段，避免「x · x」重复。
+// 紧凑触发器仅显示模型名，完整渠道信息保留在提示和自适应触发器的次要段中。
 function triggerLabelParts(config: AiConfig, model: string, creationVariant: boolean, showConfiguredModelName: boolean): { primary: string; secondary: string } {
     const displayName = showConfiguredModelName ? configuredModelDisplayName(config, model) : modelDisplayName(config, model);
     let secondary = "";
@@ -926,5 +793,6 @@ function modelMenuMeta(model: string, capability?: ModelCapability): { descripti
 }
 
 export function ModelIcon({ config, model, icon }: { config?: AiConfig; model?: string; icon?: string }) {
-    return <ModelLogo icon={icon || (config && model ? modelIcon(config, model) : "")} size={14} />;
+    const logo = icon || (config && model ? modelIcon(config, model) || (isDirectSystemModel(config, model) ? systemModelLogo(configuredModelDisplayName(config, model)) : "") : "");
+    return <ModelLogo icon={logo} size={14} />;
 }

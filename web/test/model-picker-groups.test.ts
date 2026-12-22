@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { moveVisibleModelGroup } from "../src/lib/model-display-order";
+
 import { groupModelsForPicker, modelChannelLabel } from "../src/lib/model-picker-groups";
 import { groupModelsByDisplayName, modelCompatibilityError, modelGroupReferenceLimits, resolveCompatibleModel } from "../src/lib/model-selection";
 import { modelQuoteRequest, priceTiersForCurrentSelection, priceTierSummaryLabel } from "../src/lib/model-pricing";
@@ -8,6 +10,14 @@ import { defaultConfig, normalizeConfigSnapshot, resolveModelRequestConfig, sele
 import { defaultModelCapabilityConfig } from "../src/lib/model-capabilities";
 import { buildGenerationConfig } from "../src/lib/canvas/canvas-project-generation";
 import { CanvasNodeType } from "../src/types/canvas";
+
+test("后台筛选排序只替换本次可见名称，其他模型保留原位", () => {
+    const order = ["视频 A", "图片", "视频 B", "音频", "视频 C", "空分组"];
+    const visible = ["视频 A", "视频 B", "视频 C"];
+    expect(moveVisibleModelGroup(order, visible, 2, 0)).toEqual(["视频 C", "图片", "视频 A", "音频", "视频 B", "空分组"]);
+    expect(moveVisibleModelGroup(order, visible, 0, 2)).toEqual(["视频 B", "图片", "视频 C", "音频", "视频 A", "空分组"]);
+    expect(moveVisibleModelGroup(order, visible, -1, 2)).toBe(order);
+});
 
 function model(label = "", price = 300000, modelKey = "seedance-2.0", displayName = modelKey === "seedance-2.0" ? "Seedance 2.0" : modelKey): PublicChannelModel {
     return {

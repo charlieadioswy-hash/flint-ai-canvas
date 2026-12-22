@@ -18,6 +18,7 @@ import { MediaTransportFields } from "../components/media-transport-fields";
 import { ChannelModelManager, type ChannelModelFilters } from "../components/channel-model-manager";
 import { formatRate, healthTone, useChannelModelHealth } from "../components/channel-model-health";
 import { AllChannelModelsPanel } from "./all-channel-models-panel";
+import { ModelGroupOrderDialog } from "./model-group-order-dialog";
 import { ChannelOrderDialog } from "../components/channel-order-dialog";
 import { channelCategories, normalizeChannelCategory, openChannelWorkspace, selectChannelWorkspace } from "./channel-workspace-state";
 import { ProviderCatalogWizard } from "./provider-catalog-wizard";
@@ -66,6 +67,7 @@ export default function ChannelsPage() {
     const category = normalizeChannelCategory(searchParams.get("category"));
     const selectedChannelId = searchParams.get("channel");
     const view = searchParams.get("view") === "models" ? "models" : "channels";
+    const [orderOpen, setOrderOpen] = useState(false);
     const { health, loading: healthLoading, reload: reloadHealth } = useChannelModelHealth();
     // 渠道级 24 小时成功率：按渠道汇总各模型的生成请求，用于左侧列表快速发现异常渠道。
     const channelHealth = new Map<string, { requests: number; succeeded: number }>();
@@ -427,16 +429,22 @@ export default function ChannelsPage() {
 
     return (
         <AdminPageFrame title="渠道与模型" description="按 API 网站管理多个 Key 分组；每个 Key 的模型、协议、能力和价格独立。">
-            <Segmented
-                className="admin-channel-view-switch"
-                aria-label="渠道与模型视图"
-                value={view}
-                onChange={(value) => updateUrl({ view: value === "models" ? "models" : "" })}
-                options={[
-                    { label: "按网站", value: "channels" },
-                    { label: "全部模型", value: "models" },
-                ]}
-            />
+            <div className="flex flex-wrap items-start gap-3">
+                <Segmented
+                    className="admin-channel-view-switch"
+                    aria-label="渠道与模型视图"
+                    value={view}
+                    onChange={(value) => updateUrl({ view: value === "models" ? "models" : "" })}
+                    options={[
+                        { label: "按网站", value: "channels" },
+                        { label: "全部模型", value: "models" },
+                    ]}
+                />
+                <Button icon={<ListOrdered className="size-4" />} onClick={() => setOrderOpen(true)}>
+                    前台模型排序
+                </Button>
+            </div>
+            {orderOpen && <ModelGroupOrderDialog onClose={() => setOrderOpen(false)} />}
             {view === "models" ? (
                 <AllChannelModelsPanel channels={channels} health={health} healthLoading={healthLoading} onChanged={syncChannels} onOpenChannel={(channelId) => updateUrl(openChannelWorkspace(channelId))} />
             ) : (

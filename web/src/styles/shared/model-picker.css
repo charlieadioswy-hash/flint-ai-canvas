@@ -342,7 +342,7 @@
         flex-direction: column;
         min-width: 0;
         max-width: calc(100vw - 24px);
-        max-height: min(460px, calc(100dvh - 24px), calc(var(--canvas-model-picker-available-height) - 24px));
+        max-height: min(484px, calc(100dvh - 24px), calc(var(--canvas-model-picker-available-height) - 24px));
         overflow-x: hidden;
         overflow-y: auto;
         padding: 4px;
@@ -384,7 +384,7 @@
     }
 
     .canvas-model-picker-option[aria-selected="true"] {
-        background: color-mix(in srgb, var(--workspace-accent) 6%, transparent) !important;
+        background: color-mix(in srgb, var(--picker-accent) 12%, transparent);
     }
 
     .canvas-model-picker-option:focus-visible {
@@ -644,209 +644,119 @@ html:not(.dark) .creation-chat-composer .creation-model-picker.canvas-composer-m
 html:not(.dark) .creation-home .creation-chat-composer .creation-model-picker.canvas-composer-model-picker:hover {
     background: rgba(28, 32, 37, 0.06);
 }
-.canvas-model-picker-brands {
-    display: grid;
-    gap: 4px;
-    width: 100%;
-}
-/* 一级目录（品牌）行：一套几何、一种状态。所有颜色取 currentColor，自动跟随画布或工作台主题；
-   当前所在的目录只换一层浅底，不加描边、不改字重、不改文字颜色。 */
-.canvas-model-picker-brand {
-    display: flex;
-    width: 100%;
-    min-width: 0;
-    min-height: 52px;
-    align-items: center;
-    gap: 10px;
-    border: 0;
-    border-radius: 8px;
-    padding: 8px;
-    background: transparent;
-    color: inherit;
-    text-align: left;
-    cursor: pointer;
-    transition: background-color 150ms ease;
-}
-.canvas-model-picker-menu .canvas-model-picker-brand[aria-pressed="true"] {
-    background: color-mix(in srgb, currentColor 6%, transparent);
-}
-.canvas-model-picker-menu .canvas-model-picker-brand[aria-pressed="true"] .canvas-model-picker-brand-arrow {
-    color: color-mix(in srgb, currentColor 72%, transparent);
-}
-.canvas-model-picker-brand:focus-visible {
-    outline: 2px solid var(--ring);
-    outline-offset: -2px;
-}
-.canvas-model-picker-brand-icon {
-    display: grid;
-    width: 28px;
-    height: 28px;
-    flex: 0 0 28px;
-    place-items: center;
-    background: transparent;
-}
-/* 文字列必须可收缩：名称与“渠道数 · 来源”截断，健康度圆点固定宽度，永远不越过右侧箭头。 */
-.canvas-model-picker-brand-copy {
-    display: flex;
-    min-width: 0;
-    flex: 1 1 auto;
-    flex-direction: column;
-    gap: 4px;
-}
-.canvas-model-picker-brand-copy > * {
-    min-width: 0;
-}
-.canvas-model-picker-brand-copy strong {
-    overflow: hidden;
-    font-size: 13px;
-    font-weight: 500;
-    line-height: 1.3;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.canvas-model-picker-brand-copy small,
-.canvas-model-picker-brand-meta {
-    display: flex;
-    min-width: 0;
-    align-items: center;
-    gap: 8px;
-    color: color-mix(in srgb, currentColor 55%, transparent);
-    font-size: 11px;
-    line-height: 1.4;
-}
-.canvas-model-picker-brand-subtext {
-    min-width: 0;
-    flex: 1 1 auto;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-}
-.canvas-model-picker-brand-arrow {
-    width: 14px;
-    height: 14px;
-    flex: 0 0 14px;
-    color: color-mix(in srgb, currentColor 45%, transparent);
-    transform: rotate(-90deg);
-}
-/* 品牌/模型两级菜单是 ModelPicker 默认结构，不能只写在 creation variant 下。 */
-.canvas-model-picker-menu.is-brand-list {
-    width: min(360px, calc(100vw - 24px));
-}
-.canvas-model-picker-menu.is-model-list {
-    width: min(800px, calc(100vw - 24px));
-    overflow: hidden;
-}
-.canvas-model-picker-two-pane {
-    display: grid;
-    flex: 1 1 auto;
-    width: 100%;
-    grid-template-columns: 272px minmax(0, 1fr);
-    grid-template-rows: minmax(0, 1fr);
-    gap: 12px;
-    min-width: 0;
-    min-height: 0;
-    overflow: hidden;
-}
-.canvas-model-picker-menu.is-model-list .canvas-model-picker-brand-rail {
-    display: grid;
-    min-height: 0;
-    align-content: start;
-    gap: 4px;
-    overflow-x: hidden;
-    overflow-y: auto;
-    border-right: 1px solid color-mix(in srgb, currentColor 10%, transparent);
-    padding-right: 12px;
-}
-.canvas-model-picker-menu.is-model-list .canvas-model-picker-brand {
-    width: 100%;
+.canvas-model-picker-menu {
+    width: min(428px, calc(100vw - 24px));
+    --picker-accent: var(--workspace-accent, var(--primary));
 }
 .canvas-model-picker-model-pane {
-    min-width: 0;
     min-height: 0;
     overflow-x: hidden;
     overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
 }
-.canvas-model-picker-return {
-    display: none;
+.canvas-model-picker-model-pane .canvas-model-picker-option {
+    gap: 10px;
+    padding: 10px;
+    color: inherit;
 }
-@media (max-width: 720px) {
-    .canvas-model-picker-menu:is(.is-brand-list, .is-model-list) {
-        width: calc(100vw - 24px);
-    }
-    .canvas-model-picker-two-pane {
-        grid-template-columns: minmax(0, 1fr);
-    }
-    .canvas-model-picker-menu.is-model-list .canvas-model-picker-brand-rail {
-        display: none;
-    }
-    .canvas-model-picker-return {
-        display: inline-flex;
-        align-items: center;
-        gap: var(--space-1);
-        min-height: var(--button-height);
-        margin-bottom: var(--space-2);
-        padding-inline: var(--space-3);
-        border: 0;
-        border-radius: var(--r-full);
-        background: var(--button-tonal-bg);
-        color: var(--text-primary);
-        font-size: var(--button-font-size);
-        cursor: pointer;
-    }
-    .canvas-model-picker-return svg {
-        width: var(--button-icon-size-sm);
-        height: var(--button-icon-size-sm);
-    }
-    .canvas-model-picker-return:focus-visible {
-        outline: var(--focus-ring-width) solid var(--ring);
-        outline-offset: 2px;
-    }
+.canvas-model-picker-option + .canvas-model-picker-option {
+    margin-top: 2px;
+}
+.canvas-model-picker-model-pane .canvas-model-picker-option > span:first-child {
+    gap: 12px;
+}
+.canvas-model-picker-option-logo svg {
+    width: 22px;
+    height: 22px;
+}
+.canvas-model-picker-option:not(:disabled):not([aria-selected="true"]):hover {
+    background: color-mix(in srgb, currentColor 6%, transparent);
+}
+.canvas-model-picker-option[aria-selected="true"] .canvas-model-picker-option-check {
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--picker-accent);
+    color: var(--background);
+    flex-basis: 18px;
+    height: 18px;
+}
+.canvas-model-picker-model-pane .canvas-model-picker-option-check {
+    flex-basis: 18px;
+}
+.canvas-model-picker-info {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) fit-content(54%);
+    align-items: center;
+    column-gap: 8px;
+    row-gap: 3px;
 }
 .canvas-model-picker-option-heading {
     display: flex;
-    flex-wrap: wrap;
     align-items: center;
-    gap: 8px 8px;
-}
-
-.canvas-model-picker-option-title {
-    flex: 1 1 14rem;
-    min-width: min(100%, 14rem);
-}
-
-.canvas-model-picker-option-heading > .model-picker-availability {
-    flex: 0 0 auto;
-    margin-left: auto;
-}
-
-.canvas-model-picker-option-name {
-    flex: 1 1 10rem;
+    gap: 8px;
     min-width: 0;
+}
+.canvas-model-picker-option-name {
+    font-size: 13px;
+    font-weight: 500;
+    line-height: 20px;
+    min-width: 0;
+    overflow-wrap: anywhere;
+}
+.canvas-model-picker-option-price {
+    grid-column: 2;
+    justify-self: end;
+    display: flex;
+    min-width: 0;
+}
+.canvas-model-picker-details {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    row-gap: 3px;
+    color: color-mix(in srgb, currentColor 65%, transparent);
+    font-size: 12px;
+    line-height: 18px;
+}
+.canvas-model-picker-description {
+    white-space: nowrap;
     overflow: hidden;
     text-overflow: ellipsis;
-    white-space: nowrap;
-}
-
-.canvas-model-picker-option-price {
-    flex: 0 0 auto;
-    min-width: 0;
     max-width: 100%;
 }
-
-.canvas-model-picker-description {
-    font-size: var(--fs-caption);
-    min-height: 1.5em;
-    line-height: 1.5;
-    margin-top: 4px !important;
+.canvas-model-picker-description.is-disabled {
     white-space: normal;
     overflow-wrap: anywhere;
-    visibility: hidden;
-    opacity: 0;
 }
-
-.canvas-model-picker-description.is-visible {
-    visibility: visible;
-    opacity: 1;
+.canvas-model-picker-details .model-tags {
+    margin: 0;
+    flex: 0 0 auto;
+    max-width: 100%;
+}
+.canvas-model-picker-details .model-tag {
+    padding: 0 5px;
+    font-size: 11px;
+    font-weight: 500;
+    border: 0;
+}
+@media (max-width: 452px) {
+    .canvas-model-picker-info[data-capability="image"] {
+        grid-template-columns: minmax(0, 1fr) fit-content(72%);
+    }
+    .canvas-model-picker-info[data-capability="image"] .canvas-model-picker-option-heading {
+        grid-column: 1 / -1;
+    }
+    .canvas-model-picker-info[data-capability="image"] .canvas-model-picker-details {
+        grid-row: 2;
+        grid-column: 1;
+    }
+    .canvas-model-picker-popover.creation-model-picker-popover {
+        left: 12px !important;
+    }
 }
 
 /* 积分独立于选中态，金黄色图标与紧凑标签保持常驻可读。 */
@@ -916,10 +826,6 @@ html:not(.dark) .creation-home .creation-chat-composer .creation-model-picker.ca
     min-width: 0;
     max-width: max-content;
 }
-/* 模型与渠道共用菜单高度约束，长列表在各自区域滚动。 */
-.app-user-workspace .creation-model-picker-menu.is-brand-list {
-    padding: 8px !important;
-}
 .app-user-workspace .creation-model-picker-menu .canvas-model-picker-subheading {
     display: flex;
     align-items: baseline;
@@ -970,9 +876,6 @@ html:not(.dark) .creation-home .creation-chat-composer .creation-model-picker.ca
 .app-user-workspace .creation-chat-composer.is-thread .creation-model-picker.canvas-composer-model-picker {
     min-height: 32px !important;
     height: 32px !important;
-}
-.creation-model-picker-surface .creation-model-picker-menu.is-brand-list {
-    padding: 8px !important;
 }
 .creation-model-picker-surface .canvas-model-picker-subheading {
     display: flex;

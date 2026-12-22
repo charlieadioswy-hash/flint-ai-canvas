@@ -10,7 +10,7 @@ test("模型行只保留选中高亮，价格使用独立的彩色标签", async
     expect(component).not.toContain("onMouseEnter");
     expect(styles).not.toMatch(/canvas-model-picker-(?:brand|option)(?:\[[^\]]*\])?:hover/);
     expect(workspace).not.toContain(".canvas-model-picker-brand.is-active");
-    expect(styles).toContain('.canvas-model-picker-brand[aria-pressed="true"]');
+    expect(styles).not.toContain(".canvas-model-picker-brand-rail");
     expect(styles).toContain('.canvas-model-picker-option[aria-selected="true"]');
     expect(styles).toContain(".canvas-model-picker-option:focus-visible");
     const price = styles.match(/\.model-picker-price \{([^}]+)\}/)?.[1] || "";
@@ -24,14 +24,14 @@ test("模型行只保留选中高亮，价格使用独立的彩色标签", async
     expect(badge).toContain("padding: 2px 4px");
     expect(price).toContain("--model-price-ink: #946900");
     expect(component).toContain('<Coins className="model-picker-price-icon" aria-hidden="true" />');
-    expect(styles).toContain("width: min(800px, calc(100vw - 24px))");
+    expect(styles).toContain("width: min(428px, calc(100vw - 24px))");
 });
 
-test("每次打开菜单都展开当前选中模型所属目录，无有效选中时显示一级目录", async () => {
+test("打开后直接展示单层模型列表", async () => {
     const component = await Bun.file(new URL("../src/components/model-picker.tsx", import.meta.url)).text();
-    const opening = component.match(/const setPickerOpen = \(nextOpen: boolean\) => \{([\s\S]*?)\n    \};/)?.[1] || "";
-    expect(opening).toContain("setActiveGroupKey(optionGroups.find((group) => group.models.some((item) => item.models.includes(current)))?.key ?? null)");
-    expect(opening).not.toContain("setActiveGroupKey(null)");
+    expect(component).toContain('role="listbox"');
+    expect(component).not.toContain("activeGroupKey");
+    expect(component).not.toContain("canvas-model-picker-search");
 });
 
 test("选择模型关闭菜单并将焦点返还触发器，支持通过 Escape 和外部点击关闭", async () => {
@@ -73,22 +73,11 @@ test("ModelPicker 样式独立加载，所有入口继承可用高度约束", as
     }
 });
 
-test("模型和渠道分别滚动，外层双栏不被长列表撑高", async () => {
+test("长列表在菜单内独立滚动", async () => {
     const pickerStyles = await Bun.file(new URL("../src/styles/shared/model-picker.css", import.meta.url)).text();
-    const modelList = pickerStyles.match(/\.canvas-model-picker-menu\.is-model-list\s*\{([^}]+)\}/)?.[1] || "";
-    expect(modelList).toMatch(/overflow:\s*hidden\s*;/);
-
-    const twoPane = pickerStyles.match(/\.canvas-model-picker-two-pane\s*\{([^}]+)\}/)?.[1] || "";
-    expect(twoPane).toMatch(/grid-template-rows:\s*minmax\(0,\s*1fr\)\s*;/);
-    expect(twoPane).toMatch(/min-height:\s*0\s*;/);
-    expect(twoPane).toMatch(/overflow:\s*hidden\s*;/);
-    expect(twoPane).not.toMatch(/align-items:\s*(?:start|flex-start)/);
-
-    const brandRail = pickerStyles.match(/\.canvas-model-picker-menu\.is-model-list\s+\.canvas-model-picker-brand-rail\s*\{([^}]+)\}/)?.[1] || "";
-    const modelPane = pickerStyles.match(/\.canvas-model-picker-model-pane\s*\{([^}]+)\}/)?.[1] || "";
-    for (const pane of [brandRail, modelPane]) {
-        expect(pane).toMatch(/min-height:\s*0\s*;/);
-        expect(pane).toMatch(/overflow-x:\s*hidden\s*;/);
-        expect(pane).toMatch(/overflow-y:\s*auto\s*;/);
-    }
+    const pane = pickerStyles.match(/\.canvas-model-picker-model-pane\s*\{([^}]+)\}/)?.[1] || "";
+    expect(pane).toMatch(/min-height:\s*0\s*;/);
+    expect(pane).toMatch(/overflow-x:\s*hidden\s*;/);
+    expect(pane).toMatch(/overflow-y:\s*auto\s*;/);
+    expect(pane).toContain("overscroll-behavior: contain");
 });

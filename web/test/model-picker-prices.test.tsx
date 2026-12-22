@@ -99,7 +99,7 @@ test("model rows omit reference video billing labels for paid and free reference
         expect(markup).not.toContain("参考视频另计费");
         expect(markup).not.toContain("参考视频不计费");
         expect(markup).toContain("0.1-0.2 积分/秒");
-        expect(markup).toContain("视×3");
+        expect(markup).not.toContain("参考视频支持");
     }
 });
 
@@ -140,7 +140,7 @@ test("model rows preserve multiple promotional labels and colors without alterin
     expect(markup).not.toContain("官方1折");
 });
 
-test("video capability tag is derived from limits and precedes editable model tags", () => {
+test("video models show only configured tags in order, regardless of reference limits", () => {
     const config = fixture();
     const cost = config.channels[0].modelCosts![0];
     cost.capabilityConfig = defaultModelCapabilityConfig();
@@ -152,12 +152,14 @@ test("video capability tag is derived from limits and precedes editable model ta
 
     const markup = renderToStaticMarkup(<ModelLabel config={config} model={config.model} capability="video" theme={canvasThemes.light} creationVariant showConfiguredModelName={false} showPrice showDescription />);
 
-    expect(markup).toContain('data-color="green">图×30 · 视×10 · 音×10');
-    expect(markup.indexOf("图×30 · 视×10 · 音×10")).toBeLessThan(markup.indexOf("限时特价"));
+    expect(markup.match(/data-color=/g)).toHaveLength(2);
+    expect(markup).not.toMatch(/参考(图|视频|音频)支持/);
+    expect(markup).toContain('data-color="purple">限时特价');
+    expect(markup).toContain('data-color="blue">按次收费');
     expect(markup.indexOf("限时特价")).toBeLessThan(markup.indexOf("按次收费"));
 });
 
-test("video capability tag omits zero limits while preserving editable model tags", () => {
+test("zero reference limits leave editable model tags unchanged", () => {
     const config = fixture();
     const cost = config.channels[0].modelCosts![0];
     cost.capabilityConfig = defaultModelCapabilityConfig();
@@ -166,9 +168,9 @@ test("video capability tag omits zero limits while preserving editable model tag
 
     const markup = renderToStaticMarkup(<ModelLabel config={config} model={config.model} capability="video" theme={canvasThemes.light} creationVariant showConfiguredModelName={false} showPrice showDescription />);
 
-    expect(markup).not.toContain("图×");
-    expect(markup).not.toContain("视×");
-    expect(markup).not.toContain("音×");
+    expect(markup).not.toContain("参考图支持 × ");
+    expect(markup).not.toContain("参考视频支持 × ");
+    expect(markup).not.toContain("参考音频支持 × ");
     expect(markup).toContain('data-color="blue">按次收费');
 });
 
@@ -195,26 +197,24 @@ function textFixture() {
     return normalizeConfigSnapshot({ config: { ...defaultConfig, channels: [channel], model: "qwen::qwen3.8-max", textModel: "qwen::qwen3.8-max" } }).config;
 }
 
-test("text models show how many images and videos they can read, like video reference limits", () => {
+test("text models retain configured tags without displaying reference limits", () => {
     const config = textFixture();
     const cost = config.channels[0].modelCosts![0];
     cost.capabilityConfig = defaultModelCapabilityConfig();
     Object.assign(cost.capabilityConfig.text!.references, { maxImages: 9, maxVideos: 3 });
     cost.tags = [{ text: "按次收费", color: "blue" }];
     const markup = renderToStaticMarkup(<ModelLabel config={config} model={config.model} capability="text" theme={canvasThemes.light} creationVariant showConfiguredModelName={false} showPrice showDescription />);
-    expect(markup).toContain('data-color="green">图×9 · 视×3');
-    expect(markup).not.toContain("音×");
-    expect(markup.indexOf("图×9 · 视×3")).toBeLessThan(markup.indexOf("按次收费"));
+    expect(markup.match(/data-color=/g)).toHaveLength(1);
+    expect(markup).toContain('data-color="blue">按次收费');
 });
 
-test("text models without video understanding only show the image limit, and none when vision is off", () => {
+test("text models with no configured tags render no badge even when vision is enabled", () => {
     const config = textFixture();
     const cost = config.channels[0].modelCosts![0];
     cost.capabilityConfig = defaultModelCapabilityConfig();
     Object.assign(cost.capabilityConfig.text!.references, { maxImages: 9, maxVideos: 0 });
     const render = () => renderToStaticMarkup(<ModelLabel config={config} model={config.model} capability="text" theme={canvasThemes.dark} creationVariant showConfiguredModelName={false} showPrice={false} showDescription />);
-    expect(render()).toContain('data-color="green">图×9<');
-    expect(render()).not.toContain("视×");
+    expect(render()).not.toContain("model-tags");
     Object.assign(cost.capabilityConfig.text!.references, { maxImages: 0, maxVideos: 0 });
-    expect(render()).not.toContain("图×");
+    expect(render()).not.toContain("model-tags");
 });

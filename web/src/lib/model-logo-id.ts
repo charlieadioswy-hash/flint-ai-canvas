@@ -6,3 +6,15 @@ export function createModelLogoResolver(ids: string[]) {
         return id ? canonical.get(id.toLowerCase()) : undefined;
     };
 }
+
+// 未配置图标时只匹配名称开头的品牌，管理员自选的图标始终优先。
+export function systemModelLogo(name: string, icon?: string) {
+    if (icon?.trim()) return icon;
+    if (/^(kling|可灵)/i.test(name)) return "Kling";
+    if (/^(minimax|hailuo|海螺)/i.test(name)) return "Minimax";
+    if (/^gemini/i.test(name)) return "Gemini";
+    if (/^(gpt-|openai)/i.test(name)) return "OpenAI";
+    if (/^(seedance|seedream|豆包)/i.test(name)) return "ByteDance";
+    if (/^flux/i.test(name)) return "Flux";
+    return "";
+}
