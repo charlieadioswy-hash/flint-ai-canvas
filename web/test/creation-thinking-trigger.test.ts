@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 
-test("home thinking is directly draggable without opening a menu", () => {
-    const source = readFileSync(new URL("../src/pages/create/creation-workspace.tsx", import.meta.url), "utf8");
-    const control = source.slice(source.indexOf("function ThinkingControl("), source.indexOf("function DurationMenu("));
-    expect(control).toContain("<ThinkingLevelSlider");
-    expect(control).toContain("onChange={onChange}");
-    expect(control).not.toContain("<Popover");
-    expect(control).not.toContain("<button");
+test("首页文本不展示流式或思考选项，始终请求流式和模型默认强度", () => {
+    const composer = readFileSync(new URL("../src/pages/create/creation-workspace.tsx", import.meta.url), "utf8");
+    const page = readFileSync(new URL("../src/pages/create/index.tsx", import.meta.url), "utf8");
+    expect(composer).not.toContain("ThinkingLevelSlider");
+    expect(composer).not.toContain("流式");
+    expect(page).not.toContain("creation.composer.text-");
+    expect(page).toContain("streamText: true");
+    expect(page).toContain('thinkingLevel: "auto"');
 });
 
 test("Agent chat composer exposes the same thinking control as settings", () => {

@@ -25,7 +25,6 @@ import { getResource, resourceIdFromStorageKey } from "@/services/api/resources"
 import { continueCreationConversationOnCanvas } from "@/services/creation-canvas-conversation";
 import { useAuthEntry } from "@/hooks/use-auth-entry";
 import { useExternalAssetSources } from "@/hooks/use-external-asset-sources";
-import { LEGACY_TEXT_THINKING_CONFIG, isThinkingLevel, resolveThinkingLevel, thinkingLevelsFor, type ThinkingLevel, type ThinkingRequest } from "@/lib/text-thinking";
 import { modelCapabilityConfigFor, videoDurationAllowed, videoDurationOptions } from "@/lib/model-capabilities";
 import { preserveImageSettings as normalizeImageValue, mediaSettingIssues } from "@/lib/media-settings";
 import { inferVideoOperation, modelGroupReferenceLimits, resolveCompatibleModel, mergedImageCapabilityConfig, type ModelRequirements } from "@/lib/model-selection";
@@ -114,43 +113,6 @@ const DiscoverHall = lazy(() => import("@/pages/discover"));
 const loadCreationRuntime = () => import("./creation-runtime");
 type CreationRuntime = Awaited<ReturnType<typeof loadCreationRuntime>>;
 
-const TEXT_STREAMING_PREF_KEY = "creation.composer.text-streaming";
-// 思考档位按模型分别记住：{ [model]: level }。只存小型 UI 偏好。
-const TEXT_THINKING_LEVELS_PREF_KEY = "creation.composer.text-thinking-levels";
-
-function readThinkingLevelPrefs(): Record<string, ThinkingLevel> {
-    try {
-        const parsed = JSON.parse(window.localStorage.getItem(TEXT_THINKING_LEVELS_PREF_KEY) || "{}") as Record<string, unknown>;
-        return Object.fromEntries(Object.entries(parsed).filter((entry): entry is [string, ThinkingLevel] => isThinkingLevel(entry[1])));
-    } catch {
-        return {};
-    }
-}
-
-function writeThinkingLevelPrefs(value: Record<string, ThinkingLevel>) {
-    try {
-        window.localStorage.setItem(TEXT_THINKING_LEVELS_PREF_KEY, JSON.stringify(value));
-    } catch {
-        // 存储不可用：仅当前会话生效
-    }
-}
-
-function readComposerPref(key: string, fallback: boolean): boolean {
-    try {
-        const stored = window.localStorage.getItem(key);
-        return stored === null ? fallback : stored === "1";
-    } catch {
-        return fallback;
-    }
-}
-function writeComposerPref(key: string, value: boolean) {
-    try {
-        window.localStorage.setItem(key, value ? "1" : "0");
-    } catch {
-        // 存储不可用（隐私模式/禁用）：仅当前会话生效，忽略
-    }
-}
-
 export default function CreatePage() {
     const { t } = useTranslation();
     const { message: toast, modal } = App.useApp();
@@ -236,8 +198,6 @@ export default function CreatePage() {
     const [imageParameters, setImageParameters] = useState("{}");
     const [videoQuality, setVideoQuality] = useState(config.vquality || "720");
     const [count, setCount] = useState(String(Math.max(1, Math.min(4, Number(config.count) || 1))));
-    const [textStreaming, setTextStreaming] = useState(() => readComposerPref(TEXT_STREAMING_PREF_KEY, true));
-    const [textThinkingPrefs, setTextThinkingPrefs] = useState(readThinkingLevelPrefs);
     const [busy, setBusy] = useState(false);
     const [preparingSubmission, setPreparingSubmission] = useState(false);
     const [referenceReplacementBusy, setReferenceReplacementBusy] = useState(false);
@@ -325,20 +285,6 @@ export default function CreatePage() {
     );
     const imageProfile = useMemo(() => modelCapabilityConfigFor(config, selectedModel).image!, [config, selectedModel]);
     const videoProfile = useMemo(() => modelCapabilityConfigFor(config, selectedModel).video!, [config, selectedModel]);
-    const textThinkingConfig = useMemo(() => (mode === "text" ? modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG : undefined), [config, mode, selectedModel]);
-    const textThinkingLevels = useMemo(() => thinkingLevelsFor(textThinkingConfig), [textThinkingConfig]);
-    // 记住的档位已不被模型支持时按后端同一规则就近取档；没记住时用模型默认值。
-    const textThinkingLevel = resolveThinkingLevel(textThinkingConfig, textThinkingPrefs[selectedModel] || "auto");
-    const textThinkingRequest = textThinkingPrefs[selectedModel] || "auto";
-    const setTextThinkingLevel = (level: ThinkingRequest) => {
-        setTextThinkingPrefs((current) => {
-            const next = { ...current };
-            if (isThinkingLevel(level)) next[selectedModel] = level;
-            else delete next[selectedModel];
-            writeThinkingLevelPrefs(next);
-            return next;
-        });
-    };
     // 同名逻辑模型可能把文生视频、图生视频和全模态参考拆到不同路由。
     // 入口需要展示整个模型组的引用能力，添加素材后再由兼容路由选择具体模型。
     const videoReferenceLimits = useMemo(() => (mode === "video" ? modelGroupReferenceLimits(config, preferredModel || selectedModel, "video") || { maxImages: 0, maxVideos: 0, maxAudios: 0 } : undefined), [config, mode, preferredModel, selectedModel]);
@@ -380,9 +326,6 @@ export default function CreatePage() {
         if (id) document.getElementById(`creation-shot-${id}`)?.scrollIntoView({ block: "start", behavior: "smooth" });
     };
 
-    useEffect(() => {
-        writeComposerPref(TEXT_STREAMING_PREF_KEY, textStreaming);
-    }, [textStreaming]);
     useEffect(() => {
         if (!composerPreferencesHydrated || composerPreferencesInitialized) return;
         const saved = useCreationPreferencesStore.getState().preferences;
@@ -1164,7 +1107,7 @@ export default function CreatePage() {
         const referenceMetadata = skillExecution.metadata;
         followLatestMessageRef.current = true;
         const userMessage = newMessage("user", text, { mode, model: selectedModel, attachments, references, settings });
-        const assistantMessage = newMessage("assistant", "", { mode, model: selectedModel, status: mode === "text" && textStreaming ? "streaming" : "pending", settings, ...retryContext });
+        const assistantMessage = newMessage("assistant", "", { mode, model: selectedModel, status: mode === "text" ? "streaming" : "pending", settings, ...retryContext });
         const originConversationId = activeConversation.id;
         const updateOriginAssistant = (updater: (item: CreationMessage) => CreationMessage) => updateConversationMessage(originConversationId, assistantMessage.id, updater);
         const boundTaskIds = new Set<string>();
@@ -1241,9 +1184,9 @@ export default function CreatePage() {
                         signal: requestLifecycle.signal,
                         metadata: { source: "create-page", conversationId: activeConversation.id, messageId: assistantMessage.id, ...referenceMetadata },
                         onTaskUpdate: bindTask,
-                        streamText: textStreaming,
-                        thinkingLevel: textThinkingRequest,
-                        onTextDelta: textStreaming ? (value) => updateOriginAssistant((item) => ({ ...item, content: value })) : undefined,
+                        streamText: true,
+                        thinkingLevel: "auto",
+                        onTextDelta: (value) => updateOriginAssistant((item) => ({ ...item, content: value })),
                         ...retryContext,
                     }),
                 );
@@ -1859,12 +1802,6 @@ export default function CreatePage() {
         setVideoQuality: setComposerVideoQuality,
         count,
         setCount: setComposerCount,
-        textStreaming,
-        setTextStreaming,
-        textThinkingLevels,
-        textThinkingLevel,
-        textThinkingRequest,
-        setTextThinkingLevel,
         promptOptimizerProvider,
         composerFocusRef,
         onPromptFocus: loadAddedSkills,
