@@ -139,7 +139,7 @@ func compileScopedAgentPolicies(a *agentAvailability, req CloudAgentRequest, age
 	// Behavior belongs to versioned policies; the compiler only projects facts.
 	context := map[string]any{
 		"source": "server_snapshot", "permissionMode": req.PermissionMode,
-		"agentIdentity": map[string]string{"name": firstNonEmpty(strings.TrimSpace(agentName), defaultCanvasAppearance().AgentName)},
+		"agentIdentity": creationAssistantIdentity(agentName),
 		"reasoningMode": mode,
 		"budget": map[string]any{
 			"maxCredits": req.Budget.MaxCredits, "maxSteps": cloudAgentStepLimit(req),

@@ -75,6 +75,9 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (result *mode
 	if err != nil {
 		return nil, err
 	}
+	if err := validateCreationTextEnvelope(normalizedInput); err != nil {
+		return nil, err
+	}
 	delete(normalizedInput, taskSubmissionInputKey)
 	if req.submission != nil {
 		normalizedInput[taskSubmissionInputKey] = req.submission

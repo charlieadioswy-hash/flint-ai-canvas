@@ -160,6 +160,9 @@ func (s *Service) processCanvasGenerationTask(ctx context.Context, userID string
 		return nil, fmt.Errorf("任务输入解析失败：%w", err)
 	}
 	input.Prompt = canvasGenerationPrompt(input.Prompt, fallbackPrompt)
+	if err := s.applyCreationTextPolicy(userID, &input); err != nil {
+		return nil, err
+	}
 	if input.Mode == "" && strings.HasPrefix(taskType, "video_") {
 		input.Mode = "video"
 	}

@@ -285,8 +285,8 @@ func splitDataURL(value string) (string, string, bool) {
 
 func textResponseInput(input canvasGenerationInput) (interface{}, error) {
 	systemPrompt := strings.TrimSpace(input.Config.SystemPrompt)
-	if len(input.TextHistory) == 0 && len(input.ReferenceImages) == 0 && len(input.ReferenceVideos) == 0 {
-		return withSystemPrompt(input.Config, input.Prompt), nil
+	if systemPrompt == "" && len(input.TextHistory) == 0 && len(input.ReferenceImages) == 0 && len(input.ReferenceVideos) == 0 {
+		return input.Prompt, nil
 	}
 	messages := make([]map[string]interface{}, 0, len(input.TextHistory)+2)
 	if systemPrompt != "" {
