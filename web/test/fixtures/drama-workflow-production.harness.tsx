@@ -135,6 +135,13 @@ beforeEach(() => {
     for (const [id, value] of initialDetails) details.set(id, value);
 });
 
+const TestSelect = ({ "aria-label": label, ariaLabel, value, options, onChange }: { ariaLabel?: string; "aria-label"?: string; value?: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void }) =>
+    createElement(
+        "select",
+        { "aria-label": ariaLabel ?? label, value, onChange: (event: Event) => onChange((event.target as HTMLSelectElement).value) },
+        options.map((option) => createElement("option", { key: option.value, value: option.value }, option.label)),
+    );
+mock.module("@/components/ui/base/select", () => ({ Select: TestSelect }));
 mock.module("antd", () => ({
     App: {
         useApp: () => ({
@@ -146,12 +153,7 @@ mock.module("antd", () => ({
         createElement("button", props, icon, children),
     Input: () => null,
     InputNumber: () => null,
-    Select: ({ "aria-label": label, value, options, onChange }: { "aria-label"?: string; value?: string; options: Array<{ value: string; label: string }>; onChange: (value: string) => void }) =>
-        createElement(
-            "select",
-            { "aria-label": label, value, onChange: (event: Event) => onChange((event.target as HTMLSelectElement).value) },
-            options.map((option) => createElement("option", { key: option.value, value: option.value }, option.label)),
-        ),
+    Select: TestSelect,
 }));
 mock.module("@/components/layout/workspace-state", () => ({
     WorkspaceErrorState: ({ title, description, actionLabel }: { title?: string; description?: string; actionLabel?: string }) => createElement("div", { role: "alert" }, title, description, actionLabel),

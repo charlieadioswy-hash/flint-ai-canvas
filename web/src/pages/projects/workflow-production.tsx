@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
-import { App, Button, Select } from "antd";
+import { App, Button } from "antd";
+import { Select } from "@/components/ui/base/select";
 import { Clapperboard, Film, Package, RefreshCw } from "lucide-react";
 import { useLocation, useNavigate, useParams, useSearchParams } from "react-router";
 
@@ -361,13 +362,13 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                         </div>
                     )
                 ) : (
-                    <div className="drama-workflow-production-scroll thin-scrollbar">
+                    <div className="drama-workflow-production-scroll thin-scrollbar" data-step={step}>
                         <div className="drama-workflow-production-toolbar">
                             <h2>{step === "preview" ? "视频预览" : "分镜管理"}</h2>
                             <div className="drama-workflow-production-filters">
                                 <Select
                                     className="drama-workflow-production-episode-filter"
-                                    aria-label="选择集数"
+                                    ariaLabel="选择集数"
                                     disabled={busy}
                                     value={all ? "all" : activeEpisodeId}
                                     options={[...(step === "preview" ? [{ value: "all", label: "全部集" }] : []), ...selectableEpisodes.map((episode) => ({ value: episode.id, label: dramaEpisodeLabel(episode.number, episode.title) }))]}
@@ -391,7 +392,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                 {step === "story" ? (
                                     <Select
                                         className="drama-workflow-production-status-filter"
-                                        aria-label="筛选当前段的镜头视频状态"
+                                        ariaLabel="筛选当前段的镜头视频状态"
                                         value={status}
                                         options={[
                                             { value: "all", label: "全部状态" },
@@ -433,6 +434,11 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                     {headerActions}
                                     {step === "story" ? (
                                         <div role="group" aria-label="已选剧情段批量操作">
+                                            {selected.size > 0 && (
+                                                <span className="story-batch-count" title="包含其他集已选的段落">
+                                                    共选 {selected.size} 段
+                                                </span>
+                                            )}
                                             <WorkflowBatch
                                                 projectId={projectId}
                                                 revision={summary.production.revision}

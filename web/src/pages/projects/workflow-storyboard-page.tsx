@@ -1,7 +1,8 @@
-import { useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
-import { Clapperboard, ListChecks, Minus, Pencil, Play, Plus, RefreshCw, Video } from "lucide-react";
+import { Checkbox } from "@/components/ui/base/checkbox";
+import { ChevronDown, ChevronUp, Clock3, Clapperboard, ListChecks, Minus, Pencil, Play, Plus, RefreshCw, Video } from "lucide-react";
 
 import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -62,6 +63,7 @@ export function WorkflowStoryboardPage({
     const queryClient = useQueryClient();
     const userId = useUserStore((state) => state.user?.id || "");
     const segments = detail.segments.slice().sort((left, right) => left.index - right.index);
+    const selectedHere = segments.filter((item) => selectedSegmentIds.has(item.id)).length;
     const [selectedSegmentId, setSelectedSegmentId] = useState("");
     const [collapsed, setCollapsed] = useState(false);
     const selectionScope = JSON.stringify([userId, summary.project.id, detail.episode.id]);
@@ -237,10 +239,13 @@ export function WorkflowStoryboardPage({
                     <span>{detail.shots.length} 镜</span>
                 </header>
                 <label className="drama-storyboard-segment-select-all">
-                    <input
-                        type="checkbox"
+                    <Checkbox
+                        bare
+                        className="story-check"
+                        disabled={!segments.length}
+                        indeterminate={selectedHere > 0 && selectedHere < segments.length}
                         aria-label={`选择${dramaEpisodeLabel(detail.episode.number)}全部 ${segments.length} 段`}
-                        checked={segments.every((item) => selectedSegmentIds.has(item.id))}
+                        checked={segments.length > 0 && selectedHere === segments.length}
                         onChange={(event) =>
                             onSelectSegments(
                                 segments.map((item) => item.id),
@@ -248,7 +253,10 @@ export function WorkflowStoryboardPage({
                             )
                         }
                     />
-                    选择本集全部段
+                    <span>选择本集全部段</span>
+                    <span className="story-check-count" aria-live="polite">
+                        {selectedHere} / {segments.length}
+                    </span>
                 </label>
                 {segments.map((item) => {
                     const itemShots = shotsBySegment.get(item.index) || [];
@@ -256,16 +264,21 @@ export function WorkflowStoryboardPage({
                     const labelNumber = itemStory || item.index + 1;
                     const title = itemShots[0]?.storyTitle || item.title;
                     return (
-                        <div key={item.id} className="drama-storyboard-segment-row" data-selected={item.id === segment?.id}>
-                            <input type="checkbox" aria-label={`选择${dramaEpisodeLabel(detail.episode.number)}第 ${labelNumber} 段`} checked={selectedSegmentIds.has(item.id)} onChange={(event) => onSelectSegments([item.id], event.target.checked)} />
+                        <div key={item.id} className="drama-storyboard-segment-row" data-selected={item.id === segment?.id} data-checked={selectedSegmentIds.has(item.id)}>
+                            <Checkbox
+                                className="story-check story-segment-check"
+                                aria-label={`选择${dramaEpisodeLabel(detail.episode.number)}第 ${labelNumber} 段`}
+                                checked={selectedSegmentIds.has(item.id)}
+                                onChange={(event) => onSelectSegments([item.id], event.target.checked)}
+                            />
                             <button type="button" aria-pressed={item.id === segment?.id} aria-label={`查看第 ${labelNumber} 段${title ? `：${title}` : ""}`} disabled={editingShots || boardOpen} onClick={() => selectSegment(item)}>
                                 <span>
-                                    <strong>
+                                    <strong title={title}>
                                         第 {labelNumber} 段{title ? ` · ${title}` : ""}
                                     </strong>
                                     <small>
                                         {itemShots.length
-                                            ? `第 ${itemShots[0].position + 1}–${itemShots.at(-1)!.position + 1} 镜 · ${secondsLabel(itemShots.reduce((total, shot) => total + shot.durationMs, 0))}`
+                                            ? `第 ${itemShots[0].position + 1}${itemShots.length > 1 ? `–${itemShots.at(-1)!.position + 1}` : ""} 镜 · ${secondsLabel(itemShots.reduce((total, shot) => total + shot.durationMs, 0))}`
                                             : `0 镜 · ${secondsLabel(item.durationMs)}`}
                                     </small>
                                 </span>
@@ -289,7 +302,6 @@ export function WorkflowStoryboardPage({
                     <div className="drama-storyboard-segment-actions">
                         {segment && (promptFailed || segment.videoResourceId) ? (
                             <div className="drama-storyboard-action-group" role="group" aria-label="本段制作">
-                                <span>制作</span>
                                 {promptFailed ? (
                                     <Button size="small" icon={<RefreshCw className="size-4" />} disabled={editingShots} onClick={() => onWriteSegmentPrompt?.(segment)}>
                                         重试本段提示词
@@ -305,7 +317,6 @@ export function WorkflowStoryboardPage({
                         <div className="drama-storyboard-action-group" role="group" aria-label="本段调整">
                             {segment ? (
                                 <>
-                                    <span>调整</span>
                                     <Button
                                         size="small"
                                         disabled={editingShots || !shots.length}
@@ -322,8 +333,7 @@ export function WorkflowStoryboardPage({
                         </div>
                         {segment ? (
                             <div className="drama-storyboard-action-group" role="group" aria-label="本段视图">
-                                <span>视图</span>
-                                <Button size="small" type="text" aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
+                                <Button size="small" type="text" icon={collapsed ? <ChevronDown /> : <ChevronUp />} aria-expanded={!collapsed} onClick={() => setCollapsed(!collapsed)}>
                                     {collapsed ? "展开" : "收起"}
                                 </Button>
                             </div>
@@ -579,6 +589,20 @@ function StoryboardShotCard({
     const openVideoForEditing = coverKind === "video" && (draft || hasManualVideoPrompt || state.tone === "error");
     const showVideoEditor = coverKind === "image" && (hasManualVideoPrompt || ["failed", "stale", "error", "cancelled"].includes(state.tone));
     const name = shot.name || `分镜 ${shot.position + 1}`;
+    const [expanded, setExpanded] = useState(false);
+    const action = shot.action || shot.imagePrompt || "暂无画面描述";
+    const description = useRef<HTMLDivElement>(null);
+    const [clipped, setClipped] = useState(false);
+    useLayoutEffect(() => {
+        const box = description.current;
+        if (!box || expanded) return;
+        const measure = () => setClipped(Array.from(box.querySelectorAll("p")).some((p) => p.scrollHeight > p.clientHeight + 1));
+        measure();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(box);
+        return () => observer.disconnect();
+    }, [expanded, action, shot.dialogue, shot.speaker]);
     const subjects = castIds(shot).flatMap((id) => {
         const cast = castById.get(id);
         return cast ? [cast] : [];
@@ -605,11 +629,14 @@ function StoryboardShotCard({
                         {draft ? "编辑本镜提示词" : coverKind === "video" ? "生成视频" : "生成图片"}
                     </span>
                 )}
-                <span className="drama-storyboard-shot-time">{(shot.durationMs / 1000).toFixed(1)}s</span>
+                <span className="drama-storyboard-shot-time">
+                    <Clock3 size={12} aria-hidden />
+                    {(shot.durationMs / 1000).toFixed(1)}s
+                </span>
             </button>
             {onSelect ? (
                 <label className="drama-storyboard-shot-checkbox">
-                    <input type="checkbox" aria-label={`选择分镜：${name}`} checked={Boolean(selected)} onChange={(event) => onSelect(event.target.checked)} />
+                    <Checkbox bare className="story-check" aria-label={`选择分镜：${name}`} checked={Boolean(selected)} onChange={(event) => onSelect(event.target.checked)} />
                 </label>
             ) : null}
             {video && state.tone !== "error" ? <span className="drama-storyboard-shot-versions">{video.totalTakes ?? video.takes.length} 个版本</span> : null}
@@ -618,19 +645,29 @@ function StoryboardShotCard({
                     <h5 title={name}>{name}</h5>
                     <span className="drama-storyboard-shot-state">{state.label}</span>
                 </header>
-                <p className="drama-storyboard-shot-description">
-                    <span>【镜头语言】</span>
-                    {[shot.shotSize, shot.camera].filter(Boolean).join("。")}。<span>【场景与氛围】</span>
-                    {shot.scene || "待补充"}。<span>【主体与画面】</span>
-                    {shot.action || shot.imagePrompt || "暂无画面描述"}
-                    {shot.dialogue ? (
-                        <>
-                            {" "}
-                            <span>【{shot.speaker || "对白"}】</span>
+                <div className="story-shot-specs">
+                    {[shot.shotSize, shot.camera, shot.scene].map((text, i) =>
+                        text?.trim() ? (
+                            <span key={i} title={text}>
+                                {text}
+                            </span>
+                        ) : null,
+                    )}
+                </div>
+                <div ref={description} className="drama-storyboard-shot-description" data-expanded={expanded}>
+                    <p title={action}>{action}</p>
+                    {shot.dialogue && (
+                        <p className="story-dialogue">
+                            <strong>【{shot.speaker || "对白"}】</strong>
                             {shot.dialogue}
-                        </>
-                    ) : null}
-                </p>
+                        </p>
+                    )}
+                    {(clipped || expanded) && (
+                        <button type="button" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+                            {expanded ? "收起全文" : "查看全文"}
+                        </button>
+                    )}
+                </div>
                 {subjects.length ? (
                     <section className="drama-storyboard-shot-subjects" aria-label="镜头主体">
                         <strong>主体</strong>
@@ -643,7 +680,7 @@ function StoryboardShotCard({
                             ))}
                             {overflowSubjects.length ? (
                                 <span className="drama-storyboard-shot-subject-overflow" title={overflowSubjectLabel}>
-                                    <span aria-hidden>....</span>
+                                    <span aria-hidden>+{overflowSubjects.length}</span>
                                     <span className="sr-only">{overflowSubjectLabel}</span>
                                 </span>
                             ) : null}

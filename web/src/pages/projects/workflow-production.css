@@ -373,3 +373,51 @@
         scroll-behavior: auto;
     }
 }
+
+.drama-workflow-production-scroll[data-step="story"] .drama-workflow-production-toolbar h2 {
+    font-size: 17px;
+    letter-spacing: 0.02em;
+}
+.drama-workflow-production-scroll[data-step="story"] .drama-workflow-production-status-filter {
+    width: 148px;
+}
+.drama-workflow-production-scroll[data-step="story"] .drama-workflow-production-guidance > [role="group"] {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.story-batch-count {
+    font-size: 12px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+.drama-workflow-production-scroll[data-step="story"] .drama-storyboard-draft-banner,
+.drama-workflow-production-scroll[data-step="story"] details.drama-workflow-production-notice {
+    padding: 8px 13px;
+    gap: 8px;
+    border: 1px solid var(--drama-line);
+    border-radius: 10px;
+    margin: 0 0 9px;
+    font-size: 13px;
+    line-height: 1.6;
+    color: var(--text-secondary);
+    background: var(--surface);
+}
+.drama-workflow-production-scroll[data-step="story"] .drama-storyboard-draft-banner.is-error {
+    color: var(--drama-err);
+}
+.drama-workflow-production-scroll[data-step="story"] details.drama-workflow-production-notice summary {
+    cursor: pointer;
+    color: var(--drama-warn);
+}
+@container drama-workflow-production (max-width:680px) {
+    .drama-workflow-production-scroll[data-step="story"] .drama-workflow-production-guidance {
+        flex-wrap: wrap;
+        margin-left: 0;
+    }
+    .drama-workflow-production-scroll[data-step="story"] .drama-workflow-production-filters > .ant-select {
+        width: calc(50% - 5px);
+        min-width: 0;
+    }
+}
