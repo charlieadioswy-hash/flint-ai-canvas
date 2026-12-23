@@ -16,10 +16,10 @@ export function ThinkingLevelSlider({ levels, value, resolvedLevel, onChange, di
     const pending = useRef(0);
     const [draft, setDraft] = useState<number | null>(null);
     if (!levels.length) return <span className="thinking-level-unavailable">不可调节</span>;
-    const options: ThinkingRequest[] = ["auto", ...levels];
     const automatic = !value || value === "auto";
+    const options: ThinkingRequest[] = disabled && !automatic ? levels : ["auto", ...levels];
     const effective = resolvedLevel || (value === "deep" ? levels.filter((level) => level !== "off" && level !== "max").at(-1) : value);
-    const savedIndex = automatic ? 0 : Math.max(1, options.indexOf(effective as ThinkingRequest));
+    const savedIndex = automatic ? 0 : Math.max(0, options.indexOf(effective as ThinkingRequest));
     const position = draft ?? savedIndex;
     const index = Math.max(0, Math.min(options.length - 1, Math.round(position)));
     const selected = options[index];
@@ -33,7 +33,7 @@ export function ThinkingLevelSlider({ levels, value, resolvedLevel, onChange, di
     };
     return (
         <div className="thinking-level-slider" data-tone={tone} data-disabled={disabled || undefined}>
-            <div className="thinking-level-track" style={{ "--thinking-fraction": position / (options.length - 1) } as CSSProperties}>
+            <div className="thinking-level-track" style={{ "--thinking-fraction": position / Math.max(1, options.length - 1) } as CSSProperties}>
                 <div className="thinking-level-rail" aria-hidden="true">
                     <div className="thinking-level-fill" />
                     <div className="thinking-level-dots">

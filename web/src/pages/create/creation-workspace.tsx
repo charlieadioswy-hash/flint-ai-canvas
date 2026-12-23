@@ -9,7 +9,7 @@ import { Button, Popover } from "antd";
 import { useWorkspaceTopBarMount } from "@/components/layout/workspace-top-bar-extension";
 import { Tooltip } from "@/components/ui/base/tooltip";
 import { Reorder, LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Clock3, Film, History, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareText, Minimize2, Plus, SlidersHorizontal, Trash2, X, Orbit, PenLine } from "lucide-react";
+import { CodeXml, ArrowUp, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Clock3, Film, History, Image as ImageIcon, LoaderCircle, Maximize2, MessageSquareText, Minimize2, Plus, SlidersHorizontal, Trash2, X, Orbit, PenLine } from "lucide-react";
 
 import { WorkingGlow } from "@/components/ai/working-indicator";
 import { formatVideoResolutionLabel as videoResolutionLabel } from "@/lib/video-generation-options";
@@ -707,13 +707,17 @@ const creationModeItems: { mode: CreationMode; icon: ReactNode; label: string }[
     { mode: "text", icon: <MessageSquareText />, label: "文本" },
 ];
 
-type CreationModeKey = CreationMode | "agent";
+type CreationModeKey = CreationMode | "agent" | "motion";
 
-const homeModeOptions: { mode: CreationModeKey; icon: ReactNode; label: string }[] = workspaceTeamId ? creationModeItems.filter((item) => item.mode === "text") : [{ mode: "agent", icon: <Orbit />, label: "Agent" }, ...creationModeItems];
+const homeModeOptions: { mode: CreationModeKey; icon: ReactNode; label: string }[] = workspaceTeamId
+    ? creationModeItems.filter((item) => item.mode === "text")
+    : [{ mode: "agent", icon: <Orbit />, label: "Agent" }, ...creationModeItems, { mode: "motion", icon: <CodeXml />, label: "代码成片" }];
 
 export function CreationModeCard({
     mode,
     agentActive,
+    motionActive,
+    onMotionSelect,
     onModeChange,
     onAgentSelect,
     headerAction,
@@ -721,13 +725,15 @@ export function CreationModeCard({
 }: {
     mode: CreationMode;
     agentActive: boolean;
+    motionActive?: boolean;
+    onMotionSelect?: () => void;
     onModeChange: (mode: CreationMode) => void;
     onAgentSelect: () => void;
     headerAction?: ReactNode;
     children: ReactNode;
 }) {
     const reducedMotion = useReducedMotion();
-    const activeKey: CreationModeKey = agentActive ? "agent" : mode;
+    const activeKey: CreationModeKey = motionActive ? "motion" : agentActive ? "agent" : mode;
     return (
         <div className="creation-mode-card">
             <div className="creation-mode-card-inner">
@@ -743,10 +749,11 @@ export function CreationModeCard({
                                         className="creation-mode-pill"
                                         data-mode={next}
                                         aria-pressed={active}
-                                        aria-label={next === "agent" ? label : `${label}生成`}
+                                        aria-label={next === "agent" || next === "motion" ? label : `${label}生成`}
                                         onClick={() => {
                                             if (next === activeKey) return;
-                                            if (next === "agent") onAgentSelect();
+                                            if (next === "motion") onMotionSelect?.();
+                                            else if (next === "agent") onAgentSelect();
                                             else onModeChange(next);
                                         }}
                                     >

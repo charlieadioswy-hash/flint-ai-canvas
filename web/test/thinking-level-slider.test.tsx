@@ -6,6 +6,13 @@ import type { ThinkingLevel } from "../src/lib/text-thinking";
 const levels: ThinkingLevel[] = ["off", "low", "high", "max"];
 const noop = () => {};
 
+test("locked minimum is disabled at the first position even with one supported level", () => {
+    const html = renderToStaticMarkup(<ThinkingLevelSlider levels={["low"]} value="low" disabled onChange={noop} />);
+    expect(html).toContain('value="0"');
+    expect(html).toContain('disabled=""');
+    expect(html).not.toContain("NaN");
+});
+
 test("slider uses supported discrete positions and marks max distinctly", () => {
     const html = renderToStaticMarkup(<ThinkingLevelSlider levels={levels} value="max" resolvedLevel="max" onChange={noop} />);
     expect(html).toContain('type="range"');
