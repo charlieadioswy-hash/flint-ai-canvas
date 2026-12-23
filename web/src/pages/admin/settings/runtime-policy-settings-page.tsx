@@ -59,7 +59,8 @@ const concurrencyFields: PolicyField[] = [
 
 const timeoutFields: PolicyField[] = [
     { group: "task", name: "imageTimeoutMinutes", label: "图片任务超时", extra: "图片任务进入失败状态前的最长执行时间。", unit: "分钟", max: 9_999 },
-    { group: "task", name: "textTimeoutMinutes", label: "文本任务超时", extra: "文本任务的最长执行时间。", unit: "分钟", max: 9_999 },
+    { group: "task", name: "textTimeoutMinutes", label: "文本任务超时", extra: "普通文本任务的最长执行时间，短剧剧本与分镜单独设置。", unit: "分钟", max: 9_999 },
+    { group: "task", name: "dramaScriptTimeoutMinutes", label: "短剧剧本与分镜超时", extra: "单集剧本与分镜拆分、重拆时，每次文本任务的最长执行时间。默认 10 分钟。", unit: "分钟", max: 9_999 },
     { group: "task", name: "audioTimeoutMinutes", label: "音频任务超时", extra: "音频任务的最长执行时间。", unit: "分钟", max: 9_999 },
     { group: "task", name: "videoTimeoutMinutes", label: "视频任务超时", extra: "视频任务的最长执行时间。", unit: "分钟", max: 9_999 },
     { group: "task", name: "storyboardTimeoutMinutes", label: "分镜任务超时", extra: "Agent 分镜任务的最长执行时间。", unit: "分钟", max: 9_999 },

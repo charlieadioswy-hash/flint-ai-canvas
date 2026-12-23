@@ -9,6 +9,7 @@ import { WorkspaceLoadingState } from "@/components/layout/workspace-state";
 import { CanvasSyncConflict } from "@/components/canvas/canvas-sync-conflict";
 import { CanvasSyncStatus } from "@/pages/canvas/canvas-sync-status";
 import { Callout } from "@/components/ui/product/callout";
+import { useTaskElapsed } from "@/hooks/use-task-elapsed";
 import { screenWizardStepIssue } from "@/lib/canvas/irregular-screen-fields";
 import { ScreenAgentPanel } from "./screen-agent-panel";
 import { screenProjectSteps, type ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
@@ -19,9 +20,21 @@ import "./screen-creation.css";
 import "./screen-studio.css";
 export type { ScreenCreationWorkspaceProps, ScreenAdvancedSettings } from "./screen-creation-types";
 const nextLabels = ["确认结构并继续", "继续描述画面", "确认画面并继续"];
+const promptWaitLabels = { optimize: "优化中", translate: "翻译中", shorten: "精简中" };
+
+function PromptElapsed({ startedAt }: { startedAt: string }) {
+    const elapsed = useTaskElapsed(startedAt);
+    return (
+        <span role="timer" aria-live="off">
+            {" "}
+            · 已等待 {elapsed}
+        </span>
+    );
+}
 
 export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     const { step, loading, loadFailed, busy, uploading, fields } = props;
+    const promptWait = step === 4 ? props.promptWait : undefined;
     const navRef = useRef<HTMLElement>(null);
     const previousStep = useRef(step);
     useEffect(() => {
@@ -88,7 +101,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                     生成历史{baseVersionCount ? " · " + baseVersionCount : ""}
                                 </Button>
                             )}
-                            <Button disabled={busy || uploading || loading || !props.canvasId} onClick={props.openCanvas}>
+                            <Button disabled={busy || !!promptWait || uploading || loading || !props.canvasId} onClick={props.openCanvas}>
                                 打开完整画布
                             </Button>
                         </div>
@@ -180,10 +193,16 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                 <footer className="screen-step-footer">
                                     <div role="status" aria-live="polite">
                                         <strong>
-                                            {props.busy || props.statusText === "此版本已选定并导出" ? props.statusText : step === 4 ? props.quoteLabel : `第 ${step} 步 / 共 ${screenProjectSteps.length} 步 · ${screenProjectSteps[step - 1]}`}
+                                            {promptWait || props.busy || props.statusText === "此版本已选定并导出" ? props.statusText : step === 4 ? props.quoteLabel : `第 ${step} 步 / 共 ${screenProjectSteps.length} 步 · ${screenProjectSteps[step - 1]}`}
+                                            {promptWait && <PromptElapsed startedAt={promptWait.startedAt} />}
                                             {step >= 5 && selectedLabel && ` · ${selectedLabel}`}
                                         </strong>
-                                        {step === 4 && props.error ? (
+                                        {promptWait ? (
+                                            <small>
+                                                {promptWait.automatic ? "完成后自动生成一张图片。停止等待将保留原稿，不再生图。" : "完成后可继续编辑，再点「生成单帧」。停止等待将保留原稿。"}
+                                                已提交的文字任务仍可能计费。
+                                            </small>
+                                        ) : step === 4 && props.error ? (
                                             <small className="screen-step-error" role="alert">
                                                 {props.error}
                                             </small>
@@ -223,9 +242,10 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                                 </Button>
                                             </>
                                         )}
+                                        {promptWait && <Button onClick={promptWait.stop}>停止等待</Button>}
                                         {step === 4 && (
-                                            <Button type="primary" loading={busy} disabled={disabled || !props.canGenerate} onClick={props.generate}>
-                                                {props.generateLabel || "生成一张"}
+                                            <Button type="primary" loading={busy || !!promptWait} disabled={disabled || !!promptWait || !props.canGenerate} onClick={props.generate}>
+                                                {promptWait ? promptWaitLabels[promptWait.phase] : props.generateLabel || "生成一张"}
                                             </Button>
                                         )}
                                         {step === 5 && item && (

@@ -1857,6 +1857,90 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
+    test.each(["手动优化", "自动优化", "翻译预览", "自动精简"] as const)("%s停止等待后立即恢复原稿，不接受迟到结果，重新生成时复用已受理任务", async (mode) => {
+        const [{ createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync, promptTask, taskCenter, generationTasks] = await Promise.all([
+            import("../src/pages/screen-creation/screen-project-storage"),
+            import("../src/lib/canvas/irregular-screen-workflow"),
+            import("../src/stores/canvas/use-canvas-store"),
+            import("../src/services/user-data-sync"),
+            import("../src/pages/screen-creation/screen-wizard-prompt-task"),
+            import("../src/services/api/task-center"),
+            import("../src/services/api/generation-task"),
+        ]);
+        const automatic = mode === "自动优化" || mode === "自动精简";
+        const translate = mode === "翻译预览";
+        const uv = { storageKey: "resource:wait-uv", name: "UV", width: 1280, height: 720 };
+        const draft = emptyScreenWorkflow().drafts.main;
+        const original = { positive: "红色机车", negative: "模糊" };
+        const id = createScreenProject(mode, {
+            ...draft,
+            model,
+            step: 4,
+            completedSteps: [1, 2, 3],
+            uv,
+            originalUV: uv,
+            fields: { ...draft.fields, scene: original.positive, promptOverride: original.positive, manualPrompt: true },
+            optimizedPromptFingerprint: translate ? "prior-edit" : undefined,
+        });
+        const project = () => useCanvasStore.getState().openProject(id)!;
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => project());
+        const selection = spyOn(promptTask, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: [] });
+        const accepted = new Map<string, import("../src/services/api/task-center").GenerationTask>();
+        const lookup = spyOn(taskCenter, "findGenerationTaskByClientOperation").mockImplementation(async (projectId, operationId) => (projectId === id ? accepted.get(operationId) : undefined));
+        const wait = spyOn(taskCenter, "waitForGenerationTask").mockImplementation(async (taskId) => Array.from(accepted.values()).find((task) => task.id === taskId)!);
+        const late = Promise.withResolvers<{ text: string }>();
+        const text = spyOn(generationTasks, "runBackendGenerationTask").mockImplementation(async ({ clientOperationId, projectId }) => {
+            const overflow = mode === "自动精简" && !accepted.size;
+            const result = { text: JSON.stringify({ positive: overflow ? "a".repeat(2001) : "A red motorcycle.", negative: "Blur.", positiveZh: "优化后的机车", negativeZh: "模糊" }) };
+            accepted.set(clientOperationId!, { id: "text-" + accepted.size, clientOperationId, projectId, type: "canvas_text", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "", resultJson: JSON.stringify(result) });
+            return overflow ? result : late.promise;
+        });
+        const save = spyOn(screenGeneration, "saveScreenCanvas").mockImplementation(async () => project());
+        const submit = spyOn(screenGeneration, "submitScreenGeneration").mockRejectedValue(new Error("已捕获提交"));
+        try {
+            await withScreen("/screen-creation/" + id, async (screen) => {
+                await act(async () => screen().setAdvanced({ negativePrompt: original.negative }));
+                let turn!: Promise<unknown>;
+                await act(async () => {
+                    turn = automatic ? Promise.resolve(screen().generate()) : screen().promptOptimization!.run(original, new AbortController().signal, translate);
+                });
+                expect(screen().promptWait).toMatchObject({ automatic, phase: translate ? "translate" : mode === "自动精简" ? "shorten" : "optimize" });
+                expect(screen().canGenerate).toBe(false);
+                await act(async () => screen().generate());
+                const count = mode === "自动精简" ? 2 : 1;
+                expect(text).toHaveBeenCalledTimes(count);
+                await act(async () => {
+                    screen().promptWait!.stop();
+                    expect(await turn).toBeUndefined();
+                });
+                expect(text.mock.calls.at(-1)![0].signal?.aborted).toBe(true);
+                expect(screen().promptWait).toBeUndefined();
+                expect(screen().canGenerate, screen().disabledReason).toBe(true);
+                expect(screen().error).toBe("");
+                await act(async () => late.resolve({ text: "迟到的结果" }));
+                expect(screen().prompt).toBe(original.positive);
+                expect(screen().advanced.negativePrompt).toBe(original.negative);
+                expect(screen().submissionPreview).toBeUndefined();
+                expect(screen().error).toBe("");
+                expect(save).not.toHaveBeenCalled();
+                expect(submit).not.toHaveBeenCalled();
+                await act(async () => screen().generate());
+                expect(text).toHaveBeenCalledTimes(count);
+                expect(wait).toHaveBeenCalledTimes(count);
+                expect(submit).toHaveBeenCalledTimes(1);
+                expect(submit.mock.calls[0][3]?.prompt).toContain("A red motorcycle.");
+            });
+        } finally {
+            load.mockRestore();
+            selection.mockRestore();
+            lookup.mockRestore();
+            wait.mockRestore();
+            text.mockRestore();
+            save.mockRestore();
+            submit.mockRestore();
+        }
+    });
+
     test("重新打开项目或清空会话存储后仍能按项目恢复已受理的文本任务", async () => {
         const [{ createScreenProject, updateScreenProjectDraft }, { emptyScreenWorkflow }, { useCanvasStore }, sync, promptTask, taskCenter, generationTasks] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),

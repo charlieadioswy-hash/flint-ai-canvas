@@ -884,9 +884,13 @@ func (r *Repository) DramaJob(projectID string, id string) (*model.DramaJob, err
 	return &job, nil
 }
 
-func (r *Repository) IsDramaJobTask(projectID, taskID string) (bool, error) {
+func (r *Repository) IsDramaJobTask(projectID, taskID string, kinds ...string) (bool, error) {
+	query := r.db.Model(&model.DramaJob{}).Where("task_id = ? AND project_id = ?", taskID, projectID)
+	if len(kinds) > 0 {
+		query = query.Where("kind IN ?", kinds)
+	}
 	var count int64
-	err := r.db.Model(&model.DramaJob{}).Where("task_id = ? AND project_id = ?", taskID, projectID).Count(&count).Error
+	err := query.Count(&count).Error
 	return count > 0, err
 }
 

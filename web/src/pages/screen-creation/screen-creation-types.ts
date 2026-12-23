@@ -125,6 +125,12 @@ export type ScreenCreationWorkspaceProps = {
     promptIssue?: string;
     previousPrompts?: { positive: string; negative: string };
     promptOptimizationUnavailableReason?: string;
+    promptWait?: {
+        startedAt: string;
+        phase: "optimize" | "translate" | "shorten";
+        automatic: boolean;
+        stop: () => void;
+    };
     promptOptimizationPicker?: { config: AiConfig; value: string; choices: string[]; requirements?: ModelRequirements; onChange: (model: string) => void };
     promptOptimization?: {
         run: (input: { positive: string; negative: string }, signal: AbortSignal, translateOnly?: boolean) => Promise<{ positive: string; negative: string } | undefined>;

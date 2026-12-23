@@ -439,6 +439,7 @@ export type RuntimeTaskPolicy = {
     agentMaxRunsPerUser: number;
     imageTimeoutMinutes: number;
     textTimeoutMinutes: number;
+    dramaScriptTimeoutMinutes: number;
     audioTimeoutMinutes: number;
     videoTimeoutMinutes: number;
     storyboardTimeoutMinutes: number;

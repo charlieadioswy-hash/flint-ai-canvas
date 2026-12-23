@@ -17,6 +17,7 @@ export type ScreenPromptOptimizationTracking = {
     legacyOperationId?: string;
     resume?: boolean;
     retryFailed?: boolean;
+    onShorten?: () => void;
     validateOutput?: (output: OptimizedPrompts) => OptimizedPrompts;
 };
 
@@ -128,6 +129,7 @@ export async function optimizeScreenWizardPrompts(
     const shorten = async (overflow: ScreenPromptTooLongError) => {
         const prompt = buildScreenPromptShortening(input, overflow.prompts);
         if (!prompt) throw overflow;
+        tracking?.onShorten?.();
         // Resume this one text-only correction across reloads without repeating the paid reference analysis.
         const operationId = clientOperationId && `screen-prompt:${bytesToHex(sha256(JSON.stringify([clientOperationId, "shorten", overflow.prompts])))}`;
         try {

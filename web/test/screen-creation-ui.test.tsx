@@ -925,6 +925,26 @@ test("generation readiness and active work control the real submit button and ed
     expect(buttonAttributes(failedRefinement, "精修成图")).not.toContain("disabled");
 });
 
+test("第 4 步等待文字时显示阶段、耗时与后续操作，提交图片时不再提供停止等待", () => {
+    const wait = { startedAt: new Date().toISOString(), phase: "optimize" as const, automatic: false, stop: noop };
+    const manual = render({ promptWait: wait, statusText: "正在执行 AI 优化并译为英文…", error: "上次失败" });
+    const document = new Window().document;
+    document.body.innerHTML = manual;
+    const footer = document.querySelector("footer.screen-step-footer")!;
+    expect(footer.querySelector('[role="timer"]')?.textContent).toContain("已等待");
+    expect(footer.textContent).toContain("正在执行 AI 优化并译为英文");
+    expect(footer.textContent).toContain("完成后可继续编辑");
+    expect(footer.textContent).not.toContain("上次失败");
+    expect(buttonAttributes(manual, "优化中")).toContain("disabled");
+    expect(buttonAttributes(manual, "停止等待")).not.toContain("disabled");
+    const automatic = render({ busy: true, promptWait: { ...wait, automatic: true, phase: "shorten" }, statusText: "正在精简超长英文提示词…" });
+    expect(automatic).toContain("完成后自动生成一张图片");
+    expect(automatic).toContain("已提交的文字任务仍可能计费");
+    expect(buttonAttributes(automatic, "精简中")).toContain("disabled");
+    expect(buttonAttributes(automatic, "停止等待")).not.toContain("disabled");
+    expect(render({ busy: true, statusText: "正在提交生成任务…" })).not.toContain("停止等待");
+});
+
 test("screen creation stays directly below canvas and remains selected when short drama is disabled", () => {
     for (const shortDramaEnabled of [false, true]) {
         const snapshot = spyOn(useUserStore, "getInitialState").mockImplementation(() => ({ ...initialUserState, user: null, features: { ...initialUserState.features, shortDramaEnabled } }));

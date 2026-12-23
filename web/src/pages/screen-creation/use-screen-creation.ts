@@ -176,7 +176,8 @@ export function useScreenCreation(): ScreenStudioProps {
     const [quality, setQuality] = useState("auto");
     const [imageResolution, setImageResolution] = useState("auto");
     const [fields, setFields] = useState(emptyScreenWizardFields);
-    const prompt = screenWizardPrompt(fields, "zh").trim();
+    const editorPositive = screenWizardPrompt(fields, "zh");
+    const prompt = editorPositive.trim();
     const [step, setStep] = useState<ScreenProjectStep>(1);
     const reviewOpen = searchParams.get("review") === "1";
     const [completedSteps, setCompleted] = useState<ScreenProjectStep[]>([]);
@@ -199,7 +200,9 @@ export function useScreenCreation(): ScreenStudioProps {
     const versionLabels = useMemo(() => screenVersionLabels(results), [results]);
     const [selectedResultId, setSelectedResultId] = useState("");
     const [busy, setBusy] = useState(false);
-    const [optimizingPrompt, setOptimizingPrompt] = useState(false);
+    const [promptWait, setPromptWait] = useState<ScreenStudioProps["promptWait"]>();
+    const optimizingPrompt = promptWait && !promptWait.automatic;
+    const stoppedManualPrompt = useRef<{ key: string; clientOperationId: string } | undefined>(undefined);
     const [optimizedPrompt, setOptimizedPrompt] = useState<{ context: string; input: ScreenPrompts; output: ScreenPrompts }>();
     const [optimizedPromptFingerprint, setOptimizedPromptFingerprint] = useState<string>();
     const [translation, setTranslation] = useState<ScreenProjectDraft["liblibTranslation"]>();
@@ -296,7 +299,8 @@ export function useScreenCreation(): ScreenStudioProps {
         setStatusText("");
         setSelectedResultId("");
         setBusy(false);
-        setOptimizingPrompt(false);
+        setPromptWait(undefined);
+        stoppedManualPrompt.current = undefined;
         setOptimizedPrompt(undefined);
         setOversizedDraft(undefined);
         setOptimizedPromptFingerprint(undefined);
@@ -680,70 +684,95 @@ export function useScreenCreation(): ScreenStudioProps {
         if (outputMask) references.push(["mask", referenceKey(outputMask)]);
         return describeOptimizationScene(references);
     };
+    const optimizationContext = promptModel && optimizationSceneContext ? JSON.stringify([userId, canvasId, draftKey.current, promptModel.model, promptModel.referenceRoles, optimizationSceneContext]) : undefined;
     const promptOptimization =
-        promptModel && workingStructure && workingSignal && optimizationSceneContext
+        promptModel && workingStructure && workingSignal && optimizationSceneContext && optimizationContext
             ? {
                   sceneContext: optimizationSceneContext,
-                  context: JSON.stringify([userId, canvasId, draftKey.current, promptModel.model, promptModel.referenceRoles, optimizationSceneContext]),
+                  context: optimizationContext,
                   hint: `使用 ${modelDisplayName(baseConfig, promptModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => referenceLabels[role]).join("、")}` : ""}优化。${protocol === "liblib-image" ? "英文提示词超长时会自动精简一次，可能额外消耗文本积分。" : ""}`,
                   run: async (input: ScreenPrompts, requestSignal: AbortSignal, automatic?: { projectId?: string }, translateOnly = false) => {
                       if (!translateOnly && !optimizationModel) throw new Error(promptOptimizationIssue);
-                      const signal = AbortSignal.any([requestSignal, workingSignal]);
+                      const controller = new AbortController();
+                      const signal = AbortSignal.any([requestSignal, workingSignal, controller.signal]);
                       signal.throwIfAborted();
-                      const references = translateOnly ? [] : attachedOptimizationReferences;
-                      const originals = new Map(automatic ? await Promise.all(references.map(async ({ role, image }) => [role, await persistPromptReference(image, image.uploadKey || image.storageKey, signal)] as const)) : []);
-                      let tracking: ScreenPromptOptimizationTracking | undefined;
-                      if (automatic) {
-                          const sceneContext = describeOptimizationScene(Array.from(originals, ([role, image]) => [role, image.storageKey]));
-                          const scope = automatic.projectId ?? (unsavedOptimizationScope.current ??= nanoid());
-                          const context = JSON.stringify([userId, scope, draftKey.current, promptModel.model, protocol, sceneContext, ...(translateOnly ? ["translate"] : [])]);
-                          const legacyContext = JSON.stringify([userId, canvasId, draftKey.current, promptModel.model, promptModel.referenceRoles, optimizationSceneContext]);
-                          // Existing paid tasks were keyed by the original field labels, regardless of the editor language.
-                          const operationInput = translateOnly ? input : { positive: screenGenerationText(screenWizardPrompt(fields)), negative: input.negative };
-                          tracking = {
-                              projectId: automatic.projectId,
-                              clientOperationId: `screen-prompt:${screenPromptFingerprint(context, operationInput)}`,
-                              legacyOperationId: translateOnly ? undefined : window.sessionStorage.getItem(`screen-prompt-operation:${screenPromptFingerprint(legacyContext, operationInput)}`) || undefined,
-                              resume: true,
-                              retryFailed: true,
-                              validateOutput: (result) => {
+                      // 手动预览每次可生成新稿。只有停止等待后，才从预览或生成入口续查同一份输入。
+                      const previewInput = automatic ? { positive: editorPositive, negative: editorPrompts.negative } : input;
+                      const key = screenPromptFingerprint(JSON.stringify([optimizationContext, protocol, translateOnly]), previewInput);
+                      const resumeId = stoppedManualPrompt.current?.key === key ? stoppedManualPrompt.current.clientOperationId : undefined;
+                      const preview = !automatic || resumeId ? { projectId: canvasId || draftId.current, clientOperationId: resumeId || `screen-prompt:${nanoid()}`, resume: !!resumeId } : undefined;
+                      const stop = () => controller.abort();
+                      const onShorten = () => setPromptWait((current) => (current?.stop === stop ? { ...current, phase: "shorten" } : current));
+                      setPromptWait({ startedAt: new Date().toISOString(), phase: translateOnly ? "translate" : "optimize", automatic: !!automatic, stop });
+                      const execute = async () => {
+                          const references = translateOnly ? [] : attachedOptimizationReferences;
+                          const originals = new Map(preview ? [] : await Promise.all(references.map(async ({ role, image }) => [role, await persistPromptReference(image, image.uploadKey || image.storageKey, signal)] as const)));
+                          let tracking: ScreenPromptOptimizationTracking;
+                          if (preview) {
+                              tracking = preview;
+                          } else {
+                              const sceneContext = describeOptimizationScene(Array.from(originals, ([role, image]) => [role, image.storageKey]));
+                              const scope = automatic?.projectId ?? (unsavedOptimizationScope.current ??= nanoid());
+                              const context = JSON.stringify([userId, scope, draftKey.current, promptModel.model, protocol, sceneContext, ...(translateOnly ? ["translate"] : [])]);
+                              // Existing paid tasks were keyed by the original field labels, regardless of the editor language.
+                              const operationInput = translateOnly ? input : { positive: screenGenerationText(screenWizardPrompt(fields)), negative: input.negative };
+                              tracking = {
+                                  projectId: automatic?.projectId,
+                                  clientOperationId: `screen-prompt:${screenPromptFingerprint(context, operationInput)}`,
+                                  legacyOperationId: translateOnly ? undefined : window.sessionStorage.getItem(`screen-prompt-operation:${screenPromptFingerprint(optimizationContext, operationInput)}`) || undefined,
+                                  resume: true,
+                                  retryFailed: true,
+                              };
+                          }
+                          if (automatic) {
+                              tracking.validateOutput = (result) => {
                                   const output = { ...result, positive: screenGenerationText(result.positive) };
                                   const issue = validateGenerationPrompts(output, workingStructure.geometry);
                                   if (issue) throw new Error(issue);
                                   return output;
+                              };
+                          }
+                          return optimizeScreenWizardPrompts(
+                              baseConfig,
+                              promptModel.model,
+                              {
+                                  ...(preview ? previewInput : input),
+                                  structure: hasUV ? "uv" : "mask",
+                                  geometry: workingStructure.geometry,
+                                  geometryControlled,
+                                  reservedPositiveCharacters,
+                                  composeImagePositive: protocol === "liblib-image" ? (positive) => submissionPrompt(screenGenerationText(positive), workingStructure.geometry) : undefined,
+                                  triggerWords,
+                                  structuredPositive,
+                                  supportsNegative: protocol === "liblib-image",
+                                  purpose: translateOnly ? "translate" : preview ? "edit" : "generate",
                               },
-                          };
+                              references.map(({ role, image }) => ({
+                                  role,
+                                  prepare: async () => {
+                                      const stored = originals.get(role) ?? (await persistPromptReference(image, image.uploadKey || image.storageKey, signal));
+                                      return role === "structure" ? persistScreenWorkingControl(stored, workingStructure, signal) : stored;
+                                  },
+                              })),
+                              signal,
+                              undefined,
+                              { ...tracking, onShorten },
+                          );
+                      };
+                      // 提交请求可能晚于停止操作返回。先解除页面等待，迟到结果不能回填或继续生图。
+                      const stopped = new Promise<undefined>((resolve, reject) => {
+                          signal.onabort = () => (controller.signal.aborted ? resolve(undefined) : reject(signal.reason));
+                      });
+                      try {
+                          return await Promise.race([stopped, execute()]);
+                      } finally {
+                          signal.onabort = null;
+                          if (preview && !workingSignal.aborted) stoppedManualPrompt.current = controller.signal.aborted ? { key, clientOperationId: preview.clientOperationId } : undefined;
+                          setPromptWait((current) => (current?.stop === stop ? undefined : current));
                       }
-                      return optimizeScreenWizardPrompts(
-                          baseConfig,
-                          promptModel.model,
-                          {
-                              ...input,
-                              structure: hasUV ? "uv" : "mask",
-                              geometry: workingStructure.geometry,
-                              geometryControlled,
-                              reservedPositiveCharacters,
-                              composeImagePositive: protocol === "liblib-image" ? (positive) => submissionPrompt(screenGenerationText(positive), workingStructure.geometry) : undefined,
-                              triggerWords,
-                              structuredPositive,
-                              supportsNegative: protocol === "liblib-image",
-                              purpose: translateOnly ? "translate" : automatic ? "generate" : "edit",
-                          },
-                          references.map(({ role, image }) => ({
-                              role,
-                              prepare: async () => {
-                                  const stored = originals.get(role) ?? (await persistPromptReference(image, image.uploadKey || image.storageKey, signal));
-                                  return role === "structure" ? persistScreenWorkingControl(stored, workingStructure, signal) : stored;
-                              },
-                          })),
-                          signal,
-                          undefined,
-                          tracking,
-                      );
                   },
               }
             : undefined;
-    const optimizationContext = promptOptimization?.context;
     const recordLongPrompt = (failure: ScreenPromptTooLongError, translateOnly: boolean) => {
         const context = translateOnly ? "liblib-image" : correctionSceneContext();
         if (!context) return;
@@ -962,10 +991,11 @@ export function useScreenCreation(): ScreenStudioProps {
                 controller = new AbortController();
                 automaticOptimization.current = controller;
                 signal = AbortSignal.any([workingSignal, controller.signal]);
-                setStatusText(translateBeforeGeneration ? "正在将当前提示词译为英文…" : protocol === "liblib-image" ? "正在执行 AI 优化并译为英文…" : "正在优化中文提示词…");
                 try {
-                    input = await promptOptimization.run(input, controller.signal, { projectId: existingId }, translateBeforeGeneration);
+                    const output = await promptOptimization.run(input, controller.signal, { projectId: existingId }, translateBeforeGeneration);
+                    if (!output) return;
                     signal.throwIfAborted();
+                    input = output;
                     setOptimizedPrompt({ context: promptOptimization.context, input: editorPrompts, output: input });
                 } catch (failure) {
                     if (!signal.aborted && session.isActive() && failure instanceof ScreenPromptTooLongError) {
@@ -1476,9 +1506,10 @@ export function useScreenCreation(): ScreenStudioProps {
                 if (!session?.isActive() || lock.current) throw new Error("请等待当前操作完成");
                 const token = Symbol("prompt-optimization");
                 lock.current = token;
-                setOptimizingPrompt(true);
+                setError("");
                 try {
                     const output = await promptOptimization.run(input, signal, undefined, translateOnly);
+                    if (!output) return;
                     signal.throwIfAborted();
                     session.assertActive();
                     setOversizedDraft(undefined);
@@ -1495,10 +1526,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     }
                     throw failure;
                 } finally {
-                    if (lock.current === token) {
-                        lock.current = null;
-                        if (session.isActive()) setOptimizingPrompt(false);
-                    }
+                    if (lock.current === token) lock.current = null;
                 }
             },
         },
@@ -1527,10 +1555,17 @@ export function useScreenCreation(): ScreenStudioProps {
         uploading,
         loading,
         error: draftConflict ? "此草稿的同一字段已在其他位置修改，当前输入尚未保存。请复制需要保留的内容，再重新打开项目查看已同步的草稿。" : error,
-        statusText,
+        promptWait,
+        statusText: promptWait
+            ? {
+                  optimize: protocol === "liblib-image" ? "正在执行 AI 优化并译为英文…" : "正在优化中文提示词…",
+                  translate: "正在将当前提示词译为英文…",
+                  shorten: "正在精简超长英文提示词…",
+              }[promptWait.phase]
+            : statusText,
         storageNotice,
-        canGenerate: (needsRecovery || (!generationDisabledReason && !quotePending)) && !busy && !optimizingPrompt && !uploading && !loading && !loadFailed,
-        disabledReason: optimizingPrompt ? "正在优化提示词…" : needsRecovery ? undefined : generationDisabledReason || quoteError,
+        canGenerate: (needsRecovery || (!generationDisabledReason && !quotePending)) && !busy && !promptWait && !uploading && !loading && !loadFailed,
+        disabledReason: needsRecovery ? undefined : generationDisabledReason || quoteError,
         generate,
         generateLabel: needsRecovery ? "继续读取结果" : quoteError ? "重试费用确认" : "生成单帧",
         quotePending,
