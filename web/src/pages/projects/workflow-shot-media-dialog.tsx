@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Select, Switch } from "antd";
 
+import { ArrowLeft, ChevronLeft, ChevronRight, Image as ImageIcon, Film, AudioLines, LoaderCircle, History, Clock3, Clapperboard, CircleAlert, Check, Maximize2, Minimize2 } from "lucide-react";
 import { AntTooltip } from "@/components/ui/base/tooltip/ant-tooltip";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { createClientUUID } from "@/lib/client-id";
@@ -36,6 +37,7 @@ import { WorkflowShotPromptEditor } from "./workflow-shot-prompt";
 import { preserveShotImageMentions } from "./workflow-shot-reference-bindings";
 import { generationLabel } from "./workflow-generation";
 import "./workflow-shot-media.css";
+import "./workflow-shot-detail.css";
 
 type Props = {
     open: boolean;
@@ -138,6 +140,7 @@ function ShotMediaSession(props: Props & { shot: DramaShot; userId: string }) {
                         });
                     }}
                 >
+                    {value === "image" ? <ImageIcon aria-hidden size={15} /> : value === "video" ? <Film aria-hidden size={15} /> : <AudioLines aria-hidden size={15} />}
                     {value === "image" ? "图片" : value === "video" ? "视频" : "音频"}
                 </button>
             ))}
@@ -154,6 +157,11 @@ function ShotMediaSession(props: Props & { shot: DramaShot; userId: string }) {
         refetchInterval: (query) => (query.state.data?.some((summary) => summary.pending) ? 3000 : false),
     });
     const summaryByShot = new Map(summaries.data?.map((summary) => [summary.shotId, summary]));
+    const currentIndex = segmentShots.findIndex((s) => s.id === props.shot.id);
+    const stepShot = (offset: number) => {
+        const next = segmentShots[currentIndex + offset];
+        if (next && currentIndex >= 0) void leave(() => props.onSelectShot?.(next, kind));
+    };
     const renderShotStrip = (currentVideoId?: string) =>
         segmentShots.length && props.onSelectShot ? (
             <footer className="drama-shot-media-strip">
@@ -181,20 +189,34 @@ function ShotMediaSession(props: Props & { shot: DramaShot; userId: string }) {
             </footer>
         ) : null;
     const content = (
-        <div className={`drama-root drama-shot-media ${props.presentation === "page" ? "is-page" : "is-dialog"}`}>
+        <div className={`drama-root drama-shot-media shot-detail ${props.presentation === "page" ? "is-page" : "is-dialog"}`}>
             {props.presentation === "page" ? (
                 <header className="drama-shot-media-header">
-                    <Button disabled={busy} onClick={() => leave(props.onClose)}>
+                    <Button type="text" disabled={busy} onClick={() => leave(props.onClose)}>
+                        <ArrowLeft aria-hidden size={16} />
                         返回分镜
                     </Button>
-                    <div>
-                        <h3>
-                            {segmentLabel} <span>分镜 {props.shot.position + 1}</span>
-                        </h3>
-                        <p>
-                            {props.shot.scene || "未命名场景"} · {(props.shot.durationMs / 1000).toFixed(1)} 秒
-                        </p>
+                    <div className="sd-title">
+                        <span>{segmentLabel}</span>
+                        <ChevronRight aria-hidden size={14} />
+                        <strong>分镜 {props.shot.position + 1}</strong>
+                        <span className="sd-scene" title={props.shot.scene}>
+                            {props.shot.scene || "未命名场景"}
+                        </span>
                     </div>
+                    {props.onSelectShot && currentIndex >= 0 && (
+                        <div className="sd-steps">
+                            <button type="button" aria-label="上一镜" disabled={busy || currentIndex === 0} onClick={() => stepShot(-1)}>
+                                <ChevronLeft size={16} />
+                            </button>
+                            <span>
+                                {currentIndex + 1} / {segmentShots.length}
+                            </span>
+                            <button type="button" aria-label="下一镜" disabled={busy || currentIndex === segmentShots.length - 1} onClick={() => stepShot(1)}>
+                                <ChevronRight size={16} />
+                            </button>
+                        </div>
+                    )}
                 </header>
             ) : null}
             {kind === "audio" ? (
@@ -248,13 +270,25 @@ function ShotStripItem({
         enabled: kind !== "video",
         staleTime: 20_000,
     });
+    const stripCard = useRef<HTMLButtonElement>(null);
+    useEffect(() => {
+        const card = stripCard.current;
+        if (!active || !card?.parentElement) return;
+        const rail = card.parentElement;
+        const box = card.getBoundingClientRect(),
+            outer = rail.getBoundingClientRect();
+        if (box.right > outer.right || box.left < outer.left) rail.scrollLeft += box.left - outer.left - (outer.width - box.width) / 2;
+    }, [active]);
     const imageId = kind === "video" ? imageResourceId : image.data?.resourceId;
     const videoId = kind === "video" ? videoResourceId : undefined;
     const fallback = imageId ? <MediaThumb resourceId={imageId} alt="" /> : <span>{shot.shotSize || "待生成画面"}</span>;
     return (
-        <button type="button" aria-label={`切换分镜 ${shot.position + 1}`} aria-pressed={active} disabled={disabled} onClick={onClick}>
+        <button ref={stripCard} type="button" aria-label={`切换分镜 ${shot.position + 1}`} aria-pressed={active} disabled={disabled} onClick={onClick}>
             <span>{videoId ? <ShotStripVideo key={videoId} resourceId={videoId} fallback={fallback} /> : fallback}</span>
-            <strong>分镜 {shot.position + 1}</strong>
+            <strong>
+                分镜 {shot.position + 1}
+                <small>{shot.durationMs > 0 ? `${+(shot.durationMs / 1000).toFixed(1)}s` : null}</small>
+            </strong>
         </button>
     );
 }
@@ -341,7 +375,7 @@ function ShotMediaEditor({
         queryFn: ({ signal }) => getDramaShotMedia(projectId, shot.id, kind, signal),
         refetchOnMount: kind === "video" ? "always" : true,
         refetchOnWindowFocus: kind === "video" ? "always" : true,
-        refetchInterval: (current) => (pendingReceipt || ["queued", "running"].includes(current.state.data?.status || "") ? 3000 : false),
+        refetchInterval: (current) => (pendingReceipt || ["queued", "running"].includes(current.state.data?.status || "") || (kind === "video" && current.state.data?.status === "succeeded" && !!current.state.data.pendingTakeId) ? 3000 : false),
     });
     const [draft, setDraft] = useState<DramaShotMediaConfig>();
     const [durationText, setDurationText] = useState<string>();
@@ -358,6 +392,19 @@ function ShotMediaEditor({
     const [priceVersion, setPriceVersion] = useState(0);
     const [referenceBusy, setReferenceBusy] = useState(false);
     const refreshReferences = useCallback(() => void query.refetch(), [query.refetch]);
+    const [focusPreview, setFocusPreview] = useState(false);
+    const [usableOnly, setUsableOnly] = useState(false);
+    useEffect(() => {
+        if (!focusPreview) return;
+        const close = (e: KeyboardEvent) => {
+            if (e.key === "Escape") {
+                e.stopPropagation();
+                setFocusPreview(false);
+            }
+        };
+        document.addEventListener("keydown", close, true);
+        return () => document.removeEventListener("keydown", close, true);
+    }, [focusPreview]);
     const [previewTakeId, setPreviewTakeId] = useState("");
     const locked = useRef(false);
     const current = query.data;
@@ -375,6 +422,24 @@ function ShotMediaEditor({
     const dirty = Boolean(draft && baseline && ((needsInitialSave && catalog.data && !videoModelMissing) || JSON.stringify(draft) !== baseline.config));
     const stale = Boolean(current && baseline && current.revision !== baseline.revision);
     const active = ["queued", "running"].includes(current?.status || "");
+    // 服务端原子采用首个有效结果。只跟踪本镜头实际在等待的任务，避免刷新或手动采用时重复通知。
+    const awaitingFirstVideo = useRef<string | undefined>(undefined);
+    useEffect(() => {
+        if (!isVideo || !current) return;
+        if (active && !current.currentTakeId && !current.resourceId) {
+            awaitingFirstVideo.current = current.taskId;
+            return;
+        }
+        const pending = awaitingFirstVideo.current;
+        if (!pending) return;
+        if (current.status === "succeeded" && !current.resourceId) return;
+        awaitingFirstVideo.current = undefined;
+        const selected = current.takes.find((take) => take.id === current.currentTakeId && take.current && take.taskId === pending && take.resourceId && take.resourceId === current.resourceId);
+        if (current.status !== "ready" || !selected) return;
+        setPreviewTakeId("");
+        setNotice(`视频已生成，已自动采用版本 ${selected.version}`);
+        onChanged?.();
+    }, [active, current, isVideo, onChanged]);
     const canReadoptVideo = kind === "video" && ["stale", "failed", "cancelled"].includes(current?.status || "");
     const configLocked = Boolean(busy || quote?.uncertain || active || pendingReceipt);
     const controlsDisabled = configLocked || referenceBusy;
@@ -677,6 +742,9 @@ function ShotMediaEditor({
     const resolution = dramaVideoResolutionValue(model, savedResolution) || savedResolution;
     const videoTiers = isVideo ? dramaVideoResolutionTiers(model ? [model] : [], savedResolution) : [];
     const previewTake = current?.takes.find((take) => take.id === previewTakeId);
+    const selectedVideo = isVideo ? current?.takes.find((take) => take.current && take.resourceId && take.resourceId === current.resourceId) : undefined;
+    const previewId = previewTake?.resourceId || current?.resourceId;
+    const usable = current?.takes.filter((t) => t.resourceId) || [];
     const listedTakeCount = current?.takes.length ?? 0;
     let generateLabel = generationLabel(isVideo ? "生成视频" : "生成图片", displayedPrice, pricing === draftKey);
     if (busy === "execute") generateLabel = quote?.uncertain ? "核对中…" : "提交中…";
@@ -701,266 +769,355 @@ function ShotMediaEditor({
 
     return (
         <>
-            <div className="drama-shot-media-columns">
+            <div className={`drama-shot-media-columns sd-visual${focusPreview ? " sd-focus" : ""}`}>
                 <section className="drama-shot-media-config" aria-label="镜头生成配置">
                     {tabs}
-                    <div className="drama-shot-media-operation" role="group" aria-label="镜头生成模式">
-                        {(isVideo
-                            ? ([
-                                  { value: "text_to_video", label: "文生视频" },
-                                  { value: "reference_to_video", label: "参考生视频" },
-                                  { value: "image_to_video", label: "首尾帧" },
-                              ] as const)
-                            : ([
-                                  { value: "text_to_image", label: "文生图" },
-                                  { value: "image_to_image", label: "参考生图" },
-                              ] as const)
-                        ).map((option) => (
-                            <button key={option.value} type="button" disabled={controlsDisabled || videoCatalogUnavailable} aria-pressed={draft.operation === option.value} onClick={() => changeMode(option.value)}>
-                                {option.label}
-                            </button>
-                        ))}
-                    </div>
-                    <fieldset disabled={controlsDisabled || videoCatalogUnavailable} className="drama-shot-media-model" inert={controlsDisabled || videoCatalogUnavailable}>
-                        <legend>模型</legend>
-                        <DramaModelPicker
-                            capability={kind}
-                            showPrice={false}
-                            value={videoModelMissing ? undefined : draft.model}
-                            aspectRatio={draft.aspectRatio}
-                            videoOperation={isVideo ? draft.operation : undefined}
-                            onChange={(value) => {
-                                if (commitDurationInput()) patch({ model: value });
-                            }}
-                        />
-                    </fieldset>
-                    {videoCatalogUnavailable ? (
-                        catalog.isError && !catalog.isFetching ? (
-                            <div role="alert">
-                                视频模型列表加载失败
-                                <Button type="link" size="small" onClick={() => void catalog.refetch()}>
-                                    重新加载模型
-                                </Button>
-                            </div>
-                        ) : (
-                            <p role="status">正在加载视频模型…</p>
-                        )
-                    ) : null}
-                    {videoModelMissing ? <p role="status">请选择支持当前视频模式的模型</p> : null}
-                    <div className={`drama-shot-media-parameters${isVideo ? " is-video" : ""}`}>
-                        <label>
-                            <span>画幅</span>
-                            <Select
-                                aria-label="镜头画幅"
-                                size={isVideo ? "small" : undefined}
-                                popupMatchSelectWidth={isVideo ? 112 : undefined}
-                                disabled={controlsDisabled}
-                                value={draft.aspectRatio || undefined}
-                                placeholder={isVideo ? "选择" : "选择画幅"}
-                                options={[...new Set([draft.aspectRatio, ...(ratios || ["16:9", "9:16", "1:1"])])].filter(Boolean).map((value) => ({ value, label: value }))}
-                                onChange={(value) => patch({ aspectRatio: value })}
-                            />
-                        </label>
-                        <label>
-                            <span>分辨率</span>
-                            {isVideo ? (
-                                <Select
-                                    aria-label="镜头分辨率"
-                                    size="small"
-                                    popupMatchSelectWidth={128}
-                                    disabled={controlsDisabled}
-                                    value={resolution}
-                                    placeholder="选择"
-                                    options={videoTiers.map((tier) => {
-                                        const supported = dramaVideoResolutionValue(model, tier);
-                                        return { value: supported || tier, label: formatVideoResolutionLabel(tier), disabled: Boolean(model && !supported) };
-                                    })}
-                                    onChange={(value) => patch({ resolution: value })}
-                                />
-                            ) : (
-                                <>
-                                    <Input aria-label="镜头分辨率" disabled={controlsDisabled} value={draft.resolution} list="shot-resolutions-image" onChange={(event) => patch({ resolution: event.target.value })} />
-                                    <datalist id="shot-resolutions-image">
-                                        {model?.imageResolutions?.map((value) => (
-                                            <option key={value} value={value} />
-                                        ))}
-                                    </datalist>
-                                </>
-                            )}
-                        </label>
-                        {isVideo ? (
-                            <>
-                                <label>
-                                    <span>秒数</span>
-                                    {durationText === undefined && duration?.values.length ? (
-                                        <Select
-                                            aria-label="镜头视频秒数"
-                                            size="small"
-                                            disabled={controlsDisabled || duration.values.length === 1}
-                                            value={seconds}
-                                            options={duration.values.map((value) => ({ value, label: `${value} 秒` }))}
-                                            onChange={(value) => patch({ seconds: value })}
-                                        />
-                                    ) : (
-                                        <Input
-                                            aria-label="镜头视频秒数"
-                                            title={duration ? `可用时长 ${duration.min}–${duration.max} 秒${duration.step > 1 ? `，步长 ${duration.step} 秒` : ""}` : undefined}
-                                            type="number"
-                                            size="small"
-                                            disabled={controlsDisabled}
-                                            min={duration?.min ?? 1}
-                                            max={duration?.max}
-                                            step={duration?.step ?? 1}
-                                            value={durationText ?? seconds}
-                                            onChange={(event) => setDurationText(event.currentTarget.value)}
-                                            onBlur={commitDurationInput}
-                                            onPressEnter={(event) => event.currentTarget.blur()}
-                                        />
-                                    )}
-                                </label>
-                                <label>
-                                    <span>运镜意图</span>
-                                    <AntTooltip title={cameraValue || undefined} trigger={["hover", "focus"]}>
-                                        <Select
-                                            aria-label="镜头运镜意图"
-                                            size="small"
-                                            placeholder="选择运镜"
-                                            popupMatchSelectWidth={152}
-                                            value={cameraValue || undefined}
-                                            disabled={controlsDisabled}
-                                            options={cameraValue && !CAMERA_PRESETS.includes(cameraValue) ? [{ value: cameraValue, label: cameraValue, disabled: true }, ...cameraOptions] : cameraOptions}
-                                            onChange={(value) => patch({ cameraIntent: value, prompt: withoutLegacyShotVideoCameraIntent(draft.prompt) })}
-                                        />
-                                    </AntTooltip>
-                                </label>
-                            </>
-                        ) : null}
-                    </div>
-                    {isVideo ? (
-                        <div className="drama-shot-media-audio">
-                            <span id={generateAudioLabelId}>同步生成声音</span>
-                            <Switch aria-labelledby={generateAudioLabelId} disabled={controlsDisabled || (model?.generateAudio === false && !draft.generateAudio)} checked={draft.generateAudio} onChange={(value) => patch({ generateAudio: value })} />
+                    <div className="sd-config-scroll thin-scrollbar">
+                        <div className="drama-shot-media-operation" role="group" aria-label="镜头生成模式">
+                            {(isVideo
+                                ? ([
+                                      { value: "text_to_video", label: "文生视频" },
+                                      { value: "reference_to_video", label: "参考生视频" },
+                                      { value: "image_to_video", label: "首尾帧" },
+                                  ] as const)
+                                : ([
+                                      { value: "text_to_image", label: "文生图" },
+                                      { value: "image_to_image", label: "参考生图" },
+                                  ] as const)
+                            ).map((option) => (
+                                <button key={option.value} type="button" disabled={controlsDisabled || videoCatalogUnavailable} aria-pressed={draft.operation === option.value} onClick={() => changeMode(option.value)}>
+                                    {option.label}
+                                </button>
+                            ))}
                         </div>
-                    ) : null}
-                    <WorkflowShotReferences projectId={projectId} userId={userId} shot={shot} kind={kind} config={draft} disabled={configLocked} onChange={patch} onBusyChange={setReferenceBusy} onRefreshReferences={refreshReferences} />
-                    <WorkflowShotPromptEditor projectId={projectId} userId={userId} shot={shot} kind={kind} config={draft} disabled={controlsDisabled} onChange={patch} />
-                    {stale ? <p role="status">镜头媒体有新版本，未保存的配置已保留。重新读取后再操作。</p> : null}
-                    {error ? <p role="alert">{error}</p> : null}
-                    {pendingReceipt && query.isError ? <p role="status">任务已提交，最新进度暂未刷新。</p> : null}
-                    {notice ? <p role="status">{notice}</p> : null}
-                    <div className="drama-shot-media-actions">
-                        {syncFailed && !stale ? (
-                            <Button disabled={controlsDisabled || saving} onClick={() => void save(operation.capture()).catch(() => undefined)}>
-                                重新同步配置
-                            </Button>
+                        <fieldset disabled={controlsDisabled || videoCatalogUnavailable} className="drama-shot-media-model" inert={controlsDisabled || videoCatalogUnavailable}>
+                            <legend>模型</legend>
+                            <DramaModelPicker
+                                capability={kind}
+                                showPrice={false}
+                                value={videoModelMissing ? undefined : draft.model}
+                                aspectRatio={draft.aspectRatio}
+                                videoOperation={isVideo ? draft.operation : undefined}
+                                onChange={(value) => {
+                                    if (commitDurationInput()) patch({ model: value });
+                                }}
+                            />
+                        </fieldset>
+                        {videoCatalogUnavailable ? (
+                            catalog.isError && !catalog.isFetching ? (
+                                <div role="alert">
+                                    视频模型列表加载失败
+                                    <Button type="link" size="small" onClick={() => void catalog.refetch()}>
+                                        重新加载模型
+                                    </Button>
+                                </div>
+                            ) : (
+                                <p role="status">正在加载视频模型…</p>
+                            )
                         ) : null}
-                        {stale || query.isError || error || pendingReceipt || priceError?.key === draftKey || (displayedPrice && (!displayedPrice.ready || !displayedPrice.priced)) ? (
-                            <Button
-                                type="text"
-                                size="small"
-                                disabled={Boolean(busy) || saving || quote?.uncertain || referenceBusy}
-                                onClick={() =>
-                                    void run("reload", async (ticket) => {
-                                        if (dirty && !stale) await save(ticket);
-                                        if (dirty && stale) throw new Error("镜头媒体已有新版本，请关闭后放弃本地修改再重新进入");
-                                        const { data: value } = await query.refetch({ throwOnError: true });
-                                        if (value && operation.isCurrent(ticket)) {
-                                            accept(value);
-                                            setQuote(undefined);
-                                            setPriceVersion((version) => version + 1);
-                                        }
-                                    })
-                                }
-                            >
-                                重新读取
-                            </Button>
+                        {videoModelMissing ? <p role="status">请选择支持当前视频模式的模型</p> : null}
+                        <div className={`drama-shot-media-parameters${isVideo ? " is-video" : ""}`}>
+                            <label>
+                                <span>画幅</span>
+                                <Select
+                                    aria-label="镜头画幅"
+                                    size="middle"
+                                    popupMatchSelectWidth={isVideo ? 112 : undefined}
+                                    disabled={controlsDisabled}
+                                    value={draft.aspectRatio || undefined}
+                                    placeholder={isVideo ? "选择" : "选择画幅"}
+                                    options={[...new Set([draft.aspectRatio, ...(ratios || ["16:9", "9:16", "1:1"])])].filter(Boolean).map((value) => ({ value, label: value }))}
+                                    onChange={(value) => patch({ aspectRatio: value })}
+                                />
+                            </label>
+                            <label>
+                                <span>分辨率</span>
+                                {isVideo ? (
+                                    <Select
+                                        aria-label="镜头分辨率"
+                                        size="middle"
+                                        popupMatchSelectWidth={128}
+                                        disabled={controlsDisabled}
+                                        value={resolution}
+                                        placeholder="选择"
+                                        options={videoTiers.map((tier) => {
+                                            const supported = dramaVideoResolutionValue(model, tier);
+                                            return { value: supported || tier, label: formatVideoResolutionLabel(tier), disabled: Boolean(model && !supported) };
+                                        })}
+                                        onChange={(value) => patch({ resolution: value })}
+                                    />
+                                ) : (
+                                    <>
+                                        <Input aria-label="镜头分辨率" disabled={controlsDisabled} value={draft.resolution} list="shot-resolutions-image" onChange={(event) => patch({ resolution: event.target.value })} />
+                                        <datalist id="shot-resolutions-image">
+                                            {model?.imageResolutions?.map((value) => (
+                                                <option key={value} value={value} />
+                                            ))}
+                                        </datalist>
+                                    </>
+                                )}
+                            </label>
+                            {isVideo ? (
+                                <>
+                                    <label>
+                                        <span>时长（秒）</span>
+                                        {durationText === undefined && duration?.values.length ? (
+                                            <Select
+                                                aria-label="镜头视频秒数"
+                                                size="middle"
+                                                disabled={controlsDisabled || duration.values.length === 1}
+                                                value={seconds}
+                                                options={duration.values.map((value) => ({ value, label: `${value} 秒` }))}
+                                                onChange={(value) => patch({ seconds: value })}
+                                            />
+                                        ) : (
+                                            <Input
+                                                aria-label="镜头视频秒数"
+                                                title={duration ? `可用时长 ${duration.min}–${duration.max} 秒${duration.step > 1 ? `，步长 ${duration.step} 秒` : ""}` : undefined}
+                                                type="number"
+                                                size="middle"
+                                                disabled={controlsDisabled}
+                                                min={duration?.min ?? 1}
+                                                max={duration?.max}
+                                                step={duration?.step ?? 1}
+                                                value={durationText ?? seconds}
+                                                onChange={(event) => setDurationText(event.currentTarget.value)}
+                                                onBlur={commitDurationInput}
+                                                onPressEnter={(event) => event.currentTarget.blur()}
+                                            />
+                                        )}
+                                    </label>
+                                    <label>
+                                        <span>运镜意图</span>
+                                        <AntTooltip title={cameraValue || undefined} trigger={["hover", "focus"]}>
+                                            <Select
+                                                aria-label="镜头运镜意图"
+                                                size="middle"
+                                                placeholder="选择运镜"
+                                                popupMatchSelectWidth={152}
+                                                value={cameraValue || undefined}
+                                                disabled={controlsDisabled}
+                                                options={cameraValue && !CAMERA_PRESETS.includes(cameraValue) ? [{ value: cameraValue, label: cameraValue, disabled: true }, ...cameraOptions] : cameraOptions}
+                                                onChange={(value) => patch({ cameraIntent: value, prompt: withoutLegacyShotVideoCameraIntent(draft.prompt) })}
+                                            />
+                                        </AntTooltip>
+                                    </label>
+                                </>
+                            ) : null}
+                        </div>
+                        {isVideo ? (
+                            <div className="drama-shot-media-audio">
+                                <span id={generateAudioLabelId}>同步生成声音</span>
+                                <Switch aria-labelledby={generateAudioLabelId} disabled={controlsDisabled || (model?.generateAudio === false && !draft.generateAudio)} checked={draft.generateAudio} onChange={(value) => patch({ generateAudio: value })} />
+                            </div>
                         ) : null}
-                        <Button
-                            className="drama-shot-media-generate"
-                            type="primary"
-                            disabled={
-                                Boolean(busy || pendingReceipt) ||
-                                saving ||
-                                referenceBusy ||
-                                (!quote?.uncertain && (videoSaveBlocked || durationText !== undefined || stale || active || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash || pricing === draftKey))
-                            }
-                            loading={busy === "execute" || (!quote?.uncertain && current?.status === "running")}
-                            onClick={() => void execute()}
-                        >
-                            {generateLabel}
-                        </Button>
+                        <WorkflowShotReferences projectId={projectId} userId={userId} shot={shot} kind={kind} config={draft} disabled={configLocked} onChange={patch} onBusyChange={setReferenceBusy} onRefreshReferences={refreshReferences} />
+                        <WorkflowShotPromptEditor projectId={projectId} userId={userId} shot={shot} kind={kind} config={draft} disabled={controlsDisabled} onChange={patch} />
                     </div>
-                    {saving ? <p role="status">正在同步配置…</p> : null}
-                    {quote?.uncertain ? <p role="status">提交回执未确认，核对会复用同一次提交标识。</p> : null}
-                    {!active && displayedPrice && (!displayedPrice.ready || !displayedPrice.priced) ? <p role="status">{displayedPrice.reason || "当前参数暂无法取得报价，请调整配置。"}</p> : null}
-                    {priceError?.key === draftKey ? <p role="alert">{priceError.message}</p> : null}
+                    <div className="sd-footer">
+                        {stale ? <p role="status">镜头媒体有新版本，未保存的配置已保留。重新读取后再操作。</p> : null}
+                        {error ? <p role="alert">{error}</p> : null}
+                        {pendingReceipt && query.isError ? <p role="status">任务已提交，最新进度暂未刷新。</p> : null}
+                        {notice ? <p role="status">{notice}</p> : null}
+                        <div className="drama-shot-media-actions">
+                            {syncFailed && !stale ? (
+                                <Button disabled={controlsDisabled || saving} onClick={() => void save(operation.capture()).catch(() => undefined)}>
+                                    重新同步配置
+                                </Button>
+                            ) : null}
+                            {stale || query.isError || error || pendingReceipt || priceError?.key === draftKey || (displayedPrice && (!displayedPrice.ready || !displayedPrice.priced)) ? (
+                                <Button
+                                    type="text"
+                                    size="small"
+                                    disabled={Boolean(busy) || saving || quote?.uncertain || referenceBusy}
+                                    onClick={() =>
+                                        void run("reload", async (ticket) => {
+                                            if (dirty && !stale) await save(ticket);
+                                            if (dirty && stale) throw new Error("镜头媒体已有新版本，请关闭后放弃本地修改再重新进入");
+                                            const { data: value } = await query.refetch({ throwOnError: true });
+                                            if (value && operation.isCurrent(ticket)) {
+                                                accept(value);
+                                                setQuote(undefined);
+                                                setPriceVersion((version) => version + 1);
+                                            }
+                                        })
+                                    }
+                                >
+                                    重新读取
+                                </Button>
+                            ) : null}
+                            <Button
+                                className="drama-shot-media-generate"
+                                type="primary"
+                                disabled={
+                                    Boolean(busy || pendingReceipt) ||
+                                    saving ||
+                                    referenceBusy ||
+                                    (!quote?.uncertain && (videoSaveBlocked || durationText !== undefined || stale || active || !displayedPrice?.ready || !displayedPrice.priced || !displayedPrice.scopeHash || pricing === draftKey))
+                                }
+                                loading={busy === "execute" || (!quote?.uncertain && current?.status === "running")}
+                                onClick={() => void execute()}
+                            >
+                                {generateLabel}
+                            </Button>
+                        </div>
+                        {saving ? <p role="status">正在同步配置…</p> : null}
+                        {quote?.uncertain ? <p role="status">提交回执未确认，核对会复用同一次提交标识。</p> : null}
+                        {!active && displayedPrice && (!displayedPrice.ready || !displayedPrice.priced) ? <p role="status">{displayedPrice.reason || "当前参数暂无法取得报价，请调整配置。"}</p> : null}
+                        {priceError?.key === draftKey ? <p role="alert">{priceError.message}</p> : null}
+                    </div>
                 </section>
                 <section className="drama-shot-media-stage" aria-label="镜头媒体预览">
                     <header>
-                        <strong>{previewTake ? `预览版本 ${previewTake.version}` : "当前采用"}</strong>
-                        <span>{STATE[current?.status || "idle"] || current?.status}</span>
+                        <strong>{previewTake ? `预览版本 ${previewTake.version}` : selectedVideo ? `当前采用 · 版本 ${selectedVideo.version}` : previewId ? "当前采用" : "镜头预览"}</strong>
+                        <div className="sd-tools">
+                            <span className="sd-badge" data-state={current?.status}>
+                                {STATE[current?.status || "idle"] || current?.status}
+                            </span>
+                            {previewTake && (
+                                <Button size="small" onClick={() => setPreviewTakeId("")}>
+                                    回到当前采用
+                                </Button>
+                            )}
+                            <button type="button" title={focusPreview ? "退出专注预览 (Esc)" : "专注预览"} aria-label={focusPreview ? "退出专注预览" : "专注预览"} aria-pressed={focusPreview} onClick={() => setFocusPreview((v) => !v)}>
+                                {focusPreview ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                            </button>
+                        </div>
                     </header>
                     <div className="drama-shot-media-canvas">
-                        <MediaPreview resourceId={previewTake?.resourceId || current?.resourceId} kind={kind} />
+                        {previewId ? (
+                            <MediaPreview resourceId={previewId} kind={kind} />
+                        ) : (
+                            <div className="sd-placeholder" role="status">
+                                {active ? <LoaderCircle aria-hidden className="sd-spin" size={30} /> : current?.status === "failed" ? <CircleAlert size={30} /> : isVideo ? <Clapperboard size={30} /> : <ImageIcon size={30} />}
+                                <strong>
+                                    {active
+                                        ? current?.status === "queued"
+                                            ? "任务排队中"
+                                            : isVideo
+                                              ? "正在生成镜头视频"
+                                              : "正在生成镜头图片"
+                                        : current?.status === "failed"
+                                          ? "本次生成失败"
+                                          : usable.length
+                                            ? "尚未采用版本"
+                                            : isVideo
+                                              ? "还没有采用的镜头视频"
+                                              : "还没有采用的镜头图片"}
+                                </strong>
+                                <span>
+                                    {active
+                                        ? isVideo && !current?.currentTakeId
+                                            ? "首个成功的视频将自动采用，完成后自动刷新"
+                                            : "完成后会自动刷新，可先处理其他分镜"
+                                        : usable.length
+                                          ? "从版本记录中预览并采用"
+                                          : current?.status === "failed"
+                                            ? "请查看失败原因，调整后再生成"
+                                            : "配置模型和提示词后即可生成"}
+                                </span>
+                            </div>
+                        )}
                     </div>
-                    {active ? <p role="status">任务正在{current?.status === "queued" ? "排队" : "生成"}，完成后自动刷新。已有采用版本仍保留。</p> : null}
-                    {current?.error ? <p role="alert">{current.error}</p> : null}
-                    <p className="drama-shot-media-shot-copy">
-                        {shot.action || shot.imagePrompt}
-                        {shot.dialogue ? `\n${shot.speaker || "对白"}：${shot.dialogue}` : ""}
-                    </p>
-                    {previewTake ? (
-                        <Button size="small" onClick={() => setPreviewTakeId("")}>
-                            回到当前采用
-                        </Button>
-                    ) : null}
+                    {active && previewId ? <p role="status">新版本正在{current?.status === "queued" ? "排队" : "生成"}，完成后自动刷新。已有采用版本仍保留。</p> : null}
+                    {!active && current?.error ? <p role="alert">{current.error}</p> : null}
+                    {(shot.action || shot.imagePrompt || shot.dialogue) && (
+                        <div className="sd-script thin-scrollbar">
+                            {(shot.action || shot.imagePrompt) && (
+                                <p>
+                                    <b>画面</b>
+                                    <span>{shot.action || shot.imagePrompt}</span>
+                                </p>
+                            )}
+                            {shot.dialogue && (
+                                <p>
+                                    <b>{shot.speaker || "对白"}</b>
+                                    <span>{shot.dialogue}</span>
+                                </p>
+                            )}
+                        </div>
+                    )}
                     {renderShotStrip(kind === "video" ? current?.resourceId : undefined)}
                 </section>
                 <aside className="drama-shot-media-output" aria-label="镜头媒体结果与版本">
                     <header>
-                        <strong>版本记录</strong>
+                        <strong>
+                            <History size={15} aria-hidden />
+                            版本记录
+                        </strong>
                         <span>
                             {(current?.totalTakes ?? listedTakeCount) > listedTakeCount ? "最近 " : ""}
                             {listedTakeCount} 个版本
                         </span>
                     </header>
+                    {listedTakeCount > 1 && usable.length > 0 && usable.length < listedTakeCount && (
+                        <button className="sd-filter" aria-pressed={usableOnly} type="button" onClick={() => setUsableOnly((v) => !v)}>
+                            {usableOnly ? "显示全部版本" : `只看有成品的版本 (${usable.length})`}
+                        </button>
+                    )}
                     {current?.takes.length ? (
-                        current.takes.map((take) => (
-                            <div className={`drama-shot-media-take ${take.current ? "is-current" : ""}`} key={take.id}>
-                                <span>
-                                    版本 {take.version} · {take.current ? "当前采用" : STATE[take.status] || take.status}
-                                </span>
+                        (usableOnly && usable.length ? usable : current.takes).map((take) => (
+                            <div className={`drama-shot-media-take ${take.current ? "is-current" : ""}`} data-preview={previewTakeId === take.id} key={take.id}>
+                                <div className="sd-take-head">
+                                    <strong>版本 {take.version}</strong>
+                                    <span className="sd-badge" data-state={take.current ? "ready" : take.status}>
+                                        {take.current ? (
+                                            <Check size={13} />
+                                        ) : take.status === "failed" ? (
+                                            <CircleAlert size={13} />
+                                        ) : take.status === "queued" ? (
+                                            <Clock3 size={13} />
+                                        ) : take.status === "running" ? (
+                                            <LoaderCircle className="sd-spin" size={13} />
+                                        ) : null}
+                                        {take.current ? "当前采用" : STATE[take.status] || take.status}
+                                    </span>
+                                </div>
                                 {take.resourceId ? <MediaPreview resourceId={take.resourceId} kind={kind} /> : null}
-                                {take.error ? <p>{take.error}</p> : null}
-                                {take.resourceId ? (
-                                    <Button size="small" aria-pressed={previewTakeId === take.id} onClick={() => setPreviewTakeId(take.id)}>
-                                        查看此版本
-                                    </Button>
-                                ) : null}
-                                {take.resourceId && (!take.current || canReadoptVideo) ? (
-                                    <Button
-                                        size="small"
-                                        disabled={Boolean(busy) || saving || referenceBusy || dirty || stale || quote?.uncertain}
-                                        onClick={() =>
-                                            void run("adopt", async (ticket) => {
-                                                if (!current) return;
-                                                const adopted = await adoptDramaShotMedia(projectId, shot.id, kind, { expectedRevision: current.revision, takeId: take.id });
-                                                if (operation.isCurrent(ticket)) {
-                                                    accept(adopted);
-                                                    setPreviewTakeId("");
-                                                    setQuote(undefined);
-                                                    onChanged?.();
+                                {take.error ? <p className="sd-take-error">{take.error}</p> : null}
+                                {take.prompt?.trim() && (
+                                    <details className="sd-take-prompt">
+                                        <summary>查看版本提示词</summary>
+                                        <p className="thin-scrollbar">{take.prompt}</p>
+                                    </details>
+                                )}
+                                {take.resourceId && (
+                                    <div className="sd-version-actions">
+                                        {take.resourceId ? (
+                                            <Button size="small" aria-pressed={previewTakeId === take.id} onClick={() => setPreviewTakeId(take.id)}>
+                                                查看此版本
+                                            </Button>
+                                        ) : null}
+                                        {take.resourceId && (!take.current || canReadoptVideo) ? (
+                                            <Button
+                                                size="small"
+                                                disabled={Boolean(busy) || saving || referenceBusy || dirty || stale || quote?.uncertain}
+                                                onClick={() =>
+                                                    void run("adopt", async (ticket) => {
+                                                        if (!current) return;
+                                                        const adopted = await adoptDramaShotMedia(projectId, shot.id, kind, { expectedRevision: current.revision, takeId: take.id });
+                                                        if (operation.isCurrent(ticket)) {
+                                                            accept(adopted);
+                                                            setPreviewTakeId("");
+                                                            setQuote(undefined);
+                                                            onChanged?.();
+                                                        }
+                                                    })
                                                 }
-                                            })
-                                        }
-                                    >
-                                        {take.current ? "重新采用此版本" : "采用此版本"}
-                                    </Button>
-                                ) : null}
+                                            >
+                                                {take.current ? "重新采用此版本" : "采用此版本"}
+                                            </Button>
+                                        ) : null}
+                                    </div>
+                                )}
                             </div>
                         ))
                     ) : (
-                        <p className="text-sm text-muted-foreground">生成后会记录真实任务和媒体版本</p>
+                        <div className="sd-no-versions">
+                            <History size={24} />
+                            <strong>暂无版本</strong>
+                            <span>每次生成的结果都会保留在这里</span>
+                        </div>
                     )}
                 </aside>
             </div>

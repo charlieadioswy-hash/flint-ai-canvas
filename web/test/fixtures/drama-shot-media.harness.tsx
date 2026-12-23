@@ -2362,3 +2362,78 @@ test("手工稿的空来源标记在报价刷新与自动保存中保留，报�
         await view.close();
     }
 });
+
+test("单镜详情：专注预览不提交，历史失败与当前进度分开，允许筛选可预览版本", async () => {
+    const view = await mount(
+        true,
+        () => {
+            const take = {
+                id: "available",
+                projectId: "project-a",
+                ownerId: "real-shot",
+                kind: "shot_video" as const,
+                version: 1,
+                resourceId: "video-01",
+                taskId: "first",
+                prompt: "原始构图",
+                durationMs: 5000,
+                createdAt: "",
+                status: "ready",
+                current: false,
+            };
+            server.video = { ...server.video, status: "running", resourceId: "", takes: [{ ...take, id: "failed", version: 2, status: "failed", resourceId: "", error: "方舟素材库上传限流" }, take] };
+        },
+        "video",
+        { expectInitialPrice: false },
+    );
+    try {
+        expect(view.host.querySelector(".sd-placeholder")?.textContent).toContain("正在生成镜头视频");
+        expect(view.host.querySelector(".sd-take-error")?.textContent).toContain("上传限流");
+        expect(view.host.querySelector(".sd-footer .drama-shot-media-generate")).toBeTruthy();
+        await clickLabel(view.host, "专注预览");
+        expect(view.host.querySelector(".sd-focus")).toBeTruthy();
+        await clickLabel(view.host, "退出专注预览");
+        expect(view.host.querySelector(".sd-focus")).toBeNull();
+        await click(view.host, "只看有成品的版本 (1)");
+        expect(view.host.querySelectorAll(".drama-shot-media-take")).toHaveLength(1);
+        await click(view.host, "查看此版本");
+        expect(view.host.querySelector(".drama-shot-media-stage > header")?.textContent).toContain("预览版本 1");
+        await click(view.host, "回到当前采用");
+        expect(executions).toHaveLength(0);
+    } finally {
+        await view.close();
+    }
+});
+
+test("首次成功的视频自动回到当前采用并同步工作台，不额外发起采用或生成", async () => {
+    const view = await mount(
+        true,
+        () => {
+            server.video = { ...server.video, status: "running", taskId: "third", pendingTakeId: "v3", resourceId: "", currentTakeId: "" };
+        },
+        "video",
+        { expectInitialPrice: false },
+    );
+    try {
+        expect(view.host.textContent).toContain("首个成功的视频将自动采用");
+        const take = { id: "v3", projectId: "project-a", ownerId: "real-shot", kind: "shot_video" as const, version: 3, resourceId: "clip3", taskId: "third", prompt: "", durationMs: 5000, createdAt: "", status: "ready", current: true };
+        const queryKey = ["drama-shot-media", "user-a", "project-a", "real-shot", "video"];
+        await act(async () => {
+            server.video = { ...server.video, status: "ready", currentTakeId: take.id, pendingTakeId: "", resourceId: take.resourceId, takes: [take] };
+            await view.client.refetchQueries({ queryKey, exact: true });
+            await settle();
+        });
+        expect(view.host.querySelector(".drama-shot-media-stage > header")?.textContent).toContain("当前采用 · 版本 3");
+        expect(view.host.textContent).toContain("已自动采用版本 3");
+        expect(changed).toBe(1);
+        await act(async () => {
+            await view.client.refetchQueries({ queryKey, exact: true });
+            await settle();
+        });
+        expect(changed).toBe(1);
+        expect(adoptions).toHaveLength(0);
+        expect(executions).toHaveLength(0);
+    } finally {
+        await view.close();
+    }
+});
