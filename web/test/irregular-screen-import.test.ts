@@ -165,6 +165,23 @@ test("legacy screen ZIPs can use only accessible cloud files omitted by the orig
     }
 });
 
+test("Agent 项目副本保留成图和模式，新对话不继承原项目的对话及续查信息", () => {
+    const copy = structuredClone(scene);
+    copy.workflow!.agentMode = true;
+    copy.workflow!.agentThreads = { main: { messages: [{ role: "user", text: "上一版的要求" }], pending: { source: "old", model: "model", message: "修改", receipt: { step: 3, clientOperationId: "old-id" } } } };
+    const media = new Map([
+        [input.storageKey, { storageKey: "resource:new-input", url: "input" }],
+        ["resource:old-result", { storageKey: "resource:new-result", url: "output" }],
+    ]);
+    const imported = remapImportedScreenScene(copy, media)!;
+    expect(imported.workflow!.agentMode).toBe(true);
+    expect(imported.workflow!.agentThreads).toBeUndefined();
+    expect(copy.workflow!.agentThreads.main.messages).toHaveLength(1);
+    const result = structuredClone(version);
+    result.metadata!.screenVersionSnapshot!.agentMessageCount = 3;
+    expect(remapImportedCanvasNode(result, media, imported).metadata!.screenVersionSnapshot!.agentMessageCount).toBe(0);
+});
+
 test("screen ZIP restores version snapshots, layer sources and direct bindings on online import and offline sync", async () => {
     const historyKey = "resource:historical-reference";
     const rotationFile = (id: string) => ({ storageKey: "resource:" + id, content: "/api/resources/" + id + "/file", width: 32, height: 16, bytes: 80, mimeType: "image/png" });
@@ -210,6 +227,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
     };
     const refinementImage = (name: string) => ({ width: 1280, height: 720, storageKey: "resource:" + name, assetId: name + "-asset" });
     const savedRefinement: ScreenRefinementRun = {
+        agent: { sourceVersionId: "first", draftId: "main", messageCount: 5, startedAt: "2026-01-01" },
         status: "running",
         base: refinementImage("refinement-base"),
         imageModel: "image-model",
@@ -312,6 +330,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         const remoteRefinement = remoteScene?.workflow?.refinements?.first;
         expect(remoteRefinement).toMatchObject({ status: "failed", bestRound: 1, summary: "导出时精修仍在进行。此副本保留了当时已保存的图片。" });
         expect(remoteRefinement?.plan).toBeUndefined();
+        expect(remoteRefinement?.agent).toMatchObject({ sourceVersionId: "first", draftId: "main", messageCount: 0 });
         expect(remoteRefinement?.base).toEqual({ width: 1280, height: 720, storageKey: "resource:new-refinement-base" });
         expect(remoteRefinement?.rounds[0]).toEqual({
             round: 1,

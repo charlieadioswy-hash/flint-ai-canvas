@@ -1,16 +1,12 @@
 .screen-mode-bar,
 .screen-mode-switch,
 .screen-mode-switch button,
-.screen-agent header,
-.screen-agent-applied,
-.screen-upscale-placeholder h3,
-.screen-agent-assets {
+.screen-upscale-placeholder h3 {
     display: flex;
     gap: 8px;
     align-items: center;
 }
-.screen-mode-bar,
-.screen-agent-assets {
+.screen-mode-bar {
     justify-content: space-between;
     flex-wrap: wrap;
 }
@@ -31,8 +27,7 @@
     background: var(--foreground);
     color: var(--background);
 }
-.screen-mode-switch button:hover:not([aria-pressed="true"]),
-.screen-agent-examples button:hover {
+.screen-mode-switch button:hover:not([aria-pressed="true"]) {
     background: var(--surface-card);
     color: var(--foreground);
 }
@@ -45,79 +40,10 @@
 .screen-step-content {
     container-type: inline-size;
 }
-.screen-with-agent {
-    display: grid;
-    grid-template-columns: clamp(312px, 26%, 390px) minmax(0, 1fr);
-    align-items: start;
-    gap: 16px;
-}
-.screen-agent {
-    position: sticky;
-    top: 12px;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-    height: clamp(480px, calc(100dvh - 280px), 820px);
-    border: 1px solid var(--border);
-    border-radius: var(--r-xl);
-    background: var(--surface);
-    font-size: var(--fs-caption);
-}
-.screen-agent header {
-    padding: 14px 16px;
-    border-bottom: 1px solid var(--border);
-}
-.screen-agent header small {
-    margin-inline-start: auto;
-}
-.screen-agent small,
 .screen-upscale-placeholder p {
     color: var(--muted-foreground);
     font-size: var(--fs-label);
 }
-.screen-agent small[role="alert"] {
-    color: var(--destructive);
-}
-.screen-agent-thread {
-    overflow-y: auto;
-    padding: 14px;
-    flex: 1;
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 12px;
-    line-height: 1.6;
-    overflow-wrap: anywhere;
-}
-.screen-agent-thread > * {
-    flex-shrink: 0;
-}
-.screen-agent-thread p {
-    background: var(--surface-card);
-    border-radius: var(--r-lg);
-    padding: 10px 12px;
-    margin: 0;
-    white-space: pre-wrap;
-}
-.screen-agent-thread p[data-role="user"] {
-    margin-inline-start: 20px;
-    align-self: flex-end;
-    background: var(--foreground);
-    color: var(--background);
-}
-.screen-agent-examples {
-    padding: 0 14px 12px;
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-}
-.screen-agent-examples button {
-    border: 1px solid var(--border);
-    border-radius: var(--r-3xl);
-    padding: 5px 9px;
-    font-size: var(--fs-label);
-}
-.screen-agent-composer,
 .screen-agent-suggestion,
 .screen-upscale-placeholder {
     display: grid;
@@ -132,27 +58,13 @@
     border-radius: var(--r-lg);
     width: 100%;
 }
-.screen-agent-suggestion dl,
 .screen-upscale-placeholder h3 {
     margin: 0;
 }
-.screen-agent-suggestion dl > div {
-    display: grid;
-    gap: 8px;
-    grid-template-columns: 5em minmax(0, 1fr);
-    padding: 3px 0;
-}
-.screen-agent-suggestion dt {
+.screen-agent-suggestion small,
+.screen-agent-suggestion summary {
+    font-size: var(--fs-caption);
     color: var(--muted-foreground);
-}
-.screen-agent-suggestion dd {
-    margin: 0;
-}
-.screen-agent-tools {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-    gap: 8px;
 }
 @container (max-width: 712px) {
     .screen-step-content .screen-wizard-layout,
@@ -160,12 +72,445 @@
         grid-template-columns: minmax(0, 1fr);
     }
 }
-@media (max-width: 980px) {
-    .screen-with-agent {
-        grid-template-columns: minmax(0, 1fr);
+
+.screen-studio.screen-dialog-page {
+    height: 100%;
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    padding: 12px 20px;
+    min-height: 0;
+}
+.screen-dialog-page .app-page-header {
+    flex: none;
+    border-bottom: 1px solid var(--border);
+    padding-block: 8px;
+}
+.screen-dialog-page .app-page-header-title {
+    font-size: var(--fs-body);
+}
+.screen-dialog {
+    --agent-ink: var(--foreground);
+    --agent-accent: var(--workspace-accent);
+    --agent-surface-base: var(--surface);
+    --agent-surface-soft: var(--surface-card);
+    --agent-surface-hover: var(--surface-hover);
+    --agent-caption: var(--foreground);
+    --dialog-width: 820px;
+    min-width: 0;
+    min-height: 0;
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+}
+.screen-dialog-scroll {
+    container-type: size;
+    min-height: 0;
+    flex: 1;
+    overflow: auto;
+    /* 对话自行定位。替换占位框时避免浏览器把下方设置当成滚动锚点。 */
+    overflow-anchor: none;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+}
+.screen-dialog-welcome,
+.screen-dialog-feed,
+.screen-dialog-dock {
+    margin: 0 auto;
+    width: min(100%, var(--dialog-width));
+    color: var(--foreground);
+}
+.screen-dialog-welcome,
+.screen-dialog-feed,
+.screen-dialog-result,
+.screen-dialog-guide,
+.screen-dialog-summary {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    align-items: flex-start;
+}
+.screen-dialog-welcome {
+    min-height: 100%;
+    justify-content: center;
+    align-items: center;
+    text-align: center;
+    padding: 20px 0;
+}
+.screen-dialog-welcome > img {
+    height: clamp(90px, 19dvh, 176px);
+    max-width: 90%;
+    object-fit: contain;
+    border-radius: var(--r-xl);
+}
+.screen-dialog :is(h2, p):not(.screen-dialog-dock > p) {
+    margin: 0;
+}
+.screen-dialog-welcome h2 {
+    font-size: clamp(21px, 3cqw, 30px);
+    line-height: 1.4;
+    font-weight: 650;
+}
+.screen-dialog-welcome > p,
+.screen-dialog-guide small,
+.screen-dialog-summary small,
+.screen-dialog-result summary,
+.screen-dialog-caption span,
+.screen-dialog-footnote,
+.screen-dialog-dock > p {
+    font-size: var(--fs-caption);
+    color: var(--muted-foreground);
+}
+.screen-dialog-welcome > p {
+    font-size: var(--fs-body);
+}
+.screen-dialog-entry {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 14px;
+    width: min(100%, 570px);
+    margin-top: 14px;
+}
+.screen-dialog-entry button {
+    display: flex;
+    align-items: center;
+    gap: 16px;
+    text-align: start;
+    padding: 20px 24px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-xl);
+    background: var(--surface);
+    font-weight: 600;
+}
+.screen-dialog-entry small {
+    display: block;
+    font-size: var(--fs-caption);
+    font-weight: 400;
+    color: var(--muted-foreground);
+    margin-top: 4px;
+}
+.screen-dialog-entry button:hover,
+.screen-dialog-summary button:hover,
+.screen-dialog-attachments button:hover {
+    background: var(--surface-hover);
+}
+.screen-dialog-feed {
+    padding: 24px 4px;
+    overflow-wrap: anywhere;
+    line-height: 1.7;
+    gap: 18px;
+}
+.screen-dialog-message,
+.screen-dialog-summary p,
+.screen-dialog-result p {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+.screen-dialog-turn {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 6px;
+    max-width: 100%;
+}
+.screen-dialog-turn .screen-dialog-caption {
+    color: var(--muted-foreground);
+    font-size: var(--fs-caption);
+}
+.screen-dialog-turn[data-role="user"] {
+    align-self: flex-end;
+    align-items: flex-end;
+    max-width: 85%;
+}
+.screen-dialog-message[data-role="user"] {
+    padding: 10px 16px;
+    max-width: 100%;
+    background: color-mix(in srgb, var(--foreground) 7%, var(--surface));
+    border-radius: var(--r-xl) var(--r-sm) var(--r-xl) var(--r-xl);
+}
+.screen-dialog-turn small {
+    color: var(--destructive);
+    font-size: var(--fs-caption);
+}
+.screen-dialog-guide {
+    gap: 10px;
+    max-width: 100%;
+}
+.screen-dialog-guide fieldset {
+    padding: 0;
+    border: none;
+    min-width: 0;
+}
+.screen-dialog-guide .screen-wizard-choices {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    max-width: 620px;
+    gap: 10px;
+}
+.screen-dialog-caption,
+.screen-dialog-footnote,
+.screen-dialog-footnote span,
+.screen-dialog-attachments,
+.screen-dialog-attachments > div,
+.screen-dialog-attachments button {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+}
+.screen-dialog-caption {
+    font-weight: 600;
+    flex-wrap: wrap;
+}
+.screen-dialog-caption span {
+    margin-inline-start: 6px;
+    font-weight: 400;
+}
+.screen-dialog-summary {
+    gap: 8px;
+    max-width: 100%;
+    font-size: var(--fs-caption);
+}
+.screen-dialog-summary button {
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    padding: 5px 10px;
+}
+.screen-dialog :is(summary, button:not(:disabled)) {
+    cursor: pointer;
+}
+.screen-dialog details {
+    max-width: 100%;
+}
+.screen-dialog details p {
+    padding: 8px 10px;
+    background: var(--surface-card);
+    border-radius: var(--r-lg);
+    font-size: var(--fs-caption);
+    margin-top: 5px;
+}
+.screen-dialog-result {
+    gap: 8px;
+    width: min(100%, 540px);
+}
+.screen-dialog-photo {
+    --photo-max-height: min(45dvh, max(128px, 100cqh - 96px));
+    position: relative;
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--r-xl);
+    overflow: hidden;
+    min-height: 88px;
+    max-height: var(--photo-max-height);
+}
+.screen-dialog-photo img {
+    width: 100%;
+    height: 100%;
+    max-height: var(--photo-max-height);
+    object-fit: contain;
+    cursor: zoom-in;
+}
+.screen-dialog-progress {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    aspect-ratio: 16 / 9;
+    background: radial-gradient(ellipse at center, var(--surface-card), color-mix(in srgb, var(--foreground) 6%, var(--surface)));
+}
+.screen-dialog-progress-label,
+.screen-dialog-progress [role="progressbar"] {
+    width: min(174px, 88%);
+}
+.screen-dialog-progress-label {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: var(--fs-caption);
+    font-variant-numeric: tabular-nums;
+}
+.screen-dialog-progress [role="progressbar"] {
+    height: 3px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--foreground) 12%, transparent);
+    border-radius: 4px;
+}
+.screen-dialog-progress [role="progressbar"] > span {
+    display: block;
+    height: 100%;
+    background: var(--foreground);
+    border-radius: inherit;
+}
+.screen-dialog-complete {
+    position: absolute;
+    bottom: 10px;
+    left: 10px;
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    padding: 3px 8px;
+    border-radius: var(--r-md);
+    background: var(--surface);
+    color: var(--foreground);
+    font-size: var(--fs-caption);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .screen-dialog-progress [role="progressbar"] > span {
+        transition: width 450ms linear;
     }
-    .screen-agent {
-        height: 480px;
-        position: static;
+}
+.screen-dialog-expand {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    right: 9px;
+    top: 9px;
+    border-radius: var(--r-md);
+    background: var(--surface);
+    color: var(--foreground);
+    padding: 7px;
+}
+.screen-dialog-dock {
+    flex: none;
+    max-height: 48%;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    padding: 6px 2px 0;
+}
+.screen-dialog-dock > p {
+    margin: 0 4px 6px;
+    overflow-wrap: anywhere;
+}
+.screen-dialog-dock > p[role="alert"] {
+    color: var(--destructive);
+}
+.screen-dialog-dock .agent-composer-wrap {
+    padding: 0;
+}
+.screen-dialog-dock .agent-composer-surface {
+    border: 1px solid var(--workspace-border-strong);
+    background: var(--surface);
+    padding: 12px 14px;
+    border-radius: var(--r-2xl);
+}
+.screen-dialog-dock .agent-composer-resize-handle {
+    display: none;
+}
+.screen-dialog-dock .agent-composer-controls {
+    flex: 1 1 540px;
+    container-type: inline-size;
+}
+.screen-dialog-model {
+    min-width: 0;
+    flex: 1 1 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: center;
+    gap: 4px;
+}
+.screen-dialog-model > span {
+    color: var(--muted-foreground);
+    font-size: var(--fs-label);
+    white-space: nowrap;
+}
+.screen-dialog-attachments .screen-dialog-reference {
+    border-color: var(--workspace-accent);
+}
+@container (max-width: 610px) {
+    .screen-dialog-model {
+        grid-template-columns: minmax(0, 1fr);
+        gap: 2px;
+    }
+    .screen-dialog-model > span {
+        padding-left: 5px;
+    }
+}
+@container (max-width: 470px) {
+    .screen-dialog-model .canvas-model-picker-trigger-icon {
+        display: none;
+    }
+    .screen-dialog-model .canvas-composer-model-picker {
+        padding-inline: 4px;
+        gap: 2px;
+    }
+}
+.screen-dialog-dock .agent-composer-submit {
+    margin-left: auto;
+    flex-direction: row-reverse;
+}
+.screen-dialog-attachments {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    padding: 2px;
+    max-width: 100%;
+}
+.screen-dialog-attachments > div {
+    padding: 4px;
+    gap: 4px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--border);
+    font-size: var(--fs-caption);
+    white-space: nowrap;
+}
+.screen-dialog-attachments img {
+    width: 48px;
+    height: 34px;
+    object-fit: contain;
+    border-radius: var(--r-sm);
+}
+.screen-dialog-attachments button {
+    padding: 2px;
+    border-radius: var(--r-sm);
+}
+.screen-dialog-footnote {
+    justify-content: space-between;
+    padding: 8px 4px 0;
+    flex-wrap: wrap;
+    font-size: var(--fs-label);
+}
+@container (max-width:650px) {
+    .screen-dialog-entry button {
+        padding: 12px 4px;
+        flex-direction: column;
+        text-align: center;
+        gap: 7px;
+    }
+    .screen-dialog-entry {
+        gap: 8px;
+    }
+    .screen-dialog-guide .screen-wizard-choices {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .screen-dialog-page .app-page-header {
+        gap: 4px;
+    }
+    .screen-dialog-page .app-page-header .screen-review-actions {
+        flex-wrap: wrap;
+    }
+    .screen-dialog-page .app-page-header .screen-review-actions button {
+        padding-inline: 6px;
+    }
+    .screen-dialog-dock .agent-composer-surface {
+        padding: 8px;
+    }
+}
+@media (max-width: 700px) {
+    .screen-dialog-page {
+        padding: 8px 10px;
+    }
+}
+
+@media (max-width: 650px) {
+    .screen-studio.screen-dialog-page {
+        padding: 8px 10px;
+    }
+    .screen-dialog-page .screen-mode-switch button {
+        padding: 6px 8px;
+    }
+    .screen-dialog-welcome {
+        gap: 10px;
+    }
+    .screen-dialog-entry {
+        margin-top: 6px;
     }
 }

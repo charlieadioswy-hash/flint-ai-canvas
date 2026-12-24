@@ -4,7 +4,7 @@ import { nanoid } from "nanoid";
 import { generationSpecMetadata, validateGenerationSpec } from "@/lib/canvas/generation-contract";
 import { GENERATION_CONTRACT_VERSION, type ControlNetParameters, type GenerationSpec, type ModelSelection, type ReferenceBinding } from "@/lib/canvas/generation-contract.generated";
 import type { IrregularScreenMaskMode } from "@/lib/canvas/irregular-screen-mask";
-import type { ScreenProjectWorkflow } from "@/lib/canvas/irregular-screen-workflow";
+import { screenRefinementVersions, type ScreenProjectWorkflow } from "@/lib/canvas/irregular-screen-workflow";
 import type { ImageCapabilityConfig } from "@/lib/model-capabilities";
 import { controlNetType } from "./controlnet-options";
 import { nodeOutputMask } from "./controlnet";
@@ -161,6 +161,8 @@ function imageMetadata(image: IrregularScreenImage): CanvasNodeMetadata {
 }
 
 function imageNode(existing: CanvasNodeData | undefined, title: string, position: Position, image: IrregularScreenImage, occupied?: CanvasNodeData[]): CanvasNodeData {
+    // 复用已登记的输入图时保留画布尺寸、位置和资产 ID。
+    if (existing?.metadata?.screenInputRole && existing.metadata.storageKey === image.storageKey) return { ...existing };
     const base = existing || createCanvasNode(CanvasNodeType.Image, position);
     const scale = 320 / Math.max(image.width, image.height);
     const size = { width: image.width * scale, height: image.height * scale };
@@ -172,6 +174,76 @@ function imageNode(existing: CanvasNodeData | undefined, title: string, position
         updatedAt: new Date().toISOString(),
         metadata: { ...base.metadata, ...imageMetadata(image) },
     };
+}
+
+export type ScreenSources = Partial<Record<NonNullable<CanvasNodeMetadata["screenInputRole"]>, IrregularScreenImage | null>>;
+const screenSourceLabels = { line: "屏幕线稿", mask: "显示范围蒙版", subject: "主体参考", style: "风格参考" };
+
+export function screenSourceNodes(nodes: CanvasNodeData[], sources: ScreenSources) {
+    const added: CanvasNodeData[] = [];
+    for (const role of Object.keys(sources) as (keyof ScreenSources)[]) {
+        const image = sources[role];
+        if (!image || nodes.some((node) => node.metadata?.screenInputRole === role && node.metadata.storageKey === image.storageKey)) continue;
+        const index = Object.keys(screenSourceLabels).indexOf(role);
+        const node = imageNode(undefined, screenSourceLabels[role], { x: 200, y: 200 + index * 420 }, image, [...nodes, ...added]);
+        node.metadata = { ...node.metadata, screenInputRole: role };
+        added.push(node);
+    }
+    return added;
+}
+
+// 使用版本里的素材身份，避免更换参考图后将历史成图连到新素材。
+export function screenDisplayConnections(nodes: CanvasNodeData[], connections: CanvasConnection[], workflow?: ScreenProjectWorkflow) {
+    const inputs = new Map<string, string>();
+    const images = new Map<string, CanvasNodeData>();
+    for (const node of nodes) {
+        const { metadata } = node;
+        if (!metadata?.storageKey) continue;
+        if (metadata.screenInputRole) inputs.set(metadata.screenInputRole + ":" + metadata.storageKey, node.id);
+        if (node.type === CanvasNodeType.Image && !images.has(metadata.storageKey)) images.set(metadata.storageKey, node);
+    }
+    if (!inputs.size && !workflow?.refinements && !workflow?.refinementHistory) return connections;
+    const existing = new Set(connections.map((edge) => JSON.stringify([edge.fromNodeId, edge.toNodeId])));
+    const projected: CanvasConnection[] = [];
+    const connect = (from: string | undefined, to: string, label: string) => {
+        if (!from || from === to) return;
+        const pair = JSON.stringify([from, to]);
+        if (existing.has(pair)) return;
+        existing.add(pair);
+        projected.push({ id: "screen-source-" + from + "-" + to, fromNodeId: from, toNodeId: to, screenSource: label });
+    };
+    const connectInputs = (to: string, sources: ScreenSources) => {
+        for (const role of Object.keys(sources) as (keyof ScreenSources)[]) {
+            const image = sources[role];
+            if (image) connect(inputs.get(role + ":" + image.storageKey), to, screenSourceLabels[role]);
+        }
+    };
+    for (const node of nodes) {
+        const snapshot = node.metadata?.screenVersionSnapshot;
+        if (!snapshot) continue;
+        const draft = snapshot.draft;
+        const sources: ScreenSources = {
+            line: draft.maskSource === "standalone" ? undefined : draft.originalUV || draft.uv,
+            mask: draft.mask,
+            subject: draft.fields.useSubject ? draft.subjectOriginal || draft.subject : undefined,
+        };
+        if (snapshot.agentMessageCount !== undefined) connectInputs(node.id, { ...sources, style: draft.styleReference });
+        const baseId = screenVersionId(node);
+        if (!baseId || !workflow) continue;
+        // 精修图是普通图片节点。按任务记录中的版本和资源定位，避免换图后继承旧连线。
+        const versions = new Map([[baseId, node]]);
+        for (const { id, sourceVersionId, source, run, round } of screenRefinementVersions(workflow, baseId)) {
+            if (round.outcome !== "accepted" || !round.image) continue;
+            const target = images.get(round.image.storageKey);
+            if (!target) continue;
+            const parent = versions.get(sourceVersionId);
+            versions.set(id, target);
+            if (parent?.metadata?.storageKey !== source.storageKey || parent === target) continue;
+            connect(parent.id, target.id, "精修底图");
+            if (run.referenceMode === "multi" || run.agent) connectInputs(target.id, sources);
+        }
+    }
+    return projected.length ? [...connections, ...projected] : connections;
 }
 
 export function buildIrregularScreenTemplate(input: IrregularScreenTemplateInput): {
@@ -199,10 +271,16 @@ export function buildIrregularScreenTemplate(input: IrregularScreenTemplateInput
         const node = id ? byId.get(id) : undefined;
         return node?.type === CanvasNodeType.Image ? node : undefined;
     };
-    const control = imageNode(owned(scene?.nodeIds.controlImage), "屏幕结构原图", { x: 200, y: 200 }, input.controlImage);
     const occupied = existing?.nodes || [];
+    const source = (previous: CanvasNodeData | undefined, role: "line" | "mask", image: IrregularScreenImage) => {
+        const matching = occupied.find((node) => node.metadata?.screenInputRole === role && node.metadata.storageKey === image.storageKey);
+        if (matching) return matching;
+        // 已被版本引用的原图保持不变，更换输入只改本次控制绑定。
+        return previous?.metadata?.screenInputRole ? undefined : previous;
+    };
+    const control = imageNode(source(owned(scene?.nodeIds.controlImage), "line", input.controlImage), "屏幕结构原图", { x: 200, y: 200 }, input.controlImage, occupied);
     const existingMask = owned(scene?.nodeIds.outputMask ?? scene?.inactiveOutputMaskNodeId);
-    const mask = outputMask ? imageNode(existingMask, "屏幕输出蒙版", { x: 200, y: 620 }, outputMask, occupied) : undefined;
+    const mask = outputMask ? imageNode(source(existingMask, "mask", outputMask), "屏幕输出蒙版", { x: 200, y: 620 }, outputMask, [...occupied, control]) : undefined;
     const existingContent = owned(scene?.nodeIds.contentReference ?? scene?.inactiveContentNodeId);
     const existingSubject = owned(scene?.nodeIds.subjectReference ?? scene?.inactiveSubjectNodeId);
     const previousGeneration = owned(scene?.nodeIds.generation);

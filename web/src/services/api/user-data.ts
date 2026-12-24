@@ -43,6 +43,7 @@ export type CanvasLibrarySummary = Pick<CanvasProject, "id" | "projectId" | "tit
 };
 
 export type ScreenLibrarySummary = {
+    agentMode?: boolean;
     step?: number;
     coverKey?: string;
     versionCount: number;

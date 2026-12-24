@@ -13,6 +13,7 @@ type screenLibraryVersion struct {
 }
 
 type screenLibrarySummary struct {
+	AgentMode      bool                   `json:"agentMode,omitempty"`
 	Step           int                    `json:"step,omitempty"`
 	CoverKey       string                 `json:"coverKey,omitempty"`
 	VersionCount   int                    `json:"versionCount"`
@@ -25,6 +26,7 @@ type screenLibraryScene struct {
 		Generation   string `json:"generation"`
 	} `json:"nodeIds"`
 	Workflow struct {
+		AgentMode     bool   `json:"agentMode"`
 		ActiveDraftID string `json:"activeDraftId"`
 		Drafts        map[string]struct {
 			Step int `json:"step"`
@@ -37,7 +39,7 @@ type screenLibraryScene struct {
 
 func summarizeScreenScene(scene screenLibraryScene, nodes []map[string]any) *screenLibrarySummary {
 	draft := scene.Workflow.Drafts[scene.Workflow.ActiveDraftID]
-	summary := &screenLibrarySummary{CoverKey: draft.UV.StorageKey, RecentVersions: []screenLibraryVersion{}}
+	summary := &screenLibrarySummary{AgentMode: scene.Workflow.AgentMode, CoverKey: draft.UV.StorageKey, RecentVersions: []screenLibraryVersion{}}
 	if draft.Step >= 1 && draft.Step <= 6 {
 		summary.Step = draft.Step
 	}

@@ -56,6 +56,7 @@ function remapScreenDraft(draft: ScreenProjectDraft, media: ReadonlyMap<string, 
 function remapScreenRefinement(run: ScreenRefinementRun, media: ReadonlyMap<string, ImportedCanvasMedia>): ScreenRefinementRun {
     const copy = {
         ...run,
+        ...(run.agent && { agent: { ...run.agent, messageCount: 0 } }),
         base: remapScreenProjectImage(run.base, media),
         rounds: run.rounds.map((round) => ({
             ...round,
@@ -72,6 +73,8 @@ function remapScreenRefinement(run: ScreenRefinementRun, media: ReadonlyMap<stri
 export function remapImportedScreenScene(scene: IrregularScreenScene | undefined, media: ReadonlyMap<string, ImportedCanvasMedia>): IrregularScreenScene | undefined {
     if (!scene?.workflow) return scene;
     const workflow = { ...scene.workflow };
+    // 副本沿用草稿和成图，不继承原项目的私人对话或未完成任务。
+    delete workflow.agentThreads;
     if ("structureRuns" in workflow) delete workflow.structureRuns;
     const drafts = Object.fromEntries(Object.entries(workflow.drafts).map(([id, draft]) => [id, remapScreenDraft(draft, media)]));
     if (workflow.refinements) workflow.refinements = Object.fromEntries(Object.entries(workflow.refinements).map(([id, run]) => [id, remapScreenRefinement(run, media)]));
@@ -114,6 +117,7 @@ export function remapImportedCanvasNode(node: CanvasNodeData, media: ReadonlyMap
                 const importedBase = structureBase && importedScreenImage(structureBase.storageKey, "", media);
                 next.screenVersionSnapshot = {
                     ...snapshot,
+                    ...(snapshot.agentMessageCount !== undefined && { agentMessageCount: 0 }),
                     draft: remapScreenDraft(draft, media),
                     ...(importedRaw && { rawImage: { storageKey: importedRaw.storageKey } }),
                     ...(structureBase && importedBase && { structureBase: { ...structureBase, storageKey: importedBase.storageKey } }),

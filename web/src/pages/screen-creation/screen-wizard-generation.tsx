@@ -14,7 +14,7 @@ import { ScreenCreationAdvanced } from "./screen-creation-advanced";
 import type { ScreenWizardProps } from "./screen-wizard";
 import { ScreenWizardPromptEditor } from "./screen-wizard-prompt-editor";
 
-export function ScreenWizardGeneration({ controls, originalUV, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
+export function ScreenWizardGeneration({ controls, originalUV, maskSource, deliveryWidth, onDeliveryWidthChange }: ScreenWizardProps) {
     const [sizeOpen, setSizeOpen] = useState(false);
     const disabled = controls.busy || controls.uploading || controls.loading;
     const { protocol } = screenModelDefaults(controls.config, controls.model);
@@ -58,7 +58,7 @@ export function ScreenWizardGeneration({ controls, originalUV, deliveryWidth, on
                 {controls.fixedStructureControls && (
                     <p className="screen-creation-hint">
                         {hasDisplayMask
-                            ? `完整屏幕结构图用于 Inpaint（强度 ${screenF1StructurePreset.inpaint.strength}）和 Canny（强度 ${screenF1StructurePreset.canny.strength}），蒙版限定显示范围。`
+                            ? `${maskSource === "standalone" ? "蒙版轮廓" : "完整屏幕结构图"}用于 Inpaint（强度 ${screenF1StructurePreset.inpaint.strength}）和 Canny（强度 ${screenF1StructurePreset.canny.strength}），蒙版限定显示范围。`
                             : `完整屏幕结构图用于 Canny（强度 ${screenF1StructurePreset.canny.strength}）引导结构，添加显示范围蒙版后会同时使用 Inpaint。`}
                     </p>
                 )}
@@ -129,8 +129,14 @@ export function ScreenWizardGenerationPrompt({ fields, onChange, controls }: Pic
             <details className="screen-wizard-prompt-disclosure" open>
                 <summary>画面提示词</summary>
                 <fieldset disabled={disabled} className="screen-wizard-fields">
-                    <p className="screen-creation-hint">{protocol === "liblib-image" ? "可用中文编辑，Liblib 使用英文发送稿。手动优化后再改中文，生成时只翻译，不再改写。" : "可用中文编辑，手动优化后会直接使用你修改的提示词。"}</p>
-                    {restorePrompt !== undefined && !controls.optimizeBeforeGeneration && !cached && <p className="screen-creation-hint">若修改过分步描述或参考图，可恢复分步描述后重新优化。</p>}
+                    <p className="screen-creation-hint">
+                        {controls.referencesNeedOptimization
+                            ? "参考图已变化。生成时会按当前素材重新优化发送稿，保留编辑框中的原文。"
+                            : protocol === "liblib-image"
+                              ? "可用中文编辑，Liblib 使用英文发送稿。手动优化后再改中文，生成时只翻译，不再改写。"
+                              : "可用中文编辑，手动优化后会直接使用你修改的提示词。"}
+                    </p>
+                    {restorePrompt !== undefined && !controls.referencesNeedOptimization && !controls.optimizeBeforeGeneration && !cached && <p className="screen-creation-hint">若修改过分步描述，可恢复分步描述后重新优化。</p>}
                     {controls.previousPrompts && (
                         <details className="screen-wizard-details">
                             <summary>查看本次优化前的原稿</summary>

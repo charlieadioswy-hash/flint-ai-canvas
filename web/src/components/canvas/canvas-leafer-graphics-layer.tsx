@@ -316,7 +316,7 @@ function syncConnectionPath(entry: ConnectionSceneEntry, props: CanvasLeaferGrap
     entry.path.set({
         path: canvasConnectionPath(entry.connection, from, to, props.scriptScrollTopById[entry.from.id] || 0, props.scriptScrollTopById[entry.to.id] || 0, props.batchScrollById?.[entry.from.id], props.batchScrollById?.[entry.to.id]).pathD,
         stroke: props.theme.connection.stroke,
-        dashPattern: isImageBatchConnection(from, to) ? imageBatchDashPattern(Math.max(props.viewport.k, 0.05)) : undefined,
+        dashPattern: entry.connection.screenSource || isImageBatchConnection(from, to) ? imageBatchDashPattern(Math.max(props.viewport.k, 0.05)) : undefined,
         strokeWidth: CANVAS_CONNECTION_STROKE_WIDTH,
         strokeScaleFixed: true,
         strokeCap: "round",
@@ -383,7 +383,7 @@ function syncViewport(viewport: ViewportTransform, width: number, height: number
     const scale = Math.max(viewport.k, 0.05);
     if (scale !== underlay.world.scaleX) {
         for (const entry of underlay.connectionEntries.values()) {
-            if (isImageBatchConnection(entry.from, entry.to)) entry.path.dashPattern = imageBatchDashPattern(scale);
+            if (entry.connection.screenSource || isImageBatchConnection(entry.from, entry.to)) entry.path.dashPattern = imageBatchDashPattern(scale);
         }
     }
     for (const scene of [underlay, overlay]) scene.world.set({ x: viewport.x, y: viewport.y, scaleX: scale, scaleY: scale });

@@ -129,24 +129,26 @@ export async function screenDeliveryArchive(resultKey: string, snapshot: ScreenV
     const working = draft.uv;
     const mask = draft.mask;
     const frame = parseIrregularScreenOutputSize(draft.size || "");
-    if (!working || !original || !frame) throw new Error("此版本缺少生成时的线稿图或工作尺寸");
+    if (!working || !original || !frame) throw new Error("此版本缺少生成时的结构图或工作尺寸");
+    const standalone = draft.maskSource === "standalone";
     const size = screenDeliverySize(original, draft.deliveryWidth || Math.max(frame.width, frame.height));
     const rect = irregularScreenContentRect(working, frame);
     const images: ImageBitmap[] = [];
     try {
-        for (const key of [resultKey, original.storageKey, ...(mask ? [mask.storageKey] : [])]) images.push(await resourceBitmap(key, signal));
+        for (const key of [resultKey, ...(!standalone ? [original.storageKey] : []), ...(mask ? [mask.storageKey] : [])]) images.push(await resourceBitmap(key, signal));
         signal?.throwIfAborted();
-        const [art, uv, matte] = images;
+        const art = images[0];
+        const matte = images[standalone ? 1 : 2];
         const result = surface(size);
-        const guide = surface(size);
         const sx = art.width / frame.width,
             sy = art.height / frame.height;
         result.drawImage(art, rect.x * sx, rect.y * sy, rect.width * sx, rect.height * sy, 0, 0, size.width, size.height);
-        guide.drawImage(uv, 0, 0, size.width, size.height);
-        const assets = [
-            { name: "合成图.png", canvas: result },
-            { name: "线稿对位图.png", canvas: guide },
-        ];
+        const assets = [{ name: "合成图.png", canvas: result }];
+        if (!standalone) {
+            const guide = surface(size);
+            guide.drawImage(images[1], 0, 0, size.width, size.height);
+            assets.push({ name: "线稿对位图.png", canvas: guide });
+        }
         if (matte) {
             const area = surface(size);
             area.imageSmoothingEnabled = false;

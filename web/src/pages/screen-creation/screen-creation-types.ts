@@ -2,9 +2,10 @@ import type { ImageCapabilityConfig } from "@/lib/model-capabilities";
 import type { ModelRequirements } from "@/lib/model-selection";
 import type { AiConfig } from "@/stores/use-config-store";
 import type { ScreenGenerationSettings } from "@/lib/canvas/irregular-screen-model";
-import type { ScreenProjectStep, ScreenRefinementRound, ScreenRefinementRun, ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
+import type { ScreenAgentOptionalStep, ScreenAgentThread, ScreenProjectStep, ScreenRefinementRound, ScreenRefinementRun, ScreenVersionSnapshot } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
-import type { ScreenAgentMessage, ScreenAgentReceipt, ScreenAgentReply } from "./screen-agent-task";
+import type { ScreenAgentContext, ScreenAgentMessage, ScreenAgentReceipt, ScreenAgentReply } from "./screen-agent-task";
+import type { ScreenAgentStage } from "./screen-agent-guide";
 
 export type ScreenAdvancedSettings = ScreenGenerationSettings;
 
@@ -31,7 +32,15 @@ export type ScreenCreationResult = {
     refinementReferenceMode?: ScreenRefinementRun["referenceMode"];
     refinementRound?: number;
     refinementOutcome?: ScreenRefinementRound["outcome"];
+    refinementSummary?: string;
     refinementRawOnly?: boolean;
+};
+
+export type ScreenAgentGeneration = {
+    messageCount: number;
+    refining?: boolean;
+    size?: string;
+    startedAt?: string;
 };
 
 type RefinementSelection = Pick<ScreenRefinementRun, "imageModel" | "textModel" | "editMode">;
@@ -58,15 +67,32 @@ export type ScreenCreationRefinement = {
 export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
     agent?: {
         active: boolean;
+        sourceVersionId?: string;
+        stage: ScreenAgentStage;
+        skip: (stage: ScreenAgentOptionalStep) => void;
+        thread?: ScreenAgentThread;
+        saveThread: (thread: ScreenAgentThread, previous?: ScreenAgentThread) => void;
+        recovering: boolean;
+        generation?: ScreenAgentGeneration;
+        isCurrentDraft: () => boolean;
         setActive: (active: boolean) => void;
         config: AiConfig;
         model: string;
         setModel: (value: string) => void;
         choices: string[];
+        refiner: {
+            originVersionId?: string;
+            versionId?: string;
+            model: string;
+            choices: string[];
+            setModel: (value: string) => void;
+            unavailable?: string;
+            submit: (thread: ScreenAgentThread) => void;
+        };
         requirements?: ModelRequirements;
         attachments: string[];
         unavailable?: string;
-        send: (message: string, history: ScreenAgentMessage[], signal: AbortSignal, retry?: ScreenAgentReceipt) => Promise<ScreenAgentReply>;
+        send: (message: string, history: ScreenAgentMessage[], signal: AbortSignal, retry?: ScreenAgentReceipt, onReceipt?: (receipt: ScreenAgentReceipt) => void, context?: ScreenAgentContext) => Promise<ScreenAgentReply>;
     };
     step: ScreenProjectStep;
     completedSteps: ScreenProjectStep[];
@@ -89,7 +115,7 @@ export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
     resumeDraft?: () => void;
     goStep: (step: ScreenProjectStep) => void;
     advance: () => void;
-    openVersionInCanvas: () => Promise<void>;
+    openVersionInCanvas: (id?: string) => Promise<void>;
     editVersion: (id: string) => void;
     exportSelected: () => Promise<void>;
     deliveryId?: string;
@@ -104,13 +130,13 @@ export type ScreenMaskMode = "auto" | "color" | "luminance" | "alpha";
 export type ScreenCreationWorkspaceProps = {
     config: AiConfig;
     model: string;
-    setModel: (model: string) => void;
+    setModel: (model: string, overrides?: Partial<ScreenAdvancedSettings>) => void;
     profile: ImageCapabilityConfig | undefined;
     size: string;
     modelSize?: string;
     quality?: string;
     imageResolution?: string;
-    setSize: (size: string, quality?: string, imageResolution?: string) => void;
+    setSize: (size: string | undefined, quality?: string, imageResolution?: string) => void;
     mask: ScreenCreationImage | null;
     clearMask: () => void;
     maskMode: ScreenMaskMode;
@@ -118,6 +144,7 @@ export type ScreenCreationWorkspaceProps = {
     prompt: string;
     automaticPrompt?: string;
     optimizeBeforeGeneration?: boolean;
+    referencesNeedOptimization?: boolean;
     cachedOptimization?: { positive: string; negative: string };
     submissionPreview?: { positive: string; negative: string };
     translateBeforeGeneration?: boolean;
@@ -156,6 +183,7 @@ export type ScreenCreationWorkspaceProps = {
     generateLabel?: string;
     quoteLabel?: string;
     quotePending?: boolean;
+    preparingStructure?: boolean;
     canvasId?: string;
     sceneName?: string;
     openCanvas: () => void;

@@ -10,6 +10,7 @@ import { buildScreenPromptOptimization, buildScreenPromptShortening, parseScreen
 
 export type { ScreenPromptReferenceRole } from "./screen-wizard-prompt-optimization";
 export type ScreenPromptReference = { role: ScreenPromptReferenceRole; prepare: () => Promise<ScreenImage> };
+export type ScreenChatReference = { role: ScreenPromptReferenceRole | "result" | "mask"; source?: "original" | "shared"; prepare: ScreenPromptReference["prepare"] };
 type OptimizedPrompts = ReturnType<typeof parseScreenPromptOptimization>;
 export type ScreenPromptOptimizationTracking = {
     projectId?: string;
@@ -49,9 +50,11 @@ export function screenPromptOptimizationModel(config: AiConfig, referenceRoles: 
     }
 }
 
-export function prepareScreenTextReferences(references: readonly ScreenPromptReference[], structureName: string) {
-    const referenceNames: Record<ScreenPromptReferenceRole, string> = {
+export function prepareScreenTextReferences(references: readonly ScreenChatReference[], structureName: string) {
+    const referenceNames: Record<ScreenChatReference["role"], string> = {
         structure: structureName,
+        result: "当前成图",
+        mask: "显示范围蒙版",
         subject: "主体参考",
         style: "风格参考",
     };

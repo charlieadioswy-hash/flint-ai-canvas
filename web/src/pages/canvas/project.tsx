@@ -1617,6 +1617,7 @@ function CanvasViewportPage() {
         immediateRenderNodeIds,
         renderViewBounds,
     } = useCanvasRenderModel({
+        screenProject: currentProject?.creationScene,
         nodes,
         connections,
         assets,
@@ -3235,6 +3236,7 @@ function CanvasViewportPage() {
     const showBoardTabs = !focusMode && !workspaceTeamId && !!previsOnboardingScope && shortDramaEnabled && (!linkedProjectId || !!canvasGroup) && currentProject?.creationScene?.kind !== "irregular-screen";
     const projectHeading = (
         <CanvasProjectHeading
+            screenProjectId={currentProject?.creationScene?.workflow?.agentMode ? projectId : undefined}
             view={canvasView}
             onViewChange={changeCanvasView}
             title={currentProject?.title || "未命名画布"}

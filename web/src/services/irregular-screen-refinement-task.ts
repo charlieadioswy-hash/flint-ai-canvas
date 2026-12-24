@@ -171,6 +171,14 @@ function prefersWangsuGptImage(config: AiConfig, model: string) {
     return (protocol === "wangsu-images" || protocol === "wangsu-openai-images") && /^gpt-image-/i.test(modelOptionName(model));
 }
 
+// 尚未出图时只能预选支持底图和线稿的渠道。有底图后按实际画幅、文件大小和参考图数量筛选。
+export function screenRefinementModelCandidates(config: AiConfig) {
+    const modelConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
+    return readyScreenModels(modelConfig, "image")
+        .filter((model) => screenModelDefaults(modelConfig, model).protocol !== "liblib-image" && !modelCompatibilityError(modelConfig, model, { capability: "image", input: inputSummary(2) }))
+        .sort((a, b) => Number(prefersWangsuGptImage(modelConfig, b)) - Number(prefersWangsuGptImage(modelConfig, a)));
+}
+
 export function pickScreenRefinementModels(config: AiConfig, frame: Frame, referenceCount = 1, largestReferenceBytes = 0, minimumReviewImages = Math.max(4, referenceCount + 2)): { textModels: string[]; imageModels: string[] } {
     const modelConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
     const preferredReviewImageCounts = [...[6, 5, 4].filter((count) => count > minimumReviewImages), minimumReviewImages];

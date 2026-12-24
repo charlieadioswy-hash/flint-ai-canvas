@@ -554,7 +554,7 @@ function modelMenuPrice(config: AiConfig, model: string, capability?: ModelCapab
     return { kind: "fixed", value: cost.unitPriceMicrocredits / 1_000_000, unit: cost.billingMode === "per_second" ? "秒" : "次" };
 }
 
-function pickerModelDisplayName(config: AiConfig, model: string, showConfiguredModelName: boolean) {
+export function pickerModelDisplayName(config: AiConfig, model: string, showConfiguredModelName = false) {
     return showConfiguredModelName || isDirectSystemModel(config, model) ? configuredModelDisplayName(config, model) : modelDisplayName(config, model);
 }
 

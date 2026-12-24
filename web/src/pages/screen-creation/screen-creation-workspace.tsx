@@ -15,7 +15,7 @@ import { ScreenAgentPanel } from "./screen-agent-panel";
 import { screenProjectSteps, type ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenStudioProps } from "./screen-creation-types";
 import { ScreenVersionReview } from "./screen-version-review";
-import { ScreenWizard } from "./screen-wizard";
+import { ScreenWizard, screenWizardProps } from "./screen-wizard";
 import "./screen-creation.css";
 import "./screen-studio.css";
 export type { ScreenCreationWorkspaceProps, ScreenAdvancedSettings } from "./screen-creation-types";
@@ -54,8 +54,8 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     const selectedLabel = item && screenVersionLabels(props.results).get(item.id);
     const guidance = ["核对折角和显示范围后，选择制作风格。", "选好风格后，继续填写画面主题。", "下一步可检查提示词、模型和尺寸。", "", "检查精修前后差异，确认后前往交付。", "核对当前版本和显示范围，再导出交付素材。"];
     return (
-        <WorkspacePage>
-            <div className="screen-creation-page-inner screen-studio" data-step={step}>
+        <WorkspacePage fluid={chatting} scroll={!chatting}>
+            <div className={chatting ? "screen-studio screen-dialog-page" : "screen-creation-page-inner screen-studio"} data-step={step}>
                 <div className="screen-mode-bar">
                     <Link className="screen-back" to="/screen-creation">
                         <ArrowLeft size={15} />
@@ -63,11 +63,11 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                     </Link>
                     {props.agent && !props.resumeDraft && (
                         <div className="screen-mode-switch" role="group" aria-label="创作方式">
-                            <button type="button" aria-pressed={!chatting} onClick={() => props.agent?.setActive(false)}>
+                            <button type="button" disabled={disabled} aria-pressed={!chatting} onClick={() => props.agent?.setActive(false)}>
                                 <ListOrdered size={16} />
                                 分步创作
                             </button>
-                            <button type="button" aria-pressed={chatting} onClick={() => props.agent?.setActive(true)}>
+                            <button type="button" disabled={disabled} aria-pressed={chatting} onClick={() => props.agent?.setActive(true)}>
                                 <MessagesSquare size={16} />
                                 Agent 对话
                             </button>
@@ -112,12 +112,13 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                     <WorkspaceLoadingState label="正在读取项目" />
                 ) : (
                     <>
-                        {props.error && (step !== 4 || loadFailed) && (
+                        {props.error && (step !== 4 || loadFailed) && (!chatting || loadFailed) && (
                             <Callout tone="error" title={loadFailed ? "项目读取失败" : "操作提示"}>
                                 {props.error}
                             </Callout>
                         )}
-                        {!loadFailed && (
+                        {!loadFailed && chatting && props.agent && <ScreenAgentPanel key={props.activeDraft} studio={props} agent={props.agent} />}
+                        {!loadFailed && !chatting && (
                             <>
                                 <nav ref={navRef} aria-label="异形屏制作步骤" className="screen-step-nav">
                                     {screenProjectSteps.map((label, index) => {
@@ -138,8 +139,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                         );
                                     })}
                                 </nav>
-                                <div className={chatting ? "screen-with-agent" : "screen-step-main"}>
-                                    {props.agent && <ScreenAgentPanel key={props.activeDraft} studio={props} agent={props.agent} visible={!!chatting} />}
+                                <div className="screen-step-main">
                                     <div className="screen-step-content">
                                         {step === 5 || step === 6 ? (
                                             <ScreenVersionReview
@@ -166,26 +166,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                                 }
                                             />
                                         ) : (
-                                            <ScreenWizard
-                                                key={step}
-                                                step={step}
-                                                fields={fields}
-                                                onChange={props.onFieldsChange}
-                                                controls={props}
-                                                subject={props.subject}
-                                                styleReference={props.styleReference}
-                                                onUploadStyleReference={props.uploadStyleReference}
-                                                onClearStyleReference={props.clearStyleReference}
-                                                originalUV={props.originalUV}
-                                                maskSource={props.maskSource}
-                                                onUploadUV={props.uploadUV}
-                                                onUploadDisplayMask={props.uploadDisplayMask}
-                                                onClearDisplayMask={props.clearDisplayMask}
-                                                onUploadSubject={props.uploadSubject}
-                                                onClearSubject={props.clearSubject}
-                                                deliveryWidth={props.deliveryWidth}
-                                                onDeliveryWidthChange={props.setDeliveryWidth}
-                                            />
+                                            <ScreenWizard key={step} {...screenWizardProps(props, step)} />
                                         )}
                                     </div>
                                 </div>
@@ -254,7 +235,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                             </Button>
                                         )}
                                         {step === 6 && canPackage && (
-                                            <Button disabled={disabled || !props.canvasId} onClick={props.openVersionInCanvas}>
+                                            <Button disabled={disabled || !props.canvasId} onClick={() => void props.openVersionInCanvas()}>
                                                 将此版带入画布
                                             </Button>
                                         )}

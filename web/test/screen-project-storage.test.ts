@@ -3,7 +3,7 @@ import { createCanvasNode } from "../src/lib/canvas/canvas-project-domain";
 import { emptyScreenWorkflow, MAX_SCREEN_REFINEMENT_ROUNDS, screenDraftImage, type ScreenRefinementRun } from "../src/lib/canvas/irregular-screen-workflow";
 import { CanvasNodeType } from "../src/types/canvas";
 import { useCanvasStore } from "../src/stores/canvas/use-canvas-store";
-import { createScreenProject, forkScreenProjectDraft, updateScreenProjectDraft, switchScreenProjectDraft, updateScreenProjectRefinement } from "../src/pages/screen-creation/screen-project-storage";
+import { createScreenProject, forkScreenProjectDraft, saveScreenAgentThread, updateScreenProjectDraft, switchScreenProjectDraft, updateScreenProjectRefinement } from "../src/pages/screen-creation/screen-project-storage";
 import { screenHomeProjects, summarizeScreenProject } from "../src/pages/screen-creation/screen-project-library";
 import { prepareScreenProjectExample } from "../src/pages/screen-creation/screen-project-example";
 import { apiClient } from "../src/services/api/request";
@@ -103,4 +103,22 @@ test("refinement checkpoints require a materialized base and retain previous run
     updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, rounds, status: "complete", bestRound: 2 }));
     expect(workflow().refinements?.base).toMatchObject({ id: restarted.id, status: "complete", rounds, bestRound: 2 });
     expect(workflow().refinementHistory?.base).toEqual([completed]);
+});
+
+test("旧精修完成不会清除用户后来给同一底图提出的新要求", () => {
+    const id = createScreenProject("精修");
+    const workflow = () => useCanvasStore.getState().openProject(id)!.creationScene!.workflow!;
+    const base = { storageKey: "resource:base", width: 1280, height: 720 };
+    const snapshot = { draft: workflow().drafts.main, prompt: "原图", modelLabel: "F.1", createdAt: "2026-12-01" };
+    const node = createCanvasNode(CanvasNodeType.Image, { x: 0, y: 0 }, { taskId: "base", status: "success", storageKey: base.storageKey, screenVersionSnapshot: snapshot });
+    useCanvasStore.getState().updateProject(id, { nodes: [node] });
+    const agent = { draftId: "main", messageCount: 0, sourceVersionId: "base", startedAt: snapshot.createdAt };
+    saveScreenAgentThread(id, "main", { messages: [], refinement: { versionId: "base", prompt: "提亮" } });
+    updateScreenProjectRefinement(id, "base", () => ({ id: "first", agent, base, status: "running", imageModel: "image", textModel: "vision", rounds: [{ round: 1, editPrompt: "提亮" }] }));
+    const pending = workflow().agentThreads!.main;
+    expect(pending.refinement?.runId).toBe("first");
+    const proposal = { versionId: "base", prompt: "换成暖光" };
+    saveScreenAgentThread(id, "main", { messages: [], refinement: proposal }, pending);
+    updateScreenProjectRefinement(id, "base", (run) => ({ ...run!, status: "complete" }));
+    expect(workflow().agentThreads!.main.refinement).toEqual(proposal);
 });

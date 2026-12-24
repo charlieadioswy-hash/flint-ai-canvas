@@ -310,6 +310,7 @@ export type CanvasNodeMetadata = {
     /** Stable archive identity, including imported versions with no runnable task in this account. */
     screenVersionId?: string;
     screenVersionSnapshot?: ScreenVersionSnapshot;
+    screenInputRole?: "line" | "mask" | "subject" | "style";
     /** Credential-free editable generation contract; submitted recipes live with tasks. */
     generationSpec?: GenerationSpec;
     structureControl?: boolean;
@@ -758,6 +759,8 @@ export type CanvasNodeData = {
 };
 
 export type CanvasConnection = {
+    /** 由异形屏快照投影，限渲染使用，不参与模型输入。 */
+    screenSource?: string;
     id: string;
     fromNodeId: string;
     toNodeId: string;

@@ -23,6 +23,23 @@ const motifs: Record<string, { icon: LucideIcon; tone: string }> = {
     汽车: { icon: CarFront, tone: "steel" },
 };
 
+export function ScreenProductionStyles({ value, onChange }: { value?: string; onChange: (patch: Partial<ScreenWizardFields>) => void }) {
+    return (
+        <div className="screen-wizard-choices" role="group" aria-label="制作风格">
+            {screenProductionStyles.map((style) => {
+                const selected = value === style;
+                return (
+                    <button key={style} type="button" className="screen-style-swatch" aria-pressed={selected} onClick={() => onChange({ productionStyle: selected ? "" : style })}>
+                        {stylePreviews[style] && <img src={`/short-drama-styles/${stylePreviews[style]}`} alt="" loading="lazy" />}
+                        <span>{style}</span>
+                        {selected && <Check aria-hidden size={18} />}
+                    </button>
+                );
+            })}
+        </div>
+    );
+}
+
 export function ScreenStyleFields({ fields, onChange }: { fields: ScreenWizardFields; onChange: (patch: Partial<ScreenWizardFields>) => void }) {
     const inputId = useId();
     const [custom, setCustom] = useState("");
@@ -41,18 +58,7 @@ export function ScreenStyleFields({ fields, onChange }: { fields: ScreenWizardFi
                 <span>
                     制作风格 <small>单选</small>
                 </span>
-                <div className="screen-wizard-choices" role="group" aria-label="制作风格">
-                    {screenProductionStyles.map((style) => {
-                        const selected = fields.productionStyle === style;
-                        return (
-                            <button key={style} type="button" className="screen-style-swatch" aria-pressed={selected} onClick={() => onChange({ productionStyle: selected ? "" : style })}>
-                                {stylePreviews[style] && <img src={`/short-drama-styles/${stylePreviews[style]}`} alt="" loading="lazy" />}
-                                <span>{style}</span>
-                                {selected && <Check aria-hidden size={18} />}
-                            </button>
-                        );
-                    })}
-                </div>
+                <ScreenProductionStyles value={fields.productionStyle} onChange={onChange} />
             </div>
             <div className="screen-creation-field screen-motifs">
                 <div className="screen-motif-heading">

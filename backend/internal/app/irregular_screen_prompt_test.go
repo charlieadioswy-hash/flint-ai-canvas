@@ -128,6 +128,11 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 								t.Error("client text was promoted to the skill system message")
 							}
 						} else if source == screenAgentSource {
+							for _, want := range []string{"generate 和 refine 会直接提交一张并计费", "askFor 与 generate、refine 互斥", "original:", "shared:", "referenceLabel", "必须返回 targetVersion", `"base":"refinement"`} {
+								if !strings.Contains(systemPrompt, want) {
+									t.Errorf("chat contract omitted %q", want)
+								}
+							}
 							if !strings.Contains(systemPrompt, screenAgentContract) || !strings.Contains(systemPrompt, "# 裸眼3D设计 Skill") || !strings.Contains(systemPrompt, "# 05｜交付质量检查清单") {
 								t.Error("missing chat contract or screen design skill")
 							}

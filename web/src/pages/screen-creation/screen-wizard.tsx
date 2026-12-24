@@ -7,7 +7,7 @@ import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
 import { ImageUpload, WizardFieldHelp, WizardText } from "./screen-creation-inputs";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { ScreenCreationMaskGuide } from "./screen-creation-mask-guide";
-import type { ScreenCreationImage, ScreenCreationWorkspaceProps } from "./screen-creation-types";
+import type { ScreenCreationImage, ScreenCreationWorkspaceProps, ScreenStudioProps } from "./screen-creation-types";
 import { ScreenWizardGeneration, ScreenWizardGenerationPrompt } from "./screen-wizard-generation";
 import { ScreenSingleFramePreview } from "./screen-version-review";
 import { ScreenStyleFields } from "./screen-style-fields";
@@ -40,7 +40,7 @@ const stepContent = [
     { title: "生成单帧", hint: "选择本次使用的模型，核对提示词和生成参数。", preview: "生成输入预览", icon: Layers3 },
 ];
 
-const lightingPresets = [
+export const lightingPresets = [
     { name: "暖金主光", file: "golden-hour", text: "暖金色主光从上方照下，在主体后方投下柔和的阴影。" },
     { name: "冷蓝轮廓", file: "blue-backlight", text: "冷蓝色光从后方勾勒主体轮廓，正面用柔光补亮。" },
     { name: "侧面柔光", file: "rembrandt", text: "柔光从侧面照入，以浅淡的阴影突出表面纹理和边框的纵深。" },
@@ -95,14 +95,15 @@ function ImageFigure({ image, title, children }: { image?: ScreenCreationImage |
     );
 }
 
-function WizardPreview({ step, fields, controls, subject, originalUV, styleReference }: ScreenWizardProps) {
+function WizardPreview({ step, fields, controls, subject, originalUV, styleReference, maskSource }: ScreenWizardProps) {
     const [view, setView] = useState<"uv" | "mask" | "overlay">("uv");
     const hasMask = Boolean(controls.effectiveMaskUrl || controls.effectiveMaskStorageKey);
+    const standalone = maskSource === "standalone";
     const uv = controls.mask;
     const mask = hasMask ? { url: controls.effectiveMaskUrl || "", storageKey: controls.effectiveMaskStorageKey, name: "显示范围蒙版" } : null;
     const source = originalUV || uv;
     const { preview, icon: Icon } = stepContent[step - 1];
-    const current = step === 1 && hasMask ? view : "uv";
+    const current = standalone ? "mask" : step === 1 && hasMask ? view : "uv";
     return (
         <section className={"screen-wizard-preview" + (step === 4 ? " is-generation" : "")} aria-label={preview}>
             <div className="screen-wizard-panel-head">
@@ -111,7 +112,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV, styleRefer
                     {preview}
                 </h2>
             </div>
-            {step === 1 && (
+            {step === 1 && !standalone && (
                 <div className="screen-wizard-tabs" role="group" aria-label="结构视图">
                     {(
                         [
@@ -166,7 +167,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV, styleRefer
                 </div>
             ) : (
                 <div className="screen-wizard-image-grid">
-                    <ImageFigure image={source} title="线稿图" />
+                    {(!standalone || step !== 4) && <ImageFigure image={source} title={standalone ? "显示范围蒙版" : "线稿图"} />}
                     {step === 4 ? (
                         <ImageFigure image={mask} title="显示范围蒙版">
                             本次未使用
@@ -181,13 +182,15 @@ function WizardPreview({ step, fields, controls, subject, originalUV, styleRefer
             )}
             {step === 1 && (
                 <p>
-                    {current === "overlay"
-                        ? "浅色叠加区域将在屏内显示，可对照折角、内沿与屏幕边界。"
-                        : current === "mask"
-                          ? "白色为屏内，黑色为屏外。用「结构图原图」或「叠加检查」查看折角、内框等结构线。"
-                          : source?.width && source.height
-                            ? "原稿尺寸　" + source.width + " × " + source.height + " px"
-                            : "支持黑底结构图和透明 PNG 蒙版。"}
+                    {standalone
+                        ? "白色区域显示画面，黑色区域与开孔留空。上传线稿后可检查折角和透视。"
+                        : current === "overlay"
+                          ? "浅色叠加区域将在屏内显示，可对照折角、内沿与屏幕边界。"
+                          : current === "mask"
+                            ? "白色为屏内，黑色为屏外。用「结构图原图」或「叠加检查」查看折角、内框等结构线。"
+                            : source?.width && source.height
+                              ? "原稿尺寸　" + source.width + " × " + source.height + " px"
+                              : "支持黑底结构图和透明 PNG 蒙版。"}
                 </p>
             )}
             {step === 3 && (
@@ -212,11 +215,12 @@ function WizardPreview({ step, fields, controls, subject, originalUV, styleRefer
     );
 }
 
-function WizardPanel(props: ScreenWizardProps) {
+export function WizardPanel(props: ScreenWizardProps) {
     const { step, fields, controls, subject, originalUV, onChange } = props;
     const maskUploadTrigger = useRef<HTMLButtonElement>(null);
     const disabled = controls.loading || controls.uploading || controls.busy;
-    const source = originalUV || controls.mask;
+    const standalone = props.maskSource === "standalone";
+    const source = standalone ? null : originalUV || controls.mask;
     const maskReady = Boolean(controls.effectiveMaskUrl || controls.effectiveMaskStorageKey);
     const maskImage = maskReady
         ? { name: props.maskSource === "uploaded" ? "已上传的显示范围" : "当前显示范围", url: controls.effectiveMaskUrl || "", storageKey: controls.effectiveMaskStorageKey, width: controls.mask?.width, height: controls.mask?.height }
@@ -237,14 +241,14 @@ function WizardPanel(props: ScreenWizardProps) {
                 <fieldset disabled={disabled} className="screen-wizard-fields">
                     {step === 1 && (
                         <>
-                            <ImageUpload label="屏幕结构图" hint="PNG 或 JPEG，支持黑底线稿图或透明 PNG" value={source || null} disabled={disabled} onUpload={props.onUploadUV} onClear={controls.clearMask} />
+                            <ImageUpload label="屏幕结构图" optional={standalone} hint="PNG 或 JPEG，支持黑底线稿图或透明 PNG" value={source || null} disabled={disabled} onUpload={props.onUploadUV} onClear={controls.clearMask} />
                             <ScreenCreationMaskGuide />
-                            {source && (
+                            {(source || standalone) && (
                                 <>
                                     <ImageUpload
                                         label="显示范围蒙版"
-                                        optional
-                                        hint="上传与线稿图同画幅的 PNG，支持灰度蒙版、屏外透明或黑底彩色图"
+                                        optional={!standalone}
+                                        hint={standalone ? "PNG，支持灰度蒙版、屏外透明或黑底彩色图" : "上传与线稿图同画幅的 PNG，支持灰度蒙版、屏外透明或黑底彩色图"}
                                         accept="image/png"
                                         value={maskImage}
                                         disabled={disabled}
@@ -252,13 +256,15 @@ function WizardPanel(props: ScreenWizardProps) {
                                         onUpload={props.onUploadDisplayMask}
                                     />
                                     <p className="screen-creation-hint">
-                                        {!maskReady
-                                            ? "当前仅使用线稿图，成图保留模型返回的画面。可在上方添加显示范围蒙版。"
-                                            : props.maskSource === "black-background"
-                                              ? "已从画布四周的黑色背景提取候选范围。请核对断线、镂空及屏内黑色区域。"
-                                              : props.maskSource === "alpha"
-                                                ? "已从透明度提取显示范围。请在右侧检查有效区域。"
-                                                : "可切换有效区域与叠加检查，核对折角和外轮廓。"}
+                                        {standalone
+                                            ? "当前只使用蒙版确定显示范围。可补充同比例线稿以指定折角和透视。"
+                                            : !maskReady
+                                              ? "当前仅使用线稿图，成图保留模型返回的画面。可在上方添加显示范围蒙版。"
+                                              : props.maskSource === "black-background"
+                                                ? "已从画布四周的黑色背景提取候选范围。请核对断线、镂空及屏内黑色区域。"
+                                                : props.maskSource === "alpha"
+                                                  ? "已从透明度提取显示范围。请在右侧检查有效区域。"
+                                                  : "可切换有效区域与叠加检查，核对折角和外轮廓。"}
                                     </p>
                                     {maskReady && (
                                         <div className="screen-wizard-choices">
@@ -270,7 +276,7 @@ function WizardPanel(props: ScreenWizardProps) {
                                                     props.onClearDisplayMask();
                                                 }}
                                             >
-                                                仅使用线稿图
+                                                {standalone ? "移除蒙版" : "仅使用线稿图"}
                                             </Button>
                                         </div>
                                     )}
@@ -299,7 +305,7 @@ function WizardPanel(props: ScreenWizardProps) {
                                 label="场景描述"
                                 multi
                                 value={screenSceneDescription(fields)}
-                                setValue={(space) => onChange({ space })}
+                                setValue={(space) => onChange({ space, finish: undefined })}
                                 placeholder="例如，圆台后方是逐层延伸的拱门，地面铺着哑光深灰石材"
                                 hint="可在这里补充屏内墙面、地面或主体的质感和反光。外框用料填在「边框材质」。"
                             />
@@ -385,6 +391,28 @@ function WizardPanel(props: ScreenWizardProps) {
             {step === 4 && <ScreenWizardGenerationPrompt fields={fields} onChange={onChange} controls={controls} />}
         </div>
     );
+}
+
+export function screenWizardProps(studio: ScreenStudioProps, step: ScreenWizardProps["step"]): ScreenWizardProps {
+    return {
+        step,
+        fields: studio.fields,
+        onChange: studio.onFieldsChange,
+        controls: studio,
+        subject: studio.subject,
+        styleReference: studio.styleReference,
+        originalUV: studio.originalUV,
+        maskSource: studio.maskSource,
+        onUploadStyleReference: studio.uploadStyleReference,
+        onClearStyleReference: studio.clearStyleReference,
+        onUploadUV: studio.uploadUV,
+        onUploadDisplayMask: studio.uploadDisplayMask,
+        onClearDisplayMask: studio.clearDisplayMask,
+        onUploadSubject: studio.uploadSubject,
+        onClearSubject: studio.clearSubject,
+        deliveryWidth: studio.deliveryWidth,
+        onDeliveryWidthChange: studio.setDeliveryWidth,
+    };
 }
 
 export function ScreenWizard(props: ScreenWizardProps) {

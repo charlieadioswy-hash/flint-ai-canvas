@@ -31,6 +31,8 @@ export async function exportCanvasProjects(projects: CanvasProject[], fileName =
     const snapshot = structuredClone(projects);
     const projectIds = new Set<string>();
     for (const [index, project] of snapshot.entries()) {
+        // 项目交接保留成图与草稿，不导出个人对话及续查任务信息。
+        if (project.creationScene?.workflow) delete project.creationScene.workflow.agentThreads;
         if (projectIds.has(project.id) && !options.allowProjectVersions) throw new Error("不能重复导出同一个画布项目");
         projectIds.add(project.id);
         const directory = `projects/${options.allowProjectVersions ? `${index + 1}-` : ""}${packageSegment(project.id)}`;

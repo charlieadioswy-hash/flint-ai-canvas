@@ -160,7 +160,7 @@ export function ScreenVersionReview({ results, selected, onSelect, onEdit, onDow
         ...(structureBase ? { 结构底图: true } : {}),
         生图原图: Boolean(rawKey || rawOnly),
         遮挡区域: Boolean(rawKey && item.storageKey),
-        线稿图叠加: Boolean(draft?.uv),
+        线稿图叠加: Boolean(draft?.uv && draft.maskSource !== "standalone"),
         显示蒙版: Boolean(draft?.mask),
         并排对比: Boolean(other),
     };
@@ -185,7 +185,7 @@ export function ScreenVersionReview({ results, selected, onSelect, onEdit, onDow
                             <p className="screen-creation-hint">点击「选定此版并导出」，以下文件会打包为一个 ZIP。</p>
                             <ul>
                                 <li>合成图.png{size ? " · " + size.width + " × " + size.height : ""}</li>
-                                <li>线稿对位图.png</li>
+                                {draft.maskSource !== "standalone" && <li>线稿对位图.png</li>}
                                 {draft.mask && <li>显示范围蒙版.png</li>}
                             </ul>
                         </>
@@ -203,7 +203,13 @@ export function ScreenVersionReview({ results, selected, onSelect, onEdit, onDow
                         {snapshot && draft ? (
                             <div className="screen-version-facts">
                                 <div className="screen-version-images">
-                                    {[draft.uv, draft.mask, subject, !multiReferenceRefinement && !structureBase && draft.generationMode === "img2img" ? draft.contentReference : undefined, !multiReferenceRefinement && draft.styleReference].map(
+                                    {[
+                                        draft.maskSource !== "standalone" && draft.uv,
+                                        draft.mask,
+                                        subject,
+                                        !multiReferenceRefinement && !structureBase && draft.generationMode === "img2img" ? draft.contentReference : undefined,
+                                        !multiReferenceRefinement && draft.styleReference,
+                                    ].map(
                                         (file, i) =>
                                             file && (
                                                 <figure key={i}>

@@ -21,6 +21,7 @@ import { CanvasShortcutsModal } from "./canvas-shortcuts-modal";
 export type CanvasProjectView = "canvas" | "assets";
 
 type CanvasProjectHeadingProps = {
+    screenProjectId?: string;
     view: CanvasProjectView;
     onViewChange: (view: CanvasProjectView) => void;
     title: string;
@@ -57,6 +58,7 @@ type CanvasTopBarProps = Pick<CanvasProjectHeadingProps, "view" | "onViewChange"
 };
 
 export function CanvasProjectHeading({
+    screenProjectId,
     view,
     onViewChange,
     title,
@@ -92,6 +94,11 @@ export function CanvasProjectHeading({
 
     return (
         <header className="canvas-topbar-cluster canvas-topbar-project-cluster pointer-events-auto flex min-w-0 items-center gap-2 justify-self-start" style={{ color: theme.node.text, "--dock-command-hover": theme.toolbar.itemHover } as CSSProperties}>
+            {screenProjectId && (
+                <Link className="shrink-0 text-sm" to={"/screen-creation/" + encodeURIComponent(screenProjectId) + "?mode=agent"}>
+                    返回对话
+                </Link>
+            )}
             <CanvasTopBarTooltip label="打开画布菜单">
                 <Dropdown
                     trigger={["click"]}

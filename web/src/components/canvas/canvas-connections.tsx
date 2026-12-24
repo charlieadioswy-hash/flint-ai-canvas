@@ -11,90 +11,116 @@ import { imageBatchDashPattern, isImageBatchConnection } from "@/lib/canvas/canv
 import type { CanvasConnection, CanvasNodeData, ConnectionHandle, Position } from "@/types/canvas";
 import { useCanvasVisualNode } from "./canvas-node-resize-motion";
 
-export const ConnectionPath = React.memo(function ConnectionPath({
-    connection,
-    from: sourceFrom,
-    to: sourceTo,
-    fromScrollTop = 0,
-    toScrollTop = 0,
-    fromBatchScroll,
-    toBatchScroll,
-    active,
-    visualMode = "full",
-    hideVisual = false,
-    onSelect,
-    onContextMenu,
-}: {
-    connection: CanvasConnection;
-    from: CanvasNodeData;
-    to: CanvasNodeData;
-    fromScrollTop?: number;
-    toScrollTop?: number;
-    fromBatchScroll?: BatchScroll;
-    toBatchScroll?: BatchScroll;
-    active: boolean;
-    visualMode?: "full" | "hover-only";
-    hideVisual?: boolean;
-    onSelect: () => void;
-    onContextMenu?: (event: ReactMouseEvent<SVGPathElement>) => void;
-}) {
-    const { t } = useTranslation();
-    const theme = canvasThemes[useActiveTheme()];
-    const from = useCanvasVisualNode(sourceFrom);
-    const to = useCanvasVisualNode(sourceTo);
-    const [hovered, setHovered] = useState(false);
-    const { pathD, startX, startY, endX, endY } = canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
-    const targetCell = batchCellAnchor(to, connection.toHandleId, toBatchScroll);
-    const emphasized = active || hovered;
-    const grouped = isImageBatchConnection(from, to);
-    const showVisual = !hideVisual && (visualMode === "full" || hovered || (active && grouped));
-    const showEmphasis = !hideVisual && emphasized;
-    if (!pathD) return null;
+export const ConnectionPath = React.memo(
+    function ConnectionPath({
+        connection,
+        from: sourceFrom,
+        to: sourceTo,
+        fromScrollTop = 0,
+        toScrollTop = 0,
+        fromBatchScroll,
+        toBatchScroll,
+        active,
+        visualMode = "full",
+        hideVisual = false,
+        onSelect,
+        onContextMenu,
+    }: {
+        connection: CanvasConnection;
+        from: CanvasNodeData;
+        to: CanvasNodeData;
+        fromScrollTop?: number;
+        toScrollTop?: number;
+        fromBatchScroll?: BatchScroll;
+        toBatchScroll?: BatchScroll;
+        active: boolean;
+        visualMode?: "full" | "hover-only";
+        hideVisual?: boolean;
+        onSelect: () => void;
+        onContextMenu?: (event: ReactMouseEvent<SVGPathElement>) => void;
+    }) {
+        const { t } = useTranslation();
+        const theme = canvasThemes[useActiveTheme()];
+        const from = useCanvasVisualNode(sourceFrom);
+        const to = useCanvasVisualNode(sourceTo);
+        const [hovered, setHovered] = useState(false);
+        const { pathD, startX, startY, endX, endY } = canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
+        const targetCell = batchCellAnchor(to, connection.toHandleId, toBatchScroll);
+        const emphasized = active || hovered;
+        const grouped = isImageBatchConnection(from, to);
+        const showVisual = !hideVisual && (visualMode === "full" || hovered || (active && grouped));
+        const showEmphasis = !hideVisual && emphasized;
+        if (!pathD) return null;
 
-    return (
-        <g>
-            {targetCell ? <title>{targetCell.clipped ? t("canvasA.connections.clippedHint", { label: targetCell.label }) : targetCell.label}</title> : null}
-            {targetCell?.clipped && !hideVisual && emphasized ? <text x={endX + 8} y={endY - 8} fill={theme.node.text} fontSize={12} style={{ pointerEvents: "none" }}>{t("canvasA.connections.scrollToView", { label: targetCell.label })}</text> : null}
-            <path
-                data-connection-id={connection.id}
-                d={pathD}
-                stroke="transparent"
-                strokeWidth="16"
-                vectorEffect="non-scaling-stroke"
-                fill="none"
-                style={{ cursor: "pointer", pointerEvents: "stroke" }}
-                onMouseEnter={() => setHovered(true)}
-                onMouseLeave={() => setHovered(false)}
-                onClick={(event) => {
-                    event.stopPropagation();
-                    onSelect();
-                }}
-                onContextMenu={(event) => {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    onContextMenu?.(event);
-                }}
-            />
-            {showVisual ? <path
-                d={pathD}
-                stroke={grouped && emphasized ? theme.connection.beam : theme.connection.stroke}
-                strokeDasharray={grouped ? imageBatchDashPattern().join(" ") : undefined}
-                strokeWidth={CANVAS_CONNECTION_STROKE_WIDTH}
-                vectorEffect="non-scaling-stroke"
-                strokeOpacity={0.8}
-                fill="none"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                style={{ pointerEvents: "none" }}
-            /> : null}
-            {showVisual ? <>
-                <circle cx={startX} cy={startY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
-                <circle cx={endX} cy={endY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
-            </> : null}
-            {showEmphasis && !grouped ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
-        </g>
-    );
-}, (previous, next) => previous.connection === next.connection && previous.from === next.from && previous.to === next.to && previous.active === next.active && previous.visualMode === next.visualMode && previous.hideVisual === next.hideVisual && previous.fromScrollTop === next.fromScrollTop && previous.toScrollTop === next.toScrollTop && previous.fromBatchScroll?.top === next.fromBatchScroll?.top && previous.fromBatchScroll?.left === next.fromBatchScroll?.left && previous.toBatchScroll?.top === next.toBatchScroll?.top && previous.toBatchScroll?.left === next.toBatchScroll?.left);
+        return (
+            <g>
+                {connection.screenSource && <title>{connection.screenSource}</title>}
+                {targetCell ? <title>{targetCell.clipped ? t("canvasA.connections.clippedHint", { label: targetCell.label }) : targetCell.label}</title> : null}
+                {targetCell?.clipped && !hideVisual && emphasized ? (
+                    <text x={endX + 8} y={endY - 8} fill={theme.node.text} fontSize={12} style={{ pointerEvents: "none" }}>
+                        {t("canvasA.connections.scrollToView", { label: targetCell.label })}
+                    </text>
+                ) : null}
+                <path
+                    data-connection-id={connection.id}
+                    d={pathD}
+                    stroke="transparent"
+                    strokeWidth="16"
+                    vectorEffect="non-scaling-stroke"
+                    fill="none"
+                    style={{ cursor: connection.screenSource ? "default" : "pointer", pointerEvents: "stroke" }}
+                    onMouseEnter={() => setHovered(true)}
+                    onMouseLeave={() => setHovered(false)}
+                    onClick={(event) => {
+                        if (connection.screenSource) return;
+                        event.stopPropagation();
+                        onSelect();
+                    }}
+                    onContextMenu={(event) => {
+                        if (connection.screenSource) return;
+                        event.preventDefault();
+                        event.stopPropagation();
+                        onContextMenu?.(event);
+                    }}
+                />
+                {showVisual ? (
+                    <path
+                        d={pathD}
+                        stroke={grouped && emphasized ? theme.connection.beam : theme.connection.stroke}
+                        strokeDasharray={grouped || connection.screenSource ? imageBatchDashPattern().join(" ") : undefined}
+                        strokeWidth={CANVAS_CONNECTION_STROKE_WIDTH}
+                        vectorEffect="non-scaling-stroke"
+                        strokeOpacity={0.8}
+                        fill="none"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        style={{ pointerEvents: "none" }}
+                    />
+                ) : null}
+                {showVisual ? (
+                    <>
+                        <circle cx={startX} cy={startY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+                        <circle cx={endX} cy={endY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
+                    </>
+                ) : null}
+                {showEmphasis && !grouped ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
+            </g>
+        );
+    },
+    (previous, next) =>
+        previous.connection === next.connection &&
+        previous.from === next.from &&
+        previous.to === next.to &&
+        previous.active === next.active &&
+        previous.visualMode === next.visualMode &&
+        previous.hideVisual === next.hideVisual &&
+        previous.fromScrollTop === next.fromScrollTop &&
+        previous.toScrollTop === next.toScrollTop &&
+        previous.fromBatchScroll?.top === next.fromBatchScroll?.top &&
+        previous.fromBatchScroll?.left === next.fromBatchScroll?.left &&
+        previous.toBatchScroll?.top === next.toBatchScroll?.top &&
+        previous.toBatchScroll?.left === next.toBatchScroll?.left,
+);
 
 const BEAM_LAYERS = [0.35, 0.6, 0.9, 1.2, CANVAS_CONNECTION_STROKE_WIDTH, 1.65, 1.9, 2.1].map((width, index) => ({
     length: 36 - index * 4,
@@ -107,22 +133,26 @@ export function CanvasConnectionBeam({ pathD, color }: { pathD: string; color: s
     // 前缘对齐，靠近头部的短层逐渐加宽、加深，形成圆头细尾的水滴轮廓。
     // 各层都沿原曲线行进，转弯时尾部自然贴线，底线宽度不受影响。
     // 统一周期为路径的三分之一，循环无跳帧；动画由 CSS 驱动，不逐帧更新 React。
-    return <g data-connection-beam aria-hidden="true" style={{ pointerEvents: "none" }}>
-        {BEAM_LAYERS.map(({ length, offset, width, opacity }) => <path
-            key={length}
-            className="canvas-connection-comet"
-            d={pathD}
-            pathLength={300}
-            stroke={color}
-            strokeWidth={width}
-            strokeOpacity={opacity}
-            strokeDasharray={`${length} ${100 - length}`}
-            strokeDashoffset={offset}
-            strokeLinecap="round"
-            fill="none"
-            style={{ "--canvas-beam-offset": `${offset}px`, strokeWidth: `calc(${width}px / var(--canvas-committed-scale, 1))` } as CSSProperties}
-        />)}
-    </g>;
+    return (
+        <g data-connection-beam aria-hidden="true" style={{ pointerEvents: "none" }}>
+            {BEAM_LAYERS.map(({ length, offset, width, opacity }) => (
+                <path
+                    key={length}
+                    className="canvas-connection-comet"
+                    d={pathD}
+                    pathLength={300}
+                    stroke={color}
+                    strokeWidth={width}
+                    strokeOpacity={opacity}
+                    strokeDasharray={`${length} ${100 - length}`}
+                    strokeDashoffset={offset}
+                    strokeLinecap="round"
+                    fill="none"
+                    style={{ "--canvas-beam-offset": `${offset}px`, strokeWidth: `calc(${width}px / var(--canvas-committed-scale, 1))` } as CSSProperties}
+                />
+            ))}
+        </g>
+    );
 }
 
 export function canvasConnectionPath(connection: CanvasConnection, from: CanvasNodeData, to: CanvasNodeData, fromScrollTop = 0, toScrollTop = 0, fromBatchScroll?: BatchScroll, toBatchScroll?: BatchScroll) {
@@ -149,8 +179,8 @@ export function activeConnectionPath(node: CanvasNodeData | undefined, handle: C
     if (parseBatchCellHandle(handle.handleId) && !nodeCell) return "";
     const startX = handle.handleType === "source" ? node.position.x + node.width : mouseWorld.x;
     const startY = handle.handleType === "source" ? connectionHandleY(node, handle.handleId, nodeScrollTop) : mouseWorld.y;
-    const endX = handle.handleType === "source" ? mouseWorld.x : nodeCell?.x ?? node.position.x;
-    const endY = handle.handleType === "source" ? mouseWorld.y : nodeCell?.y ?? connectionHandleY(node, handle.handleId, nodeScrollTop);
+    const endX = handle.handleType === "source" ? mouseWorld.x : (nodeCell?.x ?? node.position.x);
+    const endY = handle.handleType === "source" ? mouseWorld.y : (nodeCell?.y ?? connectionHandleY(node, handle.handleId, nodeScrollTop));
     // 悬停目标由卡片反馈；松手前的自由端始终跟随指针。
     const controlOffset = connectionCurveControlOffset(startX, endX);
     return `M ${startX} ${startY} C ${startX + controlOffset} ${startY}, ${endX - controlOffset} ${endY}, ${endX} ${endY}`;

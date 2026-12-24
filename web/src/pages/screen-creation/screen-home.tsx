@@ -23,7 +23,7 @@ import "./screen-home.css";
 
 type CanvasLibraryPage = Awaited<ReturnType<typeof listRemoteCanvasProjectsPage>>;
 
-const stepLabel = (project: ScreenHomeProject) => (project.screen?.step ? `第 ${project.screen.step} 步 · ${screenProjectSteps[project.screen.step - 1]}` : "历史项目");
+const stepLabel = (project: ScreenHomeProject) => (project.screen?.agentMode ? "Agent 对话" : project.screen?.step ? `第 ${project.screen.step} 步 · ${screenProjectSteps[project.screen.step - 1]}` : "历史项目");
 function compareRecentProjectIds(left: string, right: string) {
     // UTF-8 的字节顺序与 Unicode 码点顺序一致，保持与服务端分页顺序相同。
     for (let i = 0; i < Math.min(left.length, right.length); i++) {
@@ -96,7 +96,7 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
             if (!created.current) {
                 const draft = example ? await prepareScreenProjectExample(operation.current) : undefined;
                 if (!alive.current || getActiveUserScope() !== scope) return;
-                created.current = createScreenProject(name, draft);
+                created.current = createScreenProject(name, draft, agent);
             }
             await saveRemoteUserDataNow(created.current);
             if (alive.current && getActiveUserScope() === scope) openProject(created.current, agent);
@@ -134,7 +134,7 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
                         <Radio value={false}>分步创作</Radio>
                         <Radio value={true}>Agent 对话</Radio>
                     </Radio.Group>
-                    <p>{agent ? "和裸眼 3D Agent 讨论创意，确认画面参数后手动生成。" : "按步骤上传结构图、选择风格、描述画面并生成单帧。"}</p>
+                    <p>{agent ? "上传线稿或蒙版，跟随裸眼 3D 助手逐步完善画面，在对话中生成图片。" : "按步骤上传结构图、选择风格、描述画面并生成单帧。"}</p>
                 </fieldset>
                 <fieldset disabled={busy || Boolean(created.current)}>
                     <legend>起始素材</legend>

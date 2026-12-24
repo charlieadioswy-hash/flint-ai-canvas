@@ -1,12 +1,14 @@
 import { nanoid } from "nanoid";
+import { canonicalize } from "json-canonicalize";
 import { isIrregularScreenScene, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
-import { emptyScreenWorkflow, MAX_SCREEN_REFINEMENT_ROUNDS, screenRefinementRuns, type ScreenProjectDraft, type ScreenProjectWorkflow, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, MAX_SCREEN_REFINEMENT_ROUNDS, screenRefinementRuns, type ScreenAgentThread, type ScreenProjectDraft, type ScreenProjectWorkflow, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 
-export function createScreenProject(title: string, initialDraft?: ScreenProjectDraft): string {
+export function createScreenProject(title: string, initialDraft?: ScreenProjectDraft, agent = false): string {
     const name = title.trim();
     if (!name) throw new Error("请输入项目名称");
     const workflow = emptyScreenWorkflow();
+    if (agent) workflow.agentMode = true;
     if (initialDraft) workflow.drafts.main = initialDraft;
     return useCanvasStore.getState().importProject({
         title: name,
@@ -26,6 +28,22 @@ function editWorkflow(projectId: string, edit: (workflow: ScreenProjectWorkflow,
     const scene = project.creationScene;
     const workflow = edit(scene.workflow || emptyScreenWorkflow(), project);
     store.updateProject(project.id, { creationScene: { ...scene, workflow } });
+}
+
+export function setScreenAgentMode(projectId: string, agentMode: boolean, draft: ScreenProjectDraft) {
+    editWorkflow(projectId, (workflow, project) => ({
+        ...workflow,
+        // 旧画布仅在节点中保存了设置。首次启用对话时沿用刚从节点恢复的草稿。
+        drafts: project.creationScene?.workflow ? workflow.drafts : { main: draft },
+        agentMode,
+    }));
+}
+
+export function saveScreenAgentThread(projectId: string, draftId: string, thread: ScreenAgentThread, previous?: ScreenAgentThread) {
+    editWorkflow(projectId, (workflow) => {
+        if (!workflow.drafts[draftId] || canonicalize(workflow.agentThreads?.[draftId] ?? null) !== canonicalize(previous ?? null)) throw new Error("对话已在其他位置更新，请核对最新消息。");
+        return { ...workflow, agentThreads: { ...workflow.agentThreads, [draftId]: thread } };
+    });
 }
 
 export function updateScreenProjectDraft(projectId: string, draft: ScreenProjectDraft, draftId?: string) {
@@ -68,6 +86,17 @@ export function updateScreenProjectRefinement(projectId: string, baseVersionId: 
         const run = update(previous);
         if (run.rounds.length > MAX_SCREEN_REFINEMENT_ROUNDS || run.rounds.some((round, index) => round.round !== index + 1)) throw new Error(`精修轮次必须连续，最多 ${MAX_SCREEN_REFINEMENT_ROUNDS} 轮`);
         const refinements = { ...workflow.refinements, [baseVersionId]: run };
+        // 问答会改变消息数，但不会替换精修要求。用任务 ID 关联本次提交，避免恢复时清掉后来选的底图或新方案。
+        const owner = run.agent;
+        const thread = owner && workflow.agentThreads?.[owner.draftId];
+        const reference = thread?.refinement;
+        if (run.id && owner && thread && reference?.versionId === owner.sourceVersionId) {
+            if (previous?.id !== run.id && run.status === "running") {
+                workflow = { ...workflow, agentThreads: { ...workflow.agentThreads, [owner.draftId]: { ...thread, refinement: { ...reference, runId: run.id } } } };
+            } else if (run.status === "complete" && reference.runId === run.id) {
+                workflow = { ...workflow, agentThreads: { ...workflow.agentThreads, [owner.draftId]: { ...thread, refinement: undefined } } };
+            }
+        }
         if (!previous || previous.id === run.id) return { ...workflow, refinements };
         if (previous.status === "running") throw new Error("已有精修待完成，请继续现有任务");
         if ((previous.manual || previous.status === "awaiting-prompt") && !previous.rounds.length) return { ...workflow, refinements };

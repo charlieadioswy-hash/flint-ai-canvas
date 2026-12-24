@@ -34,6 +34,7 @@ export function summarizeScreenProject(project: CanvasProject): ScreenLibrarySum
     const draft = scene.workflow?.drafts[scene.workflow.activeDraftId];
     const versions = screenProjectVersionNodes(project).map((node) => ({ taskId: screenVersionId(node)!, storageKey: node.metadata!.storageKey!, createdAt: node.metadata!.taskCompletedAt || node.updatedAt }));
     return {
+        ...(scene.workflow?.agentMode ? { agentMode: true } : {}),
         step: draft?.step,
         versionCount: versions.length,
         recentVersions: versions.slice(0, 3).map((v, i) => ({ ...v, number: versions.length - i })),

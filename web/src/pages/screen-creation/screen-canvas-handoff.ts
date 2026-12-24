@@ -3,7 +3,7 @@ import { fitImageNodeSize } from "@/lib/canvas/canvas-node-size";
 import { createCanvasNode, isHiddenBatchChild } from "@/lib/canvas/canvas-project-domain";
 import { getCanvasNodesBounds, viewportForBounds, type CanvasViewportSize } from "@/lib/canvas/canvas-viewport";
 import { isIrregularScreenScene, screenResultPosition, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
-import { screenDraftImage, screenRefinementRoundId, screenRefinementRuns } from "@/lib/canvas/irregular-screen-workflow";
+import { screenDraftImage, screenRefinementVersions } from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import { CanvasNodeType, type CanvasNodeData } from "@/types/canvas";
 import type { ScreenCreationResult } from "./screen-creation-types";
@@ -19,26 +19,42 @@ export function ensureScreenCanvasResult(canvasId: string, result: ScreenCreatio
     if (!base || !result.storageKey) throw new Error("此版本已不可用，请重新选择版本");
 
     let target = base;
+    const added: CanvasNodeData[] = [];
     if (result.refinementBaseId) {
-        const run = screenRefinementRuns(creationScene.workflow, baseId).find((entry) => entry.id === result.refinementRunId);
-        const round = run?.rounds.find((entry) => screenRefinementRoundId(baseId, entry.round, run.id) === result.id);
-        const image = screenDraftImage(round?.image);
-        if (round?.outcome !== "accepted" || !image || image.storageKey !== result.storageKey) throw new Error("精修结果已变更，请重新选择通过校对的版本");
-        const existing = nodes.find((node) => node.type === CanvasNodeType.Image && node.metadata?.storageKey === image.storageKey);
-        if (existing) target = existing;
-        else {
+        const versions = new Map(screenRefinementVersions(creationScene.workflow, baseId).map((entry) => [entry.id, entry]));
+        const selected = versions.get(result.id);
+        if (!selected || selected.run.id !== result.refinementRunId || selected.round.outcome !== "accepted" || selected.round.image?.storageKey !== result.storageKey) throw new Error("精修结果已变更，请重新选择通过校对的版本");
+        // 可以从对话直接打开最后一次精修。沿实际底图补齐中间版，不带入同一单帧下的其他分支。
+        const chain = [selected];
+        let current = selected;
+        while (versions.delete(current.id)) {
+            const parent = versions.get(current.sourceVersionId);
+            if (!parent || parent.round.outcome !== "accepted" || parent.round.image?.storageKey !== current.source.storageKey) break;
+            chain.push(parent);
+            current = parent;
+        }
+        for (const entry of chain.reverse()) {
+            const image = screenDraftImage(entry.round.image)!;
+            const occupied = [...nodes, ...added];
+            const existing = occupied.find((node) => node.type === CanvasNodeType.Image && node.metadata?.storageKey === image.storageKey);
+            if (existing) {
+                target = existing;
+                continue;
+            }
             // 精修记录由 workflow 管理，普通图片节点不继承任务或版本标识，避免重复计入单帧历史。
-            const node = createCanvasNode(CanvasNodeType.Image, base.position, {
+            const node = createCanvasNode(CanvasNodeType.Image, target.position, {
                 status: "success",
                 storageKey: image.storageKey,
                 naturalWidth: image.width,
                 naturalHeight: image.height,
                 bytes: image.bytes,
                 mimeType: image.mimeType,
-                prompt: round.editPrompt,
+                prompt: entry.round.editPrompt,
             });
             const display = fitImageNodeSize(image.width, image.height);
-            target = { ...node, ...display, position: screenResultPosition(base, nodes, display), title: "异形屏 · " + (versionLabel || "精修图") };
+            const label = entry === selected && versionLabel ? versionLabel : "精修图 · 第 " + entry.runNumber + " 次";
+            target = { ...node, ...display, position: screenResultPosition(target, occupied, display), title: "异形屏 · " + label };
+            added.push(target);
         }
     } else if (base.metadata?.storageKey !== result.storageKey) throw new Error("单帧结果已变更，请重新选择版本");
 
@@ -46,7 +62,6 @@ export function ensureScreenCanvasResult(canvasId: string, result: ScreenCreatio
     const bounds = getCanvasNodesBounds([getCollapsedParentFrame(visible, nodes) || visible]);
     const area = size ?? (typeof window !== "undefined" ? { width: window.innerWidth, height: window.innerHeight } : undefined);
     const viewport = bounds && area && area.width > 0 && area.height > 0 ? viewportForBounds(bounds, area) : undefined;
-    const inserted = !nodes.includes(target);
-    if (inserted || viewport) store.updateProject(canvasId, { ...(inserted && { nodes: [...nodes, target] }), ...(viewport && { viewport }) });
+    if (added.length || viewport) store.updateProject(canvasId, { ...(added.length && { nodes: [...nodes, ...added] }), ...(viewport && { viewport }) });
     return target;
 }

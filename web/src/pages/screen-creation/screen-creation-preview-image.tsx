@@ -7,15 +7,16 @@ type ScreenCreationPreviewImageProps = Omit<ImgHTMLAttributes<HTMLImageElement>,
     src: string;
     storageKey?: string;
     fallback: ReactNode;
+    loadingFallback?: ReactNode;
     eager?: boolean;
     variant?: ResourceAccessVariant;
 };
 
 // Unsaved files belong to this form's session, while saved images need resource
 // authorization and URL refresh through the shared media component.
-export function ScreenCreationPreviewImage({ storageKey, src, eager, variant, ...props }: ScreenCreationPreviewImageProps) {
+export function ScreenCreationPreviewImage({ storageKey, src, eager, variant, loadingFallback, ...props }: ScreenCreationPreviewImageProps) {
     if (!storageKey && src.startsWith("blob:")) return <LocalPreviewImage key={src} src={src} {...props} />;
-    return <CachedResourceImage storageKey={storageKey} src={src.startsWith("blob:") ? "" : src} eager={eager} variant={variant} {...props} />;
+    return <CachedResourceImage storageKey={storageKey} src={src.startsWith("blob:") ? "" : src} eager={eager} variant={variant} loadingFallback={loadingFallback} {...props} />;
 }
 
 function LocalPreviewImage({ src, fallback, onError, ...props }: Omit<ScreenCreationPreviewImageProps, "storageKey" | "eager">) {

@@ -72,10 +72,11 @@ export async function prepareScreenUV(file: File) {
     }
 }
 
-export async function prepareScreenDisplayMask(file: File, originalUV: Dimensions, control: Dimensions): Promise<ScreenImage> {
+export async function prepareScreenDisplayMask(file: File, originalUV?: Dimensions, workingSize?: Dimensions): Promise<ScreenImage> {
     const { bitmap } = await decode(file, true);
     try {
-        if (!(bitmap.width === control.width && bitmap.height === control.height) && !screenDisplayAspectMatches(bitmap, originalUV)) {
+        const control = workingSize || screenWorkSize(bitmap);
+        if (originalUV && !(bitmap.width === control.width && bitmap.height === control.height) && !screenDisplayAspectMatches(bitmap, originalUV)) {
             throw new Error("显示范围蒙版须与线稿图使用同一画幅比例，请上传已对齐的 PNG。");
         }
         const ctx = workingCanvas(bitmap, control, false);

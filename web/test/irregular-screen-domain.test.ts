@@ -4,7 +4,17 @@ import { buildNodeGenerationContext } from "../src/components/canvas/canvas-node
 import { resolveCanvasControlNetInputs } from "../src/lib/canvas/controlnet";
 import { switchControlNetPreprocessor } from "../src/lib/canvas/controlnet-options";
 import { readNodeGenerationSpec } from "../src/lib/canvas/generation-contract";
-import { buildIrregularScreenTemplate, irregularScreenContentRect, isIrregularScreenScene, resolveIrregularScreenOutputSize, type IrregularScreenTemplateInput } from "../src/lib/canvas/irregular-screen-domain";
+import { applyScreenGenerationCompletion, emptyScreenWorkflow } from "../src/lib/canvas/irregular-screen-workflow";
+import {
+    screenDisplayConnections,
+    screenSourceNodes,
+    retainScreenResultBeforeReplace,
+    buildIrregularScreenTemplate,
+    irregularScreenContentRect,
+    isIrregularScreenScene,
+    resolveIrregularScreenOutputSize,
+    type IrregularScreenTemplateInput,
+} from "../src/lib/canvas/irregular-screen-domain";
 import { defaultImageCapabilityConfig } from "../src/lib/model-capabilities";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 
@@ -21,6 +31,46 @@ function input() {
 }
 
 describe("irregular screen canvas template", () => {
+    test("对话来源按资源和用途复用，替换风格时保留历史成图连线，不作为普通生图参考", () => {
+        const args = input();
+        const styleA = { ...args.controlImage, storageKey: "resource:style-A" };
+        const styleB = { ...styleA, storageKey: "resource:style-B" };
+        const sources = { line: args.controlImage, mask: args.outputMask, style: styleA };
+        const nodes = screenSourceNodes([], sources);
+        const line = nodes[0];
+        line.position = { x: 10, y: 23 };
+        line.width = 480;
+        expect(screenSourceNodes(nodes, sources)).toEqual([]);
+        const template = buildIrregularScreenTemplate({ ...args, existingProject: { nodes, connections: [] } });
+        expect(template.nodes).toHaveLength(4);
+        expect(template.nodes[0]).toEqual(line);
+        const generator = template.nodes.find((item) => item.id === template.generationNodeId)!;
+        const workflow = emptyScreenWorkflow();
+        const draft = { ...workflow.drafts.main, uv: args.controlImage, mask: args.outputMask, styleReference: styleA, completedSteps: [] };
+        workflow.drafts.main = draft;
+        const snapshot = { draftId: "main", agentMessageCount: 0, draft, prompt: args.prompt, modelLabel: "F.1", createdAt: "2026-01-01" };
+        generator.metadata = { ...generator.metadata, taskId: "1", assetId: "art1", storageKey: "resource:art1", status: "success", screenVersionSnapshot: snapshot };
+        const completed = applyScreenGenerationCompletion({ ...template.creationScene, workflow }, template.nodes);
+        expect(completed.workflow?.drafts.main).toMatchObject({ step: 1, completedSteps: [], selectedVersionId: "1" });
+        const v1 = retainScreenResultBeforeReplace(generator, template.nodes)!;
+        const [nextStyle] = screenSourceNodes(template.nodes, { style: styleB });
+        const next = buildIrregularScreenTemplate({ ...args, existingProject: { ...template, nodes: [...template.nodes, nextStyle, v1] } });
+        const v2 = next.nodes.find((item) => item.id === next.generationNodeId)!;
+        v2.metadata = { ...v2.metadata, taskId: "2", screenVersionSnapshot: { ...snapshot, draft: { ...draft, styleReference: styleB } } };
+        expect(next.connections).toHaveLength(2);
+        expect(buildNodeGenerationContext(v2.id, next.nodes, next.connections, args.prompt, [], true).referenceImages).toEqual([]);
+        const visible = screenDisplayConnections(next.nodes, next.connections);
+        const links = (id: string) =>
+            visible
+                .filter((edge) => edge.toNodeId === id)
+                .map((edge) => edge.fromNodeId)
+                .sort();
+        expect(links(v1.id)).toEqual(nodes.map((node) => node.id).sort());
+        expect(links(v2.id)).toEqual([line.id, nodes[1].id, nextStyle.id].sort());
+        expect(visible.find((edge) => edge.fromNodeId === nextStyle.id)?.screenSource).toBe("风格参考");
+        expect(screenDisplayConnections(next.nodes, visible)).toBe(visible);
+    });
+
     test("ControlNet Inpaint binds its own region without enabling local repaint", () => {
         const controlParameters = switchControlNetPreprocessor(input().controlParameters, "inpaint_only");
         const template = buildIrregularScreenTemplate({ ...input(), controlParameters });

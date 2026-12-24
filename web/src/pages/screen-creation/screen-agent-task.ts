@@ -1,15 +1,30 @@
 import { nanoid } from "nanoid";
 import { screenProductionStyles, screenSceneDescription, screenStyleTags, type ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
-import { screenProjectSteps, type ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
+import { screenProjectSteps, type ScreenAgentMessage, type ScreenAgentOptionalStep, type ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
 import { modelCompatibilityError, modelPromptLengthError } from "@/lib/model-selection";
 import { parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
 import { ApiError } from "@/services/api/request";
 import { findGenerationTaskByClientOperation, isGenerationTaskTerminalError, waitForGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import type { AiConfig } from "@/stores/use-config-store";
-import { prepareScreenTextReferences, screenPromptOptimizationRequirements, type ScreenPromptReference } from "./screen-wizard-prompt-task";
+import { prepareScreenTextReferences, screenPromptOptimizationRequirements, type ScreenChatReference } from "./screen-wizard-prompt-task";
+import type { screenAgentSettings } from "./screen-agent-settings";
+import type { ScreenAgentStage } from "./screen-agent-guide";
 
-export type ScreenAgentMessage = { role: "user" | "assistant"; text: string; proposal?: Partial<ScreenWizardFields> };
-export type ScreenAgentReply = { reply: string; patch: Partial<ScreenWizardFields>; nextStep?: ScreenProjectStep };
+export type { ScreenAgentMessage };
+export type ScreenAgentReply = {
+    reply: string;
+    patch: Partial<ScreenWizardFields>;
+    intent?: "answer" | "suggest" | "update" | "generate" | "refine";
+    editPrompt?: string;
+    editMode?: "detail" | "composition";
+    base?: "draft" | "suggestion" | "refinement";
+    targetVersion?: string;
+    askFor?: ScreenAgentMessage["askFor"];
+    settings?: unknown;
+    offerGeneration?: boolean;
+    nextStep?: ScreenProjectStep;
+};
+export type ScreenAgentContext = { stage: ScreenAgentStage; question?: string; suggestion?: Partial<ScreenWizardFields>; settings: ReturnType<typeof screenAgentSettings> };
 export type ScreenAgentReceipt = { clientOperationId: string; taskId?: string; step: number };
 
 export class ScreenAgentPendingError extends Error {
@@ -26,16 +41,23 @@ export type ScreenAgentTurnInput = {
     model: string;
     projectId?: string;
     retry?: ScreenAgentReceipt;
+    onReceipt?: (receipt: ScreenAgentReceipt) => void;
     message: string;
     history?: readonly ScreenAgentMessage[];
     fields: ScreenWizardFields;
     step: number;
     hasStructure: boolean;
+    question?: string;
+    skipped?: readonly ScreenAgentOptionalStep[];
+    maskOnly?: boolean;
     hasImage: boolean;
     hasMask?: boolean;
     hasSubject?: boolean;
     hasStyleReference?: boolean;
-    references?: readonly ScreenPromptReference[];
+    references?: readonly ScreenChatReference[];
+    context?: ScreenAgentContext;
+    version?: string;
+    refinement?: { referenced: boolean; prompt?: string; editMode?: "detail" | "composition"; unavailable?: string; original?: { fields: ScreenWizardFields; maskOnly: boolean } };
     signal: AbortSignal;
 };
 
@@ -54,8 +76,10 @@ function parseScreenAgentReply(text: string): ScreenAgentReply {
     } catch {
         throw invalid;
     }
-    if (!isObject(result) || typeof result.reply !== "string" || !result.reply.trim() || !isObject(result.patch)) throw invalid;
-    const { patch: proposed, nextStep } = result;
+    if (!isObject(result) || typeof result.reply !== "string" || !result.reply.trim()) throw invalid;
+    // 纯咨询可能只返回 reply。缺少 patch 表示没有草稿改动，显式提供的内容仍须完整校验。
+    const { patch: proposed = {}, nextStep } = result;
+    if (!isObject(proposed)) throw invalid;
     const patch: Partial<ScreenWizardFields> = {};
     for (const key of textFields) {
         const value = proposed[key];
@@ -75,7 +99,34 @@ function parseScreenAgentReply(text: string): ScreenAgentReply {
     }
     if (Object.keys(patch).length !== Object.keys(proposed).length) throw invalid;
     if (nextStep !== undefined && (typeof nextStep !== "number" || !Number.isInteger(nextStep) || nextStep < 1 || nextStep > screenProjectSteps.length)) throw invalid;
-    return { reply: result.reply.trim(), patch, nextStep: nextStep as ScreenProjectStep | undefined };
+    const { intent, base, settings, editPrompt, editMode, targetVersion, askFor } = result;
+    if (askFor !== undefined && askFor !== "scene" && askFor !== "style" && askFor !== "composition" && askFor !== "lighting") throw invalid;
+    if (intent !== undefined && intent !== "answer" && intent !== "suggest" && intent !== "update" && intent !== "generate" && intent !== "refine") throw invalid;
+    if (askFor !== undefined && (intent === "generate" || intent === "refine")) throw new Error("助手同时返回了追问和出图指令，本轮未提交图片，草稿未修改。请重新发送。");
+    if (base !== undefined && base !== "draft" && base !== "suggestion" && base !== "refinement") throw invalid;
+    if (intent === "refine" || base === "refinement" || editPrompt !== undefined || editMode !== undefined || targetVersion !== undefined) {
+        if (Object.keys(patch).length || (intent !== "refine" && intent !== "suggest")) throw invalid;
+        if (typeof targetVersion !== "string" || !targetVersion.trim()) throw new Error("助手未指定精修底图版本，本轮未提交图片，草稿未修改。请核对「引用精修」的底图后重新发送。");
+        if (base === "refinement") {
+            if (intent !== "refine" || editPrompt !== undefined || editMode !== undefined) throw invalid;
+        } else {
+            if (base !== undefined || typeof editPrompt !== "string" || !editPrompt.trim()) throw invalid;
+            if (editMode !== undefined && editMode !== "detail" && editMode !== "composition") throw invalid;
+        }
+    }
+    if (settings !== undefined && intent !== "update" && intent !== "generate" && (!isObject(settings) || Object.keys(settings).length)) throw invalid;
+    return {
+        reply: result.reply.trim(),
+        patch,
+        intent,
+        ...(typeof editPrompt === "string" && { editPrompt: editPrompt.trim(), editMode: editMode ?? "detail" }),
+        ...(typeof targetVersion === "string" && { targetVersion: targetVersion.trim() }),
+        ...(askFor && { askFor }),
+        base,
+        ...(settings !== undefined && { settings }),
+        ...(typeof result.offerGeneration === "boolean" && { offerGeneration: result.offerGeneration }),
+        nextStep: nextStep as ScreenProjectStep | undefined,
+    };
 }
 
 export async function runScreenAgentTurn(input: ScreenAgentTurnInput, run = runBackendGenerationTask): Promise<ScreenAgentReply> {
@@ -110,11 +161,18 @@ export async function runScreenAgentTurn(input: ScreenAgentTurnInput, run = runB
         fields: { ...fields, space: screenSceneDescription(fields), finish: undefined },
         step,
         hasStructure: input.hasStructure,
+        currentQuestion: input.question,
+        skipped: input.skipped,
+        suggestion: input.context?.suggestion,
+        settings: input.context?.settings,
+        version: input.version,
+        refinement: input.refinement,
+        maskOnly: input.maskOnly,
         hasImage: input.hasImage,
         hasMask: input.hasMask,
         hasSubject: input.hasSubject,
         hasStyleReference: input.hasStyleReference,
-        attachments: references.map(({ role }) => role),
+        attachments: references.map(({ role, source }) => (source ? source + ":" + role : role)),
         productionStyles: screenProductionStyles,
         typeStyles: screenStyleTags,
     });
@@ -124,18 +182,34 @@ export async function runScreenAgentTurn(input: ScreenAgentTurnInput, run = runB
     signal.throwIfAborted();
     let task: GenerationTask | undefined;
     let result: BackendGenerationResult;
+    // 离开页面会取消本地等待。先记下提交标识，拿到任务 ID 后再切换到按 ID 续查。
+    if (!input.retry) input.onReceipt?.({ clientOperationId, step });
     try {
         result = await run({
             projectId: input.projectId,
             clientOperationId,
             onTaskUpdate: (update) => {
+                if (!signal.aborted && update.id !== task?.id) input.onReceipt?.({ clientOperationId, step, taskId: update.id });
                 task = update;
             },
             mode: "text",
             config,
             prompt,
             // 用户可以在采用前追问某个细节。历史建议保留在助手消息中，不合并进当前草稿。
-            textHistory: input.history?.map(({ role, text, proposal }) => ({ role, content: role === "assistant" && proposal ? JSON.stringify({ reply: text, patch: proposal }) : text })),
+            textHistory: input.history
+                ?.flatMap(({ role, text, proposal, question, incomplete, referenceLabel }) => {
+                    if (incomplete) return [];
+                    let content = text;
+                    if (role === "user" && referenceLabel) content = JSON.stringify({ message: text, referenceLabel });
+                    if (role === "assistant" && proposal) content = JSON.stringify({ reply: text, patch: proposal });
+                    return question && role === "user"
+                        ? [
+                              { role: "assistant" as const, content: question },
+                              { role, content },
+                          ]
+                        : [{ role, content }];
+                })
+                .slice(-12),
             referenceImages,
             streamText: false,
             signal,

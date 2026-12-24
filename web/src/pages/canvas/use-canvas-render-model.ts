@@ -8,6 +8,7 @@ import { buildCanvasNodeMentionReferenceMap, buildCanvasResourceReferences, buil
 import { reuseCanvasReferenceListMap, reuseCanvasReferenceMap } from "@/lib/canvas/canvas-reference-stability";
 import { buildSkillMentionReferences } from "@/lib/canvas/canvas-skill-mentions";
 import { buildCanvasConnectionIndex, type CanvasIndexedConnection } from "@/lib/canvas/canvas-connection-index";
+import { screenDisplayConnections, type IrregularScreenScene } from "@/lib/canvas/irregular-screen-domain";
 import { retainCanvasLayoutNodes } from "@/lib/canvas/canvas-layout-snapshot";
 import { buildCanvasSpatialIndex, canvasNodeBounds, type CanvasSpatialBounds, type CanvasSpatialIndex } from "@/lib/canvas/canvas-spatial-index";
 import { canvasOverviewMode, resolveCanvasNodeLOD, type CanvasNodeRenderLOD } from "@/lib/canvas/canvas-node-lod";
@@ -21,6 +22,7 @@ import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type Contex
 type DragPreview = { x: number; y: number; nodeIds: Set<string> } | null;
 
 type UseCanvasRenderModelOptions = {
+    screenProject?: IrregularScreenScene;
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
     assets: Asset[];
@@ -51,6 +53,7 @@ type UseCanvasRenderModelOptions = {
 };
 
 export function useCanvasRenderModel({
+    screenProject,
     nodes,
     connections,
     assets,
@@ -269,20 +272,21 @@ export function useCanvasRenderModel({
                 }),
         [nodeById, renderHiddenNodeIds, selectedNodeIds],
     );
+    const visibleLinks = useMemo(() => (screenProject ? screenDisplayConnections(semanticNodes, connections, screenProject.workflow) : connections), [screenProject, semanticNodes, connections]);
     const relatedHighlight = useMemo(() => {
         const nodeIds = new Set<string>();
         const connectionIds = new Set<string>();
         if (!activeNodeId) return { nodeIds, connectionIds };
         nodeIds.add(activeNodeId);
-        connections.forEach((connection) => {
+        visibleLinks.forEach((connection) => {
             if (connection.fromNodeId !== activeNodeId && connection.toNodeId !== activeNodeId) return;
             connectionIds.add(connection.id);
             nodeIds.add(connection.fromNodeId);
             nodeIds.add(connection.toNodeId);
         });
         return { nodeIds, connectionIds };
-    }, [activeNodeId, connections]);
-    const connectionSpatialIndex = useMemo(() => buildCanvasConnectionIndex(layoutNodes, connections), [connections, layoutNodes]);
+    }, [activeNodeId, visibleLinks]);
+    const connectionSpatialIndex = useMemo(() => buildCanvasConnectionIndex(layoutNodes, visibleLinks), [visibleLinks, layoutNodes]);
     const displayConnections = useMemo(() => {
         const candidateById = new Map<string, CanvasIndexedConnection>();
         connectionSpatialIndex.index.query(renderBounds.retain, CANVAS_MAX_RENDERED_CONNECTIONS).forEach((display) => candidateById.set(display.connection.id, display));

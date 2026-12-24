@@ -43,12 +43,12 @@ func TestScreenLibrarySummaryDateOnlyImportAmongFourVersions(t *testing.T) {
 
 func TestScreenLibrarySummaryUsesSuccessfulTasksAndBranchDraft(t *testing.T) {
 	var scene screenLibraryScene
-	if err := json.Unmarshal([]byte(`{"nodeIds":{"controlImage":"uv","generation":"active"},"workflow":{"activeDraftId":"from-2","drafts":{"main":{"step":1},"from-2":{"step":4,"uv":{"storageKey":"resource:draft-uv"}}}}}`), &scene); err != nil {
+	if err := json.Unmarshal([]byte(`{"nodeIds":{"controlImage":"uv","generation":"active"},"workflow":{"agentMode":true,"activeDraftId":"from-2","drafts":{"main":{"step":1},"from-2":{"step":4,"uv":{"storageKey":"resource:draft-uv"}}}}}`), &scene); err != nil {
 		t.Fatal(err)
 	}
 	uv := map[string]any{"id": "uv", "type": "image", "metadata": map[string]any{"storageKey": "resource:old-uv"}}
 	empty := summarizeScreenScene(scene, []map[string]any{uv})
-	if empty.Step != 4 || empty.CoverKey != "resource:draft-uv" || empty.VersionCount != 0 || len(empty.RecentVersions) != 0 {
+	if !empty.AgentMode || empty.Step != 4 || empty.CoverKey != "resource:draft-uv" || empty.VersionCount != 0 || len(empty.RecentVersions) != 0 {
 		t.Fatalf("empty draft summary = %+v", empty)
 	}
 	nodes := []map[string]any{uv}

@@ -9,6 +9,8 @@ import {
     parseIrregularScreenOutputSize,
     retainScreenResultBeforeReplace,
     screenTextGenerationSpec,
+    screenSourceNodes,
+    type ScreenSources,
     type IrregularScreenImage,
     type IrregularScreenTemplateInput,
 } from "@/lib/canvas/irregular-screen-domain";
@@ -137,6 +139,23 @@ async function frameScreenInputs(input: ScreenCanvasInput, scope: string, signal
     const controlImage = needsPadding ? await frameImage(uv, "uv", workingStructure?.controlBlob) : uv;
     const outputMask = needsPadding && region ? await frameImage(region, "mask", workingStructure?.maskBlob) : region;
     return { ...input, controlImage, outputMask };
+}
+
+export async function saveScreenSources(id: string, sources: ScreenSources, signal: AbortSignal) {
+    const scope = getActiveUserScope();
+    const store = useCanvasStore.getState();
+    const project = store.openProject(id);
+    if (!project || !isIrregularScreenScene(project.creationScene)) throw new Error("找不到异形屏项目");
+    const added = screenSourceNodes(project.nodes, sources);
+    if (!added.length) return;
+    for (const node of added) {
+        const asset = await ensureCanvasNodeAsset({ canvasId: id, node, source: "canvas-upload", signal });
+        assertScope(scope, signal);
+        node.metadata = { ...node.metadata, assetId: asset.assetId };
+    }
+    const current = store.openProject(id);
+    if (!current || (current.nodes !== project.nodes && canonicalize(current.nodes) !== canonicalize(project.nodes))) throw new Error("画布已更新，请重新核对素材");
+    store.updateProject(id, { nodes: [...current.nodes, ...added] });
 }
 
 export async function saveScreenCanvas(id: string, input: ScreenCanvasInput, signal?: AbortSignal) {

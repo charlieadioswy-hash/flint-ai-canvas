@@ -1,6 +1,7 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import { AxiosError } from "axios";
 import { emptyScreenWizardFields } from "../src/lib/canvas/irregular-screen-fields";
+import { screenChatImages } from "../src/pages/screen-creation/screen-agent-action";
 import { runScreenAgentTurn, ScreenAgentPendingError, type ScreenAgentTurnInput } from "../src/pages/screen-creation/screen-agent-task";
 import { ScreenPromptTooLongError } from "../src/pages/screen-creation/screen-wizard-prompt-optimization";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, type ScreenPromptReference } from "../src/pages/screen-creation/screen-wizard-prompt-task";
@@ -59,7 +60,7 @@ test("裸眼 3D 助手沿用文本任务和当前草稿，附件顺序与用途�
     const patch = { productionStyle: "3D卡通", styleTags: ["动物", " 海底 ", "动物"], action: "腾跃", subject: "海豚", atmosphere: "欢乐", pop: true };
     const text = "```json\n" + JSON.stringify({ reply: "建议海豚跃出内框。", patch, nextStep: 4 }) + "\n```";
     const task: GenerationTask = { id: "text-task", type: "canvas_text", status: "queued", prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
-    const result = await runScreenAgentTurn({ ...chat, model: visionPair, references }, (options) =>
+    const result = await runScreenAgentTurn({ ...chat, model: visionPair, references, question: "希望采用哪种制作风格？", maskOnly: true }, (options) =>
         runBackendGenerationTask(options, {
             createId: () => "other-id",
             createTask: async (request) => {
@@ -74,7 +75,7 @@ test("裸眼 3D 助手沿用文本任务和当前草稿，附件顺序与用途�
                         textHistory: [{ role: "assistant", content: JSON.stringify({ reply: "建议采用明亮的背景。", patch: { lighting: "午后日光" } }) }],
                     },
                 });
-                expect(JSON.parse(request.prompt)).toMatchObject({ fields: { scene: "海洋馆", lighting: "" }, step: 3, message: chat.message, attachments: ["subject", "style"], hasImage: false });
+                expect(JSON.parse(request.prompt)).toMatchObject({ fields: { scene: "海洋馆", lighting: "" }, step: 3, currentQuestion: "希望采用哪种制作风格？", maskOnly: true, message: chat.message, attachments: ["subject", "style"], hasImage: false });
                 return task;
             },
             waitTask: async () => ({ ...task, status: "succeeded", resultJson: JSON.stringify({ text }) }),
@@ -99,9 +100,10 @@ async function pendingReceipt(turn: Promise<unknown>) {
 }
 
 test("Agent 轮询断网后按任务 ID 读取，不重发、不重新准备参考图", async () => {
+    const onReceipt = mock();
     const createTask = mock(async (_request: CreateTaskInput) => agentTask);
     const prepare = mock(async () => ({ storageKey: "resource:uv", url: "", width: 960, height: 720 }));
-    const input = { ...chat, model: vision, references: [{ role: "structure" as const, prepare }] };
+    const input = { ...chat, model: vision, references: [{ role: "structure" as const, prepare }], onReceipt };
     const retry = await pendingReceipt(
         runScreenAgentTurn(input, (options) =>
             runBackendGenerationTask(options, {
@@ -114,6 +116,7 @@ test("Agent 轮询断网后按任务 ID 读取，不重发、不重新准备参�
         ),
     );
     expect(retry.taskId).toBe(agentTask.id);
+    expect(onReceipt.mock.calls.map(([receipt]) => receipt)).toEqual([{ clientOperationId: retry.clientOperationId, step: chat.step }, retry]);
     expect(retry.clientOperationId).toBeTruthy();
     expect(createTask.mock.calls[0][0].clientOperationId).toBe(retry.clientOperationId);
     const wait = spyOn(taskCenter, "waitForGenerationTask").mockRejectedValueOnce(new Error("再次断网")).mockResolvedValue(agentResult);
@@ -226,10 +229,163 @@ test("已失败或回复无效的 Agent 任务不再要求续查", async () => {
     }
 });
 
+test("咨询蒙版匹配度时仅返回 reply 也能展示，续读不再请求模型，历史包含对应的逐项提问", async () => {
+    const reply = "对照线稿，建议在折角附近留出余量。\n要我修改构图吗？";
+    const text = JSON.stringify({ reply });
+    const history = [
+        { role: "user" as const, question: "希望采用哪种制作风格？", text: "3D卡通" },
+        { role: "user" as const, text: "未成功的输入", incomplete: true as const },
+    ];
+    const run = mock(async () => ({ text }));
+    const expected = { reply, patch: {} };
+    expect(await runScreenAgentTurn({ ...chat, history, message: "帮我检查和蒙版的匹配程度" }, run)).toEqual(expected);
+    expect(run).toHaveBeenCalledWith(
+        expect.objectContaining({
+            textHistory: [
+                { role: "assistant", content: history[0].question },
+                { role: "user", content: "3D卡通" },
+            ],
+        }),
+    );
+    const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValueOnce({ ...agentTask, status: "succeeded", resultJson: JSON.stringify({ text }) });
+    try {
+        expect(await runScreenAgentTurn({ ...chat, retry: { clientOperationId: "existing", taskId: agentTask.id, step: 4 } }, run)).toEqual(expected);
+        expect(run).toHaveBeenCalledTimes(1);
+    } finally {
+        wait.mockRestore();
+    }
+});
+
+test.each(["V01", "V02 · 精修 1"])("追问历史引用时把版本 %s 连同用户原话发给模型，不改变本轮底图", async (referenceLabel) => {
+    const history = [
+        { role: "user" as const, referenceLabel, text: "这张光线如何？" },
+        { role: "assistant" as const, text: "略暗。" },
+        { role: "user" as const, referenceLabel: "V03", text: "中断的消息", incomplete: true as const },
+    ];
+    await runScreenAgentTurn({ ...chat, history, version: "V04", message: "调亮刚才问的那张" }, async (request) => {
+        expect(JSON.parse(request.prompt).version).toBe("V04");
+        expect(request.textHistory).toEqual([
+            { role: "user", content: JSON.stringify({ message: history[0].text, referenceLabel }) },
+            { role: "assistant", content: "略暗。" },
+        ]);
+        return { text: JSON.stringify({ intent: "answer", reply: "请重新引用对应版本。" }) };
+    });
+});
+
+test("改图对话优先看到成图和结构，保留主体参考名额，不把成图用作生图输入", async () => {
+    const structure = { role: "structure" as const, image: { storageKey: "resource:line", url: "", width: 960, height: 720 } };
+    const mask = { ...structure.image, storageKey: "resource:mask" };
+    const result = { ...structure.image, storageKey: "resource:v02", id: "second", bytes: 500 };
+    const images = (maxImages: number, maxImageBytes = 1024) => screenChatImages([structure], result, mask, { maxImages, maxImageBytes });
+    expect(images(3).map((item) => item.role)).toEqual(["result", "structure", "mask"]);
+    expect(images(1).map((item) => item.role)).toEqual(["result"]);
+    expect(images(1, 200).map((item) => item.role)).toEqual(["structure"]);
+    expect(images(2, 200).map((item) => item.role)).toEqual(["structure", "mask"]);
+    expect(screenChatImages([structure], undefined, mask, { maxImages: 1, maxImageBytes: 1024 }).map((item) => item.role)).toEqual(["structure"]);
+    expect(screenChatImages([structure], undefined, { ...mask, bytes: 1025 }, { maxImages: 2, maxImageBytes: 1024 }).map((item) => item.role)).toEqual(["structure"]);
+    expect(screenChatImages([{ ...structure, role: "subject" }], result, mask, { maxImages: 1, maxImageBytes: 1024 }).map((item) => item.role)).toEqual(["subject"]);
+    const references = images(2).map(({ role, image }) => ({ role, prepare: async () => image }));
+    const response = { intent: "generate", base: "suggestion", reply: "按当前建议生成。", settings: { steps: 26 } };
+    const run = mock(async (options: Parameters<typeof runBackendGenerationTask>[0]) => {
+        expect(options.mode).toBe("text");
+        expect(JSON.parse(options.prompt)).toMatchObject({ version: "V02", attachments: ["result", "structure"] });
+        expect(options.referenceImages?.map((item) => item.storageKey)).toEqual(["resource:v02", "resource:line"]);
+        return { text: JSON.stringify(response) };
+    });
+    expect(await runScreenAgentTurn({ ...chat, model: visionPair, references, version: "V02", hasImage: true }, run)).toMatchObject(response);
+});
+
+test("追问和付费动作互斥，初次提交与续读都拒绝冲突响应", async () => {
+    for (const action of [{ intent: "generate" }, { intent: "refine", targetVersion: "V01", editPrompt: "改变光影" }, { intent: "refine", targetVersion: "V01", base: "refinement" }]) {
+        const text = JSON.stringify({ ...action, askFor: "lighting", reply: "需要什么光线？", patch: {} });
+        await expect(runScreenAgentTurn(chat, async () => ({ text }))).rejects.toThrow("追问和出图指令");
+        const wait = spyOn(taskCenter, "waitForGenerationTask").mockResolvedValueOnce({ ...agentResult, resultJson: JSON.stringify({ text }) });
+        try {
+            await expect(runScreenAgentTurn({ ...chat, retry: { clientOperationId: "existing", taskId: agentTask.id, step: 4 } })).rejects.toThrow("追问和出图指令");
+        } finally {
+            wait.mockRestore();
+        }
+    }
+});
+
+test("精修识别绑定底图，禁止同时覆盖草稿、切换其他模型或混用生成指令", async () => {
+    const refinement = { referenced: true, prompt: "保留楼梯" };
+    const reply = { intent: "refine", targetVersion: "V01", reply: "微调光影。", editMode: "detail", editPrompt: "保留楼梯，水面提亮", patch: {} };
+    const response = await runScreenAgentTurn({ ...chat, version: "V01", hasImage: true, refinement }, async (options) => {
+        expect(JSON.parse(options.prompt)).toMatchObject({ version: "V01", refinement });
+        return { text: JSON.stringify(reply) };
+    });
+    expect(response).toMatchObject(reply);
+    for (const invalid of [
+        { editPrompt: "" },
+        { editMode: "free" },
+        { intent: "generate" },
+        { settings: { refinementModel: "edit" } },
+        { patch: { lighting: "冷光" } },
+        { base: "draft" },
+        { base: "refinement" },
+        { targetVersion: undefined },
+        { intent: "suggest", targetVersion: undefined },
+        { targetVersion: 1 },
+        { targetVersion: " " },
+    ]) {
+        await expect(runScreenAgentTurn(chat, async () => ({ text: JSON.stringify({ ...reply, ...invalid }) }))).rejects.toThrow("草稿未修改");
+    }
+});
+
+test("模型确认复用精修方案时不接受额外修改或基础生成", async () => {
+    const result = { intent: "refine", base: "refinement", targetVersion: "V01 · 精修 1", reply: "沿用这版方案。", patch: {} };
+    const run = (extra = {}) => runScreenAgentTurn(chat, async () => ({ text: JSON.stringify({ ...result, ...extra }) }));
+    expect(await run()).toMatchObject(result);
+    for (const invalid of [{ targetVersion: undefined }, { editPrompt: "改写" }, { editMode: "composition" }, { intent: "suggest" }, { intent: "generate" }, { intent: "answer" }, { settings: { steps: 25 } }]) {
+        await expect(run(invalid)).rejects.toThrow("草稿未修改");
+    }
+});
+
+test("对话区分原版和当前草稿，重复的素材只发送一次，名额不足时保留原版结构", async () => {
+    const image = { storageKey: "resource:line", url: "", width: 960, height: 720 };
+    const original = { role: "structure" as const, image };
+    const result = { ...image, id: "v1", storageKey: "resource:result" };
+    for (const shared of [true, false]) {
+        const structure = shared ? original : { ...original, image: { ...image, storageKey: "resource:new" } };
+        const images = screenChatImages([structure], result, null, { maxImages: 2, maxImageBytes: 1024 }, [original]);
+        expect(images.map(({ image }) => image.storageKey)).toEqual(["resource:result", "resource:line"]);
+        const references = images.map(({ role, source, image }) => ({ role, source, prepare: async () => image }));
+        await runScreenAgentTurn({ ...chat, model: visionPair, references, skipped: ["lighting"] }, async (options) => {
+            expect(JSON.parse(options.prompt)).toMatchObject({ attachments: ["result", shared ? "shared:structure" : "original:structure"], skipped: ["lighting"] });
+            return { text: JSON.stringify({ reply: "可以。", intent: "answer" }) };
+        });
+    }
+    expect(screenChatImages([original], result, null, { maxImages: 3, maxImageBytes: 1024 }, [original])).toHaveLength(2);
+});
+
+test("生图建议只采纳布尔值，缺少修改字段或建议格式不规范时仍保留回答", async () => {
+    const reply = "可以沿用当前草稿。";
+    for (const offerGeneration of [true, false, "true", null]) {
+        const result = await runScreenAgentTurn(chat, async () => ({ text: JSON.stringify({ reply, offerGeneration }) }));
+        expect(result.reply).toBe(reply);
+        expect(result.patch).toEqual({});
+        expect(result.offerGeneration).toBe(typeof offerGeneration === "boolean" ? offerGeneration : undefined);
+    }
+});
+
 test("裸眼 3D 问答可以不修改草稿，拒绝越权字段、多选制作风格、格式错误和过期回答", async () => {
     const answer = { reply: "上传结构图后可以检查折角。", patch: {} };
     await expect(runScreenAgentTurn({ ...chat, hasStructure: false }, async () => ({ text: JSON.stringify(answer) }))).resolves.toMatchObject(answer);
-    for (const invalid of [{ nextStep: 7 }, { patch: { manualPrompt: false } }, { patch: { pop: "false" } }, { patch: { productionStyle: ["3D卡通", "真人写实"] } }, { patch: { styleTags: ["真人写实"] } }, { patch: { scene: null } }]) {
+    for (const invalid of [
+        { intent: "execute" },
+        { askFor: "generate" },
+        { intent: "answer", settings: { seed: 13 } },
+        { base: "deleted-version" },
+        { nextStep: 7 },
+        { patch: null },
+        { patch: [] },
+        { patch: { manualPrompt: false } },
+        { patch: { pop: "false" } },
+        { patch: { productionStyle: ["3D卡通", "真人写实"] } },
+        { patch: { styleTags: ["真人写实"] } },
+        { patch: { scene: null } },
+    ]) {
         await expect(runScreenAgentTurn(chat, async () => ({ text: JSON.stringify({ ...answer, ...invalid }) }))).rejects.toThrow("草稿未修改");
     }
     const controller = new AbortController();

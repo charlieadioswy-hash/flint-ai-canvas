@@ -24,6 +24,8 @@ export type ScreenRefinementRound = {
 
 export type ScreenRefinementRun = {
     id?: string;
+    /** 记录对话中的实际底图和消息位置，继续精修已通过的版本时也保留来源。 */
+    agent?: { draftId: string; messageCount: number; sourceVersionId: string; startedAt: string };
     /** Existing checkpoints without a mode resume with the original request body. */
     referenceMode?: "multi";
     /** Checkpoints with this flag use the manually approved prompt and single-image review. */
@@ -57,8 +59,13 @@ export function screenRefinementRoundId(baseVersionId: string, round: number, ru
 
 export type ScreenProjectDraft = {
     step: ScreenProjectStep;
+    textModel?: string;
+    refinementModel?: string;
+    agentSkipped?: ScreenAgentOptionalStep[];
     fields: ScreenWizardFields;
     optimizedPromptFingerprint?: string;
+    /** 纯翻译不更新读图记录。由分步描述生成的正文另存摘要，用于识别换图前的手改内容。 */
+    optimizedReferences?: { fingerprint: string; generatedPositiveHash?: string };
     liblibTranslation?: { source: string; positive: string; negative: string; editable?: boolean };
     promptBeforeOverflow?: { positive: string; negative: string };
     completedSteps?: ScreenProjectStep[];
@@ -74,7 +81,7 @@ export type ScreenProjectDraft = {
     generationMode?: ScreenGenerationMode;
     inpaint?: boolean;
     maskMode?: IrregularScreenMaskMode;
-    maskSource?: "alpha" | "black-background" | "uploaded";
+    maskSource?: "alpha" | "black-background" | "uploaded" | "standalone";
     originalUV?: IrregularScreenImage;
     uv?: IrregularScreenImage;
     mask?: IrregularScreenImage;
@@ -87,9 +94,34 @@ export type ScreenProjectDraft = {
     selectedVersionId?: string;
 };
 
+export type ScreenAgentOptionalStep = "style" | "composition" | "lighting";
+export type ScreenAgentMessage = {
+    role: "user" | "assistant";
+    text: string;
+    referenceLabel?: string;
+    /** 助手追问时，显示与该问题对应的快捷选项。 */
+    askFor?: ScreenAgentOptionalStep | "scene";
+    /** 将当时的引导问题与回答一起记录，换步骤后仍能按原顺序回看。 */
+    question?: string;
+    /** 尚未拿到有效回答的提问留在时间线中，不作为已完成的上下文发给模型。 */
+    incomplete?: true;
+    proposal?: Partial<ScreenWizardFields>;
+};
+export type ScreenAgentThread = {
+    messages: ScreenAgentMessage[];
+    /** 只控制当前轮次是否展示生图选项，不能作为提交授权。 */
+    offerGeneration?: boolean;
+    suggestion?: { source: string; patch: Partial<ScreenWizardFields> };
+    /** 引用和待确认的编辑要求均不代表付费授权。 */
+    refinement?: { versionId: string; prompt?: string; editMode?: ScreenRefinementRun["editMode"]; runId?: string };
+    pending?: { source: string; message: string; model: string; receipt: { clientOperationId: string; taskId?: string; step: number } };
+};
+
 export type ScreenProjectWorkflow = {
     activeDraftId: string;
     drafts: Record<string, ScreenProjectDraft>;
+    agentMode?: boolean;
+    agentThreads?: Record<string, ScreenAgentThread>;
     lastCompletedTaskId?: string;
     deliveryId?: string;
     refinements?: Record<string, ScreenRefinementRun>;
@@ -102,8 +134,27 @@ export function screenRefinementRuns(workflow: ScreenProjectWorkflow | undefined
     return current ? [...history, current] : history;
 }
 
+// 一次精修可以从此前通过校对的成图开始。历史多轮任务中，未通过的结果不会成为下一轮底图。
+export function screenRefinementVersions(workflow: ScreenProjectWorkflow | undefined, baseVersionId: string) {
+    return screenRefinementRuns(workflow, baseVersionId).flatMap((run, index) => {
+        let sourceVersionId = run.agent?.sourceVersionId || baseVersionId;
+        let source = run.base;
+        return run.rounds.map((round) => {
+            const id = screenRefinementRoundId(baseVersionId, round.round, run.id);
+            const version = { id, sourceVersionId, source, run, runNumber: index + 1, round };
+            if (round.outcome === "accepted" && round.image) {
+                sourceVersionId = id;
+                source = round.image;
+            }
+            return version;
+        });
+    });
+}
+
 export type ScreenVersionSnapshot = {
     draftId?: string;
+    /** 在对应草稿的第几条消息后提交。版本只引用位置，不复制会话。 */
+    agentMessageCount?: number;
     draft: ScreenProjectDraft;
     prompt: string;
     /** Submitted Liblib negative prompt. Legacy snapshots omit this field. */
@@ -140,9 +191,10 @@ export function applyScreenGenerationCompletion(scene: IrregularScreenScene, nod
     const finishing = before?.taskId === taskId && (before.status !== "success" || !before.assetId || !before.storageKey);
     // Older documents saved the image and draft separately. Recover an unchanged submitted draft,
     // while keeping a later manual return to editing or a different version selection intact.
-    const advance = draft.step === 4 && (finishing || canonicalize(draft) === canonicalize(snapshot.draft));
-    // 首版留在生成页，用户可以继续精修或直接交付。
-    const drafts = advance ? { ...workflow.drafts, [owner]: { ...draft, selectedVersionId: taskId, completedSteps: [...new Set<ScreenProjectStep>([...(draft.completedSteps || []), 4])] } } : workflow.drafts;
+    const agent = snapshot.agentMessageCount !== undefined;
+    const advance = (draft.step === 4 || agent) && (finishing || canonicalize(draft) === canonicalize(snapshot.draft));
+    // 对话与分步共用草稿。对话出图只选中新版本，不替用户确认分步页。
+    const drafts = advance ? { ...workflow.drafts, [owner]: { ...draft, selectedVersionId: taskId, ...(!agent && { completedSteps: [...new Set<ScreenProjectStep>([...(draft.completedSteps || []), 4])] }) } } : workflow.drafts;
     return { ...scene, workflow: { ...workflow, lastCompletedTaskId: taskId, drafts } };
 }
 

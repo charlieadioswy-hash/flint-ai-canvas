@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createCanvasNode } from "../src/lib/canvas/canvas-project-domain";
+import { screenDisplayConnections, screenSourceNodes } from "../src/lib/canvas/irregular-screen-domain";
 import { screenRefinementRoundId, type ScreenRefinementRun } from "../src/lib/canvas/irregular-screen-workflow";
 import { ensureScreenCanvasResult } from "../src/pages/screen-creation/screen-canvas-handoff";
 import { screenProjectVersionNodes } from "../src/pages/screen-creation/screen-project-library";
@@ -73,11 +74,64 @@ test("原图与精修版资源相同时复用，无运行编号的旧精修图�
     updateScreenProjectRefinement(id, frame.id, () => ({ ...run, rounds: [{ round: 1, editPrompt: "Same", image: base, outcome: "accepted" }] }));
     expect(ensureScreenCanvasResult(id, { ...refined, storageKey: frame.storageKey })).toBe(source);
     expect(read().nodes).toHaveLength(1);
+    expect(screenDisplayConnections(read().nodes, [], read().creationScene?.workflow)).toEqual([]);
     updateScreenProjectRefinement(id, frame.id, () => ({ ...run, id: undefined }));
     const legacy = ensureScreenCanvasResult(id, { ...refined, id: screenRefinementRoundId(frame.id, 1), refinementRunId: undefined });
     expect(legacy.metadata?.storageKey).toBe(output.storageKey);
     expect(read().creationScene?.workflow?.deliveryId).toBeUndefined();
     expect(screenProjectVersionNodes(read())).toEqual([source]);
+});
+
+test("精修来源虚线指向实际底图和原版素材，排除风格与新草稿，保留已有连接", () => {
+    const { id, read, source } = setup();
+    const line = { ...base, storageKey: "resource:original" };
+    const mask = { ...base, storageKey: "resource:mask" };
+    const subject = { ...base, storageKey: "resource:subject" };
+    const style = { ...base, storageKey: "resource:style" };
+    const inputs = screenSourceNodes([], { line, mask, subject, style });
+    const snapshot = source.metadata!.screenVersionSnapshot!;
+    const draft = { ...snapshot.draft, fields: { ...snapshot.draft.fields, useSubject: true }, uv: { ...line, storageKey: "resource:working" }, originalUV: line, mask, subjectOriginal: subject, styleReference: style };
+    const node = { ...source, metadata: { ...source.metadata, screenVersionSnapshot: { ...snapshot, draft, agentMessageCount: 2 } } };
+    const replacement = screenSourceNodes(inputs, { line: { ...line, storageKey: "resource:new" } });
+    useCanvasStore.getState().updateProject(id, { nodes: [...inputs, ...replacement, node] });
+    updateScreenProjectRefinement(id, frame.id, () => ({ ...run, agent: { draftId: "main", messageCount: 4, sourceVersionId: frame.id, startedAt: "2026-12-01" } }));
+    const target = ensureScreenCanvasResult(id, refined);
+    const { nodes, connections, creationScene } = read();
+    const links = screenDisplayConnections(nodes, connections, creationScene?.workflow);
+    expect(links.filter((link) => link.toNodeId === node.id).map((link) => link.fromNodeId)).toEqual(inputs.map((item) => item.id));
+    expect(links.filter((link) => link.toNodeId === target.id).map((link) => [link.fromNodeId, link.screenSource])).toEqual([
+        [node.id, "精修底图"],
+        [inputs[0].id, "屏幕线稿"],
+        [inputs[1].id, "显示范围蒙版"],
+        [inputs[2].id, "主体参考"],
+    ]);
+    expect(connections).toEqual([]);
+    expect(screenDisplayConnections(nodes, links, creationScene?.workflow)).toBe(links);
+    const real = { id: "real", fromNodeId: node.id, toNodeId: target.id };
+    expect(screenDisplayConnections(nodes, [real], creationScene?.workflow).filter((link) => link.fromNodeId === node.id)).toEqual([real]);
+    const replaced = { ...target, metadata: { ...target.metadata, storageKey: "resource:unrelated" } };
+    expect(screenDisplayConnections([node, replaced], [], creationScene?.workflow)).toEqual([]);
+});
+
+test("直接打开连续精修的最后一版只补齐实际父图，未登记素材时也显示底图来源", () => {
+    const { id, read, source } = setup();
+    const agent = { draftId: "main", messageCount: 4, sourceVersionId: frame.id, startedAt: "2026-12-01" };
+    updateScreenProjectRefinement(id, frame.id, () => ({ ...run, agent, id: "other", rounds: [{ ...run.rounds[0], image: { ...output, storageKey: "resource:other" } }] }));
+    const last = { ...output, storageKey: "resource:last" };
+    updateScreenProjectRefinement(id, frame.id, () => ({ ...run, id: "last", agent: { ...agent, sourceVersionId: refined.id }, base: output, rounds: [{ ...run.rounds[0], image: last }] }));
+    const selected = { ...refined, id: screenRefinementRoundId(frame.id, 1, "last"), refinementRunId: "last", storageKey: last.storageKey };
+    const target = ensureScreenCanvasResult(id, selected, "V01 · 第 3 次 · 精修 1", area);
+    const project = read();
+    expect(project.nodes.map((node) => node.metadata?.storageKey)).toEqual([frame.storageKey, output.storageKey, last.storageKey]);
+    const parent = project.nodes[1];
+    expect(screenDisplayConnections(project.nodes, project.connections, project.creationScene?.workflow).map((link) => [link.fromNodeId, link.toNodeId])).toEqual([
+        [source.id, parent.id],
+        [parent.id, target.id],
+    ]);
+    expect(project.connections).toEqual([]);
+    expect(screenProjectVersionNodes(project)).toEqual([source]);
+    expect(ensureScreenCanvasResult(id, selected, undefined, area)).toBe(target);
+    expect(read()).toBe(project);
 });
 
 test("最新校对未通过或只有未对位原图时，不会带入画布", () => {
