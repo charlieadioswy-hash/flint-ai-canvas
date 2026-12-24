@@ -760,8 +760,6 @@ export function CreationModeCard({
                                         {active ? <motion.span layoutId="creation-mode-pill-indicator" className="creation-mode-pill-indicator" aria-hidden transition={reducedMotion ? { duration: 0 } : aceternityMotion.spring.dock} /> : null}
                                         {icon}
                                         <span>{label}</span>
-                                        {next === "agent" && <i className="creation-mode-spark" aria-hidden />}
-                                        {next === "agent" && !active && <span className="creation-mode-agent-hint">技能与风格</span>}
                                     </button>
                                 );
                             })}

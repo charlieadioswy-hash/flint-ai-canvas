@@ -559,22 +559,6 @@
     outline: 2px solid var(--user-accent);
     outline-offset: 2px;
 }
-/* Agent 入口的提示点：随文字颜色的静态小圆点，不发光、不呼吸。 */
-.creation-mode-spark {
-    width: 5px;
-    height: 5px;
-    border-radius: 50%;
-    background: currentColor;
-    opacity: 0.55;
-}
-.creation-mode-agent-hint {
-    font-size: var(--fs-caption);
-}
-@container (max-width: 600px) {
-    .creation-mode-agent-hint {
-        display: none;
-    }
-}
 /* 首页创作卡：无线条磨砂玻璃工作台，顶部悬浮胶囊模式切换，底部无缝控制坞。 */
 .creation-mode-card {
     --creation-mode-card-radius: 22px;

@@ -119,7 +119,8 @@ export default function CreatePage() {
     const { message: toast, modal } = App.useApp();
     const navigate = useNavigate();
     const location = useLocation();
-    const [specialMode, setSpecialMode] = useState<"agent" | "motion" | null>(workspaceTeamId ? null : ["#motion", "#motion-science"].includes(location.hash) ? "motion" : location.hash === "#agent" ? "agent" : null);
+    const homeMode = workspaceTeamId ? null : ["#motion", "#motion-science"].includes(location.hash) ? "motion" : "agent";
+    const [specialMode, setSpecialMode] = useState<"agent" | "motion" | null>(homeMode);
     const agentMode = specialMode === "agent";
     const motionMode = specialMode === "motion";
     const setAgentMode = (on: boolean) => setSpecialMode(on ? "agent" : null);
@@ -1376,8 +1377,7 @@ export default function CreatePage() {
         if (!canSelectConversation) return activeId;
         const emptyConversation = reuseEmpty && isEmpty ? activeConversation : undefined;
         const next = emptyConversation || newConversation();
-        if (reuseEmpty && !workspaceTeamId && ["#motion", "#motion-science"].includes(location.hash)) setSpecialMode("motion");
-        else setAgentMode(reuseEmpty && !workspaceTeamId && location.hash === "#agent");
+        setSpecialMode(reuseEmpty ? homeMode : null);
         followLatestMessageRef.current = true;
         if (emptyConversation) {
             setLaunchpadCondensed(false);

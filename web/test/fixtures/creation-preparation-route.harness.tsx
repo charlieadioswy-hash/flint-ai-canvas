@@ -90,7 +90,14 @@ mock.module("../../src/pages/create/creation-workspace", () => ({
             </button>
         </>
     ),
-    CreationModeCard: ({ children }: ComponentProps<typeof Workspace.CreationModeCard>) => children,
+    CreationModeCard: ({ children, agentActive, onModeChange }: ComponentProps<typeof Workspace.CreationModeCard>) => (
+        <>
+            <button type="button" aria-pressed={agentActive} onClick={() => onModeChange("text")}>
+                切换文本
+            </button>
+            {children}
+        </>
+    ),
     CreationHistoryDrawer: ({ canSelect }: ComponentProps<typeof Workspace.CreationHistoryDrawer>) => (
         <button type="button" disabled={!canSelect}>
             历史切换
@@ -188,6 +195,9 @@ test("准备提交时保留当前会话，绑定任务后恢复品牌导航", as
         await act(async () => brand().click());
         const freshRoute = router.state.location.search;
         expect(freshRoute).not.toBe(savedRoute);
+        expect(button("切换文本").getAttribute("aria-pressed")).toBe("true");
+        await act(async () => button("切换文本").click());
+        expect(button("切换文本").getAttribute("aria-pressed")).toBe("false");
         await act(async () => writeDraft("新草稿"));
         await act(async () => {
             retryPreparation.resolve({ retryOf: "old-task", attemptGroupId: "old-task", clientOperationId: "retry" });
@@ -197,6 +207,8 @@ test("准备提交时保留当前会话，绑定任务后恢复品牌导航", as
         expect(draft().value).toBe("新草稿");
         await act(async () => brand().click());
         expect(router.state.location.search).toBe(freshRoute);
+        expect(button("切换文本").getAttribute("aria-pressed")).toBe("true");
+        await act(async () => button("切换文本").click());
         expect(draft().value).toBe("");
     } finally {
         await act(async () => root.unmount());
