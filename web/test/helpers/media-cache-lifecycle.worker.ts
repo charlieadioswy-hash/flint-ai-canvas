@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mock } from "bun:test";
 import localforage from "localforage";
+import type { ResourceBlobOptions } from "../../src/services/api/resources";
 
 function deferred<T>() {
     let resolve!: (value: T) => void;
@@ -69,7 +70,7 @@ async function run(scenario: string) {
     URL.revokeObjectURL = (url) => {
         revoked.push(url);
     };
-    let downloadCalls = 0;
+    const downloadCalls: { key: string; bypassPreviewCache: boolean }[] = [];
     let download = async () => new Blob(["remote"]);
     class UploadError extends Error {
         constructor(readonly permanent: boolean) {
@@ -83,8 +84,8 @@ async function run(scenario: string) {
         resourceIdFromStorageKey: (key: string) => (key.startsWith("resource:") ? key.slice(9) : ""),
         resourceStorageKey: (id: string) => `resource:${id}`,
         resourceFileUrl: (id: string) => `/api/resources/${id}/file`,
-        getResourceBlob: async () => {
-            downloadCalls += 1;
+        getResourceBlob: async (key: string, _purpose: string, options?: ResourceBlobOptions) => {
+            downloadCalls.push({ key, bypassPreviewCache: !!options?.bypassPreviewCache });
             return download();
         },
         uploadResourceFile: () => upload(),
@@ -121,6 +122,17 @@ async function run(scenario: string) {
         assert.deepEqual(revoked, [a.url]);
         assert.equal(await cache.getCachedResourceBlob("resource:a"), blob);
         assert.equal(created.length, 1);
+    } else if (scenario === "preview-cache") {
+        const { getImageBlob } = await import("../../src/services/image-storage");
+        const { getMediaBlob } = await import("../../src/services/file-storage");
+        const edit = await getImageBlob("resource:edit");
+        assert.ok(edit);
+        assert.equal(await getImageBlob("resource:edit"), edit);
+        await getMediaBlob("resource:video");
+        assert.deepEqual(downloadCalls, [
+            { key: "resource:edit", bypassPreviewCache: true },
+            { key: "resource:video", bypassPreviewCache: false },
+        ]);
     } else if (scenario === "poster-leases") {
         const { hydrateCanvasVideoPreview } = await import("../../src/services/canvas-video-preview");
         const node = { id: "video", type: "video", title: "视频", width: 1, height: 1, position: { x: 0, y: 0 }, metadata: { storageKey: "resource:video" } } as import("../../src/types/canvas").CanvasNodeData;
@@ -198,7 +210,7 @@ async function run(scenario: string) {
         const first = cache.getCachedResourceBlob("resource:download");
         const second = cache.getCachedResourceBlob("resource:download");
         await tick();
-        assert.equal(downloadCalls, 1);
+        assert.equal(downloadCalls.length, 1);
         cache.clearResourceBlobCache();
         scope.setActiveUserScope("third");
         network.resolve(blob);

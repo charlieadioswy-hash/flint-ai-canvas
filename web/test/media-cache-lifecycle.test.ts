@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 
 const scenarios = [
     ["leases", "上传预热不创建URL，两个消费者共享地址且最后释放才撤销"],
+    ["preview-cache", "处理图片时绕过预览缓存并复用下载的 Blob，音视频保留默认缓存"],
     ["poster-leases", "视频抽帧失败和取消都会释放实际使用的缓存租约"],
     ["memory-budget", "64MiB闲置缓存预算淘汰旧Blob但保留活动租约"],
     ["entry-budget", "闲置缓存最多128项且读取更新LRU顺序"],

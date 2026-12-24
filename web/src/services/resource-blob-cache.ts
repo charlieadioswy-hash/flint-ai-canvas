@@ -2,7 +2,7 @@ import localforage from "localforage";
 
 import { getActiveUserScope } from "@/lib/user-scope";
 import { clearLocalMediaObjectUrls } from "@/services/local-media-object-urls";
-import { getResourceBlob, resourceFileUrl, resourceIdFromStorageKey } from "@/services/api/resources";
+import { getResourceBlob, resourceFileUrl, resourceIdFromStorageKey, type ResourceBlobOptions } from "@/services/api/resources";
 
 type ResourceCacheMeta = {
     key: string;
@@ -160,7 +160,7 @@ export async function primeResourceBlobCache(storageKey: string, blob: Blob) {
     return resourceFileUrl(target.resourceId);
 }
 
-export async function getCachedResourceBlob(storageKey: string) {
+export async function getCachedResourceBlob(storageKey: string, options?: ResourceBlobOptions) {
     const target = cacheTarget(storageKey);
     if (!target) return null;
     const generation = cacheGeneration;
@@ -173,10 +173,10 @@ export async function getCachedResourceBlob(storageKey: string) {
         touchCacheMetaSafely(target);
         return cached;
     }
-    return getOrDownloadResourceBlob(storageKey, target);
+    return getOrDownloadResourceBlob(storageKey, target, options);
 }
 
-async function getOrDownloadResourceBlob(storageKey: string, target: ResourceCacheMeta) {
+async function getOrDownloadResourceBlob(storageKey: string, target: ResourceCacheMeta, options?: ResourceBlobOptions) {
     const blob = sessionBlob(target.key);
     if (blob) return blob;
     const pending = blobInFlight.get(target.key);
@@ -184,7 +184,7 @@ async function getOrDownloadResourceBlob(storageKey: string, target: ResourceCac
     const generation = cacheGeneration;
     const task = withDownloadSlot(async () => {
         if (!isCurrent(target, generation)) return null;
-        const downloaded = await getResourceBlob(storageKey);
+        const downloaded = await getResourceBlob(storageKey, "browser-process", options);
         if (!downloaded || !isCurrent(target, generation)) return null;
         rememberBlob(target.key, downloaded);
         await enqueuePersist(target, downloaded, generation);

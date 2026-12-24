@@ -138,6 +138,11 @@ export type ResourceAccessFetchOptions = {
     forceRefresh?: boolean;
 };
 
+export type ResourceBlobOptions = {
+    /** 读取图片像素时跳过 OSS/CDN 的 HTTP 预览缓存，不影响应用保存的 Blob。 */
+    bypassPreviewCache?: boolean;
+};
+
 type ResourceAccessBatchItem = { resourceId: string; access?: ResourceAccess; error?: { msg?: string } };
 type CachedResourceAccess = { value: ResourceAccess; expiresAt: number };
 type ResourceAccessRequestPayload = {
@@ -621,18 +626,17 @@ export function playbackVariantUrl(id: string) {
     return `${base}/resources/${encodeURIComponent(id)}/file?variant=playback`;
 }
 
-export async function getResourceBlob(storageKey: string, purpose: ResourceAccessPurpose = "browser-process") {
+export async function getResourceBlob(storageKey: string, purpose: ResourceAccessPurpose = "browser-process", options?: ResourceBlobOptions) {
     const id = resourceIdFromStorageKey(storageKey);
     if (!id) return null;
     const access = await getResourceAccess(storageKey, purpose);
     const resolvedUrl = resolveResourceAccessURL(access.url);
     const isPublicSigned = access.url.includes("/public/resources/");
-    // CDN/origin/public-signed URLs carry their own authorization and must not
-    // receive the application session cookie. Only session-bound private URLs
-    // require include + no-store; public signed URLs return ACAO:* with no Vary:Origin
-    // so both browsers and edge caches can reuse them safely.
+    // 只有依赖登录态的平台私有地址需要 Cookie，公开签名地址可复用平台返回的跨域响应。
     const credentials = !isPublicSigned && (access.delivery === "platform-local" || access.delivery === "platform-proxy") ? "include" : "omit";
-    const cacheMode: RequestCache = isPublicSigned || credentials === "omit" ? "default" : "no-store";
+    // 预览与处理可能共用同一条直链。没有 Vary: Origin 时，<img> 留下的缓存可能缺少 CORS 响应头。
+    const bypassPreviewCache = options?.bypassPreviewCache && (access.delivery === "origin" || access.delivery === "cdn");
+    const cacheMode: RequestCache = credentials === "include" || bypassPreviewCache ? "no-store" : "default";
     const response = await fetch(resolvedUrl, { credentials, mode: "cors", cache: cacheMode, signal: AbortSignal.timeout(60_000) });
     if (!response.ok) throw new Error(`资源读取失败（${response.status}）`);
     return response.blob();

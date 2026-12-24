@@ -104,7 +104,7 @@ export async function resolveImageUrl(storageKey?: string, fallback = "", option
 }
 
 export async function getImageBlob(storageKey: string) {
-    if (resourceIdFromStorageKey(storageKey)) return getCachedResourceBlob(storageKey);
+    if (resourceIdFromStorageKey(storageKey)) return getCachedResourceBlob(storageKey, { bypassPreviewCache: true });
     return store.getItem<Blob>(storageKey);
 }
 
