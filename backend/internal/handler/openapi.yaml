@@ -10499,6 +10499,7 @@ components:
         reasoningMode:
           type: string
           enum: [off, auto, deep, minimal, low, medium, high, max]
+          default: low
           description: 本轮思考意图或明确档位；auto 沿用模型默认，deep 取最高非极限档，max 明确选择极限；按实际渠道模型能力归一
         profileRevision:
           type: string

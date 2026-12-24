@@ -11,7 +11,7 @@ import (
 
 const (
 	cloudAgentCompilerVersion  = "cloud-agent-policy-compiler/v9"
-	cloudAgentDefaultReasoning = "off"
+	cloudAgentDefaultReasoning = ThinkingLevelLow
 )
 
 type cloudAgentPolicySnapshot struct {
@@ -57,6 +57,9 @@ func cloudAgentReasoningEnabled(mode string) bool {
 // 显式档位原样交给模型能力解析，不能退回 SDK 的默认 medium。
 // forceOff 用于空输出/超时升级重试：同样发 off，由模型能力决定能否真的关闭。
 func cloudAgentThinkingLevel(mode string, forceOff bool) string {
+	if mode == "" && !forceOff {
+		return cloudAgentDefaultReasoning
+	}
 	if forceOff {
 		return ThinkingLevelOff
 	}

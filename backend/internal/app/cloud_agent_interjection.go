@@ -110,6 +110,9 @@ func (s *Service) InterjectCloudAgent(userID, id, messageID, text string) (int, 
 	if _, _, err := s.cloudAgentTask(userID, id); err != nil {
 		return 0, err
 	}
+	if err := checkCloudAgentTopic(text); err != nil {
+		return 0, err
+	}
 	for attempt := 0; attempt < cloudAgentInterjectionAttempts; attempt++ {
 		run, err := s.repo.CloudAgent(userID, id)
 		if err != nil {

@@ -140,6 +140,7 @@ import { CanvasCloudAgentSettings, agentPermissionLabel, type AgentContextKey, t
 import { AgentOutboxTray, type AgentOutboxPrimaryAction } from "./canvas-cloud-agent-outbox";
 import { useAgentPanelLayout } from "./use-agent-panel-layout";
 import { useAgentPanelDock } from "./use-agent-panel-dock";
+import { isDirectSystemModel, modelChannelLabel } from "@/lib/model-picker-groups";
 import { useAgentReasoningPreference } from "./use-agent-reasoning-preference";
 import "./canvas-cloud-agent.css";
 import { appendAgentError, appendUniqueMessage, applyAgentEvent, positiveNumber, type ApprovalState } from "./canvas-cloud-agent-events";
@@ -549,12 +550,21 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     const canvasCloudConversationIsCurrent = Boolean(canvasCloudConversation && (canvasCloudConversation.id === activeConversationId || cloudAgentConversationServerId(canvasCloudConversation) === run?.conversationId));
     const restoredModelResolution = useMemo(() => (restoredModel ? resolveCloudAgentModel(restoredModel, selectableModelsByCapability(config, "text")) : null), [config, restoredModel]);
     const modelRestoreError = restoredModelResolution?.problem === "ambiguous" ? "原会话模型对应多个渠道，请先手动选择模型后继续。" : restoredModelResolution?.problem === "unavailable" ? "原会话模型当前不可用，请先手动选择模型后继续。" : "";
+    const wangsuModel = useMemo(
+        () =>
+            selectableModelsByCapability(config, "text").find((model) => {
+                if (!isDirectSystemModel(config, model)) return false;
+                const label = modelChannelLabel(config, model);
+                return /网宿|wangsu/i.test(label) && /gpt[- ]?6\.3(?!\d)/i.test([label, modelDisplayName(config, model), modelOptionName(model)].join(" "));
+            }),
+        [config],
+    );
     const selectedModel = useMemo(() => {
         if (restoredModelResolution) return restoredModelResolution.model;
         const textModels = selectableModelsByCapability(config, "text");
         const preferred = config.textModel || config.model || "";
-        return textModels.includes(preferred) ? preferred : textModels[0] || "";
-    }, [config, restoredModelResolution]);
+        return textModels.includes(preferred) ? preferred : wangsuModel || textModels[0] || "";
+    }, [config, restoredModelResolution, wangsuModel]);
     const thinking = useMemo(() => modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG, [config, selectedModel]);
     const [reasoningMode, setReasoningMode] = useAgentReasoningPreference(userId, selectedModel, thinking);
     const browsingSkills = canUseSkills && open && (skillsOpen || view === "settings");

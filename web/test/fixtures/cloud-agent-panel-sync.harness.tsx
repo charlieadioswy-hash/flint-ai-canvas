@@ -1508,10 +1508,10 @@ test("Agent 推理档位按账号和模型保存，面板重建后恢复并用�
     const mounted = await mount(initial, [initial]);
     try {
         await act(async () => configureModels(false, alwaysThinking));
-        expect(controls.reasoningMode).toBe("auto");
+        expect(controls.reasoningMode).toBe("low");
         await act(async () => controls.onReasoningModeChange("high"));
         await act(async () => modelPicker.onChange("local-test::local-agent-test"));
-        expect(controls.reasoningMode).toBe("auto");
+        expect(controls.reasoningMode).toBe("low");
         await act(async () => controls.onReasoningModeChange("low"));
     } finally {
         await mounted.close();
@@ -1538,13 +1538,13 @@ test("Agent 推理档位按账号和模型保存，面板重建后恢复并用�
             useUserStore.setState({ user: { id: "other-user", username: "other", displayName: "other", role: "user", status: "active" } });
             await settle();
         });
-        expect(controls.reasoningMode).toBe("auto");
+        expect(controls.reasoningMode).toBe("low");
     } finally {
         await reloaded.close();
     }
 });
 
-test("后台取消关闭档位后，Agent 读取和提交模型默认档", async () => {
+test("后台取消关闭档位后，Agent 读取和提交低档", async () => {
     const initial = chat("reasoning-default", makeRun("first"));
     const mounted = await mount(initial, [initial]);
     try {
@@ -1558,16 +1558,41 @@ test("后台取消关闭档位后，Agent 读取和提交模型默认档", async
     const reloaded = await mount(initial, [initial]);
     try {
         await act(async () => configureModels(false, alwaysThinking));
-        expect(controls.reasoningMode).toBe("auto");
-        await act(async () => composer.onPromptChange("使用模型默认的推理档位"));
+        expect(controls.reasoningMode).toBe("low");
+        await act(async () => composer.onPromptChange("使用低档"));
         await act(async () => {
             composer.onSubmit();
             await settle();
         });
         expect(sendInputs).toHaveLength(1);
-        expect(sendInputs[0].reasoningMode).toBe("auto");
+        expect(sendInputs[0].reasoningMode).toBe("low");
     } finally {
         await reloaded.close();
+    }
+});
+
+test("网宿 GPT-6.3 的 Agent 默认低档，用户可调至高档并发送", async () => {
+    dom.localStorage.clear();
+    const initial = chat("wangsu-default", makeRun("first"));
+    const mounted = await mount(initial, [initial]);
+    try {
+        await act(async () => {
+            configureModels(false, alwaysThinking);
+            const { config } = useConfigStore.getState();
+            const channels = config.channels.map((channel) => ({ ...channel, modelCosts: channel.modelCosts?.map((cost) => ({ ...cost, channelLabel: "网宿聚合 | GPT-6.3-Astra" })) }));
+            useConfigStore.setState({ config: { ...config, channels } });
+        });
+        expect(controls.reasoningMode).toBe("low");
+        await act(async () => controls.onReasoningModeChange("high"));
+        expect(controls.reasoningMode).toBe("high");
+        await act(async () => composer.onPromptChange("帮我构思一个宣传片"));
+        await act(async () => {
+            composer.onSubmit();
+            await settle();
+        });
+        expect(sendInputs[0].reasoningMode).toBe("high");
+    } finally {
+        await mounted.close();
     }
 });
 

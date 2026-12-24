@@ -210,6 +210,7 @@ func validateCloudAgentRequest(req *CloudAgentRequest) error {
 	if req.ReasoningMode != "" && !validCloudAgentReasoningMode(req.ReasoningMode) {
 		return BadAuthRequest("无效的 Agent 推理模式")
 	}
+	req.ReasoningMode = cloudAgentReasoningMode(*req)
 	if req.ProfileRevision != "" {
 		if err := validateCloudAgentID(req.ProfileRevision, "偏好版本", 120); err != nil {
 			return err
@@ -501,6 +502,9 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 	}
 	var history []providerTextMessage
 	var creativeAnchor cloudAgentCreativeAnchor
+	if err := checkCloudAgentTopic(req.Prompt); err != nil {
+		return nil, err
+	}
 	var inheritedPlan []cloudAgentPlanItem
 	inheritedConfirmationRounds := 0
 	var inheritedConfirmationFingerprints []string

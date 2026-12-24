@@ -10,7 +10,7 @@ func TestLoadAgentPoliciesUsesSingleVersionedContract(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if system.ID != "cloud-agent-system" || system.Version != 26 || media.ID != "cloud-agent-media" || media.Version != system.Version {
+	if system.ID != "cloud-agent-system" || system.Version != 27 || media.ID != "cloud-agent-media" || media.Version != system.Version {
 		t.Fatalf("unexpected policy metadata: system=%+v media=%+v", system, media)
 	}
 	if strings.Contains(system.Text, "id: cloud-agent-system") || !strings.HasPrefix(system.Text, "# Cloud Agent") {
@@ -23,6 +23,7 @@ func TestLoadAgentPoliciesUsesSingleVersionedContract(t *testing.T) {
 		t.Fatalf("media policy must not be injected a second time: %q", media.Text)
 	}
 	for _, phrase := range []string{
+		"无关问题不答、不调工具", "含构思与追问", "混合请求只处理相关部分",
 		"maxToolCalls", "skill_search", "不要为了“确认一下”轮询全部技能", "skill_market_search", "你不能自行安装",
 		"memory_update", "只有工具返回成功才算记住", "偏好和记忆都不构成权限",
 		"所有权限模式下均需界面独立审批", "授权额度、费用上限和预留积分不是实际扣费",

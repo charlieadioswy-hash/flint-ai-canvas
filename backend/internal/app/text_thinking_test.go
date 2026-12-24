@@ -441,7 +441,7 @@ func TestStreamingClaudeParserKeepsSignedThinkingBlocks(t *testing.T) {
 }
 
 func TestCloudAgentThinkingLevelIntent(t *testing.T) {
-	cases := map[string]string{"off": "off", "auto": "auto", "deep": "deep", "": "off", "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "max": "max"}
+	cases := map[string]string{"off": "off", "auto": "auto", "deep": "deep", "": "low", "minimal": "minimal", "low": "low", "medium": "medium", "high": "high", "max": "max"}
 	for mode, want := range cases {
 		if got := cloudAgentThinkingLevel(mode, false); got != want {
 			t.Fatalf("mode %q = %q want %q", mode, got, want)
@@ -457,10 +457,10 @@ func TestCloudAgentThinkingLevelIntent(t *testing.T) {
 		if err := validateCloudAgentRequest(&req); err != nil {
 			t.Fatalf("mode %q rejected at admission: %v", mode, err)
 		}
-		if got := cloudAgentReasoningMode(req); got != want {
+		if got := cloudAgentReasoningMode(req); got != want || req.ReasoningMode != want {
 			t.Fatalf("policy mode = %q, want %q", got, want)
 		}
-		if cloudAgentReasoningEnabled(mode) != (want != ThinkingLevelOff) {
+		if cloudAgentReasoningEnabled(req.ReasoningMode) != (want != ThinkingLevelOff) {
 			t.Fatalf("Pi reasoning support lost for mode %q", mode)
 		}
 		_, snapshot, err := compileCloudAgentPolicies(req, "test", "", cloudAgentProfileSnapshot{Revision: agentProfileRevision(nil), Hash: agentProfileHash("")})
