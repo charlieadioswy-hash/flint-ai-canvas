@@ -98,7 +98,7 @@ export default function UserLayout({ children }: { children: ReactNode }) {
     const globalAgent =
         userId && !teamWorkspace ? (
             <Suspense fallback={null}>
-                <GlobalAgentPanel key={userId} hidden={dramaWorkspace} />
+                <GlobalAgentPanel key={userId} hidden={dramaWorkspace || pathname.startsWith("/motion/")} />
             </Suspense>
         ) : null;
 

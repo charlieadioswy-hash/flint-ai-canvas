@@ -4,7 +4,10 @@ import { conversationTimeFormatter, type CreationConversation, type CreationMess
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useUserStore } from "@/stores/use-user-store";
-import { App, Button, Dropdown, Input } from "antd";
+import { App, Button, Dropdown, Input, Segmented } from "antd";
+import { motionScope, recentProjects } from "./motion-project";
+import { motionLabels } from "./motion-plan";
+import { mergeMotionHistory } from "./motion-history";
 import { displayCreationPrompt } from "./creation-references";
 import { AppDrawer } from "@/components/ui/product/app-drawer";
 import { Clapperboard, Download, Image as ImageIcon, MessageSquareText, MoreHorizontal, Pencil, Plus, Search, Trash2, X, Orbit } from "lucide-react";
@@ -43,6 +46,8 @@ export const creationBucketLabels: Record<"today" | "yesterday" | "week" | "earl
 };
 
 export function CreationHistoryDrawer({
+    motionActive,
+    onMotionSelect,
     open,
     conversations,
     activeId,
@@ -53,6 +58,8 @@ export function CreationHistoryDrawer({
     onDelete,
     onRename,
 }: {
+    motionActive?: boolean;
+    onMotionSelect?: (id: string) => void;
     open: boolean;
     conversations: CreationConversation[];
     activeId: string;
@@ -74,6 +81,30 @@ export function CreationHistoryDrawer({
     const exportUser = useUserStore((state) => state.user);
 
     const { message: drawerToast } = App.useApp();
+    const [films, setFilms] = useState<Awaited<ReturnType<typeof recentProjects>>>([]);
+    const [filmState, setFilmState] = useState<"loading" | "ready" | "error">("loading");
+    const [filter, setFilter] = useState("all");
+    const scope = open && onMotionSelect ? motionScope() : "";
+    useEffect(() => {
+        setFilter(motionActive && scope ? "motion" : "all");
+        setFilms([]);
+        if (!scope) return;
+        let active = true;
+        setFilmState("loading");
+        void recentProjects(scope)
+            .then((rows) => {
+                if (!active || scope !== motionScope()) return;
+                setFilms(rows);
+                setFilmState("ready");
+            })
+            .catch(() => {
+                if (active) setFilmState("error");
+            });
+        return () => {
+            active = false;
+        };
+    }, [scope, motionActive]);
+    const onlyFilms = Boolean(scope) && filter === "motion";
 
     useEffect(() => {
         if (!open) return;
@@ -104,7 +135,7 @@ export function CreationHistoryDrawer({
         setRenamingId(conversation.id);
     };
 
-    const visibleConversations = useMemo(() => {
+    const matchingConversations = useMemo(() => {
         const query = keyword.trim().toLowerCase();
         if (!query) return conversations;
         return conversations.filter((conversation) => {
@@ -122,6 +153,12 @@ export function CreationHistoryDrawer({
         });
     }, [conversations, keyword, t]);
 
+    const visibleConversations = useMemo(() => {
+        const rows = onlyFilms ? [] : matchingConversations;
+        if (!scope || !films.length) return rows;
+        return mergeMotionHistory(rows, films, keyword, formatConversationTime);
+    }, [films, matchingConversations, onlyFilms, keyword, scope]);
+
     return (
         <AppDrawer
             flush
@@ -135,7 +172,7 @@ export function CreationHistoryDrawer({
             title={
                 <div className="creation-history-title">
                     <span>{t("create.history.title")}</span>
-                    <small>{t("create.history.count", { count: conversations.length })}</small>
+                    <small>{t("create.history.count", { count: visibleConversations.length })}</small>
                 </div>
             }
         >
@@ -154,10 +191,60 @@ export function CreationHistoryDrawer({
                         {t("create.history.new")}
                     </Button>
                 </div>
+                {scope && (
+                    <div className="px-2 pb-2">
+                        <Segmented
+                            block
+                            value={filter}
+                            onChange={setFilter}
+                            options={[
+                                { label: "全部", value: "all" },
+                                { label: "代码成片", value: "motion" },
+                            ]}
+                        />
+                        {filmState === "error" && <p role="alert">无法读取本机代码成片记录，请检查浏览器存储权限。</p>}
+                    </div>
+                )}
                 {visibleConversations.length ? (
                     <ul className="creation-history-list" aria-label={t("create.history.listLabel")}>
                         {visibleConversations.flatMap((conversation, index) => {
                             const showGroupHead = !keyword.trim() && (index === 0 || creationConversationBucket(conversation.updatedAt) !== creationConversationBucket(visibleConversations[index - 1].updatedAt));
+                            if ("film" in conversation) {
+                                const { film, updatedAt } = conversation;
+                                return [
+                                    showGroupHead ? (
+                                        <li key={`motion-group-${film.id}`} className="creation-history-group-head">
+                                            <h4>{creationBucketLabels[creationConversationBucket(updatedAt)]}</h4>
+                                        </li>
+                                    ) : null,
+                                    <li key={`motion-${film.id}`}>
+                                        <div className="creation-history-row">
+                                            <button
+                                                type="button"
+                                                className="creation-history-item-main"
+                                                disabled={!canSelect}
+                                                onClick={() => {
+                                                    if (scope === motionScope()) onMotionSelect?.(film.id);
+                                                }}
+                                            >
+                                                <span className="creation-history-item-icon" aria-hidden="true">
+                                                    <Clapperboard />
+                                                </span>
+                                                <span className="creation-history-item-text">
+                                                    <strong className="creation-history-item-heading">{film.title}</strong>
+                                                    <span className="creation-history-snippet">
+                                                        <em>代码成片</em>
+                                                        <span>{motionLabels[film.kind]} · 本机</span>
+                                                    </span>
+                                                </span>
+                                            </button>
+                                            <span className="creation-history-time-slot">
+                                                <time dateTime={updatedAt}>{formatHistoryRelativeTime(updatedAt)}</time>
+                                            </span>
+                                        </div>
+                                    </li>,
+                                ];
+                            }
                             const latest = conversationPreviewMessage(conversation);
                             const active = conversation.id === activeId;
                             const HistoryTypeIcon = latest?.mode === "video" ? Clapperboard : latest?.mode === "image" ? ImageIcon : latest?.mode === "text" ? MessageSquareText : Orbit;
@@ -264,7 +351,7 @@ export function CreationHistoryDrawer({
                         })}
                     </ul>
                 ) : (
-                    <div className="creation-history-empty">{keyword.trim() ? t("create.history.noMatch") : t("create.history.empty")}</div>
+                    <div className="creation-history-empty">{scope && filmState === "loading" ? "正在读取本机记录…" : keyword.trim() ? t("create.history.noMatch") : onlyFilms ? "当前浏览器暂无代码成片对话" : t("create.history.empty")}</div>
                 )}
             </div>
         </AppDrawer>

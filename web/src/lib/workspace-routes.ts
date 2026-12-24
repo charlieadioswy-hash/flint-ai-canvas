@@ -22,7 +22,7 @@ export function workspaceApiPath(path: string, teamId = workspaceTeamId, method 
 }
 
 export function isSpatialWorkbenchPath(pathname: string) {
-    // 画布列表属于用户工作台，只有具体画布编辑器与运营后台保留各自现有视觉契约。
-    const canvasEditor = /^\/canvas\/[^/]+(?:\/|$)/.test(workspacePagePath(pathname));
-    return !canvasEditor && !pathname.startsWith("/admin");
+    // 具体画布与代码成片会话使用整窗布局，列表仍留在工作台。
+    const editor = /^\/(?:canvas|motion)\/[^/]+(?:\/|$)/.test(workspacePagePath(pathname));
+    return !editor && !pathname.startsWith("/admin");
 }

@@ -78,6 +78,7 @@ func (s *Service) CreateTask(userID string, req CreateTaskRequest) (result *mode
 	if err := validateCreationTextEnvelope(normalizedInput); err != nil {
 		return nil, err
 	}
+	lockMotionThinking(normalizedInput)
 	delete(normalizedInput, taskSubmissionInputKey)
 	if req.submission != nil {
 		normalizedInput[taskSubmissionInputKey] = req.submission

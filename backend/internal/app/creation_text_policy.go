@@ -22,6 +22,21 @@ func creationTextConversation(metadata map[string]any) bool {
 	return metadataString(metadata, "source") == "create-page" || (metadataString(metadata, "conversationId") != "" && metadataString(metadata, "messageId") != "")
 }
 
+// 代码成片的旧工程可能仍保存高档。off 会在模型不支持关闭时解析到最低开启档。
+func lockMotionThinking(input map[string]any) {
+	metadata, _ := input["metadata"].(map[string]any)
+	source := metadataString(metadata, "source")
+	if input["mode"] != "text" || (source != "motion-plan" && source != "motion-vision") {
+		return
+	}
+	options, _ := input["textOptions"].(map[string]any)
+	if options == nil {
+		options = make(map[string]any)
+		input["textOptions"] = options
+	}
+	options["thinkingLevel"] = ThinkingLevelOff
+}
+
 // Reject incompatible homepage payloads before the job is queued or charged.
 func validateCreationTextEnvelope(input map[string]any) error {
 	metadata, _ := input["metadata"].(map[string]any)

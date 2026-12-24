@@ -75,6 +75,7 @@ const CanvasProjectPage = workspaceRoutePages.canvasProject;
 const SharedCanvasPage = preloadableLazy(() => import("@/pages/canvas/shared"));
 const ArkPortraitResultPage = preloadableLazy(() => import("@/pages/ark-portrait-result"));
 const CreatePage = workspaceRoutePages.create;
+const MotionPage = preloadableLazy<object>(() => import("@/pages/create/motion-studio"));
 const EcommercePage = workspaceRoutePages.ecommerce;
 const ImageWorkbenchPage = workspaceRoutePages.imageWorkbench;
 const VideoWorkbenchPage = workspaceRoutePages.videoWorkbench;
@@ -171,6 +172,7 @@ const routes: RouteObject[] = [
         children: [
             { path: "/", element: deferred(<CreatePage />) },
             { path: "/create", element: deferred(<CreatePage />) },
+            { path: "/motion/:id", element: <RequireAuth>{deferred(<MotionPage />)}</RequireAuth> },
             { path: "/screen-creation", element: <RequireAuth>{deferred(<ScreenCreationPage />)}</RequireAuth> },
             { path: "/screen-creation/:canvasId", element: <RequireAuth>{deferred(<ScreenCreationPage />)}</RequireAuth> },
             { path: "/ecommerce", element: <RequireAuth>{deferred(<EcommercePage />)}</RequireAuth> },

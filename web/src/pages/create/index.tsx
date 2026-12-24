@@ -97,6 +97,7 @@ import {
 import { CreationComposer, CreationEmptySuggest, CreationHistoryDrawer, CreationMessageView, CreationModeCard, CreationWorkspaceToolbar, creationAssetCategoryLabels } from "./creation-workspace";
 import { appendCreationReference, creationAttachmentFromResult, type CreationReferenceDrop } from "./creation-reference-drop";
 import { CreationRecentCanvases } from "./creation-recent-canvases";
+import { MotionEntry } from "./motion-entry";
 import { CreationAgentEntry } from "./creation-agent-entry";
 import { CreationHistoryConflicts } from "./creation-history-conflicts";
 import { createCreationSubmitGate } from "./creation-submit-gate";
@@ -118,7 +119,10 @@ export default function CreatePage() {
     const { message: toast, modal } = App.useApp();
     const navigate = useNavigate();
     const location = useLocation();
-    const [agentMode, setAgentMode] = useState(location.hash === "#agent");
+    const [specialMode, setSpecialMode] = useState<"agent" | "motion" | null>(workspaceTeamId ? null : ["#motion", "#motion-science"].includes(location.hash) ? "motion" : location.hash === "#agent" ? "agent" : null);
+    const agentMode = specialMode === "agent";
+    const motionMode = specialMode === "motion";
+    const setAgentMode = (on: boolean) => setSpecialMode(on ? "agent" : null);
     const [openingCanvas, setOpeningCanvas] = useState(false);
     const openingCanvasRef = useRef(false);
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
@@ -1372,7 +1376,8 @@ export default function CreatePage() {
         if (!canSelectConversation) return activeId;
         const emptyConversation = reuseEmpty && isEmpty ? activeConversation : undefined;
         const next = emptyConversation || newConversation();
-        setAgentMode(reuseEmpty && location.hash === "#agent");
+        if (reuseEmpty && !workspaceTeamId && ["#motion", "#motion-science"].includes(location.hash)) setSpecialMode("motion");
+        else setAgentMode(reuseEmpty && !workspaceTeamId && location.hash === "#agent");
         followLatestMessageRef.current = true;
         if (emptyConversation) {
             setLaunchpadCondensed(false);
@@ -1850,7 +1855,7 @@ export default function CreatePage() {
                 {isEmpty ? (
                     <>
                         <AnimatePresence>
-                            {launchpadCondensed && !agentMode ? (
+                            {launchpadCondensed && !specialMode ? (
                                 <motion.div
                                     className="creation-floating-prompt"
                                     key="floating-prompt"
@@ -1889,6 +1894,8 @@ export default function CreatePage() {
                                     <CreationModeCard
                                         mode={mode}
                                         agentActive={agentMode}
+                                        motionActive={motionMode}
+                                        onMotionSelect={() => setSpecialMode("motion")}
                                         headerAction={historyTrigger}
                                         onAgentSelect={() => setAgentMode(true)}
                                         onModeChange={(next) => {
@@ -1897,7 +1904,8 @@ export default function CreatePage() {
                                         }}
                                     >
                                         <CreationAgentEntry key={`${getActiveUserScope()}:${userId}`} active={agentMode} showSources={inspirationSourcesVisible} />
-                                        {!agentMode && (
+                                        {!workspaceTeamId && <MotionEntry key={`motion:${getActiveUserScope()}:${userId}`} active={motionMode} onLogin={requireCreationLogin} config={config} />}
+                                        {!specialMode && (
                                             <div className="creation-empty-composer">
                                                 <CreationComposer {...composerProps} variant="empty" />
                                             </div>
@@ -2011,6 +2019,16 @@ export default function CreatePage() {
                 )}
             </div>
             <CreationHistoryDrawer
+                key={activeConversationScope}
+                motionActive={motionMode}
+                onMotionSelect={
+                    !workspaceTeamId && userId
+                        ? (id) => {
+                              setHistoryOpen(false);
+                              navigate("/motion/" + encodeURIComponent(id));
+                          }
+                        : undefined
+                }
                 open={historyOpen}
                 conversations={historyConversations}
                 activeId={activeConversation.id}
