@@ -10,6 +10,7 @@ type InspirationFeedEntry struct {
 	Mode        string     `json:"mode" gorm:"size:16;not null"`
 	Title       string     `json:"title" gorm:"size:200;not null"`
 	Description string     `json:"description" gorm:"size:200"`
+	VideoURL    string     `json:"videoUrl,omitempty" gorm:"size:1000"`
 	Image       string     `json:"image" gorm:"size:1000;not null"`
 	Prompt      string     `json:"prompt" gorm:"type:text;not null"`
 	Category    string     `json:"category" gorm:"size:80"`

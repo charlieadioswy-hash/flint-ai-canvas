@@ -197,6 +197,7 @@ function buildSeedanceEntries(raw) {
                 title: item.title,
                 description: seedanceDescription(item, category),
                 image: item.posterUrl,
+                ...(item.mediaType === "video" && item.mediaUrl?.startsWith("https://media.goodcase.ai/") && item.mediaUrl.endsWith(".mp4") ? { videoUrl: item.mediaUrl } : {}),
                 mode: "video",
                 prompt: item.promptFull,
                 ...(category ? { category } : {}),

@@ -12,6 +12,7 @@ type FeedEntry struct {
 	ID          string     `json:"id"`
 	Title       string     `json:"title"`
 	Description string     `json:"description"`
+	VideoURL    string     `json:"videoUrl,omitempty"`
 	Image       string     `json:"image"`
 	Mode        string     `json:"mode"`
 	Prompt      string     `json:"prompt"`
@@ -86,7 +87,7 @@ func (s *Service) loadFeed() (*Feed, error) {
 	feed.Entries = make([]FeedEntry, 0, len(rows))
 	for _, row := range rows {
 		feed.Entries = append(feed.Entries, FeedEntry{
-			ID: row.ID, Title: row.Title, Description: row.Description, Image: row.Image, Mode: row.Mode, Prompt: row.Prompt,
+			ID: row.ID, Title: row.Title, Description: row.Description, Image: row.Image, VideoURL: row.VideoURL, Mode: row.Mode, Prompt: row.Prompt,
 			Category: row.Category, Tags: row.Tags, SourceID: row.SourceID, Credit: row.Credit, SourceURL: row.SourceURL,
 			AddedAt: row.FirstSeenAt, PublishedAt: row.PublishedAt,
 		})

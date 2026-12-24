@@ -62,6 +62,7 @@ export type CreationInspiration = {
     title: string;
     description: string;
     image: string;
+    videoUrl?: string;
     mode: CreationMode;
     prompt: string;
     /** 自定义双语条目的中文正文；内置目录已将中文统一存入 prompt。 */

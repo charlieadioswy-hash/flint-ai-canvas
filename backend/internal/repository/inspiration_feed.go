@@ -43,7 +43,7 @@ func (r *Repository) SaveInspirationFeedEntries(created []model.InspirationFeedE
 		for index := range updated {
 			entry := &updated[index]
 			if err := tx.Model(&model.InspirationFeedEntry{ID: entry.ID}).
-				Select("source_id", "mode", "title", "description", "image", "prompt", "category", "tags", "credit", "source_url", "content_hash", "published_at", "updated_at").
+				Select("source_id", "mode", "title", "description", "image", "video_url", "prompt", "category", "tags", "credit", "source_url", "content_hash", "published_at", "updated_at").
 				Updates(entry).Error; err != nil {
 				return err
 			}

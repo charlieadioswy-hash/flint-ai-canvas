@@ -13,7 +13,7 @@
     align-items: center;
     justify-content: space-between;
     gap: var(--space-3) var(--space-4);
-    margin-bottom: var(--space-3);
+    margin-bottom: 16px;
 }
 
 .inspiration-hall-lead {
@@ -27,7 +27,7 @@
 .inspiration-hall-header h2 {
     margin: 0;
     color: var(--user-ink);
-    font-size: 17px;
+    font-size: 20px;
     font-weight: 600;
     letter-spacing: -0.02em;
     line-height: 1.35;
@@ -39,7 +39,7 @@
     justify-content: space-between;
     flex-wrap: wrap;
     gap: var(--space-2);
-    margin-bottom: var(--space-3);
+    margin-bottom: 16px;
 }
 
 .inspiration-collections {
@@ -75,7 +75,8 @@
 .inspiration-hall-actions {
     display: flex;
     flex-wrap: wrap;
-    flex-shrink: 0;
+    max-width: 100%;
+    min-width: 0;
     align-items: center;
     gap: var(--space-2);
 }
@@ -221,21 +222,15 @@
 
 .inspiration-card {
     position: relative;
-    display: flex;
     min-width: 0;
-    overflow: hidden;
-    border: 0;
     border-radius: 14px;
-    background: color-mix(in srgb, var(--user-ink) 4%, var(--user-surface));
-    box-shadow: 0 10px 28px color-mix(in srgb, #000000 14%, transparent);
-    transition: background-color var(--user-motion);
+    padding-bottom: 6px;
 }
-
-.inspiration-card:hover,
-.inspiration-card:focus-within {
-    background: var(--library-surface-hover);
+.inspiration-collections button {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
 }
-
 .inspiration-card-open {
     position: relative;
     display: block;
@@ -257,45 +252,10 @@
     outline-offset: calc(-1 * var(--stroke-2));
 }
 
-.inspiration-card[data-editorial] {
-    box-shadow: inset 0 0 0 var(--stroke-1) var(--control-selected-border);
-    background: var(--user-surface);
-}
-.inspiration-card[data-editorial] .inspiration-card-cover {
-    height: auto;
-    border-radius: 0;
-}
-.inspiration-pick-caption {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-1);
-    padding: var(--space-3);
-}
-.inspiration-pick-caption strong {
-    font-size: var(--fs-body);
-    font-weight: 600;
-    line-height: 1.45;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-}
-.inspiration-pick-caption > span {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: var(--space-1);
-    color: var(--user-ink-muted);
-    font-size: var(--fs-caption);
-}
-.inspiration-pick-caption time {
-    font-variant-numeric: tabular-nums;
-}
-
 .inspiration-card-cover {
     position: relative;
     display: block;
     width: 100%;
-    height: 100%;
     overflow: hidden;
     border-radius: inherit;
     background: var(--library-cover-surface);
@@ -312,45 +272,48 @@
 .inspiration-card:focus-within .inspiration-card-cover img {
     filter: brightness(0.8);
 }
-.inspiration-card-source {
+.inspiration-card-cover video {
     position: absolute;
-    top: var(--space-2);
-    right: var(--space-2);
-    max-width: calc(100% - var(--space-4));
-    overflow: hidden;
-    padding: 2px 9px;
-    border-radius: var(--r-full);
-    background: rgba(10, 12, 18, 0.56);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    color: rgba(248, 250, 252, 0.92);
-    font-size: var(--fs-tiny);
-    line-height: 1.6;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    pointer-events: none;
 }
-.inspiration-card:hover .inspiration-card-source,
-.inspiration-card:focus-within .inspiration-card-source {
-    opacity: 0;
-}
-
-/* 上新 7 天内的条目：左上角小标签，与右上角的操作按钮错开。 */
-.inspiration-card-new {
+.inspiration-kind,
+.inspiration-quick-use {
     position: absolute;
-    top: var(--space-2);
-    left: var(--space-2);
-    padding: 1px 8px;
-    border-radius: var(--r-full);
-    background: rgba(10, 12, 18, 0.58);
-    backdrop-filter: blur(10px);
-    -webkit-backdrop-filter: blur(10px);
-    color: #f8fafc;
-    font-size: var(--fs-tiny);
+    z-index: 2;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    border: 0;
+    border-radius: 20px;
+    font-size: 12px;
+}
+.inspiration-kind {
+    bottom: 10px;
+    left: 10px;
+    padding: 4px 9px;
+    color: white;
+    background: #09090999;
+    backdrop-filter: blur(12px);
+}
+.inspiration-quick-use {
+    right: 10px;
+    bottom: 70px;
+    background: white;
+    color: #161616;
+    padding: 6px 14px;
+    cursor: pointer;
     font-weight: 600;
-    line-height: 1.7;
+    opacity: 0;
+    pointer-events: none;
 }
-
-/* 操作与详情按钮是兄弟节点；收藏和展开的菜单始终可见。 */
+.inspiration-card:is(:hover, :focus-within) .inspiration-quick-use {
+    opacity: 1;
+    pointer-events: auto;
+}
 .inspiration-card-actions {
     position: absolute;
     top: var(--space-2);
@@ -407,202 +370,550 @@
 }
 
 .inspiration-card-body {
-    position: absolute;
-    inset: auto 0 0;
-    z-index: 2;
-    display: flex;
-    width: 100%;
-    min-width: 0;
-    flex-direction: column;
+    display: grid;
     gap: 4px;
-    padding: 28px 12px 11px;
-    background: linear-gradient(180deg, transparent 0%, rgba(6, 8, 14, 0.86) 100%);
-    opacity: 0;
-    transition: opacity var(--user-motion);
+    height: 54px;
+    padding: 9px 3px 0;
+    grid-template-rows: 20px 18px;
 }
-.inspiration-card:hover .inspiration-card-body,
-.inspiration-card:focus-within .inspiration-card-body {
+.inspiration-card-title,
+.inspiration-card-byline {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+.inspiration-card-title {
+    color: var(--user-ink);
+    font-size: 14px;
+    line-height: 20px;
+    font-weight: 550;
+}
+.inspiration-card-byline {
+    color: var(--user-ink-muted);
+    font-size: 12px;
+    line-height: 18px;
+}
+.inspiration-card-byline time {
+    margin-left: 8px;
+}
+.inspiration-player {
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+.inspiration-retry {
+    align-self: center;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    background: #111e;
+    padding: 10px 16px;
+    border-radius: 12px;
+}
+.inspiration-retry button {
+    gap: 5px;
+    background: transparent;
+}
+
+/* 作品优先：放大时保留翻页与退出，详情区只用一层纵向滚动。 */
+.inspiration-detail-layout {
+    color-scheme: dark;
+    --surface: #191919;
+    --surface-hover: #343434;
+    --foreground: #f6f6f6;
+    --control-focus-ring: #73dbe8;
+    --detail-pad: clamp(20px, 2vw, 26px);
+    --detail-line: color-mix(in srgb, var(--foreground) 10%, transparent);
+    --detail-quiet: color-mix(in srgb, var(--foreground) 65%, var(--surface));
+    --detail-soft: color-mix(in srgb, var(--foreground) 5%, var(--surface));
+    position: relative;
+    isolation: isolate;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) clamp(366px, 32vw, 426px);
+    height: min(820px, 86dvh);
+    min-height: 0;
+    overflow: hidden;
+    background: var(--surface);
+    color: var(--foreground);
+    font-size: 14px;
+    line-height: 1.6;
+}
+.inspiration-detail-layout[data-expanded="true"] {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+}
+.inspiration-detail-cover {
+    position: relative;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    background: #090909;
+    container-type: inline-size;
+    color: white;
+}
+.inspiration-detail-art {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    place-items: center;
+}
+.inspiration-detail-art img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    min-width: 0;
+    min-height: 0;
+}
+.inspiration-detail-art > * {
+    grid-area: 1 / 1;
+    position: relative;
+}
+.inspiration-detail-art .inspiration-detail-ambient {
+    object-fit: cover;
+    filter: blur(44px);
+    opacity: 0.38;
+    transform: scale(1.15);
+    pointer-events: none;
+}
+.inspiration-detail-layout[data-strip="true"] .inspiration-detail-art {
+    inset: 0 0 82px;
+}
+.inspiration-detail-layout[data-strip="true"] .inspiration-detail-art .inspiration-detail-ambient {
+    height: calc(100% + 82px);
+}
+.inspiration-detail-strip {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 7px;
+}
+.inspiration-detail-strip button:not(.ant-btn) {
+    width: 44px;
+    height: 48px;
+    overflow: hidden;
+    border-radius: 8px;
+    background: #222;
+    opacity: 0.62;
+}
+.inspiration-detail-strip button:is(:hover, :focus-visible, [aria-current="true"]) {
     opacity: 1;
 }
-
-.inspiration-card-title {
-    overflow: hidden;
-    color: #f8fafc;
-    font-size: 13px;
-    font-weight: 600;
-    line-height: 1.35;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+.inspiration-detail-strip button[aria-current="true"] {
+    box-shadow: 0 0 0 2px white;
 }
-
-.inspiration-card-desc {
-    display: -webkit-box;
-    overflow: hidden;
-    color: rgba(226, 232, 240, 0.8);
-    font-size: 11px;
-    line-height: 1.45;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 2;
+.inspiration-detail-strip img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
 }
-
-.inspiration-card-tags {
+@container (max-width: 590px) {
+    .inspiration-detail-strip {
+        display: none;
+    }
+    .inspiration-detail-layout[data-strip="true"] .inspiration-detail-art {
+        inset: 0;
+    }
+}
+.inspiration-detail-viewbar {
+    position: absolute;
+    inset: auto 18px 17px;
     display: flex;
-    min-width: 0;
-    flex-wrap: wrap;
-    gap: 4px;
-    margin-top: 4px;
-}
-
-.inspiration-chip {
-    display: inline-flex;
     align-items: center;
-    gap: var(--space-1);
-    max-width: 100%;
-    overflow: hidden;
-    padding: var(--space-1) var(--space-3);
-    border: 0;
-    border-radius: var(--r-full);
-    color: var(--user-ink-muted);
-    background: var(--user-surface-muted);
-    font-size: var(--fs-caption);
-    line-height: 1.7;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    justify-content: space-between;
+    pointer-events: none;
 }
-
-.inspiration-chip[aria-pressed="true"] {
-    color: var(--control-selected-fg);
-    background: var(--control-selected-bg);
+.inspiration-detail-viewbar > * {
+    pointer-events: auto;
 }
-
-.inspiration-chip:focus-visible {
-    outline: var(--stroke-2) solid var(--control-focus-ring);
-    outline-offset: var(--space-half);
-}
-
-.inspiration-card-tags .inspiration-chip {
-    display: block;
-    padding: 1px 8px;
-    color: rgba(248, 250, 252, 0.9);
-    background: rgba(255, 255, 255, 0.14);
-    backdrop-filter: blur(6px);
-    font-size: var(--fs-tiny);
-}
-
-/* 详情图标按钮使用 span 与 data-icon-only，避开共享按钮的装饰 hover。 */
-.inspiration-icon-button {
+.inspiration-detail-layout button:not(.ant-btn) {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: var(--space-8);
-    height: var(--space-8);
+    flex: none;
     padding: 0;
-    border: 0;
-    border-radius: var(--r-full);
-    color: var(--user-ink-muted);
-    background: var(--user-surface-muted);
+    border: none;
     cursor: pointer;
+    color: inherit;
     touch-action: manipulation;
     transition:
-        color var(--user-motion),
-        background-color var(--user-motion);
+        background-color 0.16s,
+        color 0.16s;
 }
-
+.inspiration-detail-layout :is(button, a):focus-visible {
+    outline: 2px solid var(--control-focus-ring);
+    outline-offset: 2px;
+}
+.inspiration-detail-viewbar :is(button, .inspiration-detail-pager) {
+    height: 36px;
+    border-radius: 24px;
+}
+.inspiration-detail-layout .inspiration-detail-dismiss,
+.inspiration-detail-toolbar .inspiration-icon-button,
+.inspiration-detail-viewbar button {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+}
+.inspiration-detail-layout .inspiration-detail-dismiss {
+    position: absolute;
+    right: 14px;
+    top: 14px;
+    z-index: 1;
+    background: transparent;
+}
+.inspiration-detail-viewbar .inspiration-detail-glass,
+.inspiration-detail-pager,
+.inspiration-detail-layout[data-expanded="true"] .inspiration-detail-dismiss {
+    color: #fff;
+    background: rgba(18, 18, 22, 0.66);
+    backdrop-filter: blur(14px);
+    box-shadow:
+        inset 0 0 0 1px #ffffff26,
+        0 2px 8px #0001;
+}
+.inspiration-detail-pager {
+    display: inline-flex;
+    align-items: center;
+    padding-inline: 2px;
+    gap: 2px;
+    font-variant-numeric: tabular-nums;
+    font-size: 12px;
+}
+.inspiration-detail-pager i {
+    font-style: normal;
+    opacity: 0.55;
+    margin-inline: 3px;
+}
+.inspiration-detail-pager button {
+    background: transparent;
+    width: 32px;
+    height: 32px;
+}
+.inspiration-detail-layout .inspiration-detail-pager button:disabled {
+    cursor: default;
+    opacity: 0.32;
+}
+.inspiration-detail-viewbar button:not(:disabled):hover,
+.inspiration-detail-layout[data-expanded="true"] .inspiration-detail-dismiss:hover {
+    background: rgba(12, 12, 15, 0.92);
+}
+.inspiration-detail-zoom-title {
+    position: absolute;
+    top: 15px;
+    left: 18px;
+    max-width: calc(100% - 88px);
+    padding: 6px 14px;
+    border-radius: 22px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    background: #10101599;
+    font-size: 13px;
+}
+.inspiration-detail-panel {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    min-height: 0;
+    min-width: 0;
+    overflow: hidden;
+    background: var(--surface);
+}
+.inspiration-detail-toolbar,
+.inspiration-detail-meta,
+.inspiration-detail-prompt-head,
+.inspiration-detail-footer,
+.inspiration-detail-languages,
+.inspiration-detail-tags,
+.inspiration-detail-note {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+.inspiration-detail-toolbar {
+    height: 64px;
+    padding: 0 58px 0 var(--detail-pad);
+    gap: 3px;
+}
+.inspiration-detail-meta {
+    gap: 7px;
+    color: var(--detail-quiet);
+    font-size: 13px;
+    margin-right: auto;
+    white-space: nowrap;
+}
+.inspiration-detail-meta span + span {
+    padding-left: 10px;
+    margin-left: 3px;
+    border-left: 1px solid var(--detail-line);
+    line-height: 1.1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.inspiration-detail-toolbar .inspiration-icon-button {
+    background: transparent;
+    color: var(--detail-quiet);
+}
 .inspiration-icon-button > span {
     display: inline-flex;
 }
-.inspiration-icon-button:hover {
-    color: var(--user-ink);
-    background: var(--user-surface-hover);
+.inspiration-detail-layout .inspiration-icon-button[aria-pressed="true"] {
+    color: #f05275;
+    background: color-mix(in srgb, #f05275 10%, transparent);
 }
-.inspiration-icon-button[aria-pressed="true"] {
-    color: var(--control-selected-fg);
-    background: var(--control-selected-bg);
+.inspiration-detail-layout :is(.inspiration-icon-button, .inspiration-detail-dismiss):hover,
+.inspiration-detail-toolbar [aria-expanded="true"] {
+    background: var(--detail-soft);
+    color: var(--foreground);
 }
-.inspiration-icon-button:focus-visible {
-    outline: var(--stroke-2) solid var(--control-focus-ring);
-    outline-offset: var(--space-half);
-}
-
-.inspiration-detail-layout {
-    display: flex;
-    height: min(780px, 82vh);
-    min-height: 0;
-    overflow: hidden;
-}
-
-.inspiration-detail-cover {
-    position: relative;
-    display: flex;
-    flex: 0 0 42%;
-    min-width: 0;
-    align-items: center;
-    justify-content: center;
-    overflow: hidden;
-    background: var(--library-cover-surface);
-}
-
-.inspiration-detail-cover img {
-    display: block;
-    max-width: 100%;
-    max-height: 100%;
-    width: auto;
-    height: auto;
-    object-fit: contain;
-}
-
-.inspiration-detail-panel {
-    display: flex;
-    flex: 1 1 0;
-    min-width: 0;
-    min-height: 0;
-    flex-direction: column;
-}
-
-.inspiration-detail-heading {
-    display: flex;
-    flex-direction: column;
-    gap: var(--space-2);
-}
-
-.inspiration-detail-actions {
-    justify-content: flex-start;
-}
-
 .inspiration-detail-content {
-    display: flex;
     min-height: 0;
-    flex: 1 1 auto;
-    flex-direction: column;
-    gap: var(--space-4);
-    overflow-y: auto;
-    padding: var(--space-5);
-}
-
-.inspiration-detail-footer {
-    display: flex;
-    flex-shrink: 0;
-    justify-content: flex-end;
-    gap: var(--space-2);
-    border-top: 1px solid var(--user-border);
-    padding: var(--space-3) var(--space-5);
-}
-
-/* 提示词正文保留原始换行，长内容只在区域内部滚动。 */
-.inspiration-prompt-block {
-    position: relative;
-    max-height: 320px;
-    padding: var(--space-3);
+    min-width: 0;
     overflow: auto;
-    border: 0;
-    border-radius: var(--r-lg);
-    background: var(--user-surface-muted);
-    color: var(--user-ink);
-    font-family: var(--font-mono);
-    font-size: var(--fs-caption);
-    line-height: 1.7;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    padding: 4px var(--detail-pad) var(--detail-pad);
+    overflow-wrap: anywhere;
+}
+.inspiration-detail-content :is(h2, h3, p) {
+    margin: 0;
+}
+.inspiration-detail-heading h2 {
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    font-size: clamp(20px, 1.6vw, 25px);
+    line-height: 1.38;
+    text-wrap: pretty;
+}
+.inspiration-detail-heading p {
+    margin-top: 10px;
+    font-size: 13px;
+    line-height: 1.75;
+    color: var(--detail-quiet);
+}
+.inspiration-detail-tags:empty {
+    display: none;
+}
+.inspiration-detail-tags {
+    flex-wrap: wrap;
+    gap: 6px 10px;
+    margin-top: 14px;
+    color: var(--detail-quiet);
+    font-size: 12px;
+}
+.inspiration-detail-tags span:first-child {
+    background: var(--detail-soft);
+    padding: 3px 10px;
+    border-radius: 7px;
+    max-width: 100%;
+}
+.inspiration-detail-prompt {
+    margin-top: 20px;
+    padding: 16px;
+    border-radius: 14px;
+    background: #242424;
+}
+.inspiration-detail-prompt-head {
+    gap: 8px;
+    justify-content: space-between;
+    margin-bottom: 12px;
+}
+.inspiration-detail-prompt-head h3 {
+    font-size: 15px;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+}
+.inspiration-detail-languages {
+    background: var(--detail-soft);
+    padding: 3px;
+    gap: 1px;
+    border-radius: 10px;
+    flex: none;
+}
+.inspiration-detail-languages button:not(.ant-btn) {
+    border-radius: 7px;
+    background: transparent;
+    color: var(--detail-quiet);
+    min-width: 46px;
+    height: 26px;
+    font-size: 12px;
+}
+.inspiration-detail-languages button[aria-pressed="true"] {
+    color: var(--foreground);
+    background: var(--surface);
+    box-shadow: 0 1px 4px #0002;
+    font-weight: 550;
+}
+.inspiration-prompt-block {
     white-space: pre-wrap;
-    word-break: break-word;
+    overflow-wrap: anywhere;
+    line-height: 1.75;
+    font-size: 14px;
+    color: color-mix(in srgb, var(--foreground) 88%, var(--surface));
+    user-select: text;
+}
+.inspiration-detail-note {
+    margin-top: 20px;
+    align-items: flex-start;
+    gap: 9px;
+    color: var(--detail-quiet);
+    font-size: 13px;
+    line-height: 1.7;
+}
+.inspiration-detail-note svg {
+    margin-top: 3px;
+    flex: none;
+}
+.inspiration-detail-note b {
+    display: block;
+    color: var(--foreground);
+    font-weight: 550;
+    margin-bottom: 3px;
+}
+.inspiration-detail-credit {
+    padding-top: 16px;
+    margin-top: 23px;
+    border-top: 1px solid var(--detail-line);
+    color: var(--detail-quiet);
+    font-size: 12px;
+    line-height: 1.75;
+}
+.inspiration-detail-credit a {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    margin: 4px 10px 0 0;
+    font-weight: 500;
+    color: var(--foreground);
+    text-decoration: none;
+}
+.inspiration-detail-credit a:hover {
+    text-decoration: underline;
+}
+.inspiration-detail-credit span {
+    display: block;
+}
+.inspiration-detail-footer {
+    padding: 17px var(--detail-pad) 21px;
+    gap: 10px;
+    background: var(--surface);
+    border-top: 1px solid var(--detail-line);
+}
+.inspiration-detail-footer :is(.ant-btn, .inspiration-remix) {
+    min-width: 0;
+    white-space: nowrap;
+    font-size: 14px;
+    font-weight: 550;
+    height: 44px;
+    border-radius: 14px;
+    padding-inline: 13px;
+    box-shadow: none;
+}
+.inspiration-detail-footer .ant-btn:first-child {
+    flex: 1 1 38%;
+    background: var(--detail-soft);
+    border: 1px solid transparent;
+    color: var(--foreground);
+}
+.inspiration-detail-footer .ant-btn:first-child:hover {
+    border-color: var(--detail-line);
+    background: var(--surface-hover);
+}
+.inspiration-detail-layout .inspiration-detail-footer .inspiration-remix {
+    gap: 6px;
+    flex: 1 1 62%;
+    background: #fafafa;
+    color: #111;
+    border: none;
+}
+.inspiration-detail-layout .inspiration-detail-footer .inspiration-remix:hover {
+    color: #111;
+    background: #dedede;
+}
+@media (max-width: 900px) {
+    .inspiration-detail-layout {
+        grid-template-columns: minmax(0, 1fr) 346px;
+        --detail-pad: 18px;
+    }
+    .inspiration-detail-footer :is(.ant-btn, .inspiration-remix) {
+        padding-inline: 8px;
+        font-size: 13px;
+    }
+}
+@media (max-width: 740px) and (orientation: portrait), (max-width: 580px) {
+    .inspiration-detail-layout {
+        height: 91dvh;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 42%) minmax(0, 1fr);
+        --detail-pad: 16px;
+    }
+    .inspiration-detail-layout .inspiration-detail-dismiss {
+        top: 11px;
+        right: 11px;
+        color: #fff;
+        background: #14141999;
+        backdrop-filter: blur(12px);
+    }
+    .inspiration-detail-layout .inspiration-detail-dismiss:hover {
+        color: white;
+        background: #141419ed;
+    }
+    .inspiration-detail-toolbar {
+        height: 50px;
+        padding: 0 12px 0 var(--detail-pad);
+    }
+    .inspiration-detail-heading h2 {
+        font-size: 19px;
+    }
+    .inspiration-detail-content {
+        padding-top: 0;
+    }
+    .inspiration-detail-viewbar {
+        inset: auto 12px 12px;
+    }
+    .inspiration-detail-footer {
+        padding: 12px var(--detail-pad) max(13px, env(safe-area-inset-bottom));
+    }
+    .inspiration-detail-prompt {
+        padding-top: 14px;
+        margin-top: 16px;
+    }
+    .inspiration-detail-footer :is(.ant-btn, .inspiration-remix) {
+        gap: 5px;
+    }
+}
+@media (max-width: 370px) {
+    .inspiration-detail-layout {
+        --detail-pad: 12px;
+    }
+    .inspiration-detail-footer button svg {
+        display: none;
+    }
+    .inspiration-detail-footer :is(.ant-btn, .inspiration-remix) {
+        padding-inline: 4px;
+        font-size: 12px;
+    }
+}
+@media (max-height: 510px) and (min-width: 581px) {
+    .inspiration-detail-layout {
+        height: 90dvh;
+        grid-template-columns: minmax(0, 1fr) minmax(300px, 46%);
+        --detail-pad: 14px;
+    }
+    .inspiration-detail-toolbar {
+        height: 50px;
+    }
+    .inspiration-detail-layout .inspiration-detail-dismiss {
+        top: 7px;
+    }
+    .inspiration-detail-footer {
+        padding-block: 10px;
+    }
+    .inspiration-detail-footer :is(.ant-btn, .inspiration-remix) {
+        height: 36px;
+    }
 }
 
 @media (max-width: 720px) {
@@ -624,42 +935,12 @@
     .inspiration-hall-filters {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
-    .inspiration-card-body {
-        padding: 24px 10px 9px;
-    }
-    .inspiration-card-desc,
-    .inspiration-card-tags {
-        display: none;
-    }
-    .inspiration-card-source {
-        font-size: var(--fs-tiny);
-    }
-    .inspiration-card-tags {
-        gap: var(--space-half);
-    }
     .inspiration-mode-count {
         display: none;
-    }
-    .inspiration-detail-layout {
-        height: min(900px, 90vh);
-        flex-direction: column;
-    }
-    .inspiration-detail-cover {
-        flex: 0 0 30vh;
-        max-height: 30vh;
-    }
-    .inspiration-detail-cover img {
-        max-height: 30vh;
     }
 }
 
 @media (max-width: 460px) {
-    .inspiration-pick-caption {
-        padding: var(--space-2);
-    }
-    .inspiration-pick-caption > span {
-        font-size: var(--fs-tiny);
-    }
     .inspiration-hall-header {
         flex-wrap: wrap;
     }
@@ -671,12 +952,6 @@
     }
     .inspiration-hall-modes > button {
         flex: 1;
-    }
-    .inspiration-card-source {
-        top: var(--space-1);
-        right: var(--space-1);
-        max-width: calc(100% - var(--space-2));
-        padding-inline: var(--space-2);
     }
     .inspiration-card-title {
         font-size: var(--fs-caption);
@@ -690,8 +965,7 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-    .inspiration-card-actions,
-    .inspiration-card-body {
+    .inspiration-card-actions {
         opacity: 1;
         pointer-events: auto;
     }
@@ -709,5 +983,69 @@
     .inspiration-icon-button,
     .inspiration-hall-filter-toggle > svg:last-child {
         transition: none;
+    }
+}
+
+/* 仅隐藏信息栏，保留当前语言和阅读进度。 */
+.inspiration-detail-layout[data-expanded="true"] .inspiration-detail-panel {
+    display: none;
+}
+.inspiration-detail-layout:focus {
+    outline: none;
+}
+.inspiration-detail-layout .inspiration-icon-button {
+    color: var(--detail-quiet);
+}
+.inspiration-detail-layout .inspiration-detail-languages button[aria-pressed="true"] {
+    background: var(--surface);
+    color: var(--foreground);
+}
+
+/* 播放控件保留完整宽度，工具栏避开进度条。 */
+.inspiration-detail-layout[data-video="true"] .inspiration-detail-art {
+    bottom: 82px;
+}
+.inspiration-detail-layout[data-video="true"] .inspiration-detail-viewbar {
+    bottom: 22px;
+}
+@container (max-width: 590px) {
+    .inspiration-detail-layout[data-video="true"] .inspiration-detail-art {
+        bottom: 52px;
+    }
+    .inspiration-detail-layout[data-video="true"] .inspiration-detail-viewbar {
+        bottom: 8px;
+    }
+}
+@media (max-width: 580px) {
+    .inspiration-hall-modes {
+        max-width: 100%;
+        overflow-x: auto;
+    }
+    .inspiration-hall-toolbar .inspiration-hall-modes .app-segmented-item {
+        padding-inline: 8px !important;
+    }
+    .inspiration-hall-actions {
+        width: 100%;
+    }
+    .inspiration-hall-actions .inspiration-hall-search.ant-input-affix-wrapper {
+        max-width: 100%;
+        box-sizing: border-box;
+    }
+    .inspiration-hall-count {
+        position: absolute;
+        clip-path: inset(50%);
+    }
+    .inspiration-collections {
+        flex-wrap: nowrap;
+        white-space: nowrap;
+        overflow-x: auto;
+        scrollbar-width: none;
+    }
+    .inspiration-card-actions .inspiration-card-action {
+        width: 31px;
+        height: 31px;
+    }
+    .inspiration-quick-use {
+        display: none;
     }
 }

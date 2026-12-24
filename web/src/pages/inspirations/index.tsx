@@ -1,5 +1,5 @@
 import { App, Button, Dropdown, Masonry } from "antd";
-import { ChevronDown, Download, Heart, Import, MoreHorizontal, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
+import { Play, ChevronDown, Download, Heart, Import, MoreHorizontal, Pencil, Plus, RotateCcw, SlidersHorizontal, Trash2 } from "lucide-react";
 import { ListSearchInput } from "@/components/ui/base/list-search-input";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
@@ -17,18 +17,22 @@ import { fillablePrompt, isCustomInspiration, resolveInspirations } from "@/lib/
 import { loadInspirationCatalog, type InspirationCatalog } from "@/services/inspiration-catalog";
 import { useInspirationStore } from "@/stores/use-inspiration-store";
 import { useUserStore } from "@/stores/use-user-store";
+import { videoOf } from "./inspiration-video";
 import { InspirationCover, InspirationDetailModal } from "./inspiration-detail-modal";
 import { InspirationEditorModal, type InspirationCategoryChoice } from "./inspiration-editor-modal";
 import "./inspirations.css";
 
 type SourceFilter = "all" | InspirationSourceId;
 type ViewFilter = "all" | "favorites" | "hidden";
-type ModeFilter = "all" | CreationInspiration["mode"];
+type ModeFilter = "all" | "poster" | CreationInspiration["mode"];
+function galleryMode(item: CreationInspiration): ModeFilter {
+    return item.mode === "video" && !videoOf(item) ? "poster" : item.mode;
+}
 type SortKey = "daily" | "latest" | "title";
 const collections = [
-    { key: "all", label: "全部灵感", hash: "" },
+    { key: "all", label: "推荐", hash: "" },
     { key: "recent", label: "近 30 天", hash: "#inspiration-recent" },
-    { key: "picks", label: "12 月精选", hash: "#inspiration-picks" },
+    { key: "picks", label: "编辑精选", hash: "#inspiration-picks" },
 ] as const;
 /** 分类标签比编辑器里的选项多一个条目数，用于在标签上显示数量。 */
 type CategoryChoice = InspirationCategoryChoice & { count: number };
@@ -252,16 +256,16 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
         return counts;
     }, [resolved, hiddenItems]);
 
-    /** 图片 / 视频 / 文本是库里的两大主类（文本较少），按当前视图与来源统计数量。 */
+    /** 统计与列表共用媒体分类，只有实际有原片地址的条目计入视频。 */
     const modeCounts = useMemo(() => {
-        const counts: Record<ModeFilter, number> = { all: 0, image: 0, video: 0, text: 0 };
+        const counts: Record<ModeFilter, number> = { all: 0, image: 0, video: 0, poster: 0, text: 0 };
         const pool = view === "hidden" ? hiddenItems : resolved;
         const favoriteSet = new Set(favorites);
         for (const item of pool) {
             if (view === "favorites" && !favoriteSet.has(catalogIdOf(item))) continue;
             if (source !== "all" && (item.sourceId ?? "original") !== source) continue;
             counts.all += 1;
-            counts[item.mode] += 1;
+            counts[galleryMode(item)] += 1;
         }
         return counts;
     }, [view, resolved, hiddenItems, favorites, source]);
@@ -271,8 +275,9 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
             (
                 [
                     { label: "全部", value: "all" },
-                    { label: "图片", value: "image" },
                     { label: "视频", value: "video" },
+                    { label: "图片", value: "image" },
+                    { label: "视频提示词", value: "poster" },
                     { label: "文本", value: "text" },
                 ] as const
             ).map((option) => ({
@@ -295,7 +300,7 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
         const filtered = pool.filter((item) => {
             if (view === "favorites" && !favoriteSet.has(catalogIdOf(item))) return false;
             if (source !== "all" && (item.sourceId ?? "original") !== source) return false;
-            if (modeFilter !== "all" && item.mode !== modeFilter) return false;
+            if (modeFilter !== "all" && galleryMode(item) !== modeFilter) return false;
             if (category !== "all" && (item.category?.trim() ?? "") !== category) return false;
             if (!keyword) return true;
             const pick = editorialPickOf(item);
@@ -314,6 +319,7 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
         return visible.filter((item) => isFreshInspiration(item, now)).length;
     }, [visible]);
 
+    const detailIndex = detail ? visible.findIndex((candidate) => catalogIdOf(candidate) === catalogIdOf(detail)) : -1;
     const galleryItems = useMemo(() => visible.slice(0, limit).map((item) => ({ key: catalogIdOf(item), data: item })), [visible, limit]);
     const hasMore = limit < visible.length;
     useEffect(() => {
@@ -478,6 +484,9 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
                                 {label}
                             </button>
                         ))}
+                        <button type="button" aria-pressed={view === "favorites"} onClick={() => setView(view === "favorites" ? "all" : "favorites")}>
+                            <Heart size={13} fill={view === "favorites" ? "currentColor" : "none"} /> 我的收藏
+                        </button>
                         {picksOnly
                             ? categoryChoices.map(({ value, label }) => (
                                   <button type="button" key={value} aria-pressed={category === value} data-active={category === value} onClick={() => setCategory(category === value ? "all" : value)}>
@@ -562,7 +571,8 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
                                 const id = catalogIdOf(item);
                                 return (
                                     <InspirationCard
-                                        recent={recent}
+                                        allowPreview={!detail && !editorOpen}
+                                        onUse={() => handleUse(item)}
                                         item={item}
                                         index={index}
                                         favorite={favorites.includes(id)}
@@ -625,6 +635,20 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
             />
             <InspirationDetailModal
                 item={detail}
+                position={detailIndex}
+                items={visible}
+                onStep={(delta) => {
+                    const next = visible[detailIndex + delta];
+                    if (detailIndex >= 0 && next) setDetail(next);
+                }}
+                hidden={view === "hidden"}
+                onRestore={() => {
+                    if (detail) {
+                        restoreEntry(catalogIdOf(detail));
+                        setDetail(null);
+                        message.success("灵感已恢复显示");
+                    }
+                }}
                 showSources={inspirationSourcesVisible}
                 favorite={detail ? favorites.includes(catalogIdOf(detail)) : false}
                 categoryLabel={categoryLabel}
@@ -657,7 +681,8 @@ export function InspirationHall({ onUse, showSources: inspirationSourcesVisible 
 const coverRatios = [4 / 5, 3 / 2, 1, 3 / 4, 4 / 3, 1] as const;
 
 function InspirationCard({
-    recent,
+    allowPreview,
+    onUse,
     item,
     index,
     favorite,
@@ -672,7 +697,8 @@ function InspirationCard({
 }: {
     item: CreationInspiration;
     index: number;
-    recent: boolean;
+    allowPreview: boolean;
+    onUse: () => void;
     favorite: boolean;
     hidden: boolean;
     showSources: boolean;
@@ -686,18 +712,37 @@ function InspirationCard({
     const [menuOpen, setMenuOpen] = useState(false);
     const favoriteLabel = favorite ? "取消收藏" : "收藏";
     const pick = editorialPickOf(item);
-    const dated = Boolean(pick || recent);
+    const video = videoOf(item);
+    const [preview, setPreview] = useState(false);
+    const timer = useRef<number | undefined>(undefined);
+    function stopPreview() {
+        window.clearTimeout(timer.current);
+        setPreview(false);
+    }
+    useEffect(() => {
+        if (!allowPreview) stopPreview();
+        return () => window.clearTimeout(timer.current);
+    }, [allowPreview, video]);
     const date = item.publishedAt?.slice(0, 10);
     const [width, height] = (item.ratio ?? "").split(":").map(Number);
     const [cover, setCover] = useState<{ src: string; ratio: number }>();
     const fallback = width > 0 && height > 0 ? width / height : coverRatios[index % coverRatios.length];
     const ratio = cover?.src === item.image ? cover.ratio : fallback;
     return (
-        <article className="inspiration-card" data-editorial={dated || undefined} style={dated ? undefined : { aspectRatio: Math.max(0.6, Math.min(1.8, ratio)) }}>
+        <article
+            className="inspiration-card"
+            onPointerEnter={(event) => {
+                if (allowPreview && video && event.pointerType === "mouse" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+                    timer.current = window.setTimeout(() => setPreview(true), 280);
+                }
+            }}
+            onPointerLeave={stopPreview}
+            onPointerCancel={stopPreview}
+        >
             <button type="button" className="inspiration-card-open" aria-label={`查看灵感：${item.title}`} aria-haspopup="dialog" onClick={onOpen}>
                 <span
                     className="inspiration-card-cover"
-                    style={dated ? { aspectRatio: ratio } : undefined}
+                    style={{ aspectRatio: Math.max(0.65, Math.min(1.78, ratio)) }}
                     onLoadCapture={({ target }) => {
                         if (target instanceof HTMLImageElement && target.naturalHeight) {
                             setCover({ src: item.image, ratio: target.naturalWidth / target.naturalHeight });
@@ -705,28 +750,28 @@ function InspirationCard({
                     }}
                 >
                     <InspirationCover key={item.image} image={item.image} defer />
-                    {!recent && isFreshInspiration(item, Date.now()) ? <span className="inspiration-card-new">新</span> : null}
-                    {showSources && !dated ? <span className="inspiration-card-source">{inspirationSourceOf(item)?.label ?? "未标注来源"}</span> : null}
+                    {allowPreview && preview && video && <video src={video} muted playsInline autoPlay loop aria-hidden="true" onError={stopPreview} />}
+                    {video ? (
+                        <span className="inspiration-kind">
+                            <Play size={11} fill="currentColor" /> 视频
+                        </span>
+                    ) : item.mode !== "image" ? (
+                        <span className="inspiration-kind">{item.mode === "video" ? "仅提示词" : "文本"}</span>
+                    ) : null}
                 </span>
-                {dated && date ? (
-                    <span className="inspiration-pick-caption">
-                        <strong>{item.title}</strong>
-                        <span>
-                            {item.mode === "video" ? "视频" : item.mode === "image" ? "图片" : "文本"} · {showSources ? (pick?.platform ?? inspirationSourceOf(item)?.name) : categoryLabel} <time dateTime={date}>{date.slice(5).replace("-", "/")}</time>
-                        </span>
+                <span className="inspiration-card-body">
+                    <strong className="inspiration-card-title">{item.title}</strong>
+                    <span className="inspiration-card-byline">
+                        {showSources ? pick?.platform || item.credit || inspirationSourceOf(item)?.name : categoryLabel === "未分类" ? "" : categoryLabel}
+                        {date && <time dateTime={date}>{date.slice(5).replace("-", "/")}</time>}
                     </span>
-                ) : (
-                    <span className="inspiration-card-body">
-                        <strong className="inspiration-card-title">{item.title}</strong>
-                        <span className="inspiration-card-desc">{item.description}</span>
-                        <span className="inspiration-card-tags">
-                            <span className="inspiration-chip">{categoryLabel}</span>
-                            {item.ratio ? <span className="inspiration-chip">{item.ratio}</span> : null}
-                            {showSources && item.credit ? <span className="inspiration-chip">{item.credit}</span> : null}
-                        </span>
-                    </span>
-                )}
+                </span>
             </button>
+            {!hidden && (
+                <button type="button" className="inspiration-quick-use" onClick={onUse} aria-label={`做同款：${item.title}`}>
+                    做同款
+                </button>
+            )}
             <div className={`inspiration-card-actions${favorite || menuOpen ? " is-visible" : ""}`}>
                 <Tooltip title={favoriteLabel}>
                     <button type="button" data-icon-only className="inspiration-card-action" aria-label={`${favoriteLabel}：${item.title}`} aria-pressed={favorite} onClick={onToggleFavorite}>

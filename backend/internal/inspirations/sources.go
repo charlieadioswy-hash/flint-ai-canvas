@@ -93,6 +93,8 @@ type seedanceCase struct {
 	Slug              string   `json:"slug"`
 	Title             string   `json:"title"`
 	Summary           string   `json:"summary"`
+	MediaType         string   `json:"mediaType"`
+	MediaURL          string   `json:"mediaUrl"`
 	PosterURL         string   `json:"posterUrl"`
 	PromptFull        string   `json:"promptFull"`
 	Tags              []string `json:"tags"`
@@ -137,6 +139,14 @@ func decodeSeedanceCases(data []byte) ([]seedanceCase, error) {
 	return wrapped.Cases, err
 }
 
+func seedanceVideo(item seedanceCase) string {
+	raw, ok := httpsURL(item.MediaURL)
+	if !ok || item.MediaType != "video" || !strings.HasPrefix(raw, "https://media.goodcase.ai/") || !strings.HasSuffix(raw, ".mp4") || len(raw) > 1000 {
+		return ""
+	}
+	return raw
+}
+
 // buildSeedanceBatch 只收中文标题的条目（与静态目录一致），再从中挑出正文已是中文的。
 // 描述只用中文摘要；英文摘要里常混着样板文字，留空后由前端按静态目录的做法补上分类名。
 func buildSeedanceBatch(cases []seedanceCase, assignments map[string]string) (batch, error) {
@@ -160,6 +170,7 @@ func buildSeedanceBatch(cases []seedanceCase, assignments map[string]string) (ba
 			ID:          id,
 			SourceID:    "seedance",
 			Mode:        "video",
+			VideoURL:    seedanceVideo(item),
 			Title:       clipText(title, titleLimit),
 			Image:       image,
 			Prompt:      prompt,
@@ -379,7 +390,7 @@ func firstSubmatch(pattern *regexp.Regexp, text string) string {
 
 // withContentHash 记录条目内容的摘要，同步时内容没变就不改写数据库。
 func withContentHash(entry model.InspirationFeedEntry) model.InspirationFeedEntry {
-	payload, _ := json.Marshal([]any{entry.SourceID, entry.Mode, entry.Title, entry.Description, entry.Image, entry.Prompt, entry.Category, entry.Tags, entry.Credit, entry.SourceURL, entry.PublishedAt})
+	payload, _ := json.Marshal([]any{entry.SourceID, entry.Mode, entry.Title, entry.Description, entry.Image, entry.VideoURL, entry.Prompt, entry.Category, entry.Tags, entry.Credit, entry.SourceURL, entry.PublishedAt})
 	digest := sha256.Sum256(payload)
 	entry.ContentHash = hex.EncodeToString(digest[:])
 	return entry

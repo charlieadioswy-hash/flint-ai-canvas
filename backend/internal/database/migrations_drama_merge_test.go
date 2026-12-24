@@ -249,7 +249,7 @@ func TestDramaMergeUpgradesExistingPaymentAndUserRows(t *testing.T) {
 func TestDramaMergePreservesNativeUpstreamThrough126(t *testing.T) {
 	db := schemaBranchFixture(t, "upstream", 72)
 	for _, item := range nativeUpstreamMigrationPlan(append([]migration(nil), schemaMigrations...)) {
-		if item.version >= 143 {
+		if item.version >= 143 && item.version <= 159 {
 			item.version -= 33
 		} else if item.version < 73 || item.version > 109 {
 			continue
@@ -269,7 +269,7 @@ func TestDramaMergePreservesNativeUpstreamThrough126(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	for version, name := range map[int64]string{110: "cloud_agent_history_archives", 127: "canvas_model3d", 159: "drama_export_take_episode"} {
+	for version, name := range map[int64]string{110: "cloud_agent_history_archives", 127: "canvas_model3d", 159: "drama_export_take_episode", 160: "inspiration_video_url"} {
 		var row schemaMigration
 		if err := db.First(&row, "version = ?", version).Error; err != nil || row.Name != name {
 			t.Fatalf("expected %s at %d, got %+v, error=%v", name, version, row, err)

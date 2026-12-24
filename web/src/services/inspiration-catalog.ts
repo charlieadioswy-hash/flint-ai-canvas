@@ -75,12 +75,18 @@ function isWebLink(value: string | undefined, httpsOnly = false) {
 /** 静态目录已有的条目以静态目录为准（带人工译审和本地缩略图），上新只补目录里没有的。 */
 function mergeFeed(entriesBySource: Map<InspirationSourceId, CreationInspiration[]>, feed: InspirationFeed | null, labelsOf: (sourceId: InspirationSourceId) => Record<string, string>) {
     if (!feed?.enabled) return;
-    const known = new Set([...entriesBySource.values()].flat().map(catalogIdOf));
+    const known = new Map([...entriesBySource.values()].flat().map((item) => [catalogIdOf(item), item]));
     for (const entry of feed.entries) {
         const sourceId = entry.sourceId as InspirationSourceId;
-        if (!FEED_SOURCES.has(sourceId) || known.has(entry.id) || !entry.title || !entry.prompt || !isWebLink(entry.image, true)) continue;
-        known.add(entry.id);
-        entriesBySource.get(sourceId)?.push({
+        if (!FEED_SOURCES.has(sourceId) || !entry.title || !entry.prompt || !isWebLink(entry.image, true)) continue;
+        const videoUrl = sourceId === "seedance" && entry.mode === "video" && entry.videoUrl?.startsWith("https://media.goodcase.ai/") && entry.videoUrl.endsWith(".mp4") ? entry.videoUrl : undefined;
+        const existing = known.get(entry.id);
+        if (existing) {
+            if (videoUrl && existing.sourceId === sourceId) existing.videoUrl = videoUrl;
+            continue;
+        }
+        const next: CreationInspiration = {
+            videoUrl,
             id: entry.id,
             title: entry.title,
             // 与静态目录一致：没有中文摘要时用分类名做描述。
@@ -95,14 +101,17 @@ function mergeFeed(entriesBySource: Map<InspirationSourceId, CreationInspiration
             ...(entry.credit ? { credit: entry.credit } : {}),
             ...(isWebLink(entry.sourceUrl) ? { sourceUrl: entry.sourceUrl } : {}),
             ...(entry.publishedAt ? { publishedAt: entry.publishedAt } : {}),
-        });
+        };
+        known.set(entry.id, next);
+        entriesBySource.get(sourceId)?.push(next);
     }
 }
 
 async function buildCatalog(): Promise<InspirationCatalog> {
-    const [manifest, feed, ...packs] = await Promise.all([
+    const [manifest, feed, videos, ...packs] = await Promise.all([
         fetchJson<CatalogManifest>("/inspirations/manifest.json").catch(() => ({ sources: {} }) as CatalogManifest),
         loadFeed(),
+        import("@/lib/inspirations/video-paths.json").then((module): Record<string, string> => module.default).catch((): Record<string, string> => ({})),
         ...CATALOG_SOURCES.map((source) => fetchJson<unknown>(source.file).then((payload) => readEntries(payload, source.file))),
     ]);
 
@@ -112,6 +121,10 @@ async function buildCatalog(): Promise<InspirationCatalog> {
     // 静态目录的分类名优先，上游新增的分类码再用上新接口带回的名称。
     const labelsOf = (sourceId: InspirationSourceId) => ({ ...(feed?.categories?.[sourceId] ?? {}), ...(manifest.sources?.[sourceId]?.categories ?? {}) });
     mergeFeed(entriesBySource, feed, labelsOf);
+    for (const item of entriesBySource.get("seedance") ?? []) {
+        const path = videos[catalogIdOf(item)];
+        if (!item.videoUrl && path) item.videoUrl = "https://media.goodcase.ai/" + path;
+    }
 
     const categoriesBySource = {} as Record<InspirationSourceId, InspirationCategoryOption[]>;
     const revisions: Record<string, string> = {};
