@@ -237,17 +237,6 @@
 .screen-review-enlarged + .screen-proof-opacity {
     margin-top: 12px;
 }
-.screen-review-checks {
-    display: grid;
-    gap: 8px;
-    padding: 0;
-    border: 0;
-    font-size: var(--fs-caption);
-}
-.screen-review-checks legend {
-    font-weight: 650;
-    margin: 8px 0;
-}
 .screen-review-status {
     position: absolute;
     bottom: 8px;

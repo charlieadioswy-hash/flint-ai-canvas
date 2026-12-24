@@ -144,7 +144,6 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                         {step === 5 || step === 6 ? (
                                             <ScreenVersionReview
                                                 key={step}
-                                                projectId={props.canvasId}
                                                 results={props.results}
                                                 selected={props.selectedResultId}
                                                 onSelect={props.setSelectedResultId}

@@ -144,7 +144,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         expect(actual).toBe([boundary, positive, folds].join("\n\n"));
     }
 
-    test("底图与精修版来回切换时只保留当前版本的校对清单", async () => {
+    test("底图与精修版来回切换时交付素材跟随选中版本", async () => {
         const [{ ScreenVersionReview }, { emptyScreenWorkflow, screenRefinementRoundId }] = await Promise.all([import("../src/pages/screen-creation/screen-version-review"), import("../src/lib/canvas/irregular-screen-workflow")]);
         const draft = emptyScreenWorkflow().drafts.main;
         const base = { id: "base", url: "", snapshot: { draft, prompt: "Original", modelLabel: "Base", createdAt: "2026-12-01" } };
@@ -156,8 +156,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         try {
             for (const selected of [base.id, refined.id, base.id, refined.id]) {
                 await act(async () => root.render(<ScreenVersionReview results={[refined, base]} selected={selected} onSelect={noop} onEdit={noop} onDownload={noop} busy={false} refinement={refinement} />));
-                expect(host.querySelectorAll(".screen-review-checks")).toHaveLength(1);
-                expect(host.querySelectorAll('.screen-review-checks input[type="checkbox"]')).toHaveLength(3);
+                expect(host.querySelector(".screen-proof-info > h2")?.textContent).toBe(selected === base.id ? "此版交付素材 V01" : "此版交付素材 V01 · 精修 1");
+                expect(host.querySelector('.screen-proof-info input[type="checkbox"]')).toBeNull();
             }
         } finally {
             await act(async () => root.unmount());
@@ -401,7 +401,6 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().results.find(({ id }) => id === firstVersion)?.snapshot?.prompt).toBe(editPrompt);
                 await act(async () => {
                     storage.setScreenProjectDelivery(id, firstVersion);
-                    storage.setScreenVersionReviewCheck(id, firstVersion, "outline", true);
                     await sync.saveRemoteUserDataNow(id);
                 });
             });
@@ -432,7 +431,6 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().results.find(({ id }) => id === newVersion)?.snapshot?.prompt).toBe(nextPrompt);
                 expect(screen().results.find((result) => result.id === firstVersion)?.storageKey).toBe(firstImage.storageKey);
                 expect(screen().deliveryId).toBe(firstVersion);
-                expect(project().creationScene!.workflow!.reviewChecks?.[firstVersion]).toEqual(["outline"]);
             });
         } finally {
             load.mockRestore();

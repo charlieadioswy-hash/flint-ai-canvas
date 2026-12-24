@@ -1,15 +1,6 @@
 import { nanoid } from "nanoid";
 import { isIrregularScreenScene, screenVersionId } from "@/lib/canvas/irregular-screen-domain";
-import {
-    emptyScreenWorkflow,
-    MAX_SCREEN_REFINEMENT_ROUNDS,
-    screenRefinementRoundId,
-    screenRefinementRuns,
-    type ScreenProjectDraft,
-    type ScreenProjectWorkflow,
-    type ScreenRefinementRun,
-    type ScreenReviewCheck,
-} from "@/lib/canvas/irregular-screen-workflow";
+import { emptyScreenWorkflow, MAX_SCREEN_REFINEMENT_ROUNDS, screenRefinementRuns, type ScreenProjectDraft, type ScreenProjectWorkflow, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import { useCanvasStore, type CanvasProject } from "@/stores/canvas/use-canvas-store";
 
 export function createScreenProject(title: string, initialDraft?: ScreenProjectDraft): string {
@@ -81,21 +72,5 @@ export function updateScreenProjectRefinement(projectId: string, baseVersionId: 
         if (previous.status === "running") throw new Error("已有精修待完成，请继续现有任务");
         if ((previous.manual || previous.status === "awaiting-prompt") && !previous.rounds.length) return { ...workflow, refinements };
         return { ...workflow, refinements, refinementHistory: { ...workflow.refinementHistory, [baseVersionId]: screenRefinementRuns(workflow, baseVersionId) } };
-    });
-}
-
-export function setScreenVersionReviewCheck(projectId: string, taskId: string, check: ScreenReviewCheck, checked: boolean) {
-    editWorkflow(projectId, (workflow, project) => {
-        const isGenerated = project.nodes.some((node) => screenVersionId(node) === taskId && node.metadata?.status === "success" && node.metadata.screenVersionSnapshot);
-        const isAcceptedRefinement = Object.keys(workflow.refinements || {}).some((baseId) =>
-            screenRefinementRuns(workflow, baseId).some((run) => run.rounds.some((round) => round.outcome === "accepted" && round.image && screenRefinementRoundId(baseId, round.round, run.id) === taskId)),
-        );
-        if (!isGenerated && !isAcceptedRefinement) {
-            throw new Error("此生成版本已不可用，请重新选择版本。");
-        }
-        const checks = new Set(workflow.reviewChecks?.[taskId]);
-        if (checked) checks.add(check);
-        else checks.delete(check);
-        return { ...workflow, reviewChecks: { ...workflow.reviewChecks, [taskId]: [...checks] } };
     });
 }

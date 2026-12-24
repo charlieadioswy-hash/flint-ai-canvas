@@ -28,7 +28,7 @@ const scene: IrregularScreenScene = {
     kind: "irregular-screen",
     version: 1,
     nodeIds: { generation: "gen", controlImage: "uv", outputMask: "matte" },
-    workflow: { activeDraftId: "from-first", drafts: { main: draft, "from-first": { ...draft, sourceVersionId: "first" } }, deliveryId: "first", reviewChecks: { first: ["outline"] } },
+    workflow: { activeDraftId: "from-first", drafts: { main: draft, "from-first": { ...draft, sourceVersionId: "first" } }, deliveryId: "first" },
 };
 const version = {
     ...createCanvasNode(
@@ -246,7 +246,7 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         connections: [],
         creationScene: {
             ...scene,
-            workflow: { ...scene.workflow!, deliveryId, reviewChecks: { [deliveryId]: ["seam"] }, refinements: { first: savedRefinement }, refinementHistory: { first: refinementHistory } },
+            workflow: { ...scene.workflow!, deliveryId, refinements: { first: savedRefinement }, refinementHistory: { first: refinementHistory } },
         },
         chatSessions: [],
         activeChatId: null,
@@ -382,7 +382,6 @@ test("screen ZIP restores version snapshots, layer sources and direct bindings o
         expect(synced.creationScene?.workflow?.refinements).toEqual(remoteScene?.workflow?.refinements);
         expect(synced.creationScene?.workflow?.refinementHistory?.first).toEqual(remoteHistory);
         expect(synced.creationScene?.workflow?.deliveryId).toBe(deliveryId);
-        expect(synced.creationScene?.workflow?.reviewChecks).toEqual({ [deliveryId]: ["seam"] });
         expect(synced.nodes[0].metadata?.screenVersionSnapshot?.rawImage).toEqual(remoteNode.metadata?.screenVersionSnapshot?.rawImage);
         expect(synced.nodes[0].metadata?.imageRotation).toEqual(remoteNode.metadata?.imageRotation);
         expect(synced.nodes[0].metadata?.layerExtraction).toEqual(remoteNode.metadata?.layerExtraction);

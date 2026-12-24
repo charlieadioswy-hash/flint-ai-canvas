@@ -41,7 +41,8 @@ test("精修对比左边为本次输入，右边为选中结果，交付时保�
     expect(pair?.[1]).toContain('src="blob:original"');
     expect(pair?.[2]).toContain("精修后");
     expect(pair?.[2]).toContain('src="blob:edited"');
-    expect(markup.indexOf("提交精修")).toBeLessThan(markup.indexOf("校对要点"));
+    expect(markup).toContain("提交精修");
+    expect(markup).not.toContain("人工自查");
     const delivery = renderToStaticMarkup(<ScreenVersionReview {...review} reviewNotice={<p>跳过扩精度</p>} />);
     expect(delivery).toContain("跳过扩精度");
     expect(delivery).not.toContain("提交精修");

@@ -2,22 +2,17 @@ import { Button } from "antd";
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { Check, Download, Expand, History, Image as ImageIcon } from "lucide-react";
 import { Select } from "@/components/ui/base/select";
-import { Checkbox } from "@/components/ui/base/checkbox";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { irregularScreenContentRect, parseIrregularScreenOutputSize } from "@/lib/canvas/irregular-screen-domain";
-import type { ScreenReviewCheck } from "@/lib/canvas/irregular-screen-workflow";
-import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
 import type { ScreenCreationResult, ScreenCreationWorkspaceProps } from "./screen-creation-types";
 import { ScreenRefinementReview, type ScreenRefinementEditor } from "./screen-refinement-review";
 import { ScreenCreationPreviewImage } from "./screen-creation-preview-image";
 import { screenDeliverySize, screenMaskDifference, screenUVOutline } from "./screen-delivery";
-import { setScreenVersionReviewCheck } from "./screen-project-storage";
 import { screenVersionLabels } from "./screen-version-label";
 import "./screen-frame-preview.css";
 
 type ReviewMode = "合成图" | "结构底图" | "生图原图" | "遮挡区域" | "线稿图叠加" | "显示蒙版" | "并排对比" | "前后对比";
 type Props = {
-    projectId?: string;
     results: ScreenCreationResult[];
     selected: string;
     onSelect: (id: string) => void;
@@ -112,43 +107,7 @@ function VersionRail({ results, labels, selected, onSelect, delivered, busy }: P
     );
 }
 
-const checkLabels: Record<ScreenReviewCheck, string> = {
-    outline: "外轮廓与折角贴合",
-    overlap: "主体和边框的前后遮挡自然",
-    seam: "接缝干净",
-};
-
-function ReviewChecks({ projectId, versionId, busy, usesMask }: { projectId?: string; versionId: string; busy: boolean; usesMask: boolean }) {
-    const checks = useCanvasStore((state) => state.projects.find((project) => project.id === projectId)?.creationScene?.workflow?.reviewChecks?.[versionId]);
-    const [error, setError] = useState("");
-    return (
-        <fieldset className="screen-review-checks" disabled={busy}>
-            <legend>校对要点 · 人工自查（选填）</legend>
-            <p className="screen-creation-hint">勾选结果只记录在当前版本，不影响下载或交付，也不会改变 AI 自动校对结果。</p>
-            {(Object.entries(checkLabels) as [ScreenReviewCheck, string][]).map(([key, label]) => (
-                <Checkbox
-                    key={key}
-                    checked={!!checks?.includes(key)}
-                    disabled={busy || !projectId}
-                    onChange={(e) => {
-                        if (!projectId) return;
-                        try {
-                            setScreenVersionReviewCheck(projectId, versionId, key, e.target.checked);
-                            setError("");
-                        } catch (cause) {
-                            setError(cause instanceof Error ? cause.message : "保存校对记录失败");
-                        }
-                    }}
-                >
-                    {key === "seam" && usesMask ? "屏外纯黑，" + label : label}
-                </Checkbox>
-            ))}
-            {error && <p role="alert">{error}</p>}
-        </fieldset>
-    );
-}
-
-export function ScreenVersionReview({ projectId, results, selected, onSelect, onEdit, onDownload, delivered, busy, refinement, reviewNotice }: Props) {
+export function ScreenVersionReview({ results, selected, onSelect, onEdit, onDownload, delivered, busy, refinement, reviewNotice }: Props) {
     const [view, setView] = useState<{ id: string; mode: ReviewMode }>();
     const [opacity, setOpacity] = useState(65);
     const [compareId, setCompareId] = useState("");
@@ -232,18 +191,6 @@ export function ScreenVersionReview({ projectId, results, selected, onSelect, on
                         </>
                     ) : (
                         <p>{canReviewForDelivery ? "此历史版本仅支持单图下载。" : "此轮尚未通过自动校对，仅支持单图下载。"}</p>
-                    )}
-                    {snapshot && canReviewForDelivery ? (
-                        <ReviewChecks key={`checks:${item.id}`} projectId={projectId} versionId={item.id} busy={busy} usesMask={Boolean(draft?.mask)} />
-                    ) : (
-                        <>
-                            <h3>人工自查参考（选填）</h3>
-                            <ul>
-                                {Object.values(checkLabels).map((label) => (
-                                    <li key={label}>{label}</li>
-                                ))}
-                            </ul>
-                        </>
                     )}
                     {actualView === "线稿图叠加" && (
                         <label className="screen-proof-opacity">

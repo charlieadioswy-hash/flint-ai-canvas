@@ -9,7 +9,6 @@ import type { ScreenUVGeometry } from "./irregular-screen-geometry";
 
 export const screenProjectSteps = ["上传屏幕结构图", "选择风格", "描述画面", "生成单帧", "精修", "扩精度与交付"] as const;
 export type ScreenProjectStep = 1 | 2 | 3 | 4 | 5 | 6;
-export type ScreenReviewCheck = "outline" | "overlap" | "seam";
 export const MAX_SCREEN_REFINEMENT_ROUNDS = 3;
 
 export type ScreenRefinementRound = {
@@ -93,7 +92,6 @@ export type ScreenProjectWorkflow = {
     drafts: Record<string, ScreenProjectDraft>;
     lastCompletedTaskId?: string;
     deliveryId?: string;
-    reviewChecks?: Record<string, ScreenReviewCheck[]>;
     refinements?: Record<string, ScreenRefinementRun>;
     refinementHistory?: Record<string, ScreenRefinementRun[]>;
 };

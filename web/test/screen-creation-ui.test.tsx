@@ -382,12 +382,12 @@ test("单帧可跳过精修，第六步预留扩精度，交付只使用选定�
     expect(delivery).toContain("合成图.png");
     expect(delivery).toContain("线稿对位图.png");
     expect(delivery).not.toContain("显示范围蒙版.png");
-    expect(delivery).toContain("人工自查（选填）");
-    expect(delivery).toContain("不影响下载或交付");
+    expect(delivery).not.toContain("人工自查");
     const legacy = render({ step: 6, results: [{ id: "old", url: "blob:old" }], selectedResultId: "old" });
     expect(legacy).not.toContain("将此版带入画布");
     expect(legacy).toContain("下载历史成图");
     expect(legacy).not.toContain("打包为一个 ZIP");
+    expect(legacy).not.toContain("人工自查");
 });
 
 test("version thumbnails switch the inline review between frozen settings and legacy images", () => {
@@ -402,9 +402,8 @@ test("version thumbnails switch the inline review between frozen settings and le
     ];
     const review = render({ step: 5, results, selectedResultId: "new" });
     expect(review).toContain('aria-label="放大V02 合成图"');
-    expect(review.match(/type="checkbox"/g)).toHaveLength(3);
+    expect(review).not.toContain("人工自查");
     expect(review).toContain("显示范围蒙版.png");
-    expect(review).toContain("不会改变 AI 自动校对结果");
     for (const text of ["当时的底模", "木雕质感", "0.65", "preserved pose", "选定此版并导出", "基于 V02 修改"]) expect(review).toContain(text);
     expect(review.indexOf('aria-label="历史版本"')).toBeLessThan(review.indexOf("<footer"));
     expect(review).toContain("提交提示词");
@@ -427,7 +426,7 @@ test("version thumbnails switch the inline review between frozen settings and le
     expect(legacy).not.toContain("当时的底模");
     expect(legacy).not.toContain("木雕质感");
     expect(legacy).toContain("下载历史成图");
-    expect(legacy).not.toContain('type="checkbox"');
+    expect(legacy).not.toContain("人工自查");
     const uvOnly = render({ step: 5, results: [{ ...results[0], snapshot: { ...results[0].snapshot!, draft: { ...draft, mask: undefined } } }], selectedResultId: "new" });
     expect(buttonAttributes(uvOnly, "选定此版并导出")).not.toContain("disabled");
     expect(uvOnly).not.toContain("此版本未保存套蒙版前的原图");
@@ -500,7 +499,7 @@ test("refinement shows independent model selectors, saved round decisions and a 
     expect(restored).toContain("推荐交付");
     expect(restored.match(/轮廓和折线通过/g)).toHaveLength(1);
     expect(restored).toContain("已校对 1 轮");
-    expect(restored.match(/type="checkbox"/g)).toHaveLength(3);
+    expect(restored).not.toContain("人工自查");
     expect(restored).toContain("选定此版并导出");
     expect(restored).not.toContain("基于 V01 · 精修 1 修改");
     expect(buttonAttributes(restored, "继续精修")).not.toContain("disabled");
@@ -525,7 +524,7 @@ test("refinement shows independent model selectors, saved round decisions and a 
     expect(rejected).toContain("下载此轮成图");
     expect(rejected).not.toContain("选定此版并导出");
     expect(rejected).not.toContain("打包为一个 ZIP");
-    expect(rejected).not.toContain('type="checkbox"');
+    expect(rejected).not.toContain("人工自查");
     expect(rejected).toContain('aria-label="放大V01 · 精修 1 生图原图"');
     expect(rejected).toContain("<strong>第 1 轮</strong> · 未通过");
     expect(rejected).not.toContain("此版本未保存套蒙版前的原图");
