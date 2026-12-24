@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import { App, Popover } from "antd";
 import { ArrowUp, Plus, X, LoaderCircle, Megaphone, BookOpen, Zap, Info } from "lucide-react";
 import type { AiConfig } from "@/stores/use-config-store";
@@ -11,6 +11,7 @@ import { formatPlan, type FilmRatio } from "./motion-format";
 import { MotionFormatPicker } from "./motion-format-picker";
 import "./motion.css";
 export function MotionEntry({ active, onLogin, config }: { active: boolean; onLogin: () => boolean; config: AiConfig }) {
+    const location = useLocation();
     const [kind, setKind] = useState<MotionKind>(location.hash === "#motion-science" ? "science" : "ad");
     const science = kind === "science";
     const [drafts, setDrafts] = useState<Record<MotionKind, { brief: string; files: File[] }>>({ ad: { brief: "", files: [] }, science: { brief: "", files: [] } });
