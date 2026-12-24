@@ -30,12 +30,21 @@ type CanvasClipboard = {
     connections: CanvasConnection[];
 };
 
+// 粘贴时再追加未选中的参考会改变 @图片编号，父图和子图都要在复制时按原顺序记录完整入边。
+function copiedBatchNodeIds(sources: CanvasNodeData[]) {
+    const ids = new Set<string>();
+    for (const node of sources) {
+        const root = node.type === CanvasNodeType.Image && node.metadata?.isBatchRoot && !node.metadata.imageLayerGroup && !node.metadata.experimentalLayerPlan;
+        if (root || isImageBatchChild(node)) ids.add(node.id);
+    }
+    return ids;
+}
+
 function connectionsForCopy(sources: CanvasNodeData[], nodes: CanvasNodeData[], connections: CanvasConnection[], includeExternalFor?: string) {
     if (sources.length === 1 && isImageBatchChild(sources[0])) return imageBatchChildCopyConnections(sources[0], nodes, connections);
     const ids = new Set(sources.map((node) => node.id));
-    // 子图独立后无法再从批次推导输入，复制时连同外部参考的顺序一起保留。
-    const batchChildIds = new Set(sources.filter(isImageBatchChild).map((node) => node.id));
-    return materializeImageBatchInputs(sources, nodes, connections).filter(({ fromNodeId, toNodeId }) => ids.has(toNodeId) && (ids.has(fromNodeId) || batchChildIds.has(toNodeId) || toNodeId === includeExternalFor));
+    const batchIds = copiedBatchNodeIds(sources);
+    return materializeImageBatchInputs(sources, nodes, connections).filter(({ fromNodeId, toNodeId }) => ids.has(toNodeId) && (ids.has(fromNodeId) || batchIds.has(toNodeId) || toNodeId === includeExternalFor));
 }
 
 const CANVAS_NODES_CLIPBOARD_PREFIX = "open-ai-canvas-nodes:";
@@ -596,7 +605,7 @@ export function useCanvasNodeOperations({
         const dx = center.x - (bounds.left + bounds.right) / 2;
         const dy = center.y - (bounds.top + bounds.bottom) / 2;
         const idMap = new Map(clipboard.nodes.map((node, index) => [node.id, `${node.type}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`]));
-        const batchChildIds = new Set(clipboard.nodes.filter(isImageBatchChild).map((node) => node.id));
+        const batchIds = copiedBatchNodeIds(clipboard.nodes);
         const liveIds = new Set(nodesRef.current.map((node) => node.id));
         const reservedTitles = new Set(nodesRef.current.map((node) => node.title));
         const nextNodes = clipboard.nodes.map((node) => {
@@ -620,13 +629,13 @@ export function useCanvasNodeOperations({
             };
         });
         const nextConnections = clipboard.connections.flatMap((connection) => {
-            const externalInput = clipboard.projectId === projectId && batchChildIds.has(connection.toNodeId) && liveIds.has(connection.fromNodeId);
+            const externalInput = clipboard.projectId === projectId && batchIds.has(connection.toNodeId) && liveIds.has(connection.fromNodeId);
             const fromNodeId = idMap.get(connection.fromNodeId) || (externalInput ? connection.fromNodeId : undefined);
             const toNodeId = idMap.get(connection.toNodeId);
             return fromNodeId && toNodeId ? [{ ...connection, id: nanoid(), fromNodeId, toNodeId }] : [];
         });
         connectionsRef.current.forEach((connection) => {
-            if (batchChildIds.has(connection.toNodeId) || idMap.has(connection.fromNodeId)) return;
+            if (batchIds.has(connection.toNodeId) || idMap.has(connection.fromNodeId)) return;
             const toNodeId = idMap.get(connection.toNodeId);
             if (!toNodeId) return;
             // 参考节点仍在画布上时，粘贴结果应重新挂上同一入边。

@@ -623,9 +623,20 @@ test("自动优化恢复超长结果后复用同项目精简任务，不再次�
         return result;
     });
     try {
-        for (let attempt = 0; attempt < 2; attempt++) expect(await optimizeScreenWizardPrompts(config, plain, liblibInput, [], new AbortController().signal, run, tracking)).toEqual(output);
+        const optimize = () => optimizeScreenWizardPrompts(config, plain, liblibInput, [], new AbortController().signal, run, tracking);
+        expect(await optimize()).toEqual(output);
+        const interrupted = new Error("暂时无法读取精简任务");
+        lookup.mockResolvedValueOnce(completed).mockRejectedValueOnce(interrupted);
+        await expect(optimize()).rejects.toBe(interrupted);
+        wait.mockResolvedValueOnce(completed).mockRejectedValueOnce(interrupted);
+        await expect(optimize()).rejects.toBe(interrupted);
+        expect(await optimize()).toEqual(output);
         expect(run).toHaveBeenCalledTimes(1);
         expect(wait.mock.calls.at(-1)?.[0]).toBe("shortened");
+        const failed = new taskCenter.GenerationTaskTerminalError("精简任务失败", { ...completed, id: "shortened", status: "failed" });
+        wait.mockResolvedValueOnce(completed).mockRejectedValueOnce(failed);
+        await expect(optimize()).rejects.toMatchObject({ cause: failed, prompts: oversized });
+        expect(run).toHaveBeenCalledTimes(1);
     } finally {
         lookup.mockRestore();
         wait.mockRestore();

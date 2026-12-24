@@ -136,13 +136,13 @@ func TestSeedream55CatalogPixelLimitsFollowPriceTier(t *testing.T) {
 				t.Fatalf("catalog tiers=%+v err=%v", public.PriceTiers, err)
 			}
 			limits := public.PriceTiers[0].ImagePixelLimits
-			if (limits != nil) != tc.limited || (limits != nil && (limits.Min != 921600 || limits.Max != 4624220)) {
+			if (limits != nil) != tc.limited || (limits != nil && (limits.Min != 921600 || limits.Max != 4624220 || limits.MaxAspectRatio != 16)) {
 				t.Fatalf("limits=%+v, limited=%v", limits, tc.limited)
 			}
 			input := canvasGenerationInput{Mode: "image", Config: providerConfig{InterfaceType: string(protocol), Model: channelModelProviderKey(cm, &cm.PriceTiers[0]), ChannelModelKey: tc.product}}
-			for _, size := range []string{"1280x640", "1024x720", "3840x1600", "1376x688", "2048x1440", "3264x1360", "1280x720"} {
+			for _, size := range []string{"1280x640", "1024x720", "3840x1600", "1376x688", "2048x1440", "3264x1360", "1280x720", "2048x512", "512x2048", "4096x1024", "4096x256", "256x4096", "4096x240", "240x4096"} {
 				input.Config.Size = size
-				rejected := tc.limited && (size == "1280x640" || size == "1024x720" || size == "3840x1600")
+				rejected := tc.limited && (size == "1280x640" || size == "1024x720" || size == "3840x1600" || size == "4096x240" || size == "240x4096")
 				if err := validateSeedream55Input(input); (err != nil) != rejected {
 					t.Errorf("size %s: rejected=%v err=%v", size, rejected, err)
 				}

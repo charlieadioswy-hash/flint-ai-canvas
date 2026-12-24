@@ -14,7 +14,7 @@ func seedream55PixelLimits(protocol, modelKey string) *ImagePixelLimits {
 	if protocol != string(model.ChannelInterfaceVolcengineArkImage) || modelKey != seedream55Model {
 		return nil
 	}
-	return &ImagePixelLimits{Min: 921600, Max: 4624220}
+	return &ImagePixelLimits{Min: 921600, Max: 4624220, MaxAspectRatio: 16}
 }
 
 // Sizes follow the official Seedream 5.5 API's 1K / 1.5K / 2K table.
@@ -71,8 +71,8 @@ func validateSeedream55Input(input canvasGenerationInput) error {
 	widthText, heightText, ok := strings.Cut(strings.ToLower(size), "x")
 	width, widthErr := strconv.ParseInt(widthText, 10, 64)
 	height, heightErr := strconv.ParseInt(heightText, 10, 64)
-	if !ok || widthErr != nil || heightErr != nil || width <= 0 || height <= 0 || width > 100000 || height > 100000 || width*height < limits.Min || width*height > limits.Max || width > 16*height || height > 16*width {
-		return BadAuthRequest(fmt.Sprintf("Seedream 5.5 输出尺寸须为 1K/1.5K/2K，或 %d–%d 像素且宽高比在 1:16–16:1 之间", limits.Min, limits.Max))
+	if !ok || widthErr != nil || heightErr != nil || width <= 0 || height <= 0 || width > 100000 || height > 100000 || width*height < limits.Min || width*height > limits.Max || max(width, height) > limits.MaxAspectRatio*min(width, height) {
+		return BadAuthRequest(fmt.Sprintf("Seedream 5.5 输出尺寸须为 1K/1.5K/2K，或 %d–%d 像素且宽高比在 1:%d–%d:1 之间", limits.Min, limits.Max, limits.MaxAspectRatio, limits.MaxAspectRatio))
 	}
 	return nil
 }

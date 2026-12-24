@@ -326,6 +326,18 @@ for (const ids of [["E"], ["B", "E"], ["B", "C", "E"]])
         expect(g.connectionsRef.current.filter((c) => c.toNodeId === child.id).map((c) => c.fromNodeId)).toEqual(["A", ids.includes("B") ? copied[0].id : "B"]);
     });
 
+test("复制第二张参考图和整批结果，父图、子图的 @图片1 仍指向未复制的第一张图", () => {
+    const g = graph();
+    g.connectionsRef.current.push(edge("B", "C"));
+    g.copyToClipboard(["B", "C", "D", "E"]);
+    expect(g.ops.pasteCopiedNodes({ x: 3000, y: 0 })).toBe(true);
+    const [second, ...batch] = g.nodesRef.current.slice(-4);
+    for (const node of batch) {
+        const context = buildNodeGenerationContext(node.id, g.nodesRef.current, g.connectionsRef.current, "@图片1 做主体，@图片2 做背景", []);
+        expect(context.referenceImages.map((image) => image.id)).toEqual(["A", second.id]);
+    }
+});
+
 test("连同分组框一起复制时，子图保留框外的参考图", () => {
     const g = graph();
     g.nodesRef.current.push({ id: "frame", type: CanvasNodeType.Frame, title: "框", position: { x: 0, y: 0 }, width: 1200, height: 800 });

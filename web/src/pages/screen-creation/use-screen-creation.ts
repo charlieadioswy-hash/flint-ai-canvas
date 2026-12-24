@@ -202,7 +202,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const [busy, setBusy] = useState(false);
     const [promptWait, setPromptWait] = useState<ScreenStudioProps["promptWait"]>();
     const optimizingPrompt = promptWait && !promptWait.automatic;
-    const stoppedManualPrompt = useRef<{ key: string; clientOperationId: string } | undefined>(undefined);
+    const stoppedPrompt = useRef<{ key: string; operation: Pick<ScreenPromptOptimizationTracking, "projectId" | "clientOperationId"> } | undefined>(undefined);
     const [optimizedPrompt, setOptimizedPrompt] = useState<{ context: string; input: ScreenPrompts; output: ScreenPrompts }>();
     const [optimizedPromptFingerprint, setOptimizedPromptFingerprint] = useState<string>();
     const [translation, setTranslation] = useState<ScreenProjectDraft["liblibTranslation"]>();
@@ -300,7 +300,7 @@ export function useScreenCreation(): ScreenStudioProps {
         setSelectedResultId("");
         setBusy(false);
         setPromptWait(undefined);
-        stoppedManualPrompt.current = undefined;
+        stoppedPrompt.current = undefined;
         setOptimizedPrompt(undefined);
         setOversizedDraft(undefined);
         setOptimizedPromptFingerprint(undefined);
@@ -699,18 +699,16 @@ export function useScreenCreation(): ScreenStudioProps {
                       // 手动预览每次可生成新稿。只有停止等待后，才从预览或生成入口续查同一份输入。
                       const previewInput = automatic ? { positive: editorPositive, negative: editorPrompts.negative } : input;
                       const key = screenPromptFingerprint(JSON.stringify([optimizationContext, protocol, translateOnly]), previewInput);
-                      const resumeId = stoppedManualPrompt.current?.key === key ? stoppedManualPrompt.current.clientOperationId : undefined;
-                      const preview = !automatic || resumeId ? { projectId: canvasId || draftId.current, clientOperationId: resumeId || `screen-prompt:${nanoid()}`, resume: !!resumeId } : undefined;
+                      const resume = stoppedPrompt.current?.key === key ? stoppedPrompt.current.operation : undefined;
+                      const preview = resume ? { ...resume, resume: true, retryFailed: true } : !automatic ? { projectId: canvasId || draftId.current, clientOperationId: `screen-prompt:${nanoid()}` } : undefined;
+                      let tracking: ScreenPromptOptimizationTracking | undefined = preview;
                       const stop = () => controller.abort();
                       const onShorten = () => setPromptWait((current) => (current?.stop === stop ? { ...current, phase: "shorten" } : current));
                       setPromptWait({ startedAt: new Date().toISOString(), phase: translateOnly ? "translate" : "optimize", automatic: !!automatic, stop });
                       const execute = async () => {
                           const references = translateOnly ? [] : attachedOptimizationReferences;
                           const originals = new Map(preview ? [] : await Promise.all(references.map(async ({ role, image }) => [role, await persistPromptReference(image, image.uploadKey || image.storageKey, signal)] as const)));
-                          let tracking: ScreenPromptOptimizationTracking;
-                          if (preview) {
-                              tracking = preview;
-                          } else {
+                          if (!tracking) {
                               const sceneContext = describeOptimizationScene(Array.from(originals, ([role, image]) => [role, image.storageKey]));
                               const scope = automatic?.projectId ?? (unsavedOptimizationScope.current ??= nanoid());
                               const context = JSON.stringify([userId, scope, draftKey.current, promptModel.model, protocol, sceneContext, ...(translateOnly ? ["translate"] : [])]);
@@ -764,10 +762,18 @@ export function useScreenCreation(): ScreenStudioProps {
                           signal.onabort = () => (controller.signal.aborted ? resolve(undefined) : reject(signal.reason));
                       });
                       try {
-                          return await Promise.race([stopped, execute()]);
+                          const result = await Promise.race([stopped, execute()]);
+                          // 自动翻译和手动预览共用英文稿。自动优化只返回发送稿，不能回填中文。
+                          // 续查抛错时保留原任务，下次点击再按后台状态决定是否需要新任务。
+                          if (!workingSignal.aborted && (preview || translateOnly)) {
+                              if (!result && tracking) {
+                                  const { projectId, clientOperationId } = tracking;
+                                  stoppedPrompt.current = { key, operation: { projectId, clientOperationId } };
+                              } else stoppedPrompt.current = undefined;
+                          }
+                          return result;
                       } finally {
                           signal.onabort = null;
-                          if (preview && !workingSignal.aborted) stoppedManualPrompt.current = controller.signal.aborted ? { key, clientOperationId: preview.clientOperationId } : undefined;
                           setPromptWait((current) => (current?.stop === stop ? undefined : current));
                       }
                   },
@@ -777,6 +783,7 @@ export function useScreenCreation(): ScreenStudioProps {
         const context = translateOnly ? "liblib-image" : correctionSceneContext();
         if (!context) return;
         const { positive, negative } = failure.prompts;
+        stoppedPrompt.current = undefined;
         // Only a translation of the user's own draft can follow the text alone after a reference changes.
         setOptimizedPrompt(undefined);
         if (!translateOnly) setOptimizedPromptFingerprint(undefined);

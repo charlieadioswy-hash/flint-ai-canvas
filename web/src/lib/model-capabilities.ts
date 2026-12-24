@@ -64,7 +64,7 @@ export type TextCapabilityConfig = {
 };
 
 export type ImageSizeParameter = "none" | "size" | "aspect_ratio";
-export type ImagePixelLimits = { min: number; max: number };
+export type ImagePixelLimits = { min: number; max: number; maxAspectRatio: number };
 export type ImageResponseFormat = "auto" | "b64_json" | "url";
 
 /** 与后端 ImageLayeringCapabilityConfig 对齐；只有后台对当前渠道显式开启后才在画布出现。 */

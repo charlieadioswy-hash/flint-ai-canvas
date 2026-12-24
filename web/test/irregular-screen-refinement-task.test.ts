@@ -301,6 +301,11 @@ test.each(["doubao-seedream-5-5-261028", "seedream55-product"])("Seedream 精修
         [3840, 1600, "3264x1360", "2k"],
         [1600, 3840, "1360x3264", "2k"],
         [1440, 640, "1440x640", "1k"],
+        [2048, 512, "2048x512", "1k"],
+        [512, 2048, "512x2048", "1k"],
+        [4096, 1024, "4096x1024", "2k"],
+        [4096, 256, "4096x256", "1k"],
+        [256, 4096, "256x4096", "1k"],
     ] as const;
     for (const [width, height, size, imageResolution] of cases) {
         const frame = { width, height };
@@ -310,6 +315,12 @@ test.each(["doubao-seedream-5-5-261028", "seedream55-product"])("Seedream 精修
         await editScreenRefinement(modelConfig, selected, input, signal, run);
         expect(requests[0].input?.config).toMatchObject({ size, imageResolution, count: "1", imageParameters: { size, imageResolution, count: 1 } });
         expect(requests[0].input?.referenceImages).toHaveLength(4);
+    }
+    for (const [width, height] of [
+        [4096, 240],
+        [240, 4096],
+    ]) {
+        expect(pickScreenRefinementModels(modelConfig, { width, height }, 4).imageModels).not.toContain(selected);
     }
     // This ratio has no 16-pixel grid multiple within the permitted pixel count.
     const unsupported = { width: 1001, height: 720 };
@@ -330,7 +341,7 @@ test("方舟精修按实际图生图价格档校验像素，不依赖产品名�
         { name: "imageResolution", label: "分辨率", type: "string", values: ["1k", "1.5k", "2k"], default: "1k", pricing: true },
     ];
     const tier = { resolution: "*", videoSeconds: 0, billingMode: "fixed_request", unitPriceMicrocredits: 1, inputTokenPriceMicrocredits: 0, outputTokenPriceMicrocredits: 0, cachedTokenPriceMicrocredits: 0 };
-    const limits = { min: 921600, max: 4624220 };
+    const limits = { min: 921600, max: 4624220, maxAspectRatio: 16 };
     const models = ["seedream55-product", canonical].map((modelKey) => ({
         id: modelKey,
         modelKey,
@@ -349,6 +360,9 @@ test("方舟精修按实际图生图价格档校验像素，不依赖产品名�
     }));
     const [channel] = systemChannelModelChannels([{ id: "ark", name: "Ark", displayName: "Ark", models }]);
     const modelConfig = { ...config, channels: [text, channel] };
+    const wide = pickScreenRefinementModels(modelConfig, { width: 2048, height: 512 }, 4);
+    expect(wide.imageModels).toContain(encodeChannelModel(channel.id, "seedream55-product"));
+    expect(wide.imageModels).not.toContain(encodeChannelModel(channel.id, canonical));
     const frame = { width: 1280, height: 640 };
     for (const [key, size] of [
         ["seedream55-product", "1376x688"],

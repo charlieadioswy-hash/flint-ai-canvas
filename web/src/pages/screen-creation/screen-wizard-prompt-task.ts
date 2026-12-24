@@ -3,7 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils";
 import { modelCompatibilityError, modelPromptLengthError, type ModelRequirements } from "@/lib/model-selection";
 import { parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
 import { ApiError } from "@/services/api/request";
-import { findGenerationTaskByClientOperation, waitForGenerationTask } from "@/services/api/task-center";
+import { findGenerationTaskByClientOperation, isGenerationTaskTerminalError, waitForGenerationTask, type GenerationTask } from "@/services/api/task-center";
 import type { ScreenImage } from "@/services/irregular-screen-media";
 import { selectableModelsByCapability, useConfigStore, type AiConfig } from "@/stores/use-config-store";
 import { buildScreenPromptOptimization, buildScreenPromptShortening, parseScreenPromptOptimization, ScreenPromptTooLongError, type ScreenPromptOptimizationInput, type ScreenPromptReferenceRole } from "./screen-wizard-prompt-optimization";
@@ -132,12 +132,16 @@ export async function optimizeScreenWizardPrompts(
         tracking?.onShorten?.();
         // Resume this one text-only correction across reloads without repeating the paid reference analysis.
         const operationId = clientOperationId && `screen-prompt:${bytesToHex(sha256(JSON.stringify([clientOperationId, "shorten", overflow.prompts])))}`;
+        const existing = operationId && tracking?.resume ? await findTask(operationId, tracking.projectId) : undefined;
+        let completed: GenerationTask | undefined;
         try {
-            const existing = operationId && tracking?.resume ? await findTask(operationId, tracking.projectId) : undefined;
-            const result = existing ? parseBackendGenerationResult(await waitForGenerationTask(existing.id, { signal, initialTask: existing })) : await submit("shorten", prompt, operationId);
+            if (existing) completed = await waitForGenerationTask(existing.id, { signal, initialTask: existing });
+            const result = completed ? parseBackendGenerationResult(completed) : await submit("shorten", prompt, operationId);
             return finish(result, overflow.prompts);
         } catch (failure) {
             signal.throwIfAborted();
+            // 续查中断时精简任务仍可能完成。只在确认失败或返回的稿件不可用时转入手改。
+            if (existing && !completed && !isGenerationTaskTerminalError(failure)) throw failure;
             if (failure instanceof ScreenPromptTooLongError) throw failure;
             const reason = failure instanceof Error ? failure.message : String(failure);
             throw new ScreenPromptTooLongError(`自动精简失败（${reason}）。${overflow.message}`, overflow.prompts, { cause: failure });

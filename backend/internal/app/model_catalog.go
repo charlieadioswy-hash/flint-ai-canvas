@@ -91,10 +91,11 @@ type PublicChannelModel struct {
 	ReferenceVideoBilling bool `json:"referenceVideoBilling"`
 }
 
-// ImagePixelLimits 限定显式宽高的总像素数，与图片计费分档无关。
+// ImagePixelLimits 限定显式宽高的总像素数和长短边之比，与图片计费分档无关。
 type ImagePixelLimits struct {
-	Min int64 `json:"min"`
-	Max int64 `json:"max"`
+	Min            int64 `json:"min"`
+	Max            int64 `json:"max"`
+	MaxAspectRatio int64 `json:"maxAspectRatio"`
 }
 
 // PublicChannelModelPriceTier 公开的渠道模型价格档（脱敏）

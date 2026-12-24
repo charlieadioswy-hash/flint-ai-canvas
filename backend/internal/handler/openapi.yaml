@@ -2720,11 +2720,12 @@ paths:
                                       properties:
                                         imagePixelLimits:
                                           type: object
-                                          description: 当前档位实际使用的上游对显式输出宽高的总像素限制，包含上下限。未声明时省略。
-                                          required: [min, max]
+                                          description: 当前档位实际使用的上游对显式输出尺寸的总像素范围及长边与短边的最大比值，包含边界。未声明时省略。
+                                          required: [min, max, maxAspectRatio]
                                           properties:
                                             min: { type: integer, format: int64, minimum: 1 }
                                             max: { type: integer, format: int64, minimum: 1 }
+                                            maxAspectRatio: { type: integer, format: int64, minimum: 1 }
         "401":
           $ref: "#/components/responses/Error"
   /model-catalog/quote:

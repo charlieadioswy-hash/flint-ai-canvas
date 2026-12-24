@@ -146,13 +146,13 @@ function editSize(config: AiConfig, model: string, frame: Frame, referenceCount:
             }
             // Task submission can remap a pixel size to the selected tier's preset. Check that actual raster.
             const effectiveSize = limits ? preserveImageSettings(profile, selection).size : size;
-            const request = resolveImageRequestSize(profile, defaults.quality, effectiveSize);
+            const request = resolveImageRequestSize(profile, defaults.quality, effectiveSize, limits);
             if (!request) continue;
             if (request.parameter === "aspect_ratio" && resolveAspectRatio(request.value.replace(":", "x")) === ratio) return selection;
             const raster = parseIrregularScreenOutputSize(request.value);
             if (!raster) continue;
             // The task API accepts explicit pixels, not a ratio expanded only by the local validator.
-            if (limits && (effectiveSize !== request.value || raster.width * raster.height < limits.min || raster.width * raster.height > limits.max)) continue;
+            if (limits && effectiveSize !== request.value) continue;
             if (screenRefinementFrameMatches(raster, frame)) return selection;
             if (screenRefinementPresetMatches(raster, frame, profile.size.presets)) {
                 // Keep the original tier when a 16:9 frame maps to its rounded 1K preset (1424×800).

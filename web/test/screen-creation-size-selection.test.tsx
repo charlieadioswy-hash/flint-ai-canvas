@@ -1857,7 +1857,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test.each(["手动优化", "自动优化", "翻译预览", "自动精简"] as const)("%s停止等待后立即恢复原稿，不接受迟到结果，重新生成时复用已受理任务", async (mode) => {
+    test.each(["手动优化", "自动优化", "翻译预览", "自动翻译", "自动精简", "自动翻译精简"] as const)("%s停止等待后立即恢复原稿，不接受迟到结果，重试时复用已受理任务", async (mode) => {
         const [{ createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync, promptTask, taskCenter, generationTasks] = await Promise.all([
             import("../src/pages/screen-creation/screen-project-storage"),
             import("../src/lib/canvas/irregular-screen-workflow"),
@@ -1867,8 +1867,9 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             import("../src/services/api/task-center"),
             import("../src/services/api/generation-task"),
         ]);
-        const automatic = mode === "自动优化" || mode === "自动精简";
-        const translate = mode === "翻译预览";
+        const automatic = mode.startsWith("自动");
+        const translate = mode.includes("翻译");
+        const shorten = mode.endsWith("精简");
         const uv = { storageKey: "resource:wait-uv", name: "UV", width: 1280, height: 720 };
         const draft = emptyScreenWorkflow().drafts.main;
         const original = { positive: "红色机车", negative: "模糊" };
@@ -1890,7 +1891,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const wait = spyOn(taskCenter, "waitForGenerationTask").mockImplementation(async (taskId) => Array.from(accepted.values()).find((task) => task.id === taskId)!);
         const late = Promise.withResolvers<{ text: string }>();
         const text = spyOn(generationTasks, "runBackendGenerationTask").mockImplementation(async ({ clientOperationId, projectId }) => {
-            const overflow = mode === "自动精简" && !accepted.size;
+            const overflow = shorten && !accepted.size;
             const result = { text: JSON.stringify({ positive: overflow ? "a".repeat(2001) : "A red motorcycle.", negative: "Blur.", positiveZh: "优化后的机车", negativeZh: "模糊" }) };
             accepted.set(clientOperationId!, { id: "text-" + accepted.size, clientOperationId, projectId, type: "canvas_text", status: "succeeded", prompt: "", attempts: 1, createdAt: "", updatedAt: "", resultJson: JSON.stringify(result) });
             return overflow ? result : late.promise;
@@ -1904,10 +1905,10 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await act(async () => {
                     turn = automatic ? Promise.resolve(screen().generate()) : screen().promptOptimization!.run(original, new AbortController().signal, translate);
                 });
-                expect(screen().promptWait).toMatchObject({ automatic, phase: translate ? "translate" : mode === "自动精简" ? "shorten" : "optimize" });
+                expect(screen().promptWait).toMatchObject({ automatic, phase: shorten ? "shorten" : translate ? "translate" : "optimize" });
                 expect(screen().canGenerate).toBe(false);
                 await act(async () => screen().generate());
-                const count = mode === "自动精简" ? 2 : 1;
+                const count = shorten ? 2 : 1;
                 expect(text).toHaveBeenCalledTimes(count);
                 await act(async () => {
                     screen().promptWait!.stop();
@@ -1924,6 +1925,20 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().error).toBe("");
                 expect(save).not.toHaveBeenCalled();
                 expect(submit).not.toHaveBeenCalled();
+                if (automatic && translate) {
+                    expect(screen().translateBeforeGeneration).toBe(true);
+                    lookup.mockRejectedValueOnce(new Error("暂时无法查询原任务"));
+                    await act(async () => {
+                        await expect(screen().promptOptimization!.run(original, new AbortController().signal, true)).rejects.toThrow("暂时无法查询原任务");
+                    });
+                    expect(text).toHaveBeenCalledTimes(count);
+                    await act(async () => {
+                        expect(await screen().promptOptimization!.run(original, new AbortController().signal, true)).toEqual(original);
+                    });
+                    expect(text).toHaveBeenCalledTimes(count);
+                    expect(screen().submissionPreview?.positive).toContain("A red motorcycle.");
+                    expect(submit).not.toHaveBeenCalled();
+                }
                 await act(async () => screen().generate());
                 expect(text).toHaveBeenCalledTimes(count);
                 expect(wait).toHaveBeenCalledTimes(count);
@@ -1938,6 +1953,49 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             text.mockRestore();
             save.mockRestore();
             submit.mockRestore();
+        }
+    });
+
+    test.each(["failed", "cancelled"] as const)("手动优化停止等待后，原任务进入 %s，用户重试可提交新任务", async (status) => {
+        const [promptTask, taskCenter, generationTasks] = await Promise.all([import("../src/pages/screen-creation/screen-wizard-prompt-task"), import("../src/services/api/task-center"), import("../src/services/api/generation-task")]);
+        const selection = spyOn(promptTask, "screenPromptOptimizationModel").mockReturnValue({ model: "text-model", referenceRoles: [] });
+        const draft = { positive: "红色机车", negative: "" };
+        const output = { text: JSON.stringify({ positive: "A red motorcycle.", negative: "", positiveZh: "一辆红色机车", negativeZh: "" }) };
+        const first = Promise.withResolvers<typeof output>();
+        const text = spyOn(generationTasks, "runBackendGenerationTask").mockResolvedValue(output).mockReturnValueOnce(first.promise);
+        const task = { id: "stopped-preview", type: "canvas_text", status, prompt: "", attempts: 1, createdAt: "", updatedAt: "" };
+        const lookup = spyOn(taskCenter, "findGenerationTaskByClientOperation").mockImplementation(async (_, operationId) => {
+            if (operationId === text.mock.calls[0][0].clientOperationId) return { ...task, clientOperationId: operationId };
+        });
+        const wait = spyOn(taskCenter, "waitForGenerationTask").mockRejectedValue(new taskCenter.GenerationTaskTerminalError("原任务已结束", task));
+        try {
+            await withScreen("/screen-creation", async (screen, upload) => {
+                await upload("1280x720");
+                await act(async () => screen().goStep(4));
+                const optimize = () => screen().promptOptimization!.run(draft, new AbortController().signal);
+                let pending!: Promise<unknown>;
+                await act(async () => {
+                    pending = optimize();
+                });
+                await act(async () => {
+                    screen().promptWait!.stop();
+                    expect(await pending).toBeUndefined();
+                });
+                expect(text).toHaveBeenCalledTimes(1);
+                await act(async () => {
+                    expect(await optimize()).toEqual({ positive: "一辆红色机车", negative: "" });
+                });
+                expect(lookup.mock.calls[0][1]).toBe(text.mock.calls[0][0].clientOperationId);
+                expect(text).toHaveBeenCalledTimes(2);
+                expect(text.mock.calls[1][0].clientOperationId).not.toBe(text.mock.calls[0][0].clientOperationId);
+                expect(wait).not.toHaveBeenCalled();
+            });
+        } finally {
+            first.resolve(output);
+            selection.mockRestore();
+            lookup.mockRestore();
+            wait.mockRestore();
+            text.mockRestore();
         }
     });
 
