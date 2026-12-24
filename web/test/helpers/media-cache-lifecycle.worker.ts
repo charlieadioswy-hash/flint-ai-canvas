@@ -125,8 +125,9 @@ async function run(scenario: string) {
     } else if (scenario === "preview-cache") {
         const { getImageBlob } = await import("../../src/services/image-storage");
         const { getMediaBlob } = await import("../../src/services/file-storage");
-        const edit = await getImageBlob("resource:edit");
+        const [edit, concurrent] = await Promise.all([getImageBlob("resource:edit"), getImageBlob("resource:edit")]);
         assert.ok(edit);
+        assert.equal(concurrent, edit);
         assert.equal(await getImageBlob("resource:edit"), edit);
         await getMediaBlob("resource:video");
         assert.deepEqual(downloadCalls, [

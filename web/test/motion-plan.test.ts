@@ -51,7 +51,7 @@ test("视觉模型使用图片，纯文本保留本地渲染，任务只发一�
 });
 test("续聊可将旧工程的固定时长切换为自动或指定新秒数", async () => {
     const previous = { ...plan, ratio: "16:9" as const, duration: 15 };
-    const response = { ...plan, scenes: plan.scenes.map(scene => ({ ...scene, seconds: 6 })) };
+    const response = { ...plan, scenes: plan.scenes.map((scene) => ({ ...scene, seconds: 6 })) };
     for (const duration of ["auto", 12] as const) {
         const next = await requestMotionPlan({ ...input(1), previous, duration }, async () => ({ text: JSON.stringify(response) }));
         expect(next.duration).toBe(duration === "auto" ? 18 : 12);

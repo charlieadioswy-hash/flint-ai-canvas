@@ -5,7 +5,7 @@ import type { MotionPlan } from "./motion-plan";
 
 export type ShotAsset = { file: File; storageKey?: string; taskId: string };
 export type MotionProject = {
-    autoDuration?:boolean;
+    autoDuration?: boolean;
     paired?: boolean;
     shotAttempts?: number[];
     frames?: ShotAsset[];

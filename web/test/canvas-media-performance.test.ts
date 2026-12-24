@@ -116,7 +116,7 @@ describe("large canvas media rendering", () => {
         expect(resourceBlobCacheSource).toContain("const blobInFlight = new Map<string, Promise<Blob | null>>();");
         expect(resourceBlobCacheSource).toContain("const pending = blobInFlight.get(target.key);");
         expect(resourceBlobCacheSource).toContain("return pending;");
-        expect(resourceBlobCacheSource).toContain("getOrDownloadResourceBlob(storageKey, target)");
+        expect(resourceBlobCacheSource).toContain("return getOrDownloadResourceBlob(storageKey, target, options);");
     });
 
     test("coalesces forced access refreshes already in flight", () => {
