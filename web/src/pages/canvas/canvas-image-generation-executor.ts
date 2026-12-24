@@ -2,10 +2,10 @@ import { translate } from "@/i18n";
 import { nanoid } from "nanoid";
 
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
-import { canGenerateImageInPlace, findAvailableGenerationGroupPosition, imageGenerationChildPosition, imageGenerationGroupSize } from "@/lib/canvas/canvas-generation-layout";
+import { canGenerateImageInPlace, layoutPendingImageBatch } from "@/lib/canvas/canvas-generation-layout";
 import { cancelIncompleteImageBatch, hasImageBatchResult, reconcileImageBatchRoot, retireImageBatchChildren } from "@/lib/canvas/canvas-image-batch-retry";
 import { buildImageGenerationNodeTitle, manualNodeTitle } from "@/lib/canvas/canvas-generation-title";
-import { fitImageNodeSize, imageNodeSizeFromRatio } from "@/lib/canvas/canvas-node-size";
+import { fitImageNodeSize, imageNodeSizeFromRatio, preserveImageNodeSize } from "@/lib/canvas/canvas-node-size";
 import { canvasImageReferenceLimitError, buildImageGenerationMetadata, getGenerationCount, isGenerationCanceled, resetGenerationTaskMetadata, runCanvasGenerationTaskToConsumer } from "@/lib/canvas/canvas-project-generation";
 import { imageGenerationReferenceConnections } from "@/lib/canvas/canvas-resource-references";
 import { followsReferenceImageSize } from "@/lib/canvas/canvas-reference-image-size";
@@ -82,9 +82,8 @@ export async function executeImageGeneration(
     const reuseSourceNode = canGenerateImageInPlace(sourceNode, count);
     const scene = projectId ? useCanvasStore.getState().openProject(projectId)?.creationScene : undefined;
     const keepBatchResult = reuseSourceNode && batchOutputResultPending(sourceNode?.metadata);
-    const retired = reuseSourceNode && sourceNode ? retireImageBatchChildren(sourceNode, canvasNodes, canvasConnections) : { nodes: canvasNodes, connections: canvasConnections, removedIds: [] as string[] };
-    const workingNodes = retired.nodes;
-    const workingConnections = retired.connections;
+    const retired = reuseSourceNode && sourceNode ? retireImageBatchChildren(sourceNode, canvasNodes, canvasConnections) : undefined;
+    const workingNodes = retired?.nodes ?? canvasNodes;
     // 已有图片生成新结果并保留旧版本；参考图只来自入边，避免把旧结果误当成自身输入。
     const referenceImages = generationContext.referenceImages;
     const generationType = referenceImages.length ? ("edit" as const) : ("generation" as const);
@@ -130,7 +129,7 @@ export async function executeImageGeneration(
         x: parentPosition.x + parentWidth + 96,
         y: parentPosition.y + parentHeight / 2 - rootHeight / 2,
     };
-    const rootPosition = reuseSourceNode ? parentPosition : findAvailableGenerationGroupPosition(workingNodes, preferredPosition, imageGenerationGroupSize({ width: rootWidth, height: rootHeight }, outputNodeSize, childIds.length));
+    const { rootPosition, childPositions } = layoutPendingImageBatch(workingNodes, reuseSourceNode ? parentPosition : preferredPosition, outputNodeSize, childIds.length, reuseSourceNode ? "in-place" : "new");
     // 原位重新生成沿用用户起的名称，同批子图按「名称 · 序号」命名；新建的结果组仍按提示词命名。
     const keptTitle = reuseSourceNode ? manualNodeTitle(canvasNodes.find((node) => node.id === nodeId)) : undefined;
 
@@ -181,7 +180,7 @@ export async function executeImageGeneration(
         id,
         type: CanvasNodeType.Image,
         title: keptTitle ? `${keptTitle} · ${index + 1}` : buildImageGenerationNodeTitle(effectivePrompt, sourceNode, index, count),
-        position: imageGenerationChildPosition(rootNode.position, rootNode.width, outputNodeSize, index),
+        position: childPositions[index],
         width: outputNodeSize.width,
         height: outputNodeSize.height,
         metadata: {
@@ -203,7 +202,7 @@ export async function executeImageGeneration(
     }));
     const connectsSelf = !isExistingImageNode || referenceImages.some((img) => img.id === nodeId);
     const batchConnections = [
-        ...(reuseSourceNode ? [] : imageGenerationReferenceConnections(nodeId, rootId, workingNodes, workingConnections, nanoid)),
+        ...(reuseSourceNode ? [] : imageGenerationReferenceConnections(nodeId, rootId, canvasNodes, canvasConnections, nanoid)),
         ...(reuseSourceNode || !connectsSelf ? [] : [{ id: nanoid(), fromNodeId: nodeId, toNodeId: rootId }]),
         ...childIds.map((childId) => ({ id: nanoid(), fromNodeId: rootId, toNodeId: childId })),
     ];
@@ -234,8 +233,8 @@ export async function executeImageGeneration(
 
     setNodes(nextNodes);
     setConnections((current) => {
-        const removed = new Set(retired.removedIds);
-        const nextConnections = [...current.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)), ...batchConnections];
+        const retained = retired && current === canvasConnections ? retired.connections : (retired?.updateConnections?.(current) ?? current);
+        const nextConnections = [...retained, ...batchConnections];
         if (projectId) {
             useCanvasStore.getState().updateProject(projectId, { nodes: nextNodes, connections: nextConnections });
         }
@@ -294,19 +293,14 @@ export async function executeImageGeneration(
                         const child = current.find((node) => node.id === targetId);
                         const root = current.find((node) => node.id === rootId);
                         if (!child || !hasImageBatchResult(child) || !root || root.metadata?.primaryImageId) return current;
-                        const center = { x: root.position.x + root.width / 2, y: root.position.y + root.height / 2 };
-                        const geometry = root.metadata?.locked
-                            ? {}
-                            : {
-                                  width: child.width,
-                                  height: child.height,
-                                  position: { x: center.x - child.width / 2, y: center.y - child.height / 2 },
-                              };
+                        const { width, height } = preserveImageNodeSize(root, child);
                         const updated = current.map((node) =>
                             node.id === rootId
                                 ? {
                                       ...node,
-                                      ...geometry,
+                                      width,
+                                      height,
+                                      position: { x: root.position.x + (root.width - width) / 2, y: root.position.y + (root.height - height) / 2 },
                                       metadata: commitProducedModel(
                                           {
                                               ...node.metadata,
@@ -380,11 +374,8 @@ export async function executeImageGeneration(
     if (count > 1) finishGenerationRequest(rootId, controller);
     if (controller.signal.aborted) {
         setNodes((current) => {
-            const cancelled = cancelIncompleteImageBatch(rootId, childIds, current, []);
-            if (cancelled.removedIds.length) {
-                const removed = new Set(cancelled.removedIds);
-                setConnections((connections) => connections.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)));
-            }
+            const cancelled = cancelIncompleteImageBatch(rootId, childIds, current);
+            setConnections(cancelled.updateConnections);
             return cancelled.nodes.map((node) =>
                 node.id === nodeId && isConfigNode && node.metadata?.imageGenerationRootId === rootId && node.metadata.status === NODE_STATUS_LOADING ? { ...node, metadata: { ...node.metadata, status: NODE_STATUS_IDLE, errorDetails: undefined } } : node,
             );

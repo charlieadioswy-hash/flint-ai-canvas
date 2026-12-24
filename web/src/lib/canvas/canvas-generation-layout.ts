@@ -1,3 +1,4 @@
+import { IMAGE_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
 import { CanvasNodeType, type CanvasNodeData, type Position } from "@/types/canvas";
 
 type Size = {
@@ -27,6 +28,43 @@ function isGeneratedMediaResult(node: CanvasNodeData) {
     const metadata = node.metadata;
     if (metadata?.fileUpload || metadata?.isBatchRoot || metadata?.batchRootId || metadata?.imageLayerGroup || metadata?.imageLayer) return false;
     return Boolean(metadata?.taskId || metadata?.generationType || metadata?.producedModel || metadata?.mediaVersions?.some((version) => version.source === "generate"));
+}
+
+/** 普通多图按单张任务异步回填。预留成图的显示范围，避免乱序完成时重排已拖动的节点。 */
+export function layoutPendingImageBatch(nodes: CanvasNodeData[], preferred: Position, imageSize: Size, childCount: number, placement: "new" | "in-place" | "region") {
+    const inPlace = placement === "in-place";
+    if (!childCount) return { rootPosition: inPlace ? preferred : findAvailableGenerationGroupPosition(nodes, preferred, imageSize), childPositions: [] as Position[] };
+    const slot = {
+        width: Math.max(imageSize.width, IMAGE_NODE_MAX_SIZE.width),
+        height: Math.max(imageSize.height, IMAGE_NODE_MAX_SIZE.height),
+    };
+    // 区域编辑回填保留左上角，普通生成以原占位中心适配实际比例。
+    const dx = placement === "region" ? 0 : (slot.width - imageSize.width) / 2;
+    const dy = placement === "region" ? 0 : (slot.height - imageSize.height) / 2;
+    const origin = { x: inPlace ? preferred.x - dx : preferred.x, y: preferred.y - dy };
+    const groupSize = { width: slot.width * 2 + BATCH_CHILD_OFFSET_X, height: childCount * slot.height + (childCount - 1) * BATCH_CHILD_GAP };
+    const rootSlot = inPlace ? origin : findAvailableGenerationGroupPosition(nodes, origin, groupSize);
+    const placeholder = (position: Position) => ({ x: position.x + dx, y: position.y + dy });
+    const childSlots = imageBatchChildPositions(rootSlot, slot.width, Array(childCount).fill(slot), inPlace ? nodes : []);
+    return { rootPosition: inPlace ? preferred : placeholder(rootSlot), childPositions: childSlots.map(placeholder) };
+}
+
+/** 按整列避让，避免分组线穿过同批的其他图片。 */
+export function imageBatchChildPositions(root: Position, rootWidth: number, images: Size[], occupied: CanvasNodeData[] = []): Position[] {
+    if (!images.length) return [];
+    const preferred = { x: root.x + rootWidth + BATCH_CHILD_OFFSET_X, y: root.y };
+    const column = {
+        width: Math.max(...images.map((image) => image.width)),
+        height: images.reduce((height, image) => height + image.height + BATCH_CHILD_GAP, -BATCH_CHILD_GAP),
+    };
+    // 原位生成只向下避让，向右另开一列会让分组线穿过原来的结果。
+    const start = resolveCollisions(occupied, preferred, column, "down");
+    let y = start.y;
+    return images.map((image) => {
+        const position = { x: start.x, y };
+        y += image.height + BATCH_CHILD_GAP;
+        return position;
+    });
 }
 
 export function imageGenerationGroupSize(rootSize: Size, imageSize: Size, childCount: number): Size {

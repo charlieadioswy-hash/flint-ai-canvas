@@ -176,17 +176,18 @@ test("screen setup confirms the line drawing and display area before continuing;
     expect(markup).not.toContain('aria-label="生成方式"');
 });
 
-test("surface finish help remains visible for a filled field and explains where frame details belong", () => {
+test("旧稿的屏内材质并入场景描述，边框材质和造型仍可单独调整", () => {
     const document = new Window().document;
-    document.body.innerHTML = render({ step: 3, fields: { ...emptyScreenWizardFields(), finish: "纹理清晰，细节丰富" } });
-    const label = Array.from(document.querySelectorAll("label")).find((element) => element.textContent === "表面材质");
+    document.body.innerHTML = render({ step: 3, fields: { ...emptyScreenWizardFields(), space: "拱门大厅", finish: "地面为哑光石材" } });
+    expect(document.body.textContent).not.toContain("表面材质");
+    expect(document.body.textContent).toContain("边框造型");
+    const label = Array.from(document.querySelectorAll("label")).find((element) => element.textContent === "场景描述");
     const field = document.getElementById(label!.htmlFor);
-    expect(field?.getAttribute("value")).toBe("纹理清晰，细节丰富");
+    expect(field?.textContent).toBe("拱门大厅\n屏内材质：地面为哑光石材");
     expect(field?.getAttribute("aria-required")).toBe("false");
     const hint = document.getElementById(field!.getAttribute("aria-describedby")!);
-    expect(hint?.textContent).toContain("屏内画面中墙面、地面或主体的材质");
-    expect(hint?.textContent).toContain("外框的材质请在上方「边框材质」填写");
-    expect(hint?.textContent).toContain("地面为哑光深灰石材，墙面为细纹磨砂混凝土");
+    expect(hint?.textContent).toContain("屏内墙面、地面或主体");
+    expect(hint?.textContent).toContain("外框用料填在「边框材质」");
 });
 
 test("screen setup accepts color drawings and independent PNG masks, including restored legacy areas", () => {
@@ -233,23 +234,25 @@ test("step four shows the editable picture prompt before the automatic structure
     expect(markup).not.toContain("使用科幻跑车示例");
     expect(markup).toContain("自动加入的结构约束");
     expect(markup).toContain(automaticPrompt);
-    expect(markup.match(/<textarea[^>]*aria-label="发送给模型的正向提示词"[^>]*>(.*?)<\/textarea>/s)?.[1]).toBe(fields.promptOverride);
-    expect(markup.indexOf('aria-label="发送给模型的正向提示词"')).toBeLessThan(markup.indexOf("自动加入的结构约束"));
+    expect(markup.match(/<textarea[^>]*aria-label="正向提示词"[^>]*>(.*?)<\/textarea>/s)?.[1]).toBe(fields.promptOverride);
+    expect(markup.indexOf('aria-label="正向提示词"')).toBeLessThan(markup.indexOf("自动加入的结构约束"));
     expect(render({ fields })).not.toContain("自动加入的结构约束");
-    const cached = render({ fields, cachedOptimization: { positive: "Detailed walnut.", negative: "No blur." } });
-    expect(cached).toContain("生成时将复用上次 AI 优化结果");
+    const cached = render({ fields, cachedOptimization: { positive: "Detailed walnut.", negative: "No blur." }, submissionPreview: { positive: "Keep the outline. Detailed walnut. trigger", negative: "No blur." } });
+    expect(cached).toContain("生成时将复用上次 AI 处理结果");
+    expect(cached).toContain("最终发送内容预览");
+    expect(cached).toContain("Keep the outline. Detailed walnut. trigger");
     expect(cached).toContain("Detailed walnut.");
     expect(cached).toContain("No blur.");
-    expect(cached).toContain('aria-label="正向提示词草稿"');
+    expect(cached).toContain('aria-label="正向提示词"');
     expect(cached).toContain(fields.promptOverride);
     expect(cached).not.toContain("生成时使用当前提示词");
-    expect(cached).not.toContain("发送给模型的正向提示词");
+    expect(render({ fields: { ...emptyScreenWizardFields(), scene: "雪山", subject: "小熊" } })).toContain("画面主题：雪山\n主体：小熊");
 });
 
 test("the picture prompt stays beside the input and output previews in step four", () => {
     const document = new Window().document;
     document.body.innerHTML = render({ step: 4 });
-    const selector = 'textarea[aria-label="发送给模型的正向提示词"]';
+    const selector = 'textarea[aria-label="正向提示词"]';
     const prompts = document.querySelectorAll(selector);
     expect(prompts).toHaveLength(1);
 
@@ -263,7 +266,7 @@ test("the picture prompt stays beside the input and output previews in step four
     expect(disclosure?.hasAttribute("open")).toBe(true);
 
     for (const step of [1, 2, 3, 5, 6] as const) {
-        expect(render({ step })).not.toContain('aria-label="发送给模型的正向提示词"');
+        expect(render({ step })).not.toContain('aria-label="正向提示词"');
     }
 });
 
@@ -275,8 +278,8 @@ test("the AI optimization button appears once beside the positive prompt label a
         promptOptimizationPicker: { config, choices: textModels, value: textModels[1], onChange: noop },
         promptOptimization: { context: "test context", hint: "使用视觉模型优化", run: async (input) => input },
     });
-    const positive = document.querySelector('textarea[aria-label="发送给模型的正向提示词"]');
-    const [optimize, ...duplicates] = [...document.querySelectorAll("button")].filter((button) => button.textContent?.trim() === "AI 优化并译为英文");
+    const positive = document.querySelector('textarea[aria-label="正向提示词"]');
+    const [optimize, ...duplicates] = [...document.querySelectorAll("button")].filter((button) => button.textContent?.trim() === "AI 优化提示词");
     const header = optimize?.closest(".screen-wizard-prompt-field-header");
     const label = header?.querySelector("label");
     const modelPickers = header?.querySelectorAll('button[aria-label="选择文本模型"]');
@@ -284,7 +287,7 @@ test("the AI optimization button appears once beside the positive prompt label a
     expect(duplicates).toHaveLength(0);
     expect(modelPickers).toHaveLength(1);
     expect([...(header?.querySelectorAll("button") ?? [])]).toEqual([modelPickers?.[0], optimize]);
-    expect(label?.textContent).toBe("发送给模型的正向提示词");
+    expect(label?.textContent).toBe("正向提示词");
     expect(label?.htmlFor).toBe(positive?.id);
     expect(header?.nextElementSibling?.contains(positive)).toBe(true);
     expect(optimize?.closest("label")).toBeNull();
@@ -375,9 +378,16 @@ test("单帧可跳过精修，第六步预留扩精度，交付只使用选定�
     expect(buttonAttributes(delivery, "选定此版并导出")).not.toContain("disabled");
     expect(buttonAttributes(delivery, "将此版带入画布")).not.toContain("disabled");
     expect(delivery).not.toContain("生成精修提示词");
+    expect(delivery).toContain("以下文件会打包为一个 ZIP");
+    expect(delivery).toContain("合成图.png");
+    expect(delivery).toContain("线稿对位图.png");
+    expect(delivery).not.toContain("显示范围蒙版.png");
+    expect(delivery).toContain("人工自查（选填）");
+    expect(delivery).toContain("不影响下载或交付");
     const legacy = render({ step: 6, results: [{ id: "old", url: "blob:old" }], selectedResultId: "old" });
     expect(legacy).not.toContain("将此版带入画布");
     expect(legacy).toContain("下载历史成图");
+    expect(legacy).not.toContain("打包为一个 ZIP");
 });
 
 test("version thumbnails switch the inline review between frozen settings and legacy images", () => {
@@ -393,6 +403,8 @@ test("version thumbnails switch the inline review between frozen settings and le
     const review = render({ step: 5, results, selectedResultId: "new" });
     expect(review).toContain('aria-label="放大V02 合成图"');
     expect(review.match(/type="checkbox"/g)).toHaveLength(3);
+    expect(review).toContain("显示范围蒙版.png");
+    expect(review).toContain("不会改变 AI 自动校对结果");
     for (const text of ["当时的底模", "木雕质感", "0.65", "preserved pose", "选定此版并导出", "基于 V02 修改"]) expect(review).toContain(text);
     expect(review.indexOf('aria-label="历史版本"')).toBeLessThan(review.indexOf("<footer"));
     expect(review).toContain("提交提示词");
@@ -468,6 +480,7 @@ test("refinement shows independent model selectors, saved round decisions and a 
     expect(buttonAttributes(ready, "生成精修提示词")).not.toContain("disabled");
     const noVision = render({ step: 5, results: [base], selectedResultId: base.id, refinement: { ...refinement, textModels: [] } });
     expect(buttonAttributes(noVision, "生成精修提示词")).toContain("disabled");
+    expect(noVision).toContain("请先选择可用的评估文本模型");
     const run: ScreenRefinementRun = {
         base: image,
         textModel: refinement.textModels[1],
@@ -511,6 +524,7 @@ test("refinement shows independent model selectors, saved round decisions and a 
     const rejected = render({ step: 5, results: [{ ...attempt, refinementOutcome: "rejected", refinementRawOnly: true }, base], selectedResultId: attempt.id, refinement: { ...refinement, run: rejectedRun } });
     expect(rejected).toContain("下载此轮成图");
     expect(rejected).not.toContain("选定此版并导出");
+    expect(rejected).not.toContain("打包为一个 ZIP");
     expect(rejected).not.toContain('type="checkbox"');
     expect(rejected).toContain('aria-label="放大V01 · 精修 1 生图原图"');
     expect(rejected).toContain("<strong>第 1 轮</strong> · 未通过");
@@ -533,20 +547,41 @@ test("refinement round status distinguishes active generation and review from sa
     const image = { storageKey: "resource:base", width: 1280, height: 720 };
     const base = { id: "base", url: "blob:base", snapshot: { draft, prompt: "Original", modelLabel: "F.1", createdAt: "2026-12-01" } };
     const pending = { round: 1, editPrompt: "Refine" };
-    for (const [round, active, paused] of [
-        [pending, "生成中", "等待生成"],
-        [{ ...pending, rawImage: { ...image, storageKey: "resource:raw" } }, "校对中", "待校对"],
+    const rawImage = { ...image, storageKey: "resource:raw" };
+    for (const [round, active, paused, resume] of [
+        [pending, "生成中", "等待生成", "继续精修"],
+        [{ ...pending, rawImage }, "对位中", "待对位", "继续对位与校对"],
+        [{ ...pending, rawImage, image }, "校对中", "待校对", "继续校对"],
     ] as const) {
         const run: ScreenRefinementRun = { base: image, imageModel: "image", textModel: "vision", status: "running", rounds: [round] };
-        const refinement = { ...refinementFixture(), models: [], textModels: [], run };
+        const refinement = { ...refinementFixture(), models: [], textModels: [], run, onEndRound: noop };
         for (const [busy, label] of [
             [true, active],
             [false, paused],
         ] as const) {
             const markup = render({ step: 5, results: [base], selectedResultId: base.id, refinement, busy });
             expect(markup).toContain(`<strong>第 1 轮</strong> · ${label}`);
+            expect(markup.includes("结束本轮并修改")).toBe(!busy && round !== pending);
+            if (!busy) expect(buttonAttributes(markup, resume)).not.toContain("disabled");
         }
     }
+    const review = { step: 5 as const, results: [base], selectedResultId: base.id };
+    const run: ScreenRefinementRun = { base: image, imageModel: "image", textModel: "vision", status: "running", rounds: [{ ...pending, rawImage, image }] };
+    const refinement = { ...refinementFixture(), run, onEndRound: noop };
+    const unavailable = render({ ...review, refinement: { ...refinement, unavailableReason: "模型下线", replacement: { capability: "text", models: refinement.textModels, onReplace: noop } } });
+    expect(buttonAttributes(unavailable, "结束本轮并修改")).not.toContain("disabled");
+    expect(unavailable).toContain("已提交的校对任务不会取消");
+    const stopped = render({ ...review, refinement: { ...refinement, run: { ...run, status: "stopped" } } });
+    expect(stopped).toContain("本轮已结束");
+    expect(stopped).toContain("未校对");
+    expect(stopped).not.toContain("结束本轮并修改");
+    expect(stopped).toMatch(/<textarea(?![^>]*readonly)[^>]*>Refine<\/textarea>/i);
+    expect(buttonAttributes(stopped, "提交精修")).not.toContain("disabled");
+    const unreviewed = { ...base, id: "round", refinementBaseId: base.id, refinementRound: 1, refinementRawOnly: true };
+    const preview = render({ ...review, results: [unreviewed, base], selectedResultId: unreviewed.id, refinement: { ...refinement, run: { ...run, status: "stopped", rounds: [{ ...pending, rawImage }] } } });
+    expect(preview).toContain("下载此轮成图");
+    expect(preview).not.toContain("选定此版并导出");
+    expect(preview).not.toContain("将此版带入画布");
 });
 
 test("version review shows only the active base's refinement thumbnails below its preview", () => {
@@ -869,7 +904,7 @@ test("a stale default or saved control never becomes selectable outside the conf
 test("generation readiness and active work control the real submit button and editable fields", () => {
     const ready = render({ canGenerate: true, disabledReason: undefined, prompt: "水下世界" });
     expect(buttonAttributes(ready, "生成一张")).not.toContain("disabled");
-    const hint = "点击生成单帧时，尚未优化的提示词将先由 AI 优化并译为英文，再生成图片。";
+    const hint = "点击生成单帧时，尚未优化的提示词将先由 AI 优化，再生成图片。";
     expect(ready).not.toContain(hint);
     const optimizing = render({ step: 4, canGenerate: false, busy: true, generateLabel: "生成画面", optimizeBeforeGeneration: true, statusText: "正在执行 AI 优化并译为英文…" });
     expect(optimizing).toContain(hint);
@@ -888,6 +923,26 @@ test("generation readiness and active work control the real submit button and ed
     const failedRefinement = render({ canGenerate: true, disabledReason: undefined, generateLabel: "精修成图", error: "画布参考图缺失" });
     expect(failedRefinement).toMatch(/<footer[^>]*class="screen-step-footer"[\s\S]*?<small[^>]*role="alert"[^>]*>画布参考图缺失<\/small>/);
     expect(buttonAttributes(failedRefinement, "精修成图")).not.toContain("disabled");
+});
+
+test("第 4 步等待文字时显示阶段、耗时与后续操作，提交图片时不再提供停止等待", () => {
+    const wait = { startedAt: new Date().toISOString(), phase: "optimize" as const, automatic: false, stop: noop };
+    const manual = render({ promptWait: wait, statusText: "正在执行 AI 优化并译为英文…", error: "上次失败" });
+    const document = new Window().document;
+    document.body.innerHTML = manual;
+    const footer = document.querySelector("footer.screen-step-footer")!;
+    expect(footer.querySelector('[role="timer"]')?.textContent).toContain("已等待");
+    expect(footer.textContent).toContain("正在执行 AI 优化并译为英文");
+    expect(footer.textContent).toContain("完成后可继续编辑");
+    expect(footer.textContent).not.toContain("上次失败");
+    expect(buttonAttributes(manual, "优化中")).toContain("disabled");
+    expect(buttonAttributes(manual, "停止等待")).not.toContain("disabled");
+    const automatic = render({ busy: true, promptWait: { ...wait, automatic: true, phase: "shorten" }, statusText: "正在精简超长英文提示词…" });
+    expect(automatic).toContain("完成后自动生成一张图片");
+    expect(automatic).toContain("已提交的文字任务仍可能计费");
+    expect(buttonAttributes(automatic, "精简中")).toContain("disabled");
+    expect(buttonAttributes(automatic, "停止等待")).not.toContain("disabled");
+    expect(render({ busy: true, statusText: "正在提交生成任务…" })).not.toContain("停止等待");
 });
 
 test("screen creation stays directly below canvas and remains selected when short drama is disabled", () => {

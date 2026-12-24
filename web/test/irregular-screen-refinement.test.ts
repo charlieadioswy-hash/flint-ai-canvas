@@ -66,6 +66,21 @@ test("先保存待编辑的提示词，用户提交后只精修一张图", async
     expect(run.rounds).toEqual([expect.objectContaining({ outcome: "accepted", editPrompt, imageModel: "image", rawImage: asset("raw"), image: asset("aligned") })]);
 });
 
+test("仅有已对位图片的检查点恢复校对时跳过生图与对位", async () => {
+    const editPrompt = "保留屏幕结构，调整屏内颜色。";
+    const checkpoint: ScreenRefinementRun = { ...initial, id: "image-only", referenceMode: "multi", manual: true, rounds: [{ round: 1, editPrompt, image: asset("aligned") }] };
+    const result = await runScreenRefinement(config, input, checkpoint, signal, async () => {}, {
+        assess: async (_config, _model, review) => {
+            expect(review).toMatchObject({ current: asset("aligned"), previous: base, previousPrompt: editPrompt, round: 1 });
+            return { ...improve, content: "ready" };
+        },
+        edit: unexpected,
+        recoverEdit: unexpected,
+        register: unexpected,
+    });
+    expect(result).toMatchObject({ status: "complete", bestRound: 1, rounds: [{ editPrompt, image: asset("aligned"), outcome: "accepted" }] });
+});
+
 test("旧版自动精修的未提交提示词会等待手动提交", async () => {
     const previous = { round: 1, editPrompt: "Lift shadows", image: asset("aligned"), outcome: "accepted" as const };
     const legacy: ScreenRefinementRun = { ...initial, id: "existing", bestRound: 1, rounds: [previous], plan: { editPrompt: improve.editPrompt!, summary: improve.summary } };
@@ -119,10 +134,11 @@ test("底图已满足需求或无法确认原始结构时不提交精修生图",
     }
 });
 
-test("刷新后沿用同一提交身份，已保存的图只继续评审", async () => {
+test("精修中断后沿用原任务，依次从生图、对位和校对进度恢复", async () => {
     let checkpoint: ScreenRefinementRun = { ...initial, id: "run-1", manual: true, rounds: [{ round: 1, editPrompt: "Brighten the platform." }] };
     const editIDs: string[] = [];
     const reviewIDs: string[] = [];
+    let registrations = 0;
     const execute = () =>
         runScreenRefinement(
             config,
@@ -145,15 +161,26 @@ test("刷新后沿用同一提交身份，已保存的图只继续评审", async
                     return asset("raw");
                 },
                 recoverEdit: unexpected,
-                register: async () => asset("aligned"),
+                register: async ({ candidate }) => {
+                    expect(candidate).toEqual(asset("raw"));
+                    if (++registrations === 1) throw new Error("线稿读取失败");
+                    return asset("aligned");
+                },
             },
         );
     await expect(execute()).rejects.toThrow("response lost during edit");
     expect(checkpoint.rounds[0]?.rawImage).toBeUndefined();
+    await expect(execute()).rejects.toThrow("线稿读取失败");
+    expect(checkpoint.rounds[0]?.rawImage).toEqual(asset("raw"));
+    expect(checkpoint.rounds[0]?.image).toBeUndefined();
+    expect(checkpoint.status).toBe("running");
+    expect(reviewIDs).toHaveLength(0);
     await expect(execute()).rejects.toThrow("response lost during review");
     expect(checkpoint.rounds[0]?.image).toEqual(asset("aligned"));
     const result = await execute();
     expect(editIDs).toHaveLength(2);
+    expect(registrations).toBe(2);
+    expect(reviewIDs).toHaveLength(2);
     expect(new Set(editIDs).size).toBe(1);
     expect(new Set(reviewIDs).size).toBe(1);
     expect(result.rounds[0]?.outcome).toBe("accepted");

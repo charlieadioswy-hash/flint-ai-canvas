@@ -1,5 +1,5 @@
 import { nanoid } from "nanoid";
-import { screenProductionStyles, screenStyleTags, type ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
+import { screenProductionStyles, screenSceneDescription, screenStyleTags, type ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 import { screenProjectSteps, type ScreenProjectStep } from "@/lib/canvas/irregular-screen-workflow";
 import { modelCompatibilityError, modelPromptLengthError } from "@/lib/model-selection";
 import { parseBackendGenerationResult, runBackendGenerationTask, type BackendGenerationResult } from "@/services/api/generation-task";
@@ -107,7 +107,7 @@ export async function runScreenAgentTurn(input: ScreenAgentTurnInput, run = runB
     const config: AiConfig = { ...input.config, model, textModel: model, taskWorkflowProvider: "model", systemPrompt: "请按裸眼 3D 助手的约定返回 JSON。" };
     const prompt = JSON.stringify({
         message,
-        fields,
+        fields: { ...fields, space: screenSceneDescription(fields), finish: undefined },
         step,
         hasStructure: input.hasStructure,
         hasImage: input.hasImage,

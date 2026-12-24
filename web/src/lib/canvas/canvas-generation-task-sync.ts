@@ -2,7 +2,7 @@ import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { commitCanvasGenerationResult } from "@/lib/canvas/canvas-generation-result";
 import { batchOutputResultPending } from "@/lib/canvas/canvas-batch-references";
 import { findCanvasNodeAsset } from "@/lib/canvas/canvas-node-asset";
-import { findAvailableGenerationGroupPosition, imageGenerationChildPosition } from "@/lib/canvas/canvas-generation-layout";
+import { findAvailableGenerationGroupPosition, imageBatchChildPositions, imageGenerationChildPosition } from "@/lib/canvas/canvas-generation-layout";
 import { fitImageNodeSize, fitNodeSize, imageNodeSizeFromRatio, preserveImageNodeSize, VIDEO_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
 import { compositeEmotionImage } from "@/lib/canvas/canvas-emotion";
 import { storeGeneratedAudio } from "@/services/api/audio";
@@ -528,6 +528,7 @@ async function buildGenerationTaskNodeResults(node: CanvasNodeData, task: Genera
     const resultNode = await buildGenerationTaskNodeResult(node, task, nodes);
     if (images.length <= 1) return { node: resultNode, additionalNodes: [] as CanvasNodeData[] };
     const children: CanvasNodeData[] = [];
+    const newChildren: CanvasNodeData[] = [];
     for (let index = 0; index < images.length; index += 1) {
         const id = `${node.id}:task:${task.id}:image:${index}`;
         const existing = nodes.find((item) => item.id === id);
@@ -537,9 +538,9 @@ async function buildGenerationTaskNodeResults(node: CanvasNodeData, task: Genera
             nodes,
             index,
         );
-        children.push({
+        const result: CanvasNodeData = {
             ...child,
-            ...(existing ? { title: existing.title, position: existing.position, ...preserveImageNodeSize(existing, child) } : { position: imageGenerationChildPosition(resultNode.position, resultNode.width, child, index) }),
+            ...(existing ? { title: existing.title, position: existing.position, ...preserveImageNodeSize(existing, child) } : {}),
             metadata: {
                 ...child.metadata,
                 assetId: child.metadata?.assetId,
@@ -555,8 +556,14 @@ async function buildGenerationTaskNodeResults(node: CanvasNodeData, task: Genera
                 currentMediaVersionId: undefined,
                 agentGenerationContinuation: undefined,
             },
-        });
+        };
+        children.push(result);
+        if (!existing) newChildren.push(result);
     }
+    const positions = imageBatchChildPositions(resultNode.position, resultNode.width, newChildren, nodes);
+    newChildren.forEach((child, index) => {
+        child.position = positions[index];
+    });
     const primary = children.find((child) => child.id === node.metadata?.primaryImageId) || children[0];
     return {
         node: {

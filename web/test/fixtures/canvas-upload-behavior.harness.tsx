@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { Window } from "happy-dom";
-import type { CanvasNodeData } from "@/types/canvas";
+import type { CanvasConnection, CanvasNodeData } from "@/types/canvas";
 import type { CanvasProject } from "@/stores/canvas/use-canvas-store";
 import type { IrregularScreenScene } from "@/lib/canvas/irregular-screen-domain";
 
@@ -96,6 +96,7 @@ const { buildVideoRemakeDraft } = await import("@/lib/canvas/canvas-video-remake
 const { defaultConfig } = await import("@/stores/use-config-store");
 let api: ReturnType<typeof useCanvasUpload>;
 const nodesRef = { current: [] as CanvasNodeData[] };
+let connections: CanvasConnection[] = [];
 const selectedNodeIdsRef = { current: new Set<string>() };
 let dialogNodeId: string | null = null;
 const setNodes = (action: React.SetStateAction<CanvasNodeData[]>) => {
@@ -109,6 +110,9 @@ function Harness() {
         getCanvasCenter: () => ({ x: 0, y: 0 }),
         screenToCanvas: () => ({ x: 0, y: 0 }),
         setNodes,
+        setConnections: (action) => {
+            connections = typeof action === "function" ? action(connections) : action;
+        },
         setSelectedNodeIds: (value) => {
             selectedNodeIdsRef.current = typeof value === "function" ? value(selectedNodeIdsRef.current) : value;
         },
@@ -125,6 +129,7 @@ let root: ReturnType<typeof createRoot> | undefined;
 beforeEach(async () => {
     setActiveUserScope("upload-behavior-test");
     nodesRef.current = [];
+    connections = [];
     selectedNodeIdsRef.current = new Set();
     dialogNodeId = null;
     persisted.length = 0;
@@ -173,6 +178,39 @@ function screenOutput(imported: boolean): CanvasNodeData {
     };
 }
 const screenVersions = () => screenProjectVersionNodes({ nodes: nodesRef.current, creationScene: screenScene } as CanvasProject);
+
+test("替换多图批次的子图或封面后，分组线不会变成参考图线，也不遗留隐藏的子图", async () => {
+    const image = (id: string, metadata = {}): CanvasNodeData => ({ id, title: id, type: CanvasNodeType.Image, position: { x: 0, y: 0 }, width: 320, height: 240, metadata: { storageKey: "resource:" + id, status: "success", ...metadata } });
+    nodesRef.current = [
+        image("ref"),
+        image("root", { isBatchRoot: true, batchChildIds: ["first", "second"], primaryImageId: "first", imageBatchExpanded: true }),
+        image("first", { batchRootId: "root", content: "/first.png" }),
+        image("second", { batchRootId: "root" }),
+    ];
+    connections = [
+        { id: "input", fromNodeId: "ref", toNodeId: "root" },
+        { id: "c1", fromNodeId: "root", toNodeId: "first" },
+        { id: "c2", fromNodeId: "root", toNodeId: "second" },
+    ];
+    const before = structuredClone(connections);
+    failure = new Error("上传失败");
+    await act(async () => {
+        expect(await api.replaceNodeMedia("first", new File(["upload"], "first.png", { type: "image/png" }))).toBe(false);
+    });
+    expect(connections).toEqual(before);
+    expect(nodesRef.current[2].metadata).toMatchObject({ content: "/first.png", batchRootId: "root" });
+    failure = undefined;
+    const replace = (id: string) =>
+        act(async () => {
+            expect(await api.replaceNodeMedia(id, new File(["upload"], id + ".png", { type: "image/png" }))).toBe(true);
+        });
+    await replace("first");
+    expect(connections.filter((edge) => edge.toNodeId === "first").map((edge) => edge.fromNodeId)).toEqual(["ref"]);
+    expect(nodesRef.current[1].metadata).toMatchObject({ primaryImageId: "second", batchChildIds: ["second"] });
+    await replace("root");
+    expect(nodesRef.current[3].metadata?.batchRootId).toBeUndefined();
+    expect(connections.filter((edge) => edge.toNodeId === "second").map((edge) => edge.fromNodeId)).toEqual(["ref"]);
+});
 
 test("在完整画布替换原生或导入的成图，制作台仍保留原图和原始参数", async () => {
     deferUploads = true;

@@ -10,6 +10,7 @@ import { emptyScreenWizardFields, screenWizardAutomaticPrompt, screenWizardPromp
 import type { ScreenUVGeometry } from "@/lib/canvas/irregular-screen-geometry";
 import {
     applyScreenGenerationCompletion,
+    pendingScreenRefinementStage,
     screenDraftImage,
     screenRefinementPrompt,
     screenRefinementRoundId,
@@ -22,7 +23,7 @@ import {
 import { prepareScreenUV, prepareScreenSubject, prepareScreenDisplayMask } from "./screen-wizard-media";
 import { forkScreenProjectDraft, switchScreenProjectDraft, setScreenProjectDelivery, updateScreenProjectDraft, updateScreenProjectRefinement } from "./screen-project-storage";
 import { exportScreenVersion } from "./screen-delivery";
-import { screenWizardLiblibPromptError, screenWizardEffectivePrompt, screenWizardLiblibPromptLengthError, screenWizardLiblibTriggerError } from "./screen-wizard-prompt-optimization";
+import { ScreenPromptTooLongError, screenWizardLiblibPromptError, screenWizardEffectivePrompt, screenWizardLiblibPromptLengthError, screenWizardLiblibTriggerError } from "./screen-wizard-prompt-optimization";
 import { hasScreenPromptChinese } from "./screen-wizard-prompt-translation";
 import { optimizeScreenWizardPrompts, screenPromptOptimizationChoices, screenPromptOptimizationModel, screenPromptOptimizationRequirements, type ScreenPromptOptimizationTracking, type ScreenPromptReferenceRole } from "./screen-wizard-prompt-task";
 import { screenProjectVersionNodes } from "./screen-project-library";
@@ -175,7 +176,8 @@ export function useScreenCreation(): ScreenStudioProps {
     const [quality, setQuality] = useState("auto");
     const [imageResolution, setImageResolution] = useState("auto");
     const [fields, setFields] = useState(emptyScreenWizardFields);
-    const prompt = screenWizardPrompt(fields).trim();
+    const editorPositive = screenWizardPrompt(fields, "zh");
+    const prompt = editorPositive.trim();
     const [step, setStep] = useState<ScreenProjectStep>(1);
     const reviewOpen = searchParams.get("review") === "1";
     const [completedSteps, setCompleted] = useState<ScreenProjectStep[]>([]);
@@ -198,9 +200,13 @@ export function useScreenCreation(): ScreenStudioProps {
     const versionLabels = useMemo(() => screenVersionLabels(results), [results]);
     const [selectedResultId, setSelectedResultId] = useState("");
     const [busy, setBusy] = useState(false);
-    const [optimizingPrompt, setOptimizingPrompt] = useState(false);
+    const [promptWait, setPromptWait] = useState<ScreenStudioProps["promptWait"]>();
+    const optimizingPrompt = promptWait && !promptWait.automatic;
+    const stoppedPrompt = useRef<{ key: string; operation: Pick<ScreenPromptOptimizationTracking, "projectId" | "clientOperationId"> } | undefined>(undefined);
     const [optimizedPrompt, setOptimizedPrompt] = useState<{ context: string; input: ScreenPrompts; output: ScreenPrompts }>();
     const [optimizedPromptFingerprint, setOptimizedPromptFingerprint] = useState<string>();
+    const [translation, setTranslation] = useState<ScreenProjectDraft["liblibTranslation"]>();
+    const [oversizedDraft, setOversizedDraft] = useState<{ original?: ScreenPrompts; reason?: string }>();
     const [uploading, setUploading] = useState(false);
     const [loading, setLoading] = useState(Boolean(canvasId));
     const [loadFailed, setLoadFailed] = useState(false);
@@ -259,6 +265,8 @@ export function useScreenCreation(): ScreenStudioProps {
         delete fields.referenceMode;
         setFields(fields);
         setOptimizedPromptFingerprint(draft.optimizedPromptFingerprint);
+        setTranslation(draft.liblibTranslation);
+        setOversizedDraft(draft.promptBeforeOverflow ? { original: draft.promptBeforeOverflow } : undefined);
         setStep(draft.step);
         setCompleted(draft.completedSteps || []);
         setDeliveryWidth(draft.deliveryWidth || 1280);
@@ -291,9 +299,12 @@ export function useScreenCreation(): ScreenStudioProps {
         setStatusText("");
         setSelectedResultId("");
         setBusy(false);
-        setOptimizingPrompt(false);
+        setPromptWait(undefined);
+        stoppedPrompt.current = undefined;
         setOptimizedPrompt(undefined);
+        setOversizedDraft(undefined);
         setOptimizedPromptFingerprint(undefined);
+        setTranslation(undefined);
         setUploading(false);
         setLoadFailed(false);
         setFields(emptyScreenWizardFields());
@@ -594,6 +605,9 @@ export function useScreenCreation(): ScreenStudioProps {
     const creativeReferences = optimizationReferences.filter(({ role }) => role !== "structure").map(({ role }) => referenceLabels[role]);
     const textChoices = useMemo(() => (isGenerationStep || agentMode ? screenPromptOptimizationChoices(baseConfig) : []), [baseConfig, isGenerationStep, agentMode]);
     const textRequirements = creativeReferences.length ? screenPromptOptimizationRequirements(creativeReferences.length) : undefined;
+    // Once the editor has applied an optimization, later edits are the user's final copy.
+    const editedResult = Boolean(optimizedPromptFingerprint && (fields.manualPrompt || fields.promptOverride));
+    const allowTextOnlyTranslation = protocol === "liblib-image" && editedResult;
     const optimizationModel = useMemo(
         () =>
             isGenerationStep
@@ -605,14 +619,20 @@ export function useScreenCreation(): ScreenStudioProps {
                 : undefined,
         [baseConfig, optimizationReferences, isGenerationStep, promptTextModel],
     );
+    // Translation uses the edited text alone. Re-optimizing still requires all creative references.
+    const promptModel = optimizationModel ?? (isGenerationStep && allowTextOnlyTranslation ? screenPromptOptimizationModel(baseConfig, [], promptTextModel) : undefined);
     let promptOptimizationIssue = workingIssue;
     if (promptTextModel && !textChoices.includes(promptTextModel)) {
         promptOptimizationIssue = "所选文本模型当前不可用，请重新选择。";
-    } else if (!optimizationModel && creativeReferences.length) {
-        const names = creativeReferences.join("和");
-        promptOptimizationIssue = promptTextModel ? `所选文本模型无法读取${names}，请选择支持 ${creativeReferences.length} 张图片的文本模型。` : `暂无可读取${names}的文本模型。`;
-    } else if (optimizationModel && !structureInput) {
+    } else if (promptModel && !structureInput) {
         promptOptimizationIssue = mask ? imageModelError || sizeError || "请先选择有效的输出尺寸。" : "请先上传屏幕线稿图或透明蒙版。";
+    } else if (!optimizationModel && creativeReferences.length && !workingIssue) {
+        const names = creativeReferences.join("和");
+        promptOptimizationIssue = promptModel
+            ? `当前模型可翻译文字。重新优化需读取${names}，请选择支持 ${creativeReferences.length} 张图片的文本模型。`
+            : promptTextModel
+              ? `所选文本模型无法读取${names}，请选择支持 ${creativeReferences.length} 张图片的文本模型。`
+              : `暂无可读取${names}的文本模型。`;
     }
     const attachedOptimizationReferences = optimizationReferences.filter(({ role }) => optimizationModel?.referenceRoles.includes(role));
     const chatModel = useMemo(
@@ -637,7 +657,8 @@ export function useScreenCreation(): ScreenStudioProps {
     const automaticPrompt = submissionPrompt("");
     const modelLengthIssue = (positive: string) => modelPromptLengthError(baseConfig, model, "image", positive) || grokImagePromptLimitError([baseConfig.systemPrompt?.trim(), positive].filter(Boolean).join("\n\n"), protocol, modelOptionName(model)) || "";
     const editorPrompts = { positive: prompt, negative: protocol === "liblib-image" ? advanced.negativePrompt || "" : "" };
-    const generationPrompts = { ...editorPrompts, positive: screenGenerationText(prompt) };
+    // Keep English field labels for Liblib so an English brief works even without a text model.
+    const generationPrompts = { ...editorPrompts, positive: screenGenerationText(protocol === "liblib-image" ? screenWizardPrompt(fields) : prompt) };
     const validateGenerationPrompts = (input: ScreenPrompts, geometry = workingStructure?.geometry) => {
         if (!input.positive) return "请输入画面描述";
         const complete = submissionPrompt(input.positive, geometry);
@@ -647,81 +668,140 @@ export function useScreenCreation(): ScreenStudioProps {
     const reservedPositiveCharacters = protocol === "liblib-image" && automaticPrompt ? Array.from(automaticPrompt).length + 2 : undefined;
     const structuredPositive = screenWizardStructuredPrompt(fields);
     const referenceAliasKey = (storageKey: string) => `screen-prompt-reference:${userId}:${storageKey}`;
+    const referenceKey = (image: ScreenImage) => window.sessionStorage.getItem(referenceAliasKey(image.storageKey)) || image.storageKey;
     const persistPromptReference = async (image: ScreenImage, idempotencyKey: string, signal: AbortSignal) => {
         const stored = await persistScreenImage(image, idempotencyKey, signal);
         // Offline ZIP images can acquire a resource key during sync without changing content.
         if (image.storageKey.startsWith("image:") && stored.storageKey !== image.storageKey) window.sessionStorage.setItem(referenceAliasKey(stored.storageKey), image.storageKey);
         return stored;
     };
-    const describeOptimizationScene = (referenceKeys: [ScreenPromptReferenceRole, string][]) =>
+    const describeOptimizationScene = (referenceKeys: [ScreenPromptReferenceRole | "mask", string][]) =>
         workingStructure ? JSON.stringify([model, size, hasUV, geometryControlled, referenceKeys, workingStructure.geometry, reservedPositiveCharacters, triggerWords, structuredPositive]) : undefined;
-    const optimizationSceneContext = describeOptimizationScene(attachedOptimizationReferences.map(({ role, image }) => [role, window.sessionStorage.getItem(referenceAliasKey(image.storageKey)) || image.storageKey]));
+    const optimizationSceneContext = describeOptimizationScene(attachedOptimizationReferences.map(({ role, image }) => [role, referenceKey(image)]));
+    // A saved correction belongs to the full scene, independent of the next text model's attachment limit.
+    const correctionSceneContext = () => {
+        const references: [ScreenPromptReferenceRole | "mask", string][] = optimizationReferences.map(({ role, image }) => [role, referenceKey(image)]);
+        if (outputMask) references.push(["mask", referenceKey(outputMask)]);
+        return describeOptimizationScene(references);
+    };
+    const optimizationContext = promptModel && optimizationSceneContext ? JSON.stringify([userId, canvasId, draftKey.current, promptModel.model, promptModel.referenceRoles, optimizationSceneContext]) : undefined;
     const promptOptimization =
-        optimizationModel && workingStructure && workingSignal && optimizationSceneContext
+        promptModel && workingStructure && workingSignal && optimizationSceneContext && optimizationContext
             ? {
                   sceneContext: optimizationSceneContext,
-                  context: JSON.stringify([userId, canvasId, draftKey.current, optimizationModel.model, optimizationModel.referenceRoles, optimizationSceneContext]),
-                  hint: `使用 ${modelDisplayName(baseConfig, optimizationModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => referenceLabels[role]).join("、")}` : ""}优化。`,
-                  run: async (input: ScreenPrompts, requestSignal: AbortSignal, automatic?: { projectId?: string }) => {
-                      const signal = AbortSignal.any([requestSignal, workingSignal]);
+                  context: optimizationContext,
+                  hint: `使用 ${modelDisplayName(baseConfig, promptModel.model)} 与裸眼 3D Skill，结合工作图的几何约束${attachedOptimizationReferences.length ? `及${attachedOptimizationReferences.map(({ role }) => referenceLabels[role]).join("、")}` : ""}优化。${protocol === "liblib-image" ? "英文提示词超长时会自动精简一次，可能额外消耗文本积分。" : ""}`,
+                  run: async (input: ScreenPrompts, requestSignal: AbortSignal, automatic?: { projectId?: string }, translateOnly = false) => {
+                      if (!translateOnly && !optimizationModel) throw new Error(promptOptimizationIssue);
+                      const controller = new AbortController();
+                      const signal = AbortSignal.any([requestSignal, workingSignal, controller.signal]);
                       signal.throwIfAborted();
-                      const originals = new Map(automatic ? await Promise.all(attachedOptimizationReferences.map(async ({ role, image }) => [role, await persistPromptReference(image, image.uploadKey || image.storageKey, signal)] as const)) : []);
-                      let tracking: ScreenPromptOptimizationTracking | undefined;
-                      if (automatic) {
-                          const sceneContext = describeOptimizationScene(Array.from(originals, ([role, image]) => [role, image.storageKey]));
-                          const scope = automatic.projectId ?? (unsavedOptimizationScope.current ??= nanoid());
-                          const context = JSON.stringify([userId, scope, draftKey.current, optimizationModel.model, protocol, sceneContext]);
-                          const legacyContext = JSON.stringify([userId, canvasId, draftKey.current, optimizationModel.model, optimizationModel.referenceRoles, optimizationSceneContext]);
-                          tracking = {
-                              projectId: automatic.projectId,
-                              clientOperationId: `screen-prompt:${screenPromptFingerprint(context, input)}`,
-                              legacyOperationId: window.sessionStorage.getItem(`screen-prompt-operation:${screenPromptFingerprint(legacyContext, input)}`) || undefined,
-                              resume: true,
-                              retryFailed: true,
-                              validateOutput: (result) => {
+                      // 手动预览每次可生成新稿。只有停止等待后，才从预览或生成入口续查同一份输入。
+                      const previewInput = automatic ? { positive: editorPositive, negative: editorPrompts.negative } : input;
+                      const key = screenPromptFingerprint(JSON.stringify([optimizationContext, protocol, translateOnly]), previewInput);
+                      const resume = stoppedPrompt.current?.key === key ? stoppedPrompt.current.operation : undefined;
+                      const preview = resume ? { ...resume, resume: true, retryFailed: true } : !automatic ? { projectId: canvasId || draftId.current, clientOperationId: `screen-prompt:${nanoid()}` } : undefined;
+                      let tracking: ScreenPromptOptimizationTracking | undefined = preview;
+                      const stop = () => controller.abort();
+                      const onShorten = () => setPromptWait((current) => (current?.stop === stop ? { ...current, phase: "shorten" } : current));
+                      setPromptWait({ startedAt: new Date().toISOString(), phase: translateOnly ? "translate" : "optimize", automatic: !!automatic, stop });
+                      const execute = async () => {
+                          const references = translateOnly ? [] : attachedOptimizationReferences;
+                          const originals = new Map(preview ? [] : await Promise.all(references.map(async ({ role, image }) => [role, await persistPromptReference(image, image.uploadKey || image.storageKey, signal)] as const)));
+                          if (!tracking) {
+                              const sceneContext = describeOptimizationScene(Array.from(originals, ([role, image]) => [role, image.storageKey]));
+                              const scope = automatic?.projectId ?? (unsavedOptimizationScope.current ??= nanoid());
+                              const context = JSON.stringify([userId, scope, draftKey.current, promptModel.model, protocol, sceneContext, ...(translateOnly ? ["translate"] : [])]);
+                              // Existing paid tasks were keyed by the original field labels, regardless of the editor language.
+                              const operationInput = translateOnly ? input : { positive: screenGenerationText(screenWizardPrompt(fields)), negative: input.negative };
+                              tracking = {
+                                  projectId: automatic?.projectId,
+                                  clientOperationId: `screen-prompt:${screenPromptFingerprint(context, operationInput)}`,
+                                  legacyOperationId: translateOnly ? undefined : window.sessionStorage.getItem(`screen-prompt-operation:${screenPromptFingerprint(optimizationContext, operationInput)}`) || undefined,
+                                  resume: true,
+                                  retryFailed: true,
+                              };
+                          }
+                          if (automatic) {
+                              tracking.validateOutput = (result) => {
                                   const output = { ...result, positive: screenGenerationText(result.positive) };
                                   const issue = validateGenerationPrompts(output, workingStructure.geometry);
                                   if (issue) throw new Error(issue);
                                   return output;
+                              };
+                          }
+                          return optimizeScreenWizardPrompts(
+                              baseConfig,
+                              promptModel.model,
+                              {
+                                  ...(preview ? previewInput : input),
+                                  structure: hasUV ? "uv" : "mask",
+                                  geometry: workingStructure.geometry,
+                                  geometryControlled,
+                                  reservedPositiveCharacters,
+                                  composeImagePositive: protocol === "liblib-image" ? (positive) => submissionPrompt(screenGenerationText(positive), workingStructure.geometry) : undefined,
+                                  triggerWords,
+                                  structuredPositive,
+                                  supportsNegative: protocol === "liblib-image",
+                                  purpose: translateOnly ? "translate" : preview ? "edit" : "generate",
                               },
-                          };
+                              references.map(({ role, image }) => ({
+                                  role,
+                                  prepare: async () => {
+                                      const stored = originals.get(role) ?? (await persistPromptReference(image, image.uploadKey || image.storageKey, signal));
+                                      return role === "structure" ? persistScreenWorkingControl(stored, workingStructure, signal) : stored;
+                                  },
+                              })),
+                              signal,
+                              undefined,
+                              { ...tracking, onShorten },
+                          );
+                      };
+                      // 提交请求可能晚于停止操作返回。先解除页面等待，迟到结果不能回填或继续生图。
+                      const stopped = new Promise<undefined>((resolve, reject) => {
+                          signal.onabort = () => (controller.signal.aborted ? resolve(undefined) : reject(signal.reason));
+                      });
+                      try {
+                          const result = await Promise.race([stopped, execute()]);
+                          // 自动翻译和手动预览共用英文稿。自动优化只返回发送稿，不能回填中文。
+                          // 续查抛错时保留原任务，下次点击再按后台状态决定是否需要新任务。
+                          if (!workingSignal.aborted && (preview || translateOnly)) {
+                              if (!result && tracking) {
+                                  const { projectId, clientOperationId } = tracking;
+                                  stoppedPrompt.current = { key, operation: { projectId, clientOperationId } };
+                              } else stoppedPrompt.current = undefined;
+                          }
+                          return result;
+                      } finally {
+                          signal.onabort = null;
+                          setPromptWait((current) => (current?.stop === stop ? undefined : current));
                       }
-                      return optimizeScreenWizardPrompts(
-                          baseConfig,
-                          optimizationModel.model,
-                          {
-                              ...input,
-                              structure: hasUV ? "uv" : "mask",
-                              geometry: workingStructure.geometry,
-                              geometryControlled,
-                              reservedPositiveCharacters,
-                              composeImagePositive: protocol === "liblib-image" ? (positive) => submissionPrompt(screenGenerationText(positive), workingStructure.geometry) : undefined,
-                              triggerWords,
-                              structuredPositive,
-                              supportsNegative: protocol === "liblib-image",
-                          },
-                          attachedOptimizationReferences.map(({ role, image }) => ({
-                              role,
-                              prepare: async () => {
-                                  const stored = originals.get(role) ?? (await persistPromptReference(image, image.uploadKey || image.storageKey, signal));
-                                  return role === "structure" ? persistScreenWorkingControl(stored, workingStructure, signal) : stored;
-                              },
-                          })),
-                          signal,
-                          undefined,
-                          tracking,
-                      );
                   },
               }
             : undefined;
-    const optimizationContext = promptOptimization?.context;
+    const recordLongPrompt = (failure: ScreenPromptTooLongError, translateOnly: boolean) => {
+        const context = translateOnly ? "liblib-image" : correctionSceneContext();
+        if (!context) return;
+        const { positive, negative } = failure.prompts;
+        stoppedPrompt.current = undefined;
+        // Only a translation of the user's own draft can follow the text alone after a reference changes.
+        setOptimizedPrompt(undefined);
+        if (!translateOnly) setOptimizedPromptFingerprint(undefined);
+        setTranslation({ source: screenPromptFingerprint(context, generationPrompts), positive: screenGenerationText(positive), negative, editable: true });
+        setOversizedDraft({ reason: failure.message });
+        setError("");
+        setStatusText("");
+    };
+    const correctionContext = translation?.editable && workingStructure ? correctionSceneContext() : undefined;
+    const sceneMatches = Boolean(correctionContext && translation?.source === screenPromptFingerprint(correctionContext, generationPrompts));
+    const matchingTranslation = protocol === "liblib-image" && translation && (sceneMatches || translation.source === screenPromptFingerprint("liblib-image", generationPrompts)) ? translation : undefined;
     const manuallyOptimized = Boolean(optimizedPromptFingerprint && optimizationSceneContext && optimizedPromptFingerprint === screenPromptFingerprint(optimizationSceneContext, generationPrompts));
-    const needsEnglish = protocol === "liblib-image" && (hasScreenPromptChinese(generationPrompts.positive) || hasScreenPromptChinese(generationPrompts.negative));
-    // Once the editor has applied an optimization, later edits are the user's final copy.
-    const editedResult = Boolean(optimizedPromptFingerprint && (fields.manualPrompt || fields.promptOverride) && !needsEnglish);
-    const useEditorText = manuallyOptimized || editedResult;
+    const needsEnglish = protocol === "liblib-image" && !matchingTranslation && (hasScreenPromptChinese(generationPrompts.positive) || hasScreenPromptChinese(generationPrompts.negative));
+    const useEditorText = Boolean(matchingTranslation || (!needsEnglish && (manuallyOptimized || editedResult)));
     const currentOptimization = !useEditorText && optimizedPrompt && optimizedPrompt.context === optimizationContext && optimizedPrompt.input.positive === prompt && optimizedPrompt.input.negative === editorPrompts.negative ? optimizedPrompt : undefined;
     const optimizeBeforeGeneration = Boolean(!needsRecovery && promptOptimization && !currentOptimization && !useEditorText);
+    const translateBeforeGeneration = optimizeBeforeGeneration && needsEnglish && editedResult;
+    const readyPrompts = matchingTranslation ? { positive: screenGenerationText(matchingTranslation.positive), negative: matchingTranslation.negative } : currentOptimization?.output || generationPrompts;
     useLayoutEffect(() => () => automaticOptimization.current?.abort(), [optimizationContext, prompt, generationPrompts.negative, draftConflict]);
 
     const translationUnavailable = !promptOptimization && needsEnglish;
@@ -733,7 +813,7 @@ export function useScreenCreation(): ScreenStudioProps {
     } else if (styleReference && !promptOptimization && !useEditorText && !fields.manualPrompt && !fields.promptOverride) {
         promptIssue = promptOptimizationIssue;
     } else {
-        promptIssue = validateGenerationPrompts(currentOptimization?.output || generationPrompts);
+        promptIssue = validateGenerationPrompts(readyPrompts);
     }
     if (draftConflict) disabledReason = "请先处理草稿的同步冲突";
     const storedImage = (file: ScreenImage | null) => (file?.storageKey ? screenDraftImage(file) : undefined);
@@ -741,6 +821,8 @@ export function useScreenCreation(): ScreenStudioProps {
         step,
         fields,
         ...(optimizedPromptFingerprint ? { optimizedPromptFingerprint } : {}),
+        ...(translation ? { liblibTranslation: translation } : {}),
+        ...(oversizedDraft?.original ? { promptBeforeOverflow: oversizedDraft.original } : {}),
         completedSteps,
         model,
         size,
@@ -811,12 +893,12 @@ export function useScreenCreation(): ScreenStudioProps {
         const id = canvasId || draftId.current;
         return id ? useCanvasStore.getState().openProject(id)?.creationScene?.workflow?.drafts[owner] : undefined;
     };
-    const persist = async (session: ScreenCreationSession, working: ScreenWorkingStructure, signal: AbortSignal, input = generationPrompts) => {
+    const persist = async (session: ScreenCreationSession, working: ScreenWorkingStructure, signal: AbortSignal, input: ScreenPrompts) => {
         session.assertActive();
         const owner = draftKey.current;
         const draft = currentDraft;
         const storedDraft = project?.creationScene?.workflow?.drafts[owner];
-        const positive = screenGenerationText(screenWizardPrompt(draft.fields));
+        const positive = screenGenerationText(screenWizardPrompt(draft.fields, "zh"));
         setStatusText("正在保存输入素材…");
         // Imported work and source images may share a local key. Upload that blob once for both the request and its immutable snapshot.
         const transfers = new Map<string, Promise<ScreenImage>>();
@@ -911,18 +993,23 @@ export function useScreenCreation(): ScreenStudioProps {
             if (generationDisabledReason) throw new Error(generationDisabledReason);
             if (!workingStructure || !workingSignal) throw new Error("请在第 4 步确认屏幕结构工作图");
             let signal = workingSignal;
-            let input = currentOptimization?.output || generationPrompts;
+            let input = readyPrompts;
             if (optimizeBeforeGeneration && promptOptimization) {
                 controller = new AbortController();
                 automaticOptimization.current = controller;
                 signal = AbortSignal.any([workingSignal, controller.signal]);
-                setStatusText("正在执行 AI 优化并译为英文…");
                 try {
-                    input = await promptOptimization.run(input, controller.signal, { projectId: existingId });
+                    const output = await promptOptimization.run(input, controller.signal, { projectId: existingId }, translateBeforeGeneration);
+                    if (!output) return;
                     signal.throwIfAborted();
+                    input = output;
                     setOptimizedPrompt({ context: promptOptimization.context, input: editorPrompts, output: input });
                 } catch (failure) {
-                    throw new Error(signal.aborted ? "生成输入已更新，请核对后重新生成" : `提示词优化失败。${errorText(failure)}`, { cause: failure });
+                    if (!signal.aborted && session.isActive() && failure instanceof ScreenPromptTooLongError) {
+                        recordLongPrompt(failure, translateBeforeGeneration);
+                        return;
+                    }
+                    throw new Error(signal.aborted ? "生成输入已更新，请核对后重新生成" : `提示词${translateBeforeGeneration ? "翻译" : "优化"}失败。${errorText(failure)}`, { cause: failure });
                 }
             }
             const { saved, draft, owner } = await persist(session, workingStructure, signal, input);
@@ -1044,11 +1131,11 @@ export function useScreenCreation(): ScreenStudioProps {
         } else setSelectedResultId(id);
     };
     type RefinementModels = Parameters<ScreenCreationRefinement["onStart"]>[0];
-    const refine = async (selection?: ({ action: "start" } & RefinementModels) | ({ action: "submit"; prompt: string } & RefinementModels) | { action: "replace"; model: string } | { action: "register"; textModel: string }) => {
+    const refine = async (selection?: ({ action: "start" } & RefinementModels) | ({ action: "submit"; prompt: string } & RefinementModels) | { action: "replace"; model: string } | { action: "register"; textModel: string } | { action: "end" }) => {
         const session = lifetime.current;
-        if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || needsRecovery) return;
-        if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame || !refinementOptions) return;
-        if (selection?.action !== "register" && refinementUnavailable) return;
+        if (!canvasId || !session?.isActive() || lock.current || uploading || loading || loadFailed || !refinementBase?.storageKey) return;
+        const ending = selection?.action === "end";
+        if (!ending && (needsRecovery || (selection?.action !== "register" && refinementUnavailable))) return;
         if (!selection && refinementRun?.status !== "running") return;
         const baseId = refinementBase.id;
         const signal = session.signal;
@@ -1056,7 +1143,7 @@ export function useScreenCreation(): ScreenStudioProps {
         lock.current = token;
         setBusy(true);
         setError("");
-        setStatusText(selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、线稿图与创作要求…");
+        setStatusText(ending ? "正在保存精修进度…" : selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、线稿图与创作要求…");
         let activeRun: ScreenRefinementRun | undefined;
         const saveCheckpoint = async (previous: ScreenRefinementRun | undefined, next: ScreenRefinementRun) => {
             session.assertActive();
@@ -1072,6 +1159,14 @@ export function useScreenCreation(): ScreenStudioProps {
             // Flush asset promotion before freezing resource keys for idempotent task requests.
             await saveRemoteUserDataNow(canvasId);
             session.assertActive();
+            if (ending) {
+                if (!refinementRun || !pendingScreenRefinementStage(refinementRun)) throw new Error("本轮尚无可保留的精修图");
+                await saveCheckpoint(refinementRun, { ...refinementRun, status: "stopped", plan: undefined, summary: "已保留精修图和提示词，可修改后重新提交。" });
+                setRefinementModelIssue(undefined);
+                setStatusText("");
+                return;
+            }
+            if (!refinementDraft?.uv || !refinementFrame || !refinementOptions) throw new Error("请重新选择可精修的底图");
             const synced = useCanvasStore.getState().openProject(canvasId);
             const savedBase = synced?.nodes.find((node) => screenVersionId(node) === baseId && node.metadata?.status === "success")?.metadata;
             const savedSnapshot = savedBase?.screenVersionSnapshot;
@@ -1150,7 +1245,11 @@ export function useScreenCreation(): ScreenStudioProps {
             }
         } catch (failure) {
             if (!session.isActive()) return;
-            setError(errorText(failure));
+            const stage = pendingScreenRefinementStage(activeRun);
+            const reason = errorText(failure);
+            if (ending && activeRun?.status === "stopped") setError(`本轮已在本地结束，云端保存失败。${reason}`);
+            else if (stage) setError(`${stage === "registration" ? "对位" : "校对"}阶段中断。${reason}`);
+            else setError(reason);
             setStatusText("");
             if (activeRun?.status === "running" && failure instanceof ScreenRefinementModelUnavailableError) {
                 setRefinementModelIssue({ baseId, checkpoint: activeRun, capability: failure.capability });
@@ -1194,8 +1293,18 @@ export function useScreenCreation(): ScreenStudioProps {
         }
     };
     const changeFields = (patch: Partial<ScreenWizardFields>) => {
-        setFields((previous) => ({ ...previous, ...patch }));
-        if (patch.manualPrompt === false) setOptimizedPromptFingerprint(undefined);
+        setFields((previous) => {
+            const next = { ...previous, ...patch };
+            // The scene editor and assistant both receive the merged interior material.
+            if (patch.space !== undefined && patch.finish === undefined) delete next.finish;
+            return next;
+        });
+        if (patch.manualPrompt === false) {
+            setOptimizedPromptFingerprint(undefined);
+            setOptimizedPrompt(undefined);
+            setTranslation(undefined);
+            setOversizedDraft(undefined);
+        }
         // Agent 可在任意步骤补充描述，不影响已确认的屏幕结构。
         const styles = ["productionStyle", "styleTags", "visualStyle"];
         const keys = Object.keys(patch);
@@ -1312,6 +1421,7 @@ export function useScreenCreation(): ScreenStudioProps {
                       onStart: (models) => void refine({ action: "start", ...models }),
                       onSubmitPrompt: (prompt, models) => void refine({ action: "submit", prompt, ...models }),
                       onResume: () => void refine(),
+                      onEndRound: pendingScreenRefinementStage(refinementRun) ? () => void refine({ action: "end" }) : undefined,
                       retryTextModels,
                       onRetryRegistration: retryTextModels?.length ? (textModel) => void refine({ action: "register", textModel }) : undefined,
                       replacement: modelIssue ? { capability: modelIssue.capability, models: replacementModels, onReplace: (model) => void refine({ action: "replace", model }) } : undefined,
@@ -1370,34 +1480,60 @@ export function useScreenCreation(): ScreenStudioProps {
         prompt,
         automaticPrompt,
         optimizeBeforeGeneration,
+        translateBeforeGeneration,
+        submissionPreview:
+            !needsRecovery && !optimizeBeforeGeneration && !translationUnavailable && workingStructure && readyPrompts.positive
+                ? { positive: screenWizardEffectivePrompt(submissionPrompt(readyPrompts.positive), triggerWords), negative: readyPrompts.negative }
+                : undefined,
+        englishCorrection: matchingTranslation?.editable
+            ? {
+                  positive: matchingTranslation.positive,
+                  negative: matchingTranslation.negative,
+                  change: (patch) => {
+                      setTranslation((previous) => previous && { ...previous, ...patch });
+                      setOversizedDraft(undefined);
+                  },
+              }
+            : undefined,
         cachedOptimization: needsRecovery ? undefined : currentOptimization?.output,
+        promptIssue: !needsRecovery && useEditorText && promptIssue ? (matchingTranslation?.editable && oversizedDraft?.reason) || promptIssue : undefined,
+        previousPrompts: protocol === "liblib-image" && fields.manualPrompt ? oversizedDraft?.original : undefined,
         promptOptimizationUnavailableReason: promptOptimizationIssue || undefined,
         promptOptimizationPicker: {
             config: baseConfig,
-            value: optimizationModel?.model || "",
+            value: promptModel?.model || "",
             choices: textChoices,
-            requirements: textRequirements,
+            requirements: allowTextOnlyTranslation ? screenPromptOptimizationRequirements(0) : textRequirements,
             onChange: setPromptTextModel,
         },
         promptOptimization: promptOptimization && {
             ...promptOptimization,
-            run: async (input, signal) => {
+            run: async (input, signal, translateOnly = false) => {
                 const session = lifetime.current;
                 if (!session?.isActive() || lock.current) throw new Error("请等待当前操作完成");
                 const token = Symbol("prompt-optimization");
                 lock.current = token;
-                setOptimizingPrompt(true);
+                setError("");
                 try {
-                    const output = await promptOptimization.run(input, signal);
+                    const output = await promptOptimization.run(input, signal, undefined, translateOnly);
+                    if (!output) return;
                     signal.throwIfAborted();
                     session.assertActive();
-                    setOptimizedPromptFingerprint(screenPromptFingerprint(promptOptimization.sceneContext, { ...output, positive: screenGenerationText(output.positive) }));
-                    return output;
-                } finally {
-                    if (lock.current === token) {
-                        lock.current = null;
-                        if (session.isActive()) setOptimizingPrompt(false);
+                    setOversizedDraft(undefined);
+                    setOptimizedPrompt(undefined);
+                    const draft = translateOnly ? input : (output.draft ?? output);
+                    const source = { positive: screenGenerationText(draft.positive), negative: draft.negative };
+                    setOptimizedPromptFingerprint(screenPromptFingerprint(promptOptimization.sceneContext, source));
+                    setTranslation(output.draft || translateOnly ? { source: screenPromptFingerprint("liblib-image", source), positive: screenGenerationText(output.positive), negative: output.negative } : undefined);
+                    return draft;
+                } catch (failure) {
+                    if (!signal.aborted && session.isActive() && failure instanceof ScreenPromptTooLongError) {
+                        recordLongPrompt(failure, translateOnly);
+                        return;
                     }
+                    throw failure;
+                } finally {
+                    if (lock.current === token) lock.current = null;
                 }
             },
         },
@@ -1426,14 +1562,25 @@ export function useScreenCreation(): ScreenStudioProps {
         uploading,
         loading,
         error: draftConflict ? "此草稿的同一字段已在其他位置修改，当前输入尚未保存。请复制需要保留的内容，再重新打开项目查看已同步的草稿。" : error,
-        statusText,
+        promptWait,
+        statusText: promptWait
+            ? {
+                  optimize: protocol === "liblib-image" ? "正在执行 AI 优化并译为英文…" : "正在优化中文提示词…",
+                  translate: "正在将当前提示词译为英文…",
+                  shorten: "正在精简超长英文提示词…",
+              }[promptWait.phase]
+            : statusText,
         storageNotice,
-        canGenerate: (needsRecovery || (!generationDisabledReason && !quotePending)) && !busy && !optimizingPrompt && !uploading && !loading && !loadFailed,
-        disabledReason: optimizingPrompt ? "正在优化提示词…" : needsRecovery ? undefined : generationDisabledReason || quoteError,
+        canGenerate: (needsRecovery || (!generationDisabledReason && !quotePending)) && !busy && !promptWait && !uploading && !loading && !loadFailed,
+        disabledReason: needsRecovery ? undefined : generationDisabledReason || quoteError,
         generate,
         generateLabel: needsRecovery ? "继续读取结果" : quoteError ? "重试费用确认" : "生成单帧",
         quotePending,
-        quoteLabel: needsRecovery ? "继续读取原任务，不会重新提交" : quoteError ? `费用确认失败：${quoteError}` : `${imageQuoteLabel}${creditsEnabled && optimizeBeforeGeneration ? "，新提交的提示词优化按文本模型另计" : ""}`,
+        quoteLabel: needsRecovery
+            ? "继续读取原任务，不会重新提交"
+            : quoteError
+              ? `费用确认失败：${quoteError}`
+              : `${imageQuoteLabel}${creditsEnabled && optimizeBeforeGeneration ? `，新提交的提示词${translateBeforeGeneration ? "翻译" : "优化"}按文本模型另计` : ""}`,
         canvasId: canvasId || draftId.current,
         sceneName: project?.title,
         openVersionInCanvas: async () => {
@@ -1468,7 +1615,7 @@ export function useScreenCreation(): ScreenStudioProps {
             const path = "/canvas/" + encodeURIComponent(canvasId);
             const current = useCanvasStore.getState().openProject(canvasId);
             // Saving the first template records its mask mode even if the user later removes every node.
-            if (loadFailed || disabledReason || !structureInput || validateGenerationPrompts(generationPrompts) || !current || current.nodes.length || current.creationScene?.maskMode) {
+            if (loadFailed || disabledReason || !structureInput || validateGenerationPrompts(readyPrompts) || !current || current.nodes.length || current.creationScene?.maskMode) {
                 navigate(path);
                 return;
             }
@@ -1478,9 +1625,9 @@ export function useScreenCreation(): ScreenStudioProps {
             try {
                 const signal = workingSignal || session.signal;
                 const working = workingStructure ?? (await prepareScreenWorkingStructure(structureInput.control, structureInput.display, structureInput.size, structureInput.kind, signal));
-                const issue = validateGenerationPrompts(generationPrompts, working.geometry);
+                const issue = validateGenerationPrompts(readyPrompts, working.geometry);
                 if (issue) throw new Error(issue);
-                await persist(session, working, signal);
+                await persist(session, working, signal, readyPrompts);
                 session.assertActive();
                 navigate(path);
             } catch (failure) {

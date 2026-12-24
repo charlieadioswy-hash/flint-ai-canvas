@@ -7,7 +7,8 @@ import { nanoid } from "nanoid";
 import { NODE_DEFAULT_SIZE } from "@/constant/canvas";
 import { FOLDER_COLLAPSED_HEIGHT, FOLDER_COLLAPSED_WIDTH, FRAME_HEADER_HEIGHT, getFrameChildIds, getFrameChildren, isFrameNode } from "@/lib/canvas/canvas-frame";
 import { alignCanvasNodes, layoutCanvasAuto, layoutCanvasFlow, layoutCanvasNodes, nextCanvasVersionLabel, spreadCanvasNodes, type CanvasAlignmentMode } from "@/lib/canvas/canvas-layout";
-import { applyCanvasConnectionPromptSync } from "@/lib/canvas/canvas-resource-references";
+import { isImageBatchChild } from "@/lib/canvas/canvas-image-batch";
+import { applyCanvasConnectionPromptSync, imageBatchChildCopyConnections, materializeImageBatchInputs } from "@/lib/canvas/canvas-resource-references";
 import { createCanvasNode, isHiddenBatchChild, removeCanvasNodes } from "@/lib/canvas/canvas-project-domain";
 import { isolateCopiedNodeMetadata, nextCopiedNodeTitle } from "@/lib/canvas/canvas-node-copy";
 import { createCanvasImageEditCopy } from "@/lib/canvas/canvas-image-edit-copy";
@@ -24,9 +25,27 @@ import { workflowProviderPluginEnabled } from "@/lib/plugins/builtin/workflows";
 import { usePluginStore } from "@/stores/use-plugin-store";
 
 type CanvasClipboard = {
+    projectId?: string;
     nodes: CanvasNodeData[];
     connections: CanvasConnection[];
 };
+
+// 粘贴时再追加未选中的参考会改变 @图片编号，父图和子图都要在复制时按原顺序记录完整入边。
+function copiedBatchNodeIds(sources: CanvasNodeData[]) {
+    const ids = new Set<string>();
+    for (const node of sources) {
+        const root = node.type === CanvasNodeType.Image && node.metadata?.isBatchRoot && !node.metadata.imageLayerGroup && !node.metadata.experimentalLayerPlan;
+        if (root || isImageBatchChild(node)) ids.add(node.id);
+    }
+    return ids;
+}
+
+function connectionsForCopy(sources: CanvasNodeData[], nodes: CanvasNodeData[], connections: CanvasConnection[], includeExternalFor?: string) {
+    if (sources.length === 1 && isImageBatchChild(sources[0])) return imageBatchChildCopyConnections(sources[0], nodes, connections);
+    const ids = new Set(sources.map((node) => node.id));
+    const batchIds = copiedBatchNodeIds(sources);
+    return materializeImageBatchInputs(sources, nodes, connections).filter(({ fromNodeId, toNodeId }) => ids.has(toNodeId) && (ids.has(fromNodeId) || batchIds.has(toNodeId) || toNodeId === includeExternalFor));
+}
 
 const CANVAS_NODES_CLIPBOARD_PREFIX = "open-ai-canvas-nodes:";
 const CANVAS_NODES_JSON_CLIPBOARD_PREFIX = "open-ai-canvas-nodes-json:";
@@ -447,13 +466,12 @@ export function useCanvasNodeOperations({
                 metadata,
             };
         });
-        const copiedIds = new Set(sources.map((node) => node.id));
-        const copiedConnections = connectionsRef.current
-            .filter((connection) => copiedIds.has(connection.fromNodeId) && copiedIds.has(connection.toNodeId))
-            .map((connection) => ({ ...connection, id: nanoid(), fromNodeId: idMap.get(connection.fromNodeId)!, toNodeId: idMap.get(connection.toNodeId)! }));
-        if (!isFrameNode(source)) {
-            connectionsRef.current.filter((connection) => connection.toNodeId === source.id && !copiedIds.has(connection.fromNodeId)).forEach((connection) => copiedConnections.push({ ...connection, id: nanoid(), toNodeId: idMap.get(source.id)! }));
-        }
+        const copiedConnections = connectionsForCopy(sources, nodesRef.current, connectionsRef.current, isFrameNode(source) ? undefined : source.id).map((connection) => ({
+            ...connection,
+            id: nanoid(),
+            fromNodeId: idMap.get(connection.fromNodeId) || connection.fromNodeId,
+            toNodeId: idMap.get(connection.toNodeId)!,
+        }));
         const id = idMap.get(source.id)!;
         const nextNodes = [
             ...nodesRef.current.map((node) => node.id === source.id && versionRootId && !node.metadata?.versionLabel ? { ...node, title: `${node.title} · A`, metadata: { ...node.metadata, versionOfNodeId: versionRootId, versionLabel: "A", versionPrimary: true, generationResultPlacement: "replace-node" as const } } : node),
@@ -541,8 +559,8 @@ export function useCanvasNodeOperations({
             .filter((node) => copyIds.has(node.id))
             .map((node) => ({ ...node, position: { ...node.position }, metadata: node.metadata ? { ...node.metadata, frame: node.metadata.frame ? { ...node.metadata.frame } : undefined } : undefined }));
         if (!copiedNodes.length) return;
-        const copiedConnections = connectionsRef.current.filter((connection) => copyIds.has(connection.fromNodeId) && copyIds.has(connection.toNodeId)).map((connection) => ({ ...connection }));
-        clipboardRef.current = { nodes: copiedNodes, connections: copiedConnections };
+        const copiedConnections = connectionsForCopy(copiedNodes, nodesRef.current, connectionsRef.current).map((connection) => ({ ...connection }));
+        clipboardRef.current = { projectId, nodes: copiedNodes, connections: copiedConnections };
         try {
             sessionStorage.setItem(CANVAS_NODES_CLIPBOARD_STORAGE_KEY, JSON.stringify(clipboardRef.current));
         } catch {
@@ -568,7 +586,7 @@ export function useCanvasNodeOperations({
             markerWritePendingRef.current = false;
             preferCopiedNodesRef.current = true;
         }
-    }, [connectionsRef, nodesRef]);
+    }, [connectionsRef, nodesRef, projectId]);
 
     const copySelectedNodes = useCallback(() => {
         copyNodesToClipboard(new Set(selectedNodeIdsRef.current));
@@ -587,7 +605,8 @@ export function useCanvasNodeOperations({
         const dx = center.x - (bounds.left + bounds.right) / 2;
         const dy = center.y - (bounds.top + bounds.bottom) / 2;
         const idMap = new Map(clipboard.nodes.map((node, index) => [node.id, `${node.type}-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`]));
-        const copiedSourceIds = new Set(clipboard.nodes.map((node) => node.id));
+        const batchIds = copiedBatchNodeIds(clipboard.nodes);
+        const liveIds = new Set(nodesRef.current.map((node) => node.id));
         const reservedTitles = new Set(nodesRef.current.map((node) => node.title));
         const nextNodes = clipboard.nodes.map((node) => {
             const metadata = isolateCopiedNodeMetadata(node, idMap);
@@ -609,18 +628,18 @@ export function useCanvasNodeOperations({
                 metadata,
             };
         });
-        // 1) 剪贴板内部连线；2) 仍保留到画布上未复制参考节点的入边（只复制结果节点时常见）。
-        const nextConnections = clipboard.connections.flatMap((connection, index) => {
-            const fromNodeId = idMap.get(connection.fromNodeId);
+        const nextConnections = clipboard.connections.flatMap((connection) => {
+            const externalInput = clipboard.projectId === projectId && batchIds.has(connection.toNodeId) && liveIds.has(connection.fromNodeId);
+            const fromNodeId = idMap.get(connection.fromNodeId) || (externalInput ? connection.fromNodeId : undefined);
             const toNodeId = idMap.get(connection.toNodeId);
-            return fromNodeId && toNodeId ? [{ ...connection, id: `conn-${Date.now()}-${index}-${Math.random().toString(36).slice(2, 7)}`, fromNodeId, toNodeId }] : [];
+            return fromNodeId && toNodeId ? [{ ...connection, id: nanoid(), fromNodeId, toNodeId }] : [];
         });
         connectionsRef.current.forEach((connection) => {
-            if (!copiedSourceIds.has(connection.toNodeId) || copiedSourceIds.has(connection.fromNodeId)) return;
+            if (batchIds.has(connection.toNodeId) || idMap.has(connection.fromNodeId)) return;
             const toNodeId = idMap.get(connection.toNodeId);
             if (!toNodeId) return;
             // 参考节点仍在画布上时，粘贴结果应重新挂上同一入边。
-            if (!nodesRef.current.some((node) => node.id === connection.fromNodeId)) return;
+            if (!liveIds.has(connection.fromNodeId)) return;
             nextConnections.push({ ...connection, id: nanoid(), toNodeId });
         });
         commitNodes([...nodesRef.current, ...nextNodes]);
@@ -636,7 +655,7 @@ export function useCanvasNodeOperations({
         const primaryNode = nextNodes.find((node) => !node.parentId);
         setDialogNodeId(primaryNode && !isFrameNode(primaryNode) && primaryNode.type !== CanvasNodeType.Drawing && primaryNode.type !== CanvasNodeType.Script ? primaryNode.id : null);
         return true;
-    }, [cloneDrawingForNode, commitConnections, commitNodes, connectionsRef, getCanvasCenter, nodesRef, selectNodes, setContextMenu, setDialogNodeId]);
+    }, [cloneDrawingForNode, commitConnections, commitNodes, connectionsRef, getCanvasCenter, nodesRef, projectId, selectNodes, setContextMenu, setDialogNodeId]);
 
     const restoreCopiedNodesFromText = useCallback((value: string) => {
         const isMarker = value.startsWith(CANVAS_NODES_CLIPBOARD_PREFIX);
@@ -647,7 +666,7 @@ export function useCanvasNodeOperations({
             if (!serialized) return false;
             const parsed = JSON.parse(serialized) as Partial<CanvasClipboard>;
             if (!parsed.nodes?.length) return false;
-            clipboardRef.current = { nodes: parsed.nodes, connections: parsed.connections || [] };
+            clipboardRef.current = { projectId: parsed.projectId, nodes: parsed.nodes, connections: parsed.connections || [] };
             setHasCopiedNodes(true);
             preferCopiedNodesRef.current = true;
             markerWritePendingRef.current = false;

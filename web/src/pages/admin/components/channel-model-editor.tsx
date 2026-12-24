@@ -77,6 +77,7 @@ export function ChannelModelEditor({
     const dirtyRef = useRef(false);
     const explicitProtocol = useRef(false);
     const preserveTemplateCapability = useRef(false);
+    const useModelDefaults = useRef(!editing?.capabilityConfig && !draftValues?.capabilityConfig);
     const [protocolSuggestion, setProtocolSuggestion] = useState<ChannelProtocolSuggestion>();
     const [suggestionError, setSuggestionError] = useState("");
     const modelCapability = Form.useWatch("capability", form);
@@ -108,6 +109,7 @@ export function ChannelModelEditor({
         value: capabilityConfig,
         onChange: (next: ModelCapabilityConfig) => {
             dirtyRef.current = true;
+            useModelDefaults.current = false;
             form.setFieldValue("capabilityConfig", { ...next, mediaTransport: form.getFieldValue(["capabilityConfig", "mediaTransport"]) });
         },
     };
@@ -133,7 +135,7 @@ export function ChannelModelEditor({
                 setProtocolSuggestion(suggestion);
                 if (definition && (suggestion.source === "selection" || suggestion.source === "history")) {
                     const current = form.getFieldsValue(true);
-                    const next = changeChannelModelProtocol(current, definition.value, protocols);
+                    const next = changeChannelModelProtocol(current, definition.value, protocols, useModelDefaults.current);
                     form.setFieldValue("protocol", definition.value);
                     form.setFieldValue("protocolRelease", next.protocolRelease);
                     // 模板操作早于或晚于建议请求，都应保留用户明确设置的能力。
@@ -163,6 +165,7 @@ export function ChannelModelEditor({
         if (changed.capability) {
             explicitProtocol.current = false;
             preserveTemplateCapability.current = false;
+            useModelDefaults.current = true;
             setProtocolSuggestion(undefined);
             replaceChannelModelFormValues(form, changeChannelModelCapability(form.getFieldsValue(true), protocols));
             setConfigurationChanged(true);
@@ -171,11 +174,11 @@ export function ChannelModelEditor({
             preserveTemplateCapability.current = false;
             setProtocolSuggestion(undefined);
             const values = { ...form.getFieldsValue(true), protocol: modelProtocol };
-            replaceChannelModelFormValues(form, changeChannelModelProtocol(values, changed.protocol, protocols));
+            replaceChannelModelFormValues(form, changeChannelModelProtocol(values, changed.protocol, protocols, useModelDefaults.current));
             setConfigurationChanged(true);
         } else if (changed.protocolRelease) {
             const values = form.getFieldsValue(true);
-            const next = updateChannelModelUpstreamCapabilities(values, protocols);
+            const next = updateChannelModelUpstreamCapabilities(values, protocols, undefined, useModelDefaults.current);
             form.setFieldValue("capabilityConfig", next.capabilityConfig);
             setConfigurationChanged(true);
         } else if (changed.providerModelKey !== undefined || changed.modelKey !== undefined) {
@@ -184,7 +187,7 @@ export function ChannelModelEditor({
             if (!values.channelLabel?.trim() || values.channelLabel.trim() === previousUpstream.current) {
                 form.setFieldValue("channelLabel", upstream);
             }
-            const next = updateChannelModelUpstreamCapabilities(values, protocols, previousUpstream.current);
+            const next = updateChannelModelUpstreamCapabilities(values, protocols, previousUpstream.current, useModelDefaults.current);
             previousUpstream.current = upstream;
             if (next !== values) {
                 form.setFieldValue("capabilityConfig", next.capabilityConfig);
@@ -519,6 +522,7 @@ export function ChannelModelEditor({
                                                 onApplied={() => {
                                                     dirtyRef.current = true;
                                                     preserveTemplateCapability.current = true;
+                                                    useModelDefaults.current = false;
                                                 }}
                                             />
                                         }

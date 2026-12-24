@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
-import { canGenerateImageInPlace, canGenerateMediaInPlace, findAvailableGenerationGroupPosition, imageGenerationGroupSize } from "../src/lib/canvas/canvas-generation-layout";
+import { canGenerateImageInPlace, canGenerateMediaInPlace, findAvailableGenerationGroupPosition, imageBatchChildPositions, imageGenerationGroupSize, layoutPendingImageBatch } from "../src/lib/canvas/canvas-generation-layout";
 import { CanvasNodeType, type CanvasNodeData } from "../src/types/canvas";
 
 function node(id: string, x: number, y: number, width = 340, height = 240): CanvasNodeData {
@@ -24,7 +24,48 @@ describe("findAvailableGenerationGroupPosition", () => {
         expect(findAvailableGenerationGroupPosition([node("occupied", 436, 0, 340, 900)], { x: 436, y: 0 }, { width: 340, height: 240 })).toEqual({ x: 812, y: 0 });
     });
 
-    test("按完整批次范围检测碰撞", () => {
+    test("多图占位按最大成图范围避让，单图仍按原尺寸定位", () => {
+        const preferred = { x: 0, y: 0 };
+        const size = { width: 340, height: 240 };
+        const occupied = [node("old", 1500, 990, 100, 100)];
+        expect(layoutPendingImageBatch(occupied, preferred, size, 0, "new")).toEqual({ rootPosition: preferred, childPositions: [] });
+        const layout = layoutPendingImageBatch(occupied, preferred, size, 3, "new");
+        expect(layout.rootPosition).toEqual({ x: 190, y: 1266 });
+        expect(layout.childPositions).toEqual([
+            { x: 1030, y: 1266 },
+            { x: 1030, y: 1822 },
+            { x: 1030, y: 2378 },
+        ]);
+    });
+
+    test("区域编辑按左上角预留空间，手动放大的占位保留原尺寸", () => {
+        const preferred = { x: 0, y: 0 };
+        expect(layoutPendingImageBatch([], preferred, { width: 340, height: 240 }, 2, "region")).toEqual({
+            rootPosition: preferred,
+            childPositions: [
+                { x: 840, y: 0 },
+                { x: 840, y: 556 },
+            ],
+        });
+        expect(layoutPendingImageBatch([], preferred, { width: 900, height: 600 }, 2, "in-place").childPositions).toEqual([
+            { x: 1020, y: 0 },
+            { x: 1020, y: 636 },
+        ]);
+    });
+
+    test("恢复不同高度的结果时按实际高度依次排开", () => {
+        const size = { width: 340, height: 240 };
+        expect(imageBatchChildPositions({ x: 0, y: 10 }, 340, [size, { width: 200, height: 100 }, size])).toEqual([
+            { x: 460, y: 10 },
+            { x: 460, y: 286 },
+            { x: 460, y: 422 },
+        ]);
+        const positions = imageBatchChildPositions({ x: 0, y: 0 }, 340, [size, size], [node("old", 460, 276)]);
+        expect(positions[0]).toEqual({ x: 460, y: 552 });
+        expect(positions[1]).toEqual({ x: 460, y: 828 });
+    });
+
+    test("拆层仍按两列完整范围检测碰撞", () => {
         const groupSize = imageGenerationGroupSize({ width: 340, height: 240 }, { width: 340, height: 240 }, 4);
         expect(groupSize).toEqual({ width: 1176, height: 516 });
         expect(findAvailableGenerationGroupPosition([node("child-area", 900, 0)], { x: 436, y: 0 }, groupSize)).toEqual({ x: 436, y: 276 });

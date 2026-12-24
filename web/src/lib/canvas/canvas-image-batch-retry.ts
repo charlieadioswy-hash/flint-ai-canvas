@@ -1,5 +1,7 @@
 import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type CanvasNodeMetadata } from "@/types/canvas";
 import { resetGenerationTaskMetadata } from "@/lib/canvas/canvas-task-state";
+import { materializeImageBatchInputs } from "@/lib/canvas/canvas-resource-references";
+import { isImageBatchChild, isImageBatchConnection } from "@/lib/canvas/canvas-image-batch";
 
 export function hasImageBatchResult(node: CanvasNodeData) {
     return Boolean(node.metadata?.content || node.metadata?.storageKey);
@@ -11,9 +13,33 @@ export function liveImageBatchChildren(root: CanvasNodeData, nodes: CanvasNodeDa
     return nodes.filter((node) => node.id !== root.id && node.type === CanvasNodeType.Image && node.metadata?.batchRootId === root.id);
 }
 
+function batchConnectionCleanup(nodes: CanvasNodeData[], detached: CanvasNodeData[], removed: Set<string>) {
+    // 取消可能发生在提交很久以后，用最新连线和拆组前的节点一起解析。
+    return (connections: CanvasConnection[]) => {
+        const next = materializeImageBatchInputs(detached, nodes, connections);
+        return removed.size ? next.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)) : next;
+    };
+}
+
+/** 文件替换会重置目标节点的批次身份，同时解除另一端的归属，保留所有其他结果。 */
+export function detachImageBatchForReplacement(target: CanvasNodeData, nodes: CanvasNodeData[]) {
+    const parentId = isImageBatchChild(target) ? target.metadata.batchRootId : undefined;
+    const children = target.metadata?.isBatchRoot ? nodes.filter((node) => isImageBatchConnection(target, node)) : [];
+    if (!parentId && !children.length) return;
+    const detached = parentId ? [target, ...children] : children;
+    const detachedIds = new Set(detached.map((node) => node.id));
+    const next = nodes.map((node) => {
+        if (detachedIds.has(node.id)) return { ...node, metadata: { ...node.metadata, batchRootId: undefined } };
+        if (node.id !== parentId) return node;
+        const batchChildIds = node.metadata?.batchChildIds?.filter((id) => id !== target.id);
+        return reconcileImageBatchRoot({ ...node, metadata: { ...node.metadata, batchChildIds } }, nodes);
+    });
+    return { nodes: next, updateConnections: batchConnectionCleanup(nodes, detached, new Set()) };
+}
+
 export function retireImageBatchChildren(root: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
     const children = liveImageBatchChildren(root, nodes);
-    if (!children.length) return { nodes, connections, removedIds: [] as string[] };
+    if (!children.length) return { nodes, connections, removedIds: [] as string[], updateConnections: undefined };
     const removedIds = children.filter((node) => !hasImageBatchResult(node)).map((node) => node.id);
     const removed = new Set(removedIds);
     const kept = children.filter(hasImageBatchResult);
@@ -34,26 +60,23 @@ export function retireImageBatchChildren(root: CanvasNodeData, nodes: CanvasNode
                 if (!hasImageBatchResult(node)) metadata.status = "idle";
                 return { ...node, metadata };
             }
-            const index = kept.findIndex((item) => item.id === node.id);
-            if (index < 0) return node;
+            if (node.metadata?.batchRootId !== root.id || node.type !== CanvasNodeType.Image) return node;
             const metadata = { ...node.metadata };
             delete metadata.batchRootId;
             delete metadata.imageLayer;
             delete metadata.layerExtraction;
-            return {
-                ...node,
-                position: { x: root.position.x - node.width - 48, y: root.position.y + index * (node.height + 24) },
-                metadata,
-            };
+            return { ...node, metadata };
         });
+    const updateConnections = batchConnectionCleanup(nodes, kept, removed);
     return {
         nodes: nextNodes,
-        connections: connections.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)),
+        connections: updateConnections(connections),
+        updateConnections,
         removedIds,
     };
 }
 
-export function cancelIncompleteImageBatch(rootId: string, childIds: string[], nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+export function cancelIncompleteImageBatch(rootId: string, childIds: string[], nodes: CanvasNodeData[], connections: CanvasConnection[] = []) {
     const childIdSet = new Set(childIds);
     const removedIds = nodes.filter((node) => childIdSet.has(node.id) && node.metadata?.batchRootId === rootId && !hasImageBatchResult(node)).map((node) => node.id);
     const removed = new Set(removedIds);
@@ -84,18 +107,20 @@ export function cancelIncompleteImageBatch(rootId: string, childIds: string[], n
             }
             return { ...node, metadata };
         });
-    const remainingIds = new Set(
-        nextNodes.find((node) => node.id === rootId)?.metadata?.batchChildIds || [],
-    );
-    const detached = nextNodes.map((node) => {
+    const remainingIds = new Set(nextNodes.find((node) => node.id === rootId)?.metadata?.batchChildIds || []);
+    const detached: CanvasNodeData[] = [];
+    const resultNodes = nextNodes.map((node) => {
         if (!childIdSet.has(node.id) || node.metadata?.batchRootId !== rootId || remainingIds.has(node.id)) return node;
+        detached.push(node);
         const metadata = { ...node.metadata };
         delete metadata.batchRootId;
         return { ...node, metadata };
     });
+    const updateConnections = batchConnectionCleanup(nodes, detached, removed);
     return {
-        nodes: detached,
-        connections: connections.filter((connection) => !removed.has(connection.fromNodeId) && !removed.has(connection.toNodeId)),
+        nodes: resultNodes,
+        connections: updateConnections(connections),
+        updateConnections,
         removedIds,
     };
 }

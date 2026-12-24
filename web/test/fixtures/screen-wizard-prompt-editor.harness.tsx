@@ -40,7 +40,7 @@ const { createModelChannel, defaultConfig, normalizeConfigSnapshot } = await imp
 
 const sourcePrompt = "圆台中央的双人木雕";
 const sourceNegative = "空圆台";
-const optimizeLabel = "AI 优化并译为英文";
+const optimizeLabel = "AI 优化提示词";
 type Prompts = { positive: string; negative: string };
 type OptimizationProps = Pick<ComponentProps<typeof ScreenWizardPromptEditor>, "onOptimize" | "optimizationUnavailableReason">;
 
@@ -83,8 +83,8 @@ async function render(onOptimize: OptimizationProps["onOptimize"], optimizationU
     await act(async () => root.render(<Editor onOptimize={onOptimize} optimizationUnavailableReason={optimizationUnavailableReason} />));
 }
 
-const positive = () => host.querySelector<HTMLTextAreaElement>('[aria-label="发送给模型的正向提示词"]')!;
-const negative = () => host.querySelector<HTMLTextAreaElement>('[aria-label="发送给模型的负向提示词"]')!;
+const positive = () => host.querySelector<HTMLTextAreaElement>('[aria-label="正向提示词"]')!;
+const negative = () => host.querySelector<HTMLTextAreaElement>('[aria-label="负向提示词"]')!;
 
 async function enterPrompt(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
     await act(async () => {
@@ -155,6 +155,12 @@ test("首次可手写精修提示词并切换画面调整，AI 建议不会覆�
     const prompt = "把熊猫移到前景，矫正地面透视";
     await enterPrompt(host.querySelector("textarea")!, prompt);
     expect(findButton("生成精修提示词").disabled).toBe(true);
+    expect(host.textContent).toContain("已有手写提示词，AI 建议已停用");
+    expect(findButton("提交精修").disabled).toBe(false);
+    await enterPrompt(host.querySelector("textarea")!, "");
+    expect(findButton("生成精修提示词").disabled).toBe(false);
+    expect(host.textContent).not.toContain("已有手写提示词");
+    await enterPrompt(host.querySelector("textarea")!, prompt);
     await act(async () => host.querySelector<HTMLInputElement>('input[value="composition"]')!.click());
     expect(host.textContent).toContain("保留屏幕边框");
     expect(host.querySelector("textarea")!.value).toBe(prompt);
@@ -423,7 +429,7 @@ test("光照预设与光影、氛围在第三步独立编辑，第四步同步�
 
     const input = field("光影")!;
     expect(input.getAttribute("aria-required")).toBe("false");
-    const presetText = "Cool blue rim light from the rear with a soft frontal fill.";
+    const presetText = "冷蓝色光从后方勾勒主体轮廓，正面用柔光补亮。";
     expect(input.value).toBe(presetText);
     const edited = "后墙保留冷蓝轮廓光，右侧增加柔和补光。";
     await enterPrompt(input, edited);
@@ -432,7 +438,7 @@ test("光照预设与光影、氛围在第三步独立编辑，第四步同步�
     expect(presets()).toBeNull();
     expect(field("光影")).toBeUndefined();
     expect(positive().value).toContain(edited);
-    expect(positive().value).toContain("Atmosphere: 雨夜静谧");
+    expect(positive().value).toContain("氛围：雨夜静谧");
 
     await renderStep(3);
     const previousPreset = findButton("冷蓝轮廓");
@@ -441,7 +447,7 @@ test("光照预设与光影、氛围在第三步独立编辑，第四步同步�
     expect(previousPreset.getAttribute("aria-pressed")).toBe("true");
     await renderStep(4);
     expect(positive().value).toContain(presetText);
-    expect(positive().value).toContain("Atmosphere: 雨夜静谧");
+    expect(positive().value).toContain("氛围：雨夜静谧");
 });
 
 test("问号显示说明与示例，Escape 和键盘移动焦点都能关闭弹层", async () => {
@@ -556,6 +562,36 @@ test("优化在途修改输入时，结果不能覆盖最新文字", async () =>
     expect(positive().value).toBe(editedPrompt);
     expect(negative().value).toBe(sourceNegative);
 });
+
+for (const label of ["英文正向发送稿", "英文负向发送稿"]) {
+    test(`优化在途修改${label}时取消旧请求，保留手稿`, async () => {
+        const pending = Promise.withResolvers<Prompts>();
+        let activeSignal: AbortSignal | undefined;
+        function CorrectionEditor() {
+            const [correction, setCorrection] = useState({ positive: "Original", negative: "Blur" });
+            return (
+                <ScreenWizardPromptEditor
+                    prompt={sourcePrompt}
+                    negativePrompt={sourceNegative}
+                    englishCorrection={{ ...correction, change: (patch) => setCorrection({ ...correction, ...patch }) }}
+                    onOptimize={(_, signal) => {
+                        activeSignal = signal;
+                        return pending.promise;
+                    }}
+                    onChange={() => setCorrection({ positive: "Overwritten", negative: "" })}
+                />
+            );
+        }
+        await act(async () => root.render(<CorrectionEditor />));
+        await act(async () => findButton(optimizeLabel).click());
+        expect(activeSignal?.aborted).toBe(false);
+        const input = host.querySelector<HTMLTextAreaElement>(`[aria-label="${label}"]`)!;
+        await enterPrompt(input, "My edit");
+        expect(activeSignal?.aborted).toBe(true);
+        await act(async () => pending.resolve({ positive: "Late response", negative: "" }));
+        expect(input.value).toBe("My edit");
+    });
+}
 
 function textPickerConfig() {
     const models = ["gpt-test-a", "gpt-test-b"];
@@ -719,9 +755,9 @@ test("制作风格单选，类型标签可多选、自定义、去重和移除�
     const action = [...host.querySelectorAll("label")].find((label) => label.textContent === "动作")!.control as HTMLInputElement;
     await enterPrompt(action, "向前跃起");
     await renderStep(4);
-    expect(positive().value).toContain("Production style: 3D卡通");
-    expect(positive().value).toContain("Style tags: 未来, 产品, 复古机械");
-    expect(positive().value).toContain("Action: 向前跃起");
+    expect(positive().value).toContain("制作风格：3D卡通");
+    expect(positive().value).toContain("类型标签：未来、产品、复古机械");
+    expect(positive().value).toContain("动作：向前跃起");
     await renderStep(2);
     expect(host.querySelector(".screen-wizard-summary")?.textContent).toContain("复古机械");
     await click("复古机械");
@@ -740,5 +776,5 @@ test("从旧稿恢复被跳过的主体，无需重新输入", async () => {
     await act(async () => root.render(<ExistingDraft step={3} />));
     await act(async () => findButton("恢复主体设置").click());
     await act(async () => root.render(<ExistingDraft step={4} />));
-    expect(positive().value).toContain("Subject: 一只狮子");
+    expect(positive().value).toContain("主体：一只狮子");
 });

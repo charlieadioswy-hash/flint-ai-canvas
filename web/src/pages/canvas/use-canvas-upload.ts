@@ -13,6 +13,7 @@ import { audioUploadTitleFromFileName } from "@/lib/audio-upload-title";
 import { getDataUrlByteSize, readImageMeta } from "@/lib/image-utils";
 import { audioMetadata, imageMetadata, videoMetadata } from "@/lib/canvas/canvas-generation-task-sync";
 import { createCanvasNode } from "@/lib/canvas/canvas-project-domain";
+import { detachImageBatchForReplacement } from "@/lib/canvas/canvas-image-batch-retry";
 import { isAudioFile } from "@/lib/canvas/canvas-project-generation";
 import { fitImageNodeSize, fitNodeSize, VIDEO_NODE_MAX_SIZE } from "@/lib/canvas/canvas-node-size";
 import { CANVAS_UPLOAD_ACCEPT, createFileUploadPlaceholder, uploadNodeType, uploadPercent } from "@/lib/canvas/canvas-file-upload";
@@ -29,7 +30,7 @@ import { getProjectUnit } from "@/services/api/projects";
 import { ensureCanvasNodeAsset } from "@/services/project-asset-sync";
 import { useAssetStore, type ImageAsset } from "@/stores/use-asset-store";
 import { useCanvasStore } from "@/stores/canvas/use-canvas-store";
-import { CanvasNodeType, type CanvasNodeData, type ContextMenuState, type Position } from "@/types/canvas";
+import { CanvasNodeType, type CanvasConnection, type CanvasNodeData, type ContextMenuState, type Position } from "@/types/canvas";
 import type { CanvasUploadStatus } from "./canvas-project-feedback";
 
 type UseCanvasUploadOptions = {
@@ -40,6 +41,7 @@ type UseCanvasUploadOptions = {
     getCanvasCenter: () => Position;
     screenToCanvas: (clientX: number, clientY: number) => Position;
     setNodes: Dispatch<SetStateAction<CanvasNodeData[]>>;
+    setConnections: Dispatch<SetStateAction<CanvasConnection[]>>;
     setSelectedNodeIds: Dispatch<SetStateAction<Set<string>>>;
     setSelectedConnectionId: Dispatch<SetStateAction<string | null>>;
     setContextMenu: Dispatch<SetStateAction<ContextMenuState | null>>;
@@ -97,7 +99,7 @@ async function warmUploadedImage(storageKey?: string) {
     }
 }
 
-export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedNodeIdsRef, getCanvasCenter, screenToCanvas, setNodes, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId }: UseCanvasUploadOptions) {
+export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedNodeIdsRef, getCanvasCenter, screenToCanvas, setNodes, setConnections, setSelectedNodeIds, setSelectedConnectionId, setContextMenu, setDialogNodeId }: UseCanvasUploadOptions) {
     const { message } = App.useApp();
     const queryClient = useQueryClient();
     const imageInputRef = useRef<HTMLInputElement>(null);
@@ -291,7 +293,11 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                 // 替换文件保留旧媒体为历史版本，可在版本面板切回。
                 const node = replaceId ? recordReplacedMediaVersion(original, uploadedNode, "upload") : uploadedNode;
                 setNodes((current) => {
-                    const replaced = current.map((item) => (item.id === id ? { ...item, ...(screenResult && { width: placeholder.width, height: placeholder.height }), title: node.title, type: node.type, metadata: node.metadata } : item));
+                    const detached = replaceId && currentNode.type === CanvasNodeType.Image ? detachImageBatchForReplacement(currentNode, current) : undefined;
+                    if (detached) setConnections(detached.updateConnections);
+                    const replaced = (detached?.nodes ?? current).map((item) =>
+                        item.id === id ? { ...item, ...(screenResult && { width: placeholder.width, height: placeholder.height }), title: node.title, type: node.type, metadata: node.metadata } : item,
+                    );
                     const archive = screenResult && retainScreenResultForMediaVersions(screenResult, replaced);
                     return archive ? [...replaced, archive] : replaced;
                 });
@@ -341,7 +347,7 @@ export function useCanvasUpload({ canvasId, domainProjectId, nodesRef, selectedN
                 releaseUploadPreview(id);
             }
         },
-        [canvasId, domainProjectId, message, nodesRef, persistMediaNode, selectInsertedNode, setNodes, startUploadStatus],
+        [canvasId, domainProjectId, message, nodesRef, persistMediaNode, selectInsertedNode, setConnections, setNodes, startUploadStatus],
     );
 
     // quiet：Agent 输入框拖入素材时不改选区；返回新节点 ID，失败返回 null。

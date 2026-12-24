@@ -7,6 +7,7 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { STORYBOARD_HEADER_HEIGHT, STORYBOARD_ROW_HEIGHT, storyboardTableHeight } from "@/lib/canvas/canvas-storyboard-layout";
 import { batchReferenceHandleY } from "@/lib/canvas/canvas-batch-table";
 import { batchCellAnchor, parseBatchCellHandle, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
+import { imageBatchDashPattern, isImageBatchConnection } from "@/lib/canvas/canvas-image-batch";
 import type { CanvasConnection, CanvasNodeData, ConnectionHandle, Position } from "@/types/canvas";
 import { useCanvasVisualNode } from "./canvas-node-resize-motion";
 
@@ -45,7 +46,8 @@ export const ConnectionPath = React.memo(function ConnectionPath({
     const { pathD, startX, startY, endX, endY } = canvasConnectionPath(connection, from, to, fromScrollTop, toScrollTop, fromBatchScroll, toBatchScroll);
     const targetCell = batchCellAnchor(to, connection.toHandleId, toBatchScroll);
     const emphasized = active || hovered;
-    const showVisual = !hideVisual && (visualMode === "full" || hovered);
+    const grouped = isImageBatchConnection(from, to);
+    const showVisual = !hideVisual && (visualMode === "full" || hovered || (active && grouped));
     const showEmphasis = !hideVisual && emphasized;
     if (!pathD) return null;
 
@@ -75,7 +77,8 @@ export const ConnectionPath = React.memo(function ConnectionPath({
             />
             {showVisual ? <path
                 d={pathD}
-                stroke={theme.connection.stroke}
+                stroke={grouped && emphasized ? theme.connection.beam : theme.connection.stroke}
+                strokeDasharray={grouped ? imageBatchDashPattern().join(" ") : undefined}
                 strokeWidth={CANVAS_CONNECTION_STROKE_WIDTH}
                 vectorEffect="non-scaling-stroke"
                 strokeOpacity={0.8}
@@ -88,7 +91,7 @@ export const ConnectionPath = React.memo(function ConnectionPath({
                 <circle cx={startX} cy={startY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
                 <circle cx={endX} cy={endY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
             </> : null}
-            {showEmphasis ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
+            {showEmphasis && !grouped ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
         </g>
     );
 }, (previous, next) => previous.connection === next.connection && previous.from === next.from && previous.to === next.to && previous.active === next.active && previous.visualMode === next.visualMode && previous.hideVisual === next.hideVisual && previous.fromScrollTop === next.fromScrollTop && previous.toScrollTop === next.toScrollTop && previous.fromBatchScroll?.top === next.fromBatchScroll?.top && previous.fromBatchScroll?.left === next.fromBatchScroll?.left && previous.toBatchScroll?.top === next.toBatchScroll?.top && previous.toBatchScroll?.left === next.toBatchScroll?.left);

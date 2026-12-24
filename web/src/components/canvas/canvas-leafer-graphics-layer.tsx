@@ -8,6 +8,7 @@ import type { CanvasNodeResizeMotion } from "@/lib/canvas/canvas-node-resize-mot
 import type { CanvasBatchConnectionPreview } from "@/lib/canvas/canvas-batch-connection";
 import { agentConnectionEntranceDelay, prefersReducedMotion } from "@/lib/canvas/agent-canvas-entrance";
 import { batchCellAnchor, type BatchScroll } from "@/lib/canvas/canvas-batch-references";
+import { imageBatchDashPattern, isImageBatchConnection } from "@/lib/canvas/canvas-image-batch";
 import { subscribeCanvasGraphicsViewportPreview, subscribeCanvasNodeDragPreview, subscribeCanvasSelectionPreview, type CanvasNodeDragPreview } from "@/lib/canvas/canvas-live-viewport";
 import { calculateCanvasPreviewTransform, sameCanvasViewport, shouldRebaseCanvasRaster } from "@/lib/canvas/canvas-leafer-viewport";
 import { offsetSelectedNodeBounds } from "@/lib/canvas/canvas-selection";
@@ -288,6 +289,7 @@ function connectionSceneSignature(connection: CanvasDisplayConnection["connectio
         connection.toNodeId,
         connection.fromHandleId || "",
         connection.toHandleId || "",
+        isImageBatchConnection(from, to),
         from.id,
         from.position.x,
         from.position.y,
@@ -314,6 +316,7 @@ function syncConnectionPath(entry: ConnectionSceneEntry, props: CanvasLeaferGrap
     entry.path.set({
         path: canvasConnectionPath(entry.connection, from, to, props.scriptScrollTopById[entry.from.id] || 0, props.scriptScrollTopById[entry.to.id] || 0, props.batchScrollById?.[entry.from.id], props.batchScrollById?.[entry.to.id]).pathD,
         stroke: props.theme.connection.stroke,
+        dashPattern: isImageBatchConnection(from, to) ? imageBatchDashPattern(Math.max(props.viewport.k, 0.05)) : undefined,
         strokeWidth: CANVAS_CONNECTION_STROKE_WIDTH,
         strokeScaleFixed: true,
         strokeCap: "round",
@@ -378,6 +381,11 @@ function syncSelection(rect: Rect, selection: SelectionBox, theme: CanvasTheme) 
 
 function syncViewport(viewport: ViewportTransform, width: number, height: number, underlay: UnderlayScene, overlay: OverlayScene, props: CanvasLeaferGraphicsLayerProps) {
     const scale = Math.max(viewport.k, 0.05);
+    if (scale !== underlay.world.scaleX) {
+        for (const entry of underlay.connectionEntries.values()) {
+            if (isImageBatchConnection(entry.from, entry.to)) entry.path.dashPattern = imageBatchDashPattern(scale);
+        }
+    }
     for (const scene of [underlay, overlay]) scene.world.set({ x: viewport.x, y: viewport.y, scaleX: scale, scaleY: scale });
 
     overlay.selection.set({

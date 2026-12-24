@@ -1,3 +1,6 @@
+import { nanoid } from "nanoid";
+
+import { isImageBatchChild } from "@/lib/canvas/canvas-image-batch";
 import { createCanvasReferenceLabeler } from "@/lib/canvas/canvas-reference-slots";
 import { normalizeCharacterImageMentions } from "@/lib/canvas/canvas-character-reference";
 import { canvasNodeVideoPreviewUrl, canvasVideoAssetPreviewUrl } from "@/lib/canvas/canvas-media-preview";
@@ -478,7 +481,7 @@ export function buildCanvasNodeMentionReferenceMap(nodes: CanvasNodeData[], conn
 }
 
 /** 批次关系属于分组，不是媒体输入；展示与提交共用这一份输入顺序解析。 */
-function buildCanvasResourceInputResolver(nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+function buildCanvasResourceInputResolver(nodes: CanvasNodeData[], connections: CanvasConnection[], scope: "generation" | "upstream" = "generation") {
     const nodeById = new Map(nodes.map((node) => [node.id, node]));
     const resourceInputsByTargetId = new Map<string, CanvasNodeData[]>();
     const configTargetBySourceId = new Map<string, string>();
@@ -491,7 +494,7 @@ function buildCanvasResourceInputResolver(nodes: CanvasNodeData[], connections: 
             inputs.push(source);
             resourceInputsByTargetId.set(target.id, inputs);
         }
-        if (target.type === CanvasNodeType.Config && !configTargetBySourceId.has(source.id)) {
+        if (scope === "generation" && target.type === CanvasNodeType.Config && !configTargetBySourceId.has(source.id)) {
             configTargetBySourceId.set(source.id, target.id);
         }
     }
@@ -510,6 +513,39 @@ function buildCanvasResourceInputResolver(nodes: CanvasNodeData[], connections: 
         if (batchRoot?.metadata?.isBatchRoot) return resolve(batchRoot.id, false, visited);
         return includeSelf && isResourceNode(node) ? [node] : [];
     };
+}
+
+/** 拆组只展开真实上游。共享下游配置的子图不能因此互相连线。 */
+export function materializeImageBatchInputs(children: CanvasNodeData[], nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const targets = new Map(children.filter(isImageBatchChild).map((child) => [child.id, child.metadata.batchRootId]));
+    if (!targets.size || !connections.length) return connections;
+    const resolve = buildCanvasResourceInputResolver(nodes, connections, "upstream");
+    const direct = new Map<string, Set<string>>();
+    const next = connections.filter(({ fromNodeId, toNodeId }) => {
+        const rootId = targets.get(toNodeId);
+        if (!rootId) return true;
+        if (fromNodeId === rootId) return false;
+        const inputs = direct.get(toNodeId) || new Set<string>();
+        inputs.add(fromNodeId);
+        direct.set(toNodeId, inputs);
+        return true;
+    });
+    for (const [toNodeId, rootId] of targets) {
+        for (const input of resolve(toNodeId)) {
+            if (input.id === rootId || input.id === toNodeId || direct.get(toNodeId)?.has(input.id)) continue;
+            next.push({ id: nanoid(), fromNodeId: input.id, toNodeId });
+        }
+    }
+    return next;
+}
+
+/** 单独复制时按当前提交顺序取一套输入，配置已覆盖的手动参考不再追加。 */
+export function imageBatchChildCopyConnections(child: CanvasNodeData, nodes: CanvasNodeData[], connections: CanvasConnection[]) {
+    const inputs = getGenerationResourceNodes(child.id, nodes, connections);
+    const incoming = connections.filter((connection) => connection.toNodeId === child.id && connection.fromNodeId !== child.metadata?.batchRootId);
+    const direct = new Map(incoming.map((connection) => [connection.fromNodeId, connection]));
+    const nonResources = new Set(nodes.filter((node) => direct.has(node.id) && !isResourceNode(node)).map((node) => node.id));
+    return [...incoming.filter((connection) => nonResources.has(connection.fromNodeId)), ...inputs.map((input) => direct.get(input.id) ?? { id: nanoid(), fromNodeId: input.id, toNodeId: child.id })];
 }
 
 export function buildOrderedCanvasResourceReferences(nodes: CanvasNodeData[], active = true) {

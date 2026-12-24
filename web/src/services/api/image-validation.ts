@@ -1,4 +1,5 @@
-import { imageSizeRequest, type ImageCapabilityConfig } from "@/lib/model-capabilities";
+import { imageSizeRequest, type ImageCapabilityConfig, type ImagePixelLimits } from "@/lib/model-capabilities";
+import { SEEDREAM_55_PIXEL_LIMITS } from "@/lib/seedream-image-presets";
 import type { ReferenceImage } from "@/types/image";
 
 const QUALITY_BASE: Record<string, number> = {
@@ -19,7 +20,7 @@ const IMAGE_MIN_PIXELS = 655360;
 const IMAGE_MAX_PIXELS = 8294400;
 const IMAGE_MAX_EDGE = 3840;
 const IMAGE_MAX_RATIO = 3;
-const VOLCENGINE_ARK_IMAGE_MAX_PIXELS = 4624220;
+const VOLCENGINE_ARK_IMAGE_MAX_PIXELS = SEEDREAM_55_PIXEL_LIMITS.max;
 
 export function normalizeQuality(quality: string) {
     const value = quality.trim().toLowerCase();
@@ -77,21 +78,25 @@ export function parseImageDimensions(value: string) {
     return { width: Number(match[1]), height: Number(match[2]) };
 }
 
-export function validateImageSize(width: number, height: number, requireStepAlignment = true) {
+export function validateImageSize(width: number, height: number, requireStepAlignment = true, limits?: ImagePixelLimits) {
     if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) throw new Error("图像尺寸必须是正整数，例如 1024x1024");
     if (requireStepAlignment && (width % IMAGE_SIZE_STEP !== 0 || height % IMAGE_SIZE_STEP !== 0)) throw new Error("图像尺寸的宽高必须是 16 的倍数，请调整尺寸");
-    if (Math.max(width, height) > IMAGE_MAX_EDGE) throw new Error("图像尺寸最长边不能超过 3840px，请调整尺寸");
-    if (Math.max(width, height) / Math.min(width, height) > IMAGE_MAX_RATIO) throw new Error("图像宽高比不能超过 3:1，请调整尺寸");
+    // 明确声明像素规格的上游按所选档位校验。异形屏工作图的边长上限由制作台独立检查。
+    if (!limits && Math.max(width, height) > IMAGE_MAX_EDGE) throw new Error("图像尺寸最长边不能超过 3840px，请调整尺寸");
+    const maxRatio = limits?.maxAspectRatio ?? IMAGE_MAX_RATIO;
+    if (Math.max(width, height) > maxRatio * Math.min(width, height)) throw new Error(`图像宽高比不能超过 ${maxRatio}:1，请调整尺寸`);
+    const min = limits?.min ?? IMAGE_MIN_PIXELS;
+    const max = limits?.max ?? IMAGE_MAX_PIXELS;
     const pixels = width * height;
-    if (pixels < IMAGE_MIN_PIXELS || pixels > IMAGE_MAX_PIXELS) throw new Error("图像总像素需在 655360 到 8294400 之间，请调整尺寸");
+    if (pixels < min || pixels > max) throw new Error(`图像总像素需在 ${min} 到 ${max} 之间，请调整尺寸`);
 }
 
-export function resolveRequestSize(quality: string | undefined, size: string) {
+export function resolveRequestSize(quality: string | undefined, size: string, limits?: ImagePixelLimits) {
     const value = size.trim();
     if (!value || value.toLowerCase() === "auto") return undefined;
     const dimensions = parseImageDimensions(value);
     if (dimensions) {
-        validateImageSize(dimensions.width, dimensions.height);
+        validateImageSize(dimensions.width, dimensions.height, true, limits);
         return `${dimensions.width}x${dimensions.height}`;
     }
     if (value.includes(":")) return resolveSize(quality, value);
@@ -112,7 +117,7 @@ function dimensionGCD(left: number, right: number) {
     return Math.max(1, left);
 }
 
-export function resolveImageRequestSize(profile: ImageCapabilityConfig, quality: string | undefined, size: string) {
+export function resolveImageRequestSize(profile: ImageCapabilityConfig, quality: string | undefined, size: string, limits?: ImagePixelLimits) {
     const request = imageSizeRequest(profile, size);
     if (!request) return undefined;
     if (request.parameter === "aspect_ratio" && !profile.size.allowCustom && profile.size.presets?.length) {
@@ -123,12 +128,12 @@ export function resolveImageRequestSize(profile: ImageCapabilityConfig, quality:
         }
     }
     const dimensions = parseImageDimensions(request.value);
-    // 模型声明的精确预设（如 1920x1080）不应被自定义尺寸的 16 像素对齐规则拒绝。
-    if (request.parameter === "size" && dimensions && profile.size.values.includes(request.value)) {
-        validateImageSize(dimensions.width, dimensions.height, false);
+    // 开放像素参数的模型只在 presets 中保留精确尺寸，这些尺寸也不受自定义输入的 16 像素对齐限制。
+    if (request.parameter === "size" && dimensions && (profile.size.values.includes(request.value) || profile.size.presets?.some((preset) => preset.size === request.value))) {
+        validateImageSize(dimensions.width, dimensions.height, false, limits);
         return request;
     }
-    const value = request.parameter === "size" ? resolveRequestSize(quality, request.value) : resolveAspectRatio(request.value);
+    const value = request.parameter === "size" ? resolveRequestSize(quality, request.value, limits) : resolveAspectRatio(request.value);
     return value ? { parameter: request.parameter, value } : undefined;
 }
 

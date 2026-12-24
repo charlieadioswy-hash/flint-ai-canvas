@@ -14,6 +14,61 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestClaimedTaskTimeoutOnlyAppliesDramaScriptPolicyToBoundTextTasks(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AutoMigrate(&model.SystemSetting{}, &model.AdminAuditEvent{}, &model.DramaJob{}); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(repository.New(db), t.TempDir())
+	jobs := []model.DramaJob{
+		{ID: "episode", ProjectID: "project", Kind: model.DramaJobScript, TaskID: "script"},
+		{ID: "prompt", ProjectID: "project", Kind: model.DramaJobSegmentPrompt, TaskID: "segment"},
+	}
+	if err := db.Create(&jobs).Error; err != nil {
+		t.Fatal(err)
+	}
+	run := dramaRun{project: &model.Project{ID: "project"}}
+	encoded, err := json.Marshal(run.textInputWithSettings(&jobs[0], "拆分剧本", DramaStepScript, DramaSettings{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	input := string(encoded)
+	script := model.Task{ID: "script", ProjectID: "project", Type: "canvas_text", InputJSON: input}
+	check := func(task model.Task, want time.Duration) {
+		t.Helper()
+		got, err := svc.claimedTaskTimeout(&task)
+		if err != nil || got != want {
+			t.Fatalf("timeout for %s/%s (%s) = %v, %v, want %v", task.ProjectID, task.ID, task.Type, got, err, want)
+		}
+	}
+	check(script, 10*time.Minute)
+	policy := defaultRuntimePolicy()
+	policy.Task.TextTimeoutMinutes = 6
+	policy.Task.DramaScriptTimeoutMinutes = 12
+	if _, err := svc.UpdateRuntimePolicySetting(&model.User{ID: "admin", Role: model.UserRoleAdmin}, policy); err != nil {
+		t.Fatal(err)
+	}
+	check(script, 12*time.Minute)
+	check(model.Task{ID: "plain", ProjectID: "project", Type: "canvas_text"}, 6*time.Minute)
+	check(model.Task{ID: "segment", ProjectID: "project", Type: "canvas_text", InputJSON: input}, 6*time.Minute)
+	check(model.Task{ID: "unbound", ProjectID: "project", Type: "canvas_text", InputJSON: input}, 6*time.Minute)
+	check(model.Task{ID: "script", ProjectID: "other", Type: "canvas_text", InputJSON: input}, 6*time.Minute)
+	check(model.Task{ID: "script", ProjectID: "project", Type: "canvas_image", InputJSON: input}, 8*time.Minute)
+	if err := db.Model(&jobs[0]).Update("task_id", "resplit").Error; err != nil {
+		t.Fatal(err)
+	}
+	check(script, 6*time.Minute)
+	script.ID = "resplit"
+	check(script, 12*time.Minute)
+	policy.Task.DramaScriptTimeoutMinutes = 0
+	if err := validateRuntimePolicy(policy); err == nil {
+		t.Fatal("zero drama script timeout should be rejected")
+	}
+}
+
 func TestVideoTaskTimeoutHasFiveMinuteSafetyFloor(t *testing.T) {
 	policy := defaultRuntimePolicy().Task
 	policy.VideoTimeoutMinutes = 1
@@ -273,6 +328,7 @@ func TestRuntimePolicyBackfillsDefaultsForLegacyJSON(t *testing.T) {
 	}
 	resource := value["resource"].(map[string]any)
 	delete(resource, "recycleBinRetentionDays")
+	delete(value["task"].(map[string]any), "dramaScriptTimeoutMinutes")
 	request := value["request"].(map[string]any)
 	delete(request, "arkUploadPerMinute")
 	delete(request, "providerUploadPerMinute")
@@ -290,6 +346,9 @@ func TestRuntimePolicyBackfillsDefaultsForLegacyJSON(t *testing.T) {
 	}
 	if policy.Resource.RecycleBinRetentionDays != 30 {
 		t.Fatalf("legacy recycle bin retention = %d, want 30", policy.Resource.RecycleBinRetentionDays)
+	}
+	if policy.Task.DramaScriptTimeoutMinutes != 10 || policy.Task.TextTimeoutMinutes != 8 || policy.Task.StoryboardTimeoutMinutes != 20 {
+		t.Fatalf("legacy task timeouts = %+v", policy.Task)
 	}
 	if policy.Request.ArkUploadPerMinute != 3 || policy.Request.ProviderUploadPerMinute != 100 {
 		t.Fatalf("legacy platform upload limits = %+v", policy.Request)

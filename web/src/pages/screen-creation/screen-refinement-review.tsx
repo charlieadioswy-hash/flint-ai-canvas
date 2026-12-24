@@ -1,7 +1,7 @@
 import { createContext, useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Button, Input, Radio } from "antd";
 import { ModelPicker } from "@/components/model-picker";
-import { screenRefinementPrompt, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import { pendingScreenRefinementStage, screenRefinementPrompt, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
 import type { ScreenCreationRefinement } from "./screen-creation-types";
 
 function RefinementRounds({ run, generationLabel, reviewLabel, selectedRound }: { run: ScreenRefinementRun; generationLabel: string; reviewLabel: string; selectedRound?: number }) {
@@ -88,6 +88,7 @@ export function ScreenRefinementReview({
     unavailableReason,
     onStart,
     onResume,
+    onEndRound,
     retryTextModels,
     onRetryRegistration,
     onSubmitPrompt,
@@ -115,9 +116,11 @@ export function ScreenRefinementReview({
     const selectedReplacement = replacement && preferredModel(replacement.models, current?.[replacementField] ?? "");
     const reviewed = run?.rounds.filter((round) => round.image && round.outcome).length;
     const activeLabel = run?.rounds.length ? "精修进行中" : "正在生成精修提示词";
-    const runLabel = plan ? "等待确认精修提示词" : running ? (busy ? activeLabel : "精修待继续") : run?.status === "failed" ? "精修已中止" : "精修已完成";
+    const stage = pendingScreenRefinementStage(run);
+    const resumeLabel = stage === "registration" ? "继续对位与校对" : stage === "review" ? "继续校对" : "继续精修";
+    const runLabel = plan ? "等待确认精修提示词" : running ? (busy ? activeLabel : "精修待继续") : run?.status === "failed" ? "精修已中止" : run?.status === "stopped" ? "本轮已结束" : "精修已完成";
     const generationLabel = running ? (busy ? "生成中" : "等待生成") : "未生成";
-    const reviewLabel = running ? (busy ? "校对中" : "待校对") : "未校对";
+    const reviewLabel = !running ? "未校对" : stage === "registration" ? (busy ? "对位中" : "待对位") : busy ? "校对中" : "待校对";
     const summary = plan && lastRound ? lastRound.summary : run?.plan?.summary || run?.summary;
     const editMode = current?.editMode ?? run?.editMode ?? "detail";
     const selection = { imageModel: selectedImageModel, textModel: selectedTextModel, editMode };
@@ -139,17 +142,23 @@ export function ScreenRefinementReview({
                     </p>
                     {summary && !run.rounds.some((round) => round.summary === summary) && <p>{summary}</p>}
                     {run.rounds.length > 0 && <RefinementRounds key={run.id || "legacy"} run={run} generationLabel={generationLabel} reviewLabel={reviewLabel} selectedRound={selectedRound} />}
-                    {running && !busy && !selectedReplacement && (
+                    {running && !busy && (
                         <>
-                            {replacement && <p>当前没有可用的{replacementLabel}。</p>}
-                            <Button disabled={Boolean(unavailableReason)} onClick={onResume}>
-                                继续精修
-                            </Button>
+                            {replacement && !selectedReplacement && <p>当前没有可用的{replacementLabel}。</p>}
+                            {stage && <p>继续会复用已有精修图，校对可能消耗积分。结束本轮会保留图片和提示词{stage === "review" && "，已提交的校对任务不会取消"}。</p>}
+                            <div className="screen-review-actions">
+                                {!selectedReplacement && (
+                                    <Button disabled={Boolean(unavailableReason)} onClick={onResume}>
+                                        {resumeLabel}
+                                    </Button>
+                                )}
+                                {stage && onEndRound && <Button onClick={onEndRound}>结束本轮并修改</Button>}
+                            </div>
                         </>
                     )}
                 </>
             ) : (
-                <p>直接填写提示词，或让 AI 提供一次建议，编辑后再提交。每次生成一张精修图。</p>
+                <p>首次精修时，留空可让 AI 提供一次建议，也可以直接手写。每次生成一张精修图。</p>
             )}
             {!running && (models.length > 0 || reviewModels.length > 0) && (
                 <fieldset className="screen-review-actions" disabled={busy}>
@@ -181,14 +190,21 @@ export function ScreenRefinementReview({
                     <label htmlFor={promptId}>精修提示词</label>
                     <Input.TextArea
                         id={promptId}
+                        aria-describedby={!run && prompt.trim() ? promptId + "-hint" : undefined}
                         value={prompt}
                         placeholder={editMode === "composition" ? "例如，将熊猫移到前景，校正地面透视" : "例如，减弱边框反光，增强木纹细节"}
                         autoSize={{ minRows: 4, maxRows: 10 }}
                         readOnly={running || busy}
                         onChange={(event) => edit({ prompt: event.target.value })}
                     />
+                    {!run && prompt.trim() && (
+                        <p id={promptId + "-hint"} className="screen-creation-hint" role="status">
+                            已有手写提示词，AI 建议已停用，避免覆盖你的内容。{canSubmit ? "可点击「提交精修」，或清空输入框后获取首次建议。" : "若想获取首次建议，请先清空输入框。"}
+                        </p>
+                    )}
                 </div>
             )}
+            {!run && !busy && !unavailableReason && !canSubmit && <p>请先选择可用的{!selectedImageModel ? "精修模型" : "评估文本模型"}。</p>}
             {!running && (
                 <fieldset className="screen-review-actions" disabled={busy}>
                     {!run && (

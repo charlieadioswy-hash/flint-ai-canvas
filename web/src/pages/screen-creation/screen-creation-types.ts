@@ -45,6 +45,7 @@ export type ScreenCreationRefinement = {
     onStart: (selection: RefinementSelection) => void;
     onSubmitPrompt: (prompt: string, selection: RefinementSelection) => void;
     onResume: () => void;
+    onEndRound?: () => void;
     retryTextModels?: string[];
     onRetryRegistration?: (textModel: string) => void;
     replacement?: {
@@ -118,10 +119,21 @@ export type ScreenCreationWorkspaceProps = {
     automaticPrompt?: string;
     optimizeBeforeGeneration?: boolean;
     cachedOptimization?: { positive: string; negative: string };
+    submissionPreview?: { positive: string; negative: string };
+    translateBeforeGeneration?: boolean;
+    englishCorrection?: { positive: string; negative: string; change: (patch: { positive?: string; negative?: string }) => void };
+    promptIssue?: string;
+    previousPrompts?: { positive: string; negative: string };
     promptOptimizationUnavailableReason?: string;
+    promptWait?: {
+        startedAt: string;
+        phase: "optimize" | "translate" | "shorten";
+        automatic: boolean;
+        stop: () => void;
+    };
     promptOptimizationPicker?: { config: AiConfig; value: string; choices: string[]; requirements?: ModelRequirements; onChange: (model: string) => void };
     promptOptimization?: {
-        run: (input: { positive: string; negative: string }, signal: AbortSignal) => Promise<{ positive: string; negative: string }>;
+        run: (input: { positive: string; negative: string }, signal: AbortSignal, translateOnly?: boolean) => Promise<{ positive: string; negative: string } | undefined>;
         context: string;
         hint: string;
     };

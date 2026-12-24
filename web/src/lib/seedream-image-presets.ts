@@ -1,5 +1,8 @@
 import type { ImageResolutionOption } from "./image-resolution-tiers";
 
+// Built-in profile only. The system catalog publishes limits for the actual upstream of each tier.
+export const SEEDREAM_55_PIXEL_LIMITS = { min: 921600, max: 4624220, maxAspectRatio: 16 };
+
 /** Official Seedream 5.5 API reference sizes. */
 export function seedream55ImagePresets(): ImageResolutionOption[] {
     const rows = [

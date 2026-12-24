@@ -135,12 +135,12 @@ func (w *taskWorkerCoordinator) processClaimedTask(task *model.Task, globalSlot 
 	terminal := s.terminalCoordinator()
 	policyCtx, cancelPolicy := context.WithTimeout(context.Background(), 3*time.Second)
 	reader := &Service{repo: s.repo.WithContext(policyCtx)}
-	policy, err := reader.RuntimePolicy()
+	timeout, err := reader.claimedTaskTimeout(task)
 	cancelPolicy()
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), taskExecutionTimeout(task, policy.Task))
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	ctx = context.WithValue(ctx, providerUploadSchedulerKey{}, true)
 	leaseDone := make(chan struct{})
@@ -446,6 +446,24 @@ func taskExecutionFailure(task *model.Task, err error, deadlineExpired bool) err
 // 租约过期后又被其它 worker 重跑（实测一次上游调用被重跑成三次）。
 func taskLeaseRenewContext(parent context.Context) (context.Context, context.CancelFunc) {
 	return context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+}
+
+func (s *Service) claimedTaskTimeout(task *model.Task) (time.Duration, error) {
+	policy, err := s.RuntimePolicy()
+	if err != nil {
+		return 0, err
+	}
+	// 剧本与分镜也以 canvas_text 提交。输入只用于跳过无关查询，时限以服务端绑定的作业为准。
+	if task.Type == "canvas_text" && task.ProjectID != "" && strings.Contains(task.InputJSON, `"drama_production"`) {
+		script, err := s.repo.IsDramaJobTask(task.ProjectID, task.ID, model.DramaJobScript)
+		if err != nil {
+			return 0, err
+		}
+		if script {
+			return time.Duration(policy.Task.DramaScriptTimeoutMinutes) * time.Minute, nil
+		}
+	}
+	return taskExecutionTimeout(task, policy.Task), nil
 }
 
 // taskExecutionTimeout 解析一次任务的执行墙钟：画布 Agent 的单步调用可以配秒级超时

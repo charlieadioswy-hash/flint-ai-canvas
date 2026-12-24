@@ -94,6 +94,8 @@ type RuntimeTaskPolicy struct {
 	VideoTimeoutMinutes      int `json:"videoTimeoutMinutes"`
 	StoryboardTimeoutMinutes int `json:"storyboardTimeoutMinutes"`
 	DefaultTimeoutMinutes    int `json:"defaultTimeoutMinutes"`
+	// 短剧单集拆分与重拆按作业绑定识别，与 Agent 分镜、普通文本分别计时。
+	DramaScriptTimeoutMinutes int `json:"dramaScriptTimeoutMinutes"`
 	// AgentStepMaxOutputTokens 是画布 Agent 单步模型调用的输出上限（思考 + 正文 + 工具调用参数）。
 	// 0 表示不限制输出，此时单步最坏耗时只由 AgentStepTimeoutSeconds 兜底。
 	AgentStepMaxOutputTokens int `json:"agentStepMaxOutputTokens"`
@@ -192,6 +194,8 @@ func DefaultRuntimePolicy() RuntimePolicySetting {
 			AgentStepTimeoutSeconds:  agentStepTimeoutSecondsDefault(),
 			AgentMaxSessions:         DefaultRuntimeAgentSessions,
 			AgentMaxRunsPerUser:      5,
+
+			DramaScriptTimeoutMinutes: 10,
 		},
 		Request: RuntimeRequestPolicy{
 			TaskCreatePerMinute:        30,
@@ -232,7 +236,8 @@ func selfUseRuntimePolicy() RuntimePolicySetting {
 	value.Task = RuntimeTaskPolicy{
 		WorkerConcurrency: maxRuntimeConcurrency, ChannelConcurrency: maxRuntimeConcurrency, ActiveTaskLimit: maxRuntimeConcurrency,
 		ImageTimeoutMinutes: maxRuntimeTimeoutMinutes, TextTimeoutMinutes: maxRuntimeTimeoutMinutes,
-		AudioTimeoutMinutes: maxRuntimeTimeoutMinutes, VideoTimeoutMinutes: maxRuntimeTimeoutMinutes,
+		DramaScriptTimeoutMinutes: maxRuntimeTimeoutMinutes,
+		AudioTimeoutMinutes:       maxRuntimeTimeoutMinutes, VideoTimeoutMinutes: maxRuntimeTimeoutMinutes,
 		StoryboardTimeoutMinutes: maxRuntimeTimeoutMinutes, DefaultTimeoutMinutes: maxRuntimeTimeoutMinutes,
 		AgentStepMaxOutputTokens: MaxRuntimeAgentStepOutputTokens, AgentStepTimeoutSeconds: MaxRuntimeAgentStepTimeoutSeconds,
 		AgentMaxSessions:    MaxRuntimeAgentSessions,
@@ -463,7 +468,8 @@ func validateRuntimePolicy(value RuntimePolicySetting) error {
 	}
 	for label, item := range map[string]int{
 		"图片任务超时": task.ImageTimeoutMinutes, "文本任务超时": task.TextTimeoutMinutes,
-		"音频任务超时": task.AudioTimeoutMinutes, "视频任务超时": task.VideoTimeoutMinutes,
+		"短剧剧本与分镜超时": task.DramaScriptTimeoutMinutes,
+		"音频任务超时":    task.AudioTimeoutMinutes, "视频任务超时": task.VideoTimeoutMinutes,
 		"分镜任务超时": task.StoryboardTimeoutMinutes, "默认任务超时": task.DefaultTimeoutMinutes,
 	} {
 		if item < 1 || item > maxRuntimeTimeoutMinutes {
