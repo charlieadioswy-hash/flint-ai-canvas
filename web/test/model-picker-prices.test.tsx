@@ -159,6 +159,33 @@ test("video models show only configured tags in order, regardless of reference l
     expect(markup.indexOf("限时特价")).toBeLessThan(markup.indexOf("按次收费"));
 });
 
+test("model rows show only the name and tags, without model ids, durations or resolutions", () => {
+    const config = fixture();
+    const cost = config.channels[0].modelCosts![0];
+    cost.capabilityConfig = defaultModelCapabilityConfig();
+    cost.capabilityConfig.video!.duration = { selection: "enum", values: [4, 6], default: 6 };
+    cost.capabilityConfig.video!.resolutions = ["720p", "1080p"];
+    cost.tags = [{ text: "最新视频模型", color: "purple" }];
+    for (const theme of [canvasThemes.light, canvasThemes.dark]) {
+        const markup = renderToStaticMarkup(<ModelLabel config={config} model={config.model} capability="video" theme={theme} creationVariant showConfiguredModelName={false} showPrice={false} showDescription />);
+        const visibleText = markup.replace(/<[^>]*>/g, "");
+        expect(visibleText).toContain("MiniMax H3");
+        expect(visibleText).toContain("最新视频模型");
+        expect(visibleText).not.toContain("多图一致性");
+        expect(visibleText).not.toContain("4s/6s");
+        expect(visibleText).not.toContain("720P/1080P");
+    }
+});
+
+test("disabled model rows still explain why the model is unavailable", () => {
+    const config = fixture();
+    const reason = "当前输入不符合该模型能力";
+    const markup = renderToStaticMarkup(<ModelLabel config={config} model={config.model} capability="video" theme={canvasThemes.light} creationVariant showConfiguredModelName={false} disabledReason={reason} showPrice={false} showDescription />);
+    const visibleText = markup.replace(/<[^>]*>/g, "");
+    expect(visibleText).toContain(reason);
+    expect(visibleText).not.toContain("多图一致性");
+});
+
 test("zero reference limits leave editable model tags unchanged", () => {
     const config = fixture();
     const cost = config.channels[0].modelCosts![0];

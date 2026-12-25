@@ -176,13 +176,17 @@ test("模型菜单仅在打开时计算目录，键盘重新打开定位到新�
     expect(otherModelLabelReads).toBe(0);
     await act(async () => trigger.click());
     expect(otherModelLabelReads).toBeGreaterThan(0);
-    expect(button("线路A").getAttribute("aria-selected")).toBe("true");
+    expect(button("分组A").getAttribute("aria-selected")).toBe("true");
+    const singleRouteRows = menu().querySelectorAll('[role="option"]');
+    expect(singleRouteRows[0].textContent).toContain("分组A");
+    expect(singleRouteRows[0].textContent).not.toContain("线路A");
+    expect(singleRouteRows[1].textContent).not.toContain("线路B");
     await click("分组B");
     expect(changes).toEqual(["picker-test::image-b"]);
     expect(document.querySelector(".canvas-model-picker-menu")).toBeNull();
 
     await act(async () => trigger.dispatchEvent(new dom.KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }) as unknown as KeyboardEvent));
-    expect(button("线路B").getAttribute("aria-selected")).toBe("true");
+    expect(button("分组B").getAttribute("aria-selected")).toBe("true");
     await act(async () => menu().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Escape", bubbles: true }) as unknown as KeyboardEvent));
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);

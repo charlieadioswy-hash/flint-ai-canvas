@@ -5,7 +5,7 @@ import { usePopoverAnchorAlign } from "@/hooks/use-popover-anchor-align";
 
 import { imageQualityLabel } from "@/lib/image-quality";
 import { canvasThemes, type CanvasTheme } from "@/lib/canvas-theme";
-import { modelCapabilityConfigFor, videoDraftCapabilityFor, videoDurationOptions } from "@/lib/model-capabilities";
+import { videoDraftCapabilityFor } from "@/lib/model-capabilities";
 import { formatPriceRange, modelQuoteDescription, modelQuoteRequest, normalizeTierResolution, priceTierSummaryLabel, priceTiersForCurrentSelection, tokenPriceRuleDescription } from "@/lib/model-pricing";
 import { compatibleModelInGroup, configuredModelDisplayName, modelCompatibilityError, resolveCompatibleModel, type ModelRequirements } from "@/lib/model-selection";
 import { groupModelsForPicker, isDirectSystemModel, modelChannelLabel, type ModelPickerGroup } from "@/lib/model-picker-groups";
@@ -253,6 +253,8 @@ export function ModelPicker({
                         const product = group.kind === "product";
                         const label = product && group.label !== "未分类" ? group.label : product ? modelOptionName(displayModel) : item.label;
                         const detail = product ? item.label : group.scope === "我的模型" ? group.label : "";
+                        // 只有同名多条线路或自有渠道需要额外标识，单一线路不再展示模型标识和参数。
+                        const routeLabel = detail !== label && (product ? group.models.length > 1 : Boolean(detail)) ? detail : "";
                         const draft = capability === "video" && model && onVideoDraftModeChange ? videoDraftCapabilityFor(config, displayModel) : undefined;
                         return (draft ? [false, true] : [false]).map((isDraft) => {
                             const checked = selected && selectedVideoDraft === isDraft;
@@ -282,7 +284,7 @@ export function ModelPicker({
                                         creationVariant
                                         showConfiguredModelName={showConfiguredModelName}
                                         label={isDraft ? videoDraftOptionLabel(label) : label}
-                                        channelLabel={detail !== label ? detail : ""}
+                                        channelLabel={routeLabel}
                                         requirements={requirements}
                                         showPrice={showOptionPrices && creditsEnabled}
                                         disabledReason={disabledReason}
@@ -434,13 +436,7 @@ export function ModelLabel({
     const meta = modelMenuMeta(model, capability);
     const channel = resolveModelChannel(config, model);
     const logicalCost = channel.modelCosts?.find((item) => item.model === modelOptionName(model));
-    const logicalSpec = logicalCost?.logicalCapabilitySpec;
-    const videoProfile = capability === "video" ? modelCapabilityConfigFor(config, model).video : undefined;
-    const videoSummary = videoProfile ? [videoProfile.durationSupported === false ? "" : formatDurationSummary(videoProfile), videoProfile.resolutions.map((item) => item.toUpperCase()).join("/")].filter(Boolean).join(" · ") : "";
     const modelTags = logicalCost?.tags;
-    const description = logicalCost?.description?.trim();
-    const capabilitySummary = disabledReason || (isDirectSystemModel(config, model) ? videoSummary || description : description || (logicalSpec ? logicalCapabilitySummary(logicalSpec) : videoProfile ? videoSummary : meta.description));
-    const summary = [channelLabel, capabilitySummary].filter(Boolean).join(" · ");
     const name = label || pickerModelDisplayName(config, model, showConfiguredModelName);
     return (
         <span className="flex w-full min-w-0 items-center gap-2 overflow-hidden py-0">
@@ -452,6 +448,11 @@ export function ModelLabel({
                     <span className="canvas-model-picker-option-name" title={name}>
                         {name}
                     </span>
+                    {channelLabel ? (
+                        <span className="canvas-model-picker-option-route" title={channelLabel}>
+                            {channelLabel}
+                        </span>
+                    ) : null}
                     {channel.scope !== "system" ? <span className="shrink-0 rounded px-2 py-0.5 text-[var(--fs-label)] font-medium leading-none bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25">个人</span> : null}
                 </span>
                 {showPrice ? (
@@ -460,9 +461,10 @@ export function ModelLabel({
                         <ModelPrice price={modelMenuPrice(config, model, capability, true, requirements)} />
                     </span>
                 ) : null}
-                {showDescription && (summary || modelTags?.length) ? (
-                    <span className="canvas-model-picker-details" title={description && description !== capabilitySummary ? [summary, description].filter(Boolean).join(" · ") : summary}>
-                        {summary ? <span className={cn("canvas-model-picker-description", disabledReason && "is-disabled")}>{summary}</span> : null}
+                {showDescription && (disabledReason || modelTags?.length) ? (
+                    <span className="canvas-model-picker-details">
+                        {/* 只有不可选原因需要文字说明；模型标识、时长和分辨率由选中后的参数栏承接。 */}
+                        {disabledReason ? <span className="canvas-model-picker-description is-disabled">{disabledReason}</span> : null}
                         <ModelTags tags={modelTags} />
                     </span>
                 ) : (
@@ -476,59 +478,6 @@ export function ModelLabel({
             ) : null}
         </span>
     );
-}
-
-function logicalCapabilitySummary(spec: NonNullable<NonNullable<AiConfig["channels"][number]["modelCosts"]>[number]["logicalCapabilitySpec"]>) {
-    const operationLabels: Record<string, string> = {
-        text_to_video: "文生视频",
-        image_to_video: "图生视频",
-        reference_to_video: "全模态参考",
-        audio_to_video: "音频生视频",
-        extend: "视频续写",
-        inpaint: "局部修改",
-        replace_element: "元素替换",
-        camera_motion: "运镜调整",
-        style_transfer: "风格迁移",
-    };
-    const optionLabels: Record<string, string> = {
-        size: "画面比例",
-        aspectRatio: "画面比例",
-        quality: "生成质量",
-        count: "输出数量",
-        videoSeconds: "视频时长",
-        duration: "视频时长",
-        vquality: "输出分辨率",
-        resolution: "输出分辨率",
-        audioVoice: "音色",
-        audioFormat: "音频格式",
-        audioSpeed: "语速",
-    };
-    const values: string[] = [];
-    values.push(...(spec.operations || []).map((operation) => operationLabels[operation] || operation));
-    if (spec.capability === "text") {
-        if (spec.inputs?.image?.max) values.push("支持图片理解");
-        if (spec.inputs?.video?.max) values.push("支持视频理解");
-    }
-    if (spec.inputs?.mask?.max) values.push(`蒙版最多 ${spec.inputs.mask.max}张`);
-    for (const [name, constraint] of Object.entries(spec.options || {})) {
-        const label = optionLabels[name];
-        if (!label) continue;
-        if (constraint.values?.length) values.push(`${label} ${constraint.values.map(publicScalarLabel).join("/")}`);
-        else if (constraint.min !== undefined && constraint.max !== undefined) values.push(`${label} ${constraint.min}-${constraint.max}`);
-    }
-    return values.slice(0, 2).join(" · ") || "智能匹配当前输入";
-}
-
-function publicScalarLabel(value: unknown) {
-    if (value === true) return "支持";
-    if (value === false) return "关闭";
-    return String(value);
-}
-
-function formatDurationSummary(profile: NonNullable<ReturnType<typeof modelCapabilityConfigFor>["video"]>) {
-    const values = videoDurationOptions(profile);
-    if (profile.duration.selection === "enum") return values.map((item) => `${item}s`).join("/");
-    return `${profile.duration.min || values[0]}-${profile.duration.max || values[values.length - 1]}s`;
 }
 
 type ModelMenuPrice = { kind: "tiers"; label: string; compactLabel: string; title: string } | { kind: "estimate"; label?: string; title?: string } | { kind: "fixed"; value: number; unit: "次" | "秒" };
