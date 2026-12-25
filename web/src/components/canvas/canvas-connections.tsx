@@ -111,7 +111,7 @@ export const ConnectionPath = React.memo(
                 {showVisual ? (
                     <path
                         d={pathD}
-                        stroke={theme.connection.stroke}
+                        stroke={grouped && emphasized ? theme.connection.beam : theme.connection.stroke}
                         strokeWidth={CANVAS_CONNECTION_STROKE_WIDTH}
                         vectorEffect="non-scaling-stroke"
                         strokeDasharray={grouped || connection.screenSource ? imageBatchDashPattern().join(" ") : undefined}
@@ -128,7 +128,7 @@ export const ConnectionPath = React.memo(
                         <circle cx={endX} cy={endY} r={2.5} fill={emphasized ? theme.connection.beam : theme.connection.stroke} fillOpacity={0.8} vectorEffect="non-scaling-stroke" style={{ pointerEvents: "none" }} />
                     </>
                 ) : null}
-                {showEmphasis ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
+                {showEmphasis && !grouped ? <CanvasConnectionBeam pathD={pathD} color={theme.connection.beam} /> : null}
                 {!connection.screenSource && selected && onDelete && !hideVisual && scissorsPoint ? (
                     <g
                         data-connection-scissors={connection.id}

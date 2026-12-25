@@ -242,7 +242,10 @@ export function CanvasViewport({
                 }
             }
             if (!canvasWheelBelongsToViewport(target, container)) return;
-            if (target?.closest(CANVAS_WHEEL_POPUP_SELECTOR)) return;
+            if (target?.closest(CANVAS_WHEEL_POPUP_SELECTOR)) {
+                if (event.ctrlKey || event.metaKey) event.preventDefault();
+                return;
+            }
 
             const deltaX = wheelDeltaToPixels(event.deltaX, event.deltaMode);
             const deltaY = wheelDeltaToPixels(event.deltaY, event.deltaMode);

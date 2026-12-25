@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { App } from "antd";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 
@@ -65,7 +66,9 @@ function graph() {
     }
     renderToStaticMarkup(
         <QueryClientProvider client={new QueryClient()}>
-            <Probe />
+            <App>
+                <Probe />
+            </App>
         </QueryClientProvider>,
     );
     function copy(id: string, mode: "copy" | "variant" | "linked-copy") {
