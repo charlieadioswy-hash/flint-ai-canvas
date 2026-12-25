@@ -55,6 +55,73 @@ func TestModelCatalogAlwaysSerializesCollectionsAsArrays(t *testing.T) {
 	}
 }
 
+func TestModelCatalogScreenImageInputLimit(t *testing.T) {
+	svc, db := newChannelModelTestService(t)
+	channel := model.ModelChannel{ID: "screen-text", Name: "vision", Scope: model.ChannelScopeSystem, Enabled: true}
+	if err := db.Create(&channel).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := saveChannelMediaTransport(svc.repo, channel.ID, "admin", &ReferenceMediaTransport{Image: "url"}); err != nil {
+		t.Fatal(err)
+	}
+	// 损坏的发送配置不能阻塞其他渠道读取模型目录。
+	broken := model.ModelChannel{ID: "broken", Name: "broken", Scope: model.ChannelScopeSystem, Enabled: true}
+	if err := db.Create(&broken).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.SystemSetting{Key: channelMediaTransportPrefix + broken.ID, ValueJSON: `{"image":"invalid"}`}).Error; err != nil {
+		t.Fatal(err)
+	}
+	const modelLimit = 1 << 20
+	for _, mode := range []string{"inherit", "base64", "protocol", "url"} {
+		config := DefaultModelCapabilityConfigForModel("chat-completion", "vision")
+		config.Text.References.MaxImages = 3
+		config.Text.References.MaxImageBytes = modelLimit
+		config.MediaTransport = &ReferenceMediaTransport{Image: mode}
+		item := model.ChannelModel{
+			ID: mode, ChannelID: channel.ID, ModelKey: mode, ProviderModelKey: mode, DisplayName: mode,
+			Capability: "text", Protocol: "chat-completion", Enabled: true, PriceConfigured: true,
+			CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, config), BillingMode: "fixed_request",
+		}
+		if err := db.Create(&item).Error; err != nil {
+			t.Fatal(err)
+		}
+		if mode == "inherit" {
+			item.ChannelID, item.ID = broken.ID, "unusable"
+			if err := db.Create(&item).Error; err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	catalog, err := svc.ModelCatalog(testGroupAccess(svc), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(catalog.Channels) != 1 || len(catalog.Channels[0].Models) != 4 {
+		t.Fatalf("missing text models: %+v", catalog.Channels)
+	}
+	for _, item := range catalog.Channels[0].Models {
+		encoded, err := json.Marshal(item.CapabilityConfig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var profile struct {
+			ModelCapabilityConfig
+			InputLimit int64 `json:"screenImageInputMaxBytes"`
+		}
+		if err := json.Unmarshal(encoded, &profile); err != nil {
+			t.Fatal(err)
+		}
+		want := int64(modelLimit)
+		if item.ModelKey == "base64" || item.ModelKey == "protocol" {
+			want = textModelImageCompressionMaxInput
+		}
+		if profile.InputLimit != want || profile.Text.References.MaxImageBytes != modelLimit {
+			t.Errorf("%s: want screen limit %d and unchanged model limit, got %s", item.ModelKey, want, encoded)
+		}
+	}
+}
+
 func TestModelCatalogPublishesVideoModelsWithoutResolutionOptions(t *testing.T) {
 	svc, db := newChannelModelTestService(t)
 	channel := model.ModelChannel{ID: "channel-kling", Name: "wangsu", Scope: model.ChannelScopeSystem, Enabled: true}

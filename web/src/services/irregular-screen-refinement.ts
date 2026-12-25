@@ -1,18 +1,16 @@
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import type { IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
-import type { ScreenRefinementRound, ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import type { ScreenRefinementRound, ScreenRefinementRun, ScreenRefinementStructure } from "@/lib/canvas/irregular-screen-workflow";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import type { AiConfig } from "@/stores/use-config-store";
 import { assessScreenRefinement, canContinueScreenRefinement, editScreenRefinement, recoverScreenRefinementEdit, type ScreenRefinementAssessment } from "./irregular-screen-refinement-task";
 import { registerScreenRefinementCandidate, ScreenRefinementRegistrationError } from "./irregular-screen-refinement-media";
 
-export type ScreenRefinementInput = {
+export type ScreenRefinementInput = ScreenRefinementStructure & {
     projectId: string;
     baseVersionId: string;
     brief: string;
-    uv: IrregularScreenImage;
-    mask?: IrregularScreenImage;
     subject?: IrregularScreenImage;
     frame: { width: number; height: number };
 };
@@ -92,7 +90,7 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
         }
         try {
             const presets = modelCapabilityConfigFor(config, pending.imageModel || run.imageModel).image?.size.presets;
-            image = await dependencies.register({ original: run.base, candidate: rawImage, uv: input.uv, mask: input.mask, frame: input.frame, presets }, signal);
+            image = await dependencies.register({ ...input, original: run.base, candidate: rawImage, presets }, signal);
             pending = { ...pending, image };
         } catch (failure) {
             if (!(failure instanceof ScreenRefinementRegistrationError)) throw failure;

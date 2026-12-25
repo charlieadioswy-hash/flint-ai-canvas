@@ -1,6 +1,6 @@
 import { irregularScreenContentRect, parseIrregularScreenOutputSize, type IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
-import { screenModelDefaults, screenReferenceSizes } from "@/lib/canvas/irregular-screen-model";
-import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRun } from "@/lib/canvas/irregular-screen-workflow";
+import { screenModelDefaults, screenReferenceSizes, screenTextImageLimits } from "@/lib/canvas/irregular-screen-model";
+import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRun, type ScreenRefinementStructure } from "@/lib/canvas/irregular-screen-workflow";
 import { buildImageResolutionOptions } from "@/lib/image-resolution-tiers";
 import { imageTierAvailable } from "@/lib/image-size-presets";
 import { preserveImageSettings } from "@/lib/media-settings";
@@ -47,17 +47,16 @@ export class ScreenRefinementModelUnavailableError extends Error {
 
 type ScreenRefinementTaskIdentity = { projectId: string; operationId: string };
 type ScreenRefinementTaskInput = ScreenRefinementTaskIdentity & Pick<ScreenRefinementRun, "referenceMode" | "manual" | "editMode"> & { current: IrregularScreenImage };
-type ScreenRefinementReviewInput = ScreenRefinementTaskInput & {
-    base: IrregularScreenImage;
-    uv: IrregularScreenImage;
-    frame: Frame;
-    previous?: IrregularScreenImage;
-    mask?: IrregularScreenImage;
-    subject?: IrregularScreenImage;
-    brief: string;
-    previousPrompt?: string;
-    round: number;
-};
+type ScreenRefinementReviewInput = ScreenRefinementTaskInput &
+    ScreenRefinementStructure & {
+        base: IrregularScreenImage;
+        frame: Frame;
+        previous?: IrregularScreenImage;
+        subject?: IrregularScreenImage;
+        brief: string;
+        previousPrompt?: string;
+        round: number;
+    };
 type ScreenRefinementEditInput = ScreenRefinementTaskInput & Pick<Partial<ScreenRefinementReviewInput>, "uv" | "mask" | "subject"> & { editPrompt: string; frame: Frame };
 type RefinementMode = "text" | "image";
 
@@ -66,6 +65,14 @@ const structureLock =
 const compositionLock =
     "Keep the physical display outline, border, corners, cutouts, folds, seams, panel alignment, exterior pixels and canvas framing fixed. Inside the active region, allow changes to subject placement and scale, scene layout, depth and floor perspective as requested. Keep essential subjects fully inside the active region.";
 const displayMaskPolarity = "In a grayscale display boundary mask, white marks the active area and black marks excluded pixels, including any interior holes.";
+const maskLock =
+    "Keep the display outline, openings, exterior pixels and canvas framing fixed. The mask only defines where the artwork is visible. Do not interpret its boundary as a physical frame, rim or object. Use the artwork for perspective and depth. Keep essential subjects inside the active area.";
+
+function refinementLock(hasLineArt: boolean, composition: boolean) {
+    if (hasLineArt) return composition ? compositionLock : structureLock;
+    return maskLock + (composition ? " Allow the requested changes to placement, scale, composition and perspective inside the active area." : " Preserve the original composition and perspective except where the requested edit requires a change.");
+}
+
 const inputSummary = (imageCount: number, textCount = 0) => ({ imageCount, textCount, videoCount: 0, audioCount: 0, characterCount: 0 });
 
 function readyScreenModels(config: AiConfig, capability: "text" | "image") {
@@ -171,7 +178,7 @@ function prefersWangsuGptImage(config: AiConfig, model: string) {
     return (protocol === "wangsu-images" || protocol === "wangsu-openai-images") && /^gpt-image-/i.test(modelOptionName(model));
 }
 
-// 尚未出图时只能预选支持底图和线稿的渠道。有底图后按实际画幅、文件大小和参考图数量筛选。
+// 尚未出图时只能预选支持底图和结构图的渠道。有底图后按实际画幅、文件大小和参考图数量筛选。
 export function screenRefinementModelCandidates(config: AiConfig) {
     const modelConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
     return readyScreenModels(modelConfig, "image")
@@ -179,10 +186,23 @@ export function screenRefinementModelCandidates(config: AiConfig) {
         .sort((a, b) => Number(prefersWangsuGptImage(modelConfig, b)) - Number(prefersWangsuGptImage(modelConfig, a)));
 }
 
-export function pickScreenRefinementModels(config: AiConfig, frame: Frame, referenceCount = 1, largestReferenceBytes = 0, minimumReviewImages = Math.max(4, referenceCount + 2)): { textModels: string[]; imageModels: string[] } {
+function exceedsReviewImageLimit(config: AiConfig, model: string, bytes: number) {
+    const { maxImageBytes } = screenTextImageLimits(config, model);
+    return maxImageBytes > 0 && bytes > maxImageBytes;
+}
+
+export function pickScreenRefinementModels(
+    config: AiConfig,
+    frame: Frame,
+    referenceCount = 1,
+    largestReferenceBytes = 0,
+    minimumReviewImages = Math.max(4, referenceCount + 2),
+    largestReviewBytes = largestReferenceBytes,
+): { textModels: string[]; imageModels: string[] } {
     const modelConfig: AiConfig = { ...config, taskWorkflowProvider: "model" };
     const preferredReviewImageCounts = [...[6, 5, 4].filter((count) => count > minimumReviewImages), minimumReviewImages];
     const textModels = readyScreenModels(modelConfig, "text")
+        .filter((model) => !exceedsReviewImageLimit(modelConfig, model, largestReviewBytes))
         .map((model) => ({
             model,
             capacity: preferredReviewImageCounts.find((count) => !modelCompatibilityError(modelConfig, model, { capability: "text", input: inputSummary(count, 1) })) ?? 0,
@@ -263,6 +283,7 @@ function reviewReferences(config: AiConfig, model: string, input: ScreenRefineme
     if (input.referenceMode === "multi") {
         const references = orderedRefinementReferences([...refinementReferenceRoles(input, true), { name: reviewOnlyRoles.base, image: base }, { name: reviewOnlyRoles.previous, image: previous }]);
         if (modelCompatibilityError(config, model, { capability: "text", input: inputSummary(references.length, 1) })) throw new ScreenRefinementModelUnavailableError("text", "评估文本模型不支持本次的结构、主体与对照图数量");
+        if (exceedsReviewImageLimit(config, model, Math.max(...references.map(({ reference }) => reference.bytes || 0)))) throw new ScreenRefinementModelUnavailableError("text", "图片大小超出当前评估文本模型的读取上限，请更换评估模型后继续校对");
         return references;
     }
     const roles = [
@@ -296,15 +317,24 @@ function reviewPrompt(input: ScreenRefinementReviewInput, references: ReturnType
     const multi = input.referenceMode === "multi";
     const composition = input.editMode === "composition";
     const final = input.manual && input.round > 0;
-    const geometry = multi ? { fittedUVFractions: relativeUVRect(input.uv, input.frame) } : { workingFrame, fittedUV: irregularScreenContentRect(input.uv, workingFrame) };
+    const geometry = !input.uv
+        ? { fittedMaskFractions: relativeGuideRect(input.mask, input.frame) }
+        : multi
+          ? { fittedUVFractions: relativeGuideRect(input.uv, input.frame) }
+          : { workingFrame, fittedUV: irregularScreenContentRect(input.uv, workingFrame) };
     return [
-        "Assess one iteration of an irregular-display naked-eye 3D artwork. Compare the current candidate with the UV, original composition, previous accepted target when attached, and original brief.",
+        input.uv
+            ? "Assess one iteration of an irregular-display naked-eye 3D artwork. Compare the current candidate with the UV, original composition, previous accepted target when attached, and original brief."
+            : "Assess the candidate against the display boundary mask, the original artwork and the requested changes. Use only the supplied images and brief.",
         referenceList,
-        composition ? compositionLock : structureLock,
-        composition
-            ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner. Set structure to match when the physical display geometry is preserved, drift when it moves, and uncertain if it cannot be verified. Requested changes to the interior composition or perspective are not structural drift. Assess subject identity, legibility, clipping, scene contact and depth."
-            : `${multi ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner." : "Compare projected placement after fitting the original UV into the supplied working frame rectangle."} UV lines are structural guides, not artwork to draw. Inspect interior junctions, silhouettes and occlusion edges even when the outer outline agrees. Set structure to match only when the display outline, openings, folds, perspective, object layout and original foreground align. Use drift if a structural line or junction visibly shifts, bends or disappears, and uncertain if alignment cannot be established.`,
-        !composition &&
+        refinementLock(!!input.uv, composition),
+        !input.uv
+            ? "Fit the full mask into fittedMaskFractions, measured relative to Image 1 from its top-left corner. For structure, check only the outline, openings and excluded area. Use match when preserved, drift when displaced, and uncertain if the boundary cannot be verified. Requested edits inside the mask, including removal of a decorative frame, are not structural drift. Evaluate subject identity, clipping, composition and depth as content."
+            : composition
+              ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner. Set structure to match when the physical display geometry is preserved, drift when it moves, and uncertain if it cannot be verified. Requested changes to the interior composition or perspective are not structural drift. Assess subject identity, legibility, clipping, scene contact and depth."
+              : `${multi ? "Fit the full UV into fittedUVFractions, measured relative to Image 1 from its top-left corner." : "Compare projected placement after fitting the original UV into the supplied working frame rectangle."} UV lines are structural guides, not artwork to draw. Inspect interior junctions, silhouettes and occlusion edges even when the outer outline agrees. Set structure to match only when the display outline, openings, folds, perspective, object layout and original foreground align. Use drift if a structural line or junction visibly shifts, bends or disappears, and uncertain if alignment cannot be established.`,
+        input.uv &&
+            !composition &&
             "Assess subject identity, count, presence, legibility and contact with the scene. Assess the requested environment, material detail, lighting and foreground/midground/background depth. Check for clipping or geometry changes even when materials improve.",
         final && "Judge the requested changes against the submitted edit in previousPrompt. Use the original brief for details the submitted edit leaves unchanged. Still require structural alignment.",
         "Set content to ready for a usable result that meets the brief. For round 0, use improve if there is a specific actionable gap. After round 0, use improve only for a usable, materially improved result with an actionable gap, and worse when the edit loses an important detail or makes no useful progress relative to the previous accepted target (or the original composition if unavailable).",
@@ -316,9 +346,11 @@ function reviewPrompt(input: ScreenRefinementReviewInput, references: ReturnType
             !final &&
             (input.round >= MAX_SCREEN_REFINEMENT_ROUNDS
                 ? "This is the final round. Omit editPrompt."
-                : composition
-                  ? "For structure=match and content=improve, provide an editPrompt describing useful adjustments to the interior composition while preserving physical display edges. Use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. Omit image numbers."
-                  : "For structure=match and content=improve, editPrompt is required when another round can follow. Describe the actual UV folds, edges or interior landmarks to preserve and how they align with the artwork. If attached, describe the editable area from the display boundary mask and the traits to preserve from the subject reference. In editPrompt, use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. The other roles are for comparison only. Refer to the artwork to edit for the scene and camera. Use the subject reference only for subject detail and leave image numbering to the edit request."),
+                : !input.uv
+                  ? "For structure=match and content=improve, provide an editPrompt for changes inside the active area. Refer only to the Artwork to edit, Display boundary mask and Subject reference if present. Omit image numbers."
+                  : composition
+                    ? "For structure=match and content=improve, provide an editPrompt describing useful adjustments to the interior composition while preserving physical display edges. Use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. Omit image numbers."
+                    : "For structure=match and content=improve, editPrompt is required when another round can follow. Describe the actual UV folds, edges or interior landmarks to preserve and how they align with the artwork. If attached, describe the editable area from the display boundary mask and the traits to preserve from the subject reference. In editPrompt, use only these role names: Artwork to edit, UV geometry, Display boundary mask, Subject reference. The other roles are for comparison only. Refer to the artwork to edit for the scene and camera. Use the subject reference only for subject detail and leave image numbering to the edit request."),
         `Original scene data: ${JSON.stringify({ round: input.round, ...geometry, brief: input.brief, previousPrompt: input.previousPrompt })}`,
     ]
         .filter(Boolean)
@@ -404,8 +436,8 @@ export async function recoverScreenRefinementEdit(input: ScreenRefinementTaskIde
     if (result) return readScreenRefinementImage(result, signal);
 }
 
-function relativeUVRect(uv: Frame, frame: Frame) {
-    const rect = irregularScreenContentRect(uv, frame);
+function relativeGuideRect(guide: Frame, frame: Frame) {
+    const rect = irregularScreenContentRect(guide, frame);
     return { x: rect.x / frame.width, y: rect.y / frame.height, width: rect.width / frame.width, height: rect.height / frame.height };
 }
 
@@ -421,19 +453,19 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
             // AI suggestions use role names because review and edit attachments differ. A human may name the actual edit inputs.
             if (input.referenceMode === "multi" && !input.manual) assertTransferableEditPrompt(edit);
             const editConfig: AiConfig = { ...config, ...defaultImageParamsForModel(config, imageModel), model: imageModel, imageModel, count: "1", transparentBackground: "false", taskWorkflowProvider: "model" };
-            const uv = input.referenceMode === "multi" ? input.uv : undefined;
-            if (input.referenceMode === "multi" && !uv) throw new ScreenRefinementEditError("精修缺少用于保留结构的线稿图");
-            const references = uv && orderedRefinementReferences(refinementReferenceRoles(input, false));
+            const guide = input.referenceMode === "multi" ? (input.uv ?? input.mask) : undefined;
+            if (input.referenceMode === "multi" && !guide) throw new ScreenRefinementEditError("精修需要原版线稿图或显示范围蒙版");
+            const references = guide && orderedRefinementReferences(refinementReferenceRoles(input, false));
             const referenceImages = references ? references.map(({ reference }) => reference) : [screenReference(input.current, "Current artwork to edit in place")];
             const largestReferenceBytes = Math.max(0, ...referenceImages.map(({ bytes }) => bytes || 0));
             const selection = editSize(editConfig, imageModel, input.frame, referenceImages.length, largestReferenceBytes);
             if (!readyScreenModels(editConfig, "image").includes(imageModel) || !selection) throw new ScreenRefinementModelUnavailableError("image", "精修生图模型已不可用或不支持本次画幅、参考图数量或文件大小");
             const prompt =
-                references && uv
+                references && guide
                     ? [
-                          input.editMode === "composition" ? compositionLock : structureLock,
+                          refinementLock(!!input.uv, input.editMode === "composition"),
                           references.map(({ names, guidance }, index) => `Image ${index + 1}: ${names.join(" and ")}. ${guidance.join(" ")}`).join("\n"),
-                          `The full UV maps to this rectangle, expressed as fractions of Image 1: ${JSON.stringify(relativeUVRect(uv, input.frame))}. The origin is the top-left corner.${input.mask ? " The display boundary mask uses the same rectangle." : ""}`,
+                          `The full ${input.uv ? "UV" : "display boundary mask"} maps to this rectangle, expressed as fractions of Image 1: ${JSON.stringify(relativeGuideRect(guide, input.frame))}. The origin is the top-left corner.${input.uv && input.mask ? " The display boundary mask uses the same rectangle." : ""}`,
                           input.editMode === "composition" ? `Adjust the composition inside Image 1 as follows:\n${edit}` : `Apply these local adjustments to Image 1:\n${edit}`,
                       ].join("\n\n")
                     : `${structureLock}\nApply the following local adjustments to the attached artwork.\n${edit}`;

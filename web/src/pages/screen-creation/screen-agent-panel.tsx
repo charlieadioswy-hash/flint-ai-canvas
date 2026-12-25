@@ -139,6 +139,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const pending = agent.thread?.pending;
     const run = studio.refinement?.run;
     const continuing = run?.status === "running" && run.agent?.draftId === studio.activeDraft && run.agent.sourceVersionId === reference?.versionId;
+    const reviewReplacement = continuing && studio.refinement?.replacement?.capability === "text" ? studio.refinement.replacement : undefined;
     const editPrompt = continuing ? run.rounds.at(-1)?.editPrompt : reference?.prompt;
     const retry = pending && pending.source === turnSource && pending.message === input.trim() && pending.model === agent.model ? pending.receipt : undefined;
     const suggestion = agent.thread?.suggestion;
@@ -178,12 +179,18 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const retrying = (text: string) => lastMessage?.incomplete && lastMessage.text === text;
     const reviewingTurn = useRef<number | undefined>(undefined);
     const pendingTurn = useRef<number | undefined>(undefined);
+    const showResume = continuing && !studio.busy && !sending;
     useLayoutEffect(() => {
         const area = scroll.current;
         if (!area) return;
         // 成图替换占位时沿用当前滚动位置，避免图片上移，也不打断用户回看历史。
         const previous = pendingTurn.current;
         pendingTurn.current = generationIndex;
+        // 对位或校对中断时，操作卡在成图下方，需要让用户看到续接入口。
+        if (showResume) {
+            area.scrollTop = area.scrollHeight;
+            return;
+        }
         if (previous !== undefined && generationIndex === undefined) return;
         // 新成图下面还有本轮设置，先露出成图及其画布入口。
         const result = generationIndex !== undefined ? area.querySelector(".screen-dialog-pending") : lastResult && !outgoing && !suggestion && stage === "ready" ? Array.from(area.querySelectorAll(".screen-dialog-result")).at(-1) : undefined;
@@ -195,7 +202,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
         const user = turns[turns.length - 2];
         const target = result || (reply && reply.clientHeight > area.clientHeight * 0.6 ? (user?.dataset.role === "user" && user.clientHeight < area.clientHeight * 0.4 ? user : reply) : undefined);
         area.scrollTop = target ? area.scrollTop + target.getBoundingClientRect().top - area.getBoundingClientRect().top - 12 : area.scrollHeight;
-    }, [stage, messages.length, outgoing, lastResult?.id, suggestion, generationIndex]);
+    }, [stage, messages.length, outgoing, lastResult?.id, suggestion, generationIndex, showResume]);
     let expectedThread = agent.thread;
     const saveThread = (thread: ScreenAgentThread) => {
         agent.saveThread(thread, expectedThread);
@@ -455,10 +462,15 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                                     </strong>
                                     {editPrompt && <p>{editPrompt}</p>}
                                     {continuing && reference.prompt && reference.prompt !== editPrompt && <small>继续任务会沿用上次提交的要求。新的修改要求已保留，完成后可再确认。</small>}
+                                    {reviewReplacement && <small>{reviewReplacement.models.length ? "请选择能读取全部图片的文本模型。继续校对会复用已有精修图，可能消耗文本积分。" : "暂无可用的校对模型。可在精修进度中查看已生成的图片。"}</small>}
                                     {continuing ? (
                                         <div className="screen-review-actions">
-                                            <Button type="primary" disabled={blocked || !!studio.refinement?.unavailableReason} onClick={studio.refinement?.onResume}>
-                                                继续精修任务
+                                            <Button
+                                                type="primary"
+                                                disabled={blocked || !!studio.refinement?.unavailableReason || !!(reviewReplacement && !reviewReplacement.models.includes(agent.model))}
+                                                onClick={reviewReplacement ? () => reviewReplacement.onReplace(agent.model) : studio.refinement?.onResume}
+                                            >
+                                                {reviewReplacement ? "更换文本模型并继续校对" : "继续精修任务"}
                                             </Button>
                                             <Button disabled={blocked} onClick={studio.openHistory}>
                                                 查看精修进度
@@ -577,7 +589,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                     </p>
                 ) : (
                     <>
-                        {reference && <p>{refiner.unavailable || "将用这张图及其原始结构精修一张，文本校对按所选文本模型计费。"}</p>}
+                        {reference && !reviewReplacement && <p>{refiner.unavailable || "将用这张图及其原始结构精修一张，文本校对按所选文本模型计费。"}</p>}
                         {agent.unavailable ? (
                             <p>{agent.unavailable}</p>
                         ) : (

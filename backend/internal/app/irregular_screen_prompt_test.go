@@ -128,7 +128,7 @@ func TestScreen3DSkillScopesProviderSystemPrompt(t *testing.T) {
 								t.Error("client text was promoted to the skill system message")
 							}
 						} else if source == screenAgentSource {
-							for _, want := range []string{"generate 和 refine 会直接提交一张并计费", "askFor 与 generate、refine 互斥", "original:", "shared:", "referenceLabel", "必须返回 targetVersion", `"base":"refinement"`} {
+							for _, want := range []string{"generate 和 refine 会直接提交一张并计费", "askFor 与 generate、refine 互斥", "original:", "shared:", "referenceLabel", "必须返回 targetVersion", `"base":"refinement"`, "refinement.original.maskOnly", "仅蒙版也可直接精修原成图"} {
 								if !strings.Contains(systemPrompt, want) {
 									t.Errorf("chat contract omitted %q", want)
 								}

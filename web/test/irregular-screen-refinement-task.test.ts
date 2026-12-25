@@ -398,6 +398,70 @@ test("画面调整允许屏内位移与透视变化，出图和校对均保留�
     expect(reviewing.requests[0].prompt).toContain("Omit editPrompt");
 });
 
+test("仅蒙版的建议、精修和校对共用原版显示范围，按真实附件数选择模型", async () => {
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(2)] };
+    const signal = new AbortController().signal;
+    const reviewing = backendFixture({ text: JSON.stringify(assessment) });
+    const editing = backendFixture({ images: [image("refined")] });
+    const mask = { ...review.mask, width: 720 };
+    const input = { ...review, uv: undefined, mask, subject: undefined, manual: true as const, referenceMode: "multi" as const, previous: undefined, current: review.base, round: 0 };
+    const editPrompt = "去掉屏内金属装饰框，保持飞碟位置";
+    const plan = await assessScreenRefinement(modelConfig, three, input, signal, reviewing.run);
+    expect(plan.editPrompt).toBe(assessment.editPrompt);
+    await editScreenRefinement(modelConfig, gpt, { ...input, operationId: "edit-mask", editPrompt }, signal, editing.run);
+    await assessScreenRefinement(modelConfig, three, { ...input, operationId: "review-mask", round: 1, current: review.current, previous: review.base, previousPrompt: editPrompt }, signal, reviewing.run);
+    const [suggestion, verdict] = reviewing.requests;
+    const [edit] = editing.requests;
+    expect(edit.input?.config).toMatchObject({ count: "1" });
+    expect(edit.input?.referenceImages).toMatchObject([{ storageKey: "resource:base" }, { storageKey: mask.storageKey }]);
+    expect(verdict.input?.referenceImages).toMatchObject([{ storageKey: "resource:candidate" }, { storageKey: mask.storageKey }, { storageKey: "resource:base" }]);
+    for (const { prompt } of [suggestion, edit, verdict]) {
+        expect(prompt).toContain("Image 2: Display boundary mask.");
+        expect(prompt).toContain("white marks the active area and black marks excluded pixels");
+        expect(prompt).toContain('{"x":0.21875,"y":0,"width":0.5625,"height":1}');
+        expect(prompt).not.toContain("UV");
+    }
+    expect(edit.prompt).toContain(editPrompt);
+    expect(verdict.prompt).toContain("check only the outline, openings and excluded area");
+    expect(verdict.prompt).toContain("Omit editPrompt");
+    await expect(editScreenRefinement(modelConfig, gpt, { ...input, mask: undefined, editPrompt }, signal, editing.run, async () => undefined)).rejects.toBeInstanceOf(ScreenRefinementEditError);
+    expect(editing.requests).toHaveLength(1);
+});
+
+test("精修按校对模型可读取的原图大小筛选，超限候选图可以更换模型继续校对", async () => {
+    const limited = structuredClone(text);
+    limited.modelCosts!.find((cost) => cost.model === "six-images")!.capabilityConfig!.screenImageInputMaxBytes = 32 * 1024 * 1024;
+    const modelConfig = { ...config, channels: [limited, gptImageChannelWithReferenceLimit(2)] };
+    const bytes = 2 * 1024 * 1024;
+    const options = pickScreenRefinementModels(modelConfig, frame, 2, bytes, 3);
+    expect(options.textModels).toEqual([six]);
+    expect(options.imageModels).toEqual([gpt]);
+    // 校对图只参与文本模型筛选，不能让原本能接收底图的精修模型消失。
+    expect(pickScreenRefinementModels(modelConfig, frame, 2, bytes, 3, 33 * 1024 * 1024)).toEqual({ textModels: [], imageModels: [gpt] });
+    const reviewing = backendFixture({ text: JSON.stringify(assessment) });
+    const input = { ...review, current: { ...review.current, bytes }, uv: undefined, subject: undefined, previous: review.base, manual: true as const, referenceMode: "multi" as const };
+    const signal = new AbortController().signal;
+    await expect(assessScreenRefinement(modelConfig, three, input, signal, reviewing.run, async () => undefined)).rejects.toMatchObject({ capability: "text", message: expect.stringContaining("大小") });
+    await expect(assessScreenRefinement(modelConfig, three, input, signal, reviewing.run, async () => ({ text: JSON.stringify(assessment) }))).resolves.toMatchObject({ summary: assessment.summary });
+    expect(reviewing.requests).toHaveLength(0);
+    await assessScreenRefinement(modelConfig, six, input, signal, reviewing.run);
+    expect(reviewing.requests[0].input?.referenceImages).toMatchObject([{ storageKey: input.current.storageKey }, { storageKey: input.mask.storageKey }, { storageKey: input.base.storageKey }]);
+});
+
+test("仅蒙版的画面调整保留主体参考，不把蒙版轮廓当成实体框", async () => {
+    const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(3)] };
+    const signal = new AbortController().signal;
+    const editing = backendFixture({ images: [image("refined")] });
+    const input = { ...review, uv: undefined, editMode: "composition" as const, referenceMode: "multi" as const, editPrompt: "Move the subject forward." };
+    await editScreenRefinement(modelConfig, gpt, input, signal, editing.run);
+    const [request] = editing.requests;
+    expect(request.input?.referenceImages).toMatchObject([{ storageKey: "resource:candidate" }, { storageKey: "resource:display-mask" }, { storageKey: "resource:figure" }]);
+    expect(request.prompt).toContain("Image 3: Subject reference.");
+    expect(request.prompt).toContain("Do not interpret its boundary as a physical frame");
+    expect(request.prompt).toContain("Allow the requested changes to placement");
+    expect(request.prompt).not.toContain("UV");
+});
+
 test("pairs the same structural and subject references with numbered review and edit prompts", async () => {
     const modelConfig = { ...config, channels: [text, gptImageChannelWithReferenceLimit(4)] };
     const signal = new AbortController().signal;

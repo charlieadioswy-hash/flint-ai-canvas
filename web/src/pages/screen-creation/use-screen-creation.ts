@@ -15,6 +15,7 @@ import {
     screenRefinementPrompt,
     screenRefinementRoundId,
     screenRefinementRuns,
+    screenRefinementStructure,
     screenRefinementVersions,
     type ScreenProjectDraft,
     type ScreenAgentThread,
@@ -52,6 +53,7 @@ import {
     screenPickerConfig,
     screenDefaultSettings,
     screenModelDefaults,
+    screenTextImageLimits,
     screenModelError,
     screenModelRequirements,
     screenReferenceSizes,
@@ -1153,7 +1155,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const reference = thread?.refinement;
     const chatResult = reference ? [...conversation, origin].find((result) => result?.id === reference.versionId) : conversation.at(-1) || origin;
     const chatVersion = chatResult && versionLabels.get(chatResult.id);
-    const chatLimits = chatModel && modelCapabilityConfigFor(baseConfig, chatModel.model).text?.references;
+    const chatLimits = chatModel && screenTextImageLimits(baseConfig, chatModel.model);
     const refinementSource = chatting ? chatResult : selectedResult;
     const refinementBase = refinementSource?.refinementBaseId ? results.find((result) => result.id === refinementSource.refinementBaseId) : refinementSource;
     const editSource = chatting ? chatResult : refinementBase;
@@ -1167,7 +1169,8 @@ export function useScreenCreation(): ScreenStudioProps {
     const registrationRetry = screenRefinementRegistrationRetry(refinementRun);
     const activeRefinement = runningRefinement ? refinementRun : registrationRetry;
     const legacyRefinement = Boolean(activeRefinement && !activeRefinement.referenceMode);
-    const supplementalReferences = [refinementDraft?.uv, refinementDraft?.mask, screenRefinementSubject(refinementDraft, false)];
+    const refinementStructure = screenRefinementStructure(refinementDraft);
+    const supplementalReferences = [refinementStructure?.uv, refinementStructure?.mask, screenRefinementSubject(refinementDraft, false)];
     // 引用时只给原版素材。未引用时模型在同一轮判断是讨论成图、编辑它，还是继续新草稿。
     const editImages = screenChatImages([], chatResult, null, chatLimits);
     const editRoles = ["structure", "mask", "subject"] as const;
@@ -1178,11 +1181,12 @@ export function useScreenCreation(): ScreenStudioProps {
             }
         });
     }
-    const chatImages = reference ? editImages : chatModel ? screenChatImages(attachedOptimizationReferences, chatResult, hasUV ? outputMask : null, chatLimits, editImages.slice(1)) : [];
+    const chatReferences = hasUV ? attachedOptimizationReferences : attachedOptimizationReferences.filter(({ role }) => role !== "structure");
+    const chatImages = reference ? editImages : chatModel ? screenChatImages(chatReferences, chatResult, outputMask, chatLimits, editImages.slice(1)) : [];
     const attachmentNames = chatImages.map(({ role, source }) => {
         if (role === "result") return chatVersion + " 成图";
         if (reference || source === "original") {
-            if (role === "structure") return refinementDraft?.maskSource === "standalone" ? "原版蒙版" : "原版线稿";
+            if (role === "structure") return "原版线稿";
             return role === "mask" ? "原版蒙版" : "原版主体参考图";
         }
         return role === "mask" ? "显示范围蒙版" : referenceLabels[role];
@@ -1196,19 +1200,21 @@ export function useScreenCreation(): ScreenStudioProps {
     const largestSupplementalBytes = Math.max(...supplementalReferences.map((image) => image?.bytes || 0));
     const largestStartReference = Math.max(editSource?.bytes || 0, largestSupplementalBytes);
     const largestActiveReference = Math.max(editTarget?.bytes || 0, legacyRefinement ? 0 : largestSupplementalBytes);
+    // 对位后的候选图只发给评估模型，生图原图不会参与校对。旧任务继续沿用原附件规则。
+    const largestActiveReview = legacyRefinement ? 0 : Math.max(largestActiveReference, activeRefinement?.base.bytes || 0, candidate?.bytes || 0);
     const refinementOptions = useMemo(() => {
         if (!showRefinement || !refinementFrame) return;
-        const getOptions = (referenceCount: number, largestReference: number, reviewCount?: number) => {
-            const options = pickScreenRefinementModels(baseConfig, refinementFrame, referenceCount, largestReference, reviewCount);
+        const getOptions = (referenceCount: number, largestReference: number, reviewCount: number, largestReview = largestReference) => {
+            const options = pickScreenRefinementModels(baseConfig, refinementFrame, referenceCount, largestReference, reviewCount, largestReview);
             return { ...options, imageModels: options.imageModels.filter((model) => model !== baseModel) };
         };
         const start = getOptions(refinementReferenceCount, largestStartReference, refinementReferenceCount + 1);
         const current =
-            activeReviewCount && (legacyRefinement || activeReviewCount !== refinementReferenceCount + 1 || largestActiveReference !== largestStartReference)
-                ? getOptions(legacyRefinement ? 1 : refinementReferenceCount, largestActiveReference, activeReviewCount)
+            activeReviewCount && (legacyRefinement || activeReviewCount !== refinementReferenceCount + 1 || largestActiveReference !== largestStartReference || largestActiveReview !== largestStartReference)
+                ? getOptions(legacyRefinement ? 1 : refinementReferenceCount, largestActiveReference, activeReviewCount, largestActiveReview)
                 : start;
         return { start, current };
-    }, [showRefinement, refinementFrame, baseConfig, baseModel, refinementReferenceCount, largestStartReference, largestActiveReference, legacyRefinement, activeReviewCount]);
+    }, [showRefinement, refinementFrame, baseConfig, baseModel, refinementReferenceCount, largestStartReference, largestActiveReference, largestActiveReview, legacyRefinement, activeReviewCount]);
     const modelIssue = refinementModelIssue && refinementRun && refinementModelIssue.baseId === refinementBase?.id && canonicalize(refinementModelIssue.checkpoint) === canonicalize(refinementRun) ? refinementModelIssue : undefined;
     const replacementModels = !modelIssue
         ? []
@@ -1217,8 +1223,8 @@ export function useScreenCreation(): ScreenStudioProps {
           : (refinementOptions?.current.textModels || []).filter((model) => model !== modelIssue.checkpoint.textModel);
     let refinementUnavailable: string | undefined;
     if (needsRecovery) refinementUnavailable = "请先读取当前生图结果";
-    else if (refinementDraft?.maskSource === "standalone") refinementUnavailable = "仅蒙版版本没有可用于精修对位的线稿。请补充线稿后重新生成底图。";
-    else if (!refinementBase?.storageKey || !refinementDraft?.uv || !refinementFrame) refinementUnavailable = "此版本缺少原始线稿图或坐标信息，无法精修";
+    else if (!refinementStructure && refinementDraft?.maskSource === "standalone") refinementUnavailable = "此版本缺少原始显示范围蒙版，无法精修";
+    else if (!refinementBase?.storageKey || !refinementStructure || !refinementFrame) refinementUnavailable = "此版本缺少原始屏幕结构或画幅信息，无法精修";
     else if (refinementBase.width && refinementBase.height && !screenRefinementFrameMatches({ width: refinementBase.width, height: refinementBase.height }, refinementFrame)) {
         refinementUnavailable = "底图与原工作画幅不一致，请重新生成可对位的底图";
     }
@@ -1233,6 +1239,7 @@ export function useScreenCreation(): ScreenStudioProps {
     else if (runningRefinement) editIssue = "此底图已有精修任务，请先继续原任务。";
     else if (chatResult.refinementBaseId && chatResult.refinementOutcome !== "accepted") editIssue = "这张精修图尚未通过校对，请引用原图或其他已通过的版本。";
     else if (!editIssue && !editModel) editIssue = "所选精修模型不支持这张底图，请重新选择精修模型。";
+    else if (!editIssue && chatLimits?.maxImageBytes && largestStartReference > chatLimits.maxImageBytes) editIssue = "底图或原始素材超过当前文本模型的单图大小上限，请切换文本模型。";
     else if (!editIssue && (!chatModel || !refinementOptions?.start.textModels.includes(chatModel.model))) editIssue = `请切换到支持至少 ${refinementReferenceCount + 1} 张图片的文本模型，用于精修校对。`;
     else if (!editIssue && editImages.length !== refinementReferenceCount) editIssue = "当前文本模型无法读取底图或全部原始素材，请切换文本模型。";
     else if (!editIssue && !reference && chatImages.filter(({ role, source }) => role === "result" || source).length !== refinementReferenceCount) editIssue = "本轮参考图超出文本模型上限，请点击对应版本下的「引用精修」后再发送。";
@@ -1267,7 +1274,7 @@ export function useScreenCreation(): ScreenStudioProps {
         lock.current = token;
         setOperation("refine");
         setError("");
-        setStatusText(ending ? "正在保存精修进度…" : selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、线稿图与创作要求…");
+        setStatusText(ending ? "正在保存精修进度…" : selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、屏幕结构与创作要求…");
         let activeRun: ScreenRefinementRun | undefined;
         const saveCheckpoint = async (previous: ScreenRefinementRun | undefined, next: ScreenRefinementRun) => {
             session.assertActive();
@@ -1278,7 +1285,7 @@ export function useScreenCreation(): ScreenStudioProps {
             activeRun = next;
             if (next.agent && next.status === "running") {
                 const stage = pendingScreenRefinementStage(next);
-                setStatusText(stage === "review" ? "正在校对精修图…" : stage === "registration" ? "正在对齐精修图和线稿…" : "正在精修图片…");
+                setStatusText(stage === "review" ? "正在校对精修图…" : stage === "registration" ? "正在按原版显示范围对齐精修图…" : "正在精修图片…");
             }
             await saveRemoteUserDataNow(canvasId);
             session.assertActive();
@@ -1294,13 +1301,14 @@ export function useScreenCreation(): ScreenStudioProps {
                 setStatusText("");
                 return;
             }
-            if (!refinementDraft?.uv || !refinementFrame || !refinementOptions) throw new Error("请重新选择可精修的底图");
+            if (!refinementStructure || !refinementFrame || !refinementOptions) throw new Error("请重新选择可精修的底图");
             const synced = useCanvasStore.getState().openProject(canvasId);
             const savedBase = synced?.nodes.find((node) => screenVersionId(node) === baseId && node.metadata?.status === "success")?.metadata;
             const savedSnapshot = savedBase?.screenVersionSnapshot;
             const savedDraft = savedSnapshot?.draft;
-            if (!savedBase?.storageKey || !savedSnapshot || !savedDraft?.uv || !resourceIdFromStorageKey(savedBase.storageKey) || !resourceIdFromStorageKey(savedDraft.uv.storageKey)) {
-                throw new Error("底图或线稿图尚未同步为可用资源，请在画布保存完成后继续精修");
+            const savedStructure = screenRefinementStructure(savedDraft);
+            if (!savedBase?.storageKey || !savedSnapshot || !savedDraft || !savedStructure || !resourceIdFromStorageKey(savedBase.storageKey) || !resourceIdFromStorageKey((savedStructure.uv ?? savedStructure.mask).storageKey)) {
+                throw new Error("底图或原版屏幕结构尚未同步为可用资源，请在画布保存完成后继续精修");
             }
             const current = synced?.creationScene?.workflow?.refinements?.[baseId];
             if (current?.id !== refinementRun?.id || current?.status !== refinementRun?.status) throw new Error("精修进度已在其他位置更新，请重新打开项目后继续");
@@ -1371,8 +1379,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     projectId: canvasId,
                     baseVersionId: baseId,
                     brief,
-                    uv: savedDraft.uv,
-                    mask: savedDraft.mask,
+                    ...savedStructure,
                     subject: screenRefinementSubject(savedDraft, !activeRun!.referenceMode),
                     frame: refinementFrame,
                 },
@@ -1522,7 +1529,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     question: context?.question,
                     skipped: agentSkipped,
                     maskOnly: (editing ? editing.maskSource : maskSource) === "standalone",
-                    hasStructure: !!(editing ? editing.uv : mask),
+                    hasStructure: !!(editing ? refinementStructure : mask),
                     hasMask: !!(editing ? editing.mask : outputMask),
                     hasSubject: !!(editing ? screenRefinementSubject(editing, false) : subjectImage),
                     hasStyleReference: !editing && !!styleReference,

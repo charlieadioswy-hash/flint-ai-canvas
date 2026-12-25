@@ -47,6 +47,13 @@ export function screenModelDefaults(config: AiConfig, model: string) {
     return { channel, cost, protocol: cost?.protocol || channel.interfaceType || "", defaults: cost?.defaultOptions || {} };
 }
 
+export function screenTextImageLimits(config: AiConfig, model: string) {
+    const profile = modelCapabilityConfigFor(config, model);
+    const references = profile.text?.references;
+    // 只有支持服务端压缩的文本渠道能读取大于上游单图上限的原图。
+    return { maxImages: references?.maxImages ?? 0, maxImageBytes: profile.screenImageInputMaxBytes ?? references?.maxImageBytes ?? 0 };
+}
+
 const screenF1LoraId = "cb8ffe3f3fd54832bbd01885520b23d0";
 const screenControlCoordinates = { controlMode: "balanced", resizeMode: "stretch" } as const;
 export const screenF1StructurePreset = {

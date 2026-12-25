@@ -94,6 +94,14 @@ export type ScreenProjectDraft = {
     selectedVersionId?: string;
 };
 
+export type ScreenRefinementStructure = { uv: IrregularScreenImage; mask?: IrregularScreenImage } | { uv?: undefined; mask: IrregularScreenImage };
+
+export function screenRefinementStructure(draft?: ScreenProjectDraft): ScreenRefinementStructure | undefined {
+    // 仅蒙版生图会把同一张图存入 uv 和 mask，精修只使用显示范围，不能把轮廓当成线稿。
+    if (draft?.maskSource === "standalone") return draft.mask?.storageKey ? { mask: draft.mask } : undefined;
+    if (draft?.uv?.storageKey) return { uv: draft.uv, mask: draft.mask };
+}
+
 export type ScreenAgentOptionalStep = "style" | "composition" | "lighting";
 export type ScreenAgentMessage = {
     role: "user" | "assistant";

@@ -365,7 +365,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             await withScreen(path, async (screen) => {
                 expect(screen().selectedResultId).toBe(baseVersionId);
                 expect(screen().refinement?.run).toBeUndefined();
-                expect(models.mock.calls.at(-1)?.slice(1)).toEqual([frame, 4, preparedSubject.bytes, 5]);
+                expect(models.mock.calls.at(-1)?.slice(1)).toEqual([frame, 4, preparedSubject.bytes, 5, preparedSubject.bytes]);
                 expect(screen().refinement?.models).toEqual([imageModel]);
                 expect(screen().refinement?.textModels).toEqual([textModel]);
                 await act(async () => screen().refinement?.onStart({ imageModel, textModel: "unavailable" }));
@@ -396,7 +396,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 const savedRun = screen().refinement!.run!;
                 expect(savedRun.id).toBeTruthy();
                 expect(savedRun).toMatchObject({ status: "running", textModel, referenceMode: "multi" });
-                expect(models.mock.calls.at(-1)?.slice(1)).toEqual([frame, 4, preparedSubject.bytes, 5]);
+                expect(models.mock.calls.at(-1)?.slice(1)).toEqual([frame, 4, preparedSubject.bytes, 5, preparedSubject.bytes]);
                 await act(async () => screen().refinement?.onResume());
                 expect(refine).toHaveBeenCalledTimes(3);
                 expect(refine.mock.calls[2][2]).toEqual(savedRun);
@@ -444,7 +444,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test("首轮手写精修提示词直接提交，失败后从原图对位检查点继续", async () => {
+    test.each([false, true])("首轮手写精修提示词直接提交，失败后从原图对位检查点继续（仅蒙版 %s）", async (maskOnly) => {
         const [{ createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, refinementTask, refinementService] = await Promise.all([
             import("../src/lib/canvas/canvas-project-domain"),
             import("../src/types/canvas"),
@@ -458,7 +458,9 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const baseId = "direct-edit-base";
         const uv = { width: 2026, height: 1035, storageKey: "resource:direct-edit-uv" };
         const rawImage = { width: 1824, height: 1024, storageKey: "resource:direct-edit-raw" };
-        const draft = { ...workflow.emptyScreenWorkflow().drafts.main, step: 5 as const, size: "1280x720", model, uv };
+        const mask = { ...uv, storageKey: "resource:display-mask" };
+        const structure = maskOnly ? { uv: mask, mask, maskSource: "standalone" as const } : { uv };
+        const draft = { ...workflow.emptyScreenWorkflow().drafts.main, step: 5 as const, size: "1280x720", model, ...structure };
         const id = storage.createScreenProject("首次手写精修", draft);
         const node = createCanvasNode(
             CanvasNodeType.Image,
@@ -490,6 +492,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         try {
             await withScreen(`/screen-creation/${id}?review=1&version=${baseId}`, async (screen) => {
                 await act(async () => screen().refinement!.onSubmitPrompt(editPrompt, selection));
+                expect(refine.mock.calls[0][1].uv).toEqual(maskOnly ? undefined : uv);
+                expect(refine.mock.calls[0][1].mask).toEqual(maskOnly ? mask : undefined);
                 expect(refine.mock.calls[0][2]).toMatchObject({ ...selection, manual: true, status: "running", rounds: [{ round: 1, editPrompt }] });
                 await act(async () => screen().refinement!.onRetryRegistration!("unavailable"));
                 expect(screen().refinement?.run?.status).toBe("failed");
@@ -497,6 +501,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(refine).toHaveBeenCalledTimes(1);
                 await act(async () => screen().refinement!.onRetryRegistration!(alternate));
                 const retry = refine.mock.calls[1][2];
+                expect(refine.mock.calls[1][1]).toEqual(refine.mock.calls[0][1]);
                 expect(retry).toMatchObject({ ...selection, textModel: alternate, id: refine.mock.calls[0][2].id, status: "running", rounds: [{ round: 1, editPrompt, rawImage }] });
                 expect(screen().refinement?.run?.textModel).toBe(alternate);
                 expect(retry.rounds[0].outcome).toBeUndefined();
@@ -1383,6 +1388,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         ]);
         const text = promptTextChannel(["plain", "one", "two", "vision"]);
         const vision = configModule.encodeChannelModel(text.id, "vision");
+        const visionProfile = text.modelCosts!.find((cost) => cost.model === "vision")!.capabilityConfig!;
+        visionProfile.screenImageInputMaxBytes = 32 * 1024 * 1024;
         const profile = defaultImageCapabilityConfig("wangsu-images", "gpt-image-2.5-flare");
         const images = configModule.createModelChannel({
             id: "editor",
@@ -1406,6 +1413,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const uv = { storageKey: "resource:current-line", ...raster };
         const draft = { ...emptyScreenWorkflow().drafts.main, model, uv, originalUV: uv, size: "1280x720" };
         const id = createScreenProject("Agent 引用精修", draft, true);
+        // 原图与蒙版大于文本模型的单图上限，但仍在后端可压缩范围内。
+        const originalMask = { ...raster, storageKey: "resource:second-mask", bytes: 2 * 1024 * 1024 };
         const nodes = ["first", "second"].map((taskId, index) =>
             createCanvasNode(
                 CanvasNodeType.Image,
@@ -1415,11 +1424,12 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                     status: "success",
                     assetId: "asset-" + taskId,
                     storageKey: "resource:" + taskId,
+                    bytes: index ? 3 * 1024 * 1024 : undefined,
                     naturalWidth: 1280,
                     naturalHeight: 720,
                     taskCompletedAt: "2026-01-0" + (index + 1),
                     screenVersionSnapshot: {
-                        draft: { ...draft, uv: { ...uv, storageKey: "resource:" + taskId + "-line" }, maskSource: index ? "standalone" : undefined },
+                        draft: index ? { ...draft, uv: originalMask, mask: originalMask, originalUV: undefined, maskSource: "standalone" } : { ...draft, uv: { ...uv, storageKey: "resource:" + taskId + "-line" } },
                         draftId: "main",
                         agentMessageCount: index,
                         prompt: "Bamboo",
@@ -1444,7 +1454,17 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             await withScreen(path, async (screen) => {
                 const agent = () => screen().agent!;
                 expect(agent().refiner.versionId).toBe("second");
-                expect(agent().refiner.unavailable).toContain("仅蒙版");
+                expect(agent().refiner.unavailable).toBeUndefined();
+                expect(agent().attachments).toContain("原版蒙版");
+                await agent().send("去掉上图的装饰框", [], new AbortController().signal);
+                const turn = send.mock.calls[0][0];
+                expect(turn.refinement?.original?.maskOnly).toBe(true);
+                expect(turn.references!.map(({ role, source }) => [role, source])).toEqual([
+                    ["result", undefined],
+                    ["mask", "original"],
+                    ["structure", undefined],
+                ]);
+                send.mockClear();
                 const messages = [
                     { role: "user" as const, text: "调整第一张的光影" },
                     { role: "assistant" as const, text: "保留构图。" },
@@ -1516,6 +1536,24 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().agent!.thread?.refinement).toBeUndefined();
                 expect(screen().agent!.refiner.versionId).toBe(screen().selectedResultId);
                 expect(screen().agent!.refiner.versionId).not.toBe("first");
+            });
+            await withScreen(path, async (screen) => {
+                const agent = () => screen().agent!;
+                const reference = { messages: agent().thread!.messages, refinement: { versionId: "second", prompt: "去掉屏内金属装饰框" } };
+                await act(async () => agent().saveThread(reference));
+                expect(agent().refiner.unavailable).toBeUndefined();
+                await agent().send("就这样精修", [], new AbortController().signal);
+                const turn = send.mock.calls.at(-1)![0];
+                expect(turn).toMatchObject({ maskOnly: true, hasStructure: true, hasMask: true, refinement: { referenced: true } });
+                expect(turn.references!.map(({ role }) => role)).toEqual(["result", "mask"]);
+                expect(await Promise.all(turn.references!.map(async (image) => (await image.prepare()).storageKey))).toEqual(["resource:second", originalMask.storageKey]);
+                await act(async () => agent().refiner.submit(reference));
+                const [, input, run] = edit.mock.calls.at(-1)!;
+                expect(input).toMatchObject({ baseVersionId: "second", mask: originalMask });
+                expect(input.uv).toBeUndefined();
+                expect(run.base.storageKey).toBe("resource:second");
+                expect(agent().refiner.versionId).toBe(screen().selectedResultId);
+                expect(agent().refiner.unavailable).toBeUndefined();
             });
         } finally {
             edit.mockRestore();

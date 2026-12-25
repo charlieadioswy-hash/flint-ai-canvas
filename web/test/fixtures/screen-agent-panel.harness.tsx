@@ -267,16 +267,16 @@ test("模型确认原精修方案时沿用底图、指令及构图模式，丢�
     expect(studio.generate).not.toHaveBeenCalled();
 });
 
-test("精修建议可确认，缺少线稿、引用与生成意图冲突时均不会改走基础生图", async () => {
+test("精修建议可确认，缺少原始蒙版、引用与生成意图冲突时均不会改走基础生图", async () => {
     const { studio, send, agent, render } = editFixture();
     await render();
     await click("引用精修");
     agent.refiner.versionId = "old";
-    agent.refiner.unavailable = "仅蒙版版本没有可用于精修对位的线稿。";
+    agent.refiner.unavailable = "此版本缺少原始显示范围蒙版，无法精修";
     await render();
     await ask("精修这张图");
     expect(button("精修这张").disabled).toBe(true);
-    expect(host.textContent).toContain("没有可用于精修对位的线稿");
+    expect(host.textContent).toContain("缺少原始显示范围蒙版");
     expect(agent.refiner.submit).not.toHaveBeenCalled();
     agent.refiner.unavailable = undefined;
     await render();
@@ -311,6 +311,16 @@ test("中断后提出新的要求，继续精修卡仍显示原任务内容", as
     expect(card.textContent).toContain("移除路人");
     expect(card.textContent).toContain("新的修改要求已保留");
     await click("继续精修任务");
+    expect(studio.refinement!.onResume).toHaveBeenCalledTimes(1);
+    const onReplace = mock();
+    studio.refinement!.run.rounds[0].image = { storageKey: "resource:registered", width: 1280, height: 720 };
+    studio.refinement!.replacement = { capability: "text", models: ["alternate"], onReplace };
+    await render();
+    expect(button("更换文本模型并继续校对").disabled).toBe(true);
+    agent.model = "alternate";
+    await render();
+    await click("更换文本模型并继续校对");
+    expect(onReplace).toHaveBeenCalledWith("alternate");
     expect(studio.refinement!.onResume).toHaveBeenCalledTimes(1);
     expect(agent.refiner.submit).not.toHaveBeenCalled();
 });

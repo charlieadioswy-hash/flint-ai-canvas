@@ -87,7 +87,7 @@ function fixture(images: Record<string, Raster>) {
     };
 }
 
-test("centers the explicit UV-space mask, preserves holes and edges, and reuses the registration identity", async () => {
+test.each([true, false])("精修按原始蒙版居中补边，保留开孔和灰度边缘，对位可重复执行（含线稿 %s）", async (withLineArt) => {
     const original = raster(14, 10, () => wooden);
     const candidate = raster(28, 20, () => copper);
     const mask = raster(10, 10, (x, y) => {
@@ -96,7 +96,7 @@ test("centers the explicit UV-space mask, preserves holes and edges, and reuses 
     });
     const run = fixture({ original, candidate, mask });
     try {
-        const request = { original: image("original", original), candidate: image("candidate", candidate), uv: image("uv", mask), mask: image("mask", mask), frame: { width: 14, height: 10 } };
+        const request = { original: image("original", original), candidate: image("candidate", candidate), ...(withLineArt && { uv: image("uv", mask) }), mask: image("mask", mask), frame: { width: 14, height: 10 } };
         const signal = new AbortController().signal;
         expect(await registerScreenRefinementCandidate(request, signal)).toMatchObject({ storageKey: "resource:registered", width: 14, height: 10, mimeType: "image/png" });
         const expected = raster(14, 10, (x, y) => {
@@ -220,6 +220,7 @@ test("仅对声明为相同画幅的近似像素预设做校正，保留底图�
         const signal = new AbortController().signal;
         await expect(registerScreenRefinementCandidate(request, signal)).rejects.toThrow("精修结果（1824×1024）与原生成画幅（1280×720）不一致");
         await expect(registerScreenRefinementCandidate({ ...request, presets, mask: request.candidate }, signal)).rejects.toThrow("显示范围素材与原始线稿图的画幅不一致");
+        await expect(registerScreenRefinementCandidate({ ...request, presets, uv: undefined, mask: { ...request.mask, storageKey: request.candidate.storageKey } }, signal)).rejects.toThrow("显示范围蒙版与原版记录的画幅不一致");
         expect(await registerScreenRefinementCandidate({ ...request, presets }, signal)).toMatchObject({ width: 32, height: 18 });
         const pixel = (x: number) => Array.from(run.outputs[0].data.slice((32 * 9 + x) * 4, (32 * 9 + x + 1) * 4));
         expect(pixel(5)).toEqual(copper);

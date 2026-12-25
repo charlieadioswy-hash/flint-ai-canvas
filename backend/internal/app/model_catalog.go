@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -164,6 +165,15 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 	if err != nil {
 		return nil, err
 	}
+	// 一次读取所有渠道的参考图发送配置，避免按模型查询或漏掉继承的 URL 限制。
+	settings, err := s.repo.SystemSettingsWithPrefix(channelMediaTransportPrefix, -1)
+	if err != nil {
+		return nil, err
+	}
+	transports := make(map[string]string, len(settings))
+	for _, setting := range settings {
+		transports[setting.Key] = setting.ValueJSON
+	}
 
 	result := make([]PublicChannelCatalog, 0, len(channels))
 	for _, channel := range channels {
@@ -176,6 +186,16 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 			return nil, err
 		}
 
+		var transport *ReferenceMediaTransport
+		if raw, ok := transports[channelMediaTransportPrefix+channel.ID]; ok {
+			transport, err = decodeChannelMediaTransport(raw)
+			if err != nil {
+				if logging.Every("catalog-transport:"+channel.ID, 10*time.Minute) {
+					slog.Warn("system channel omitted from catalog", "id", channel.ID, "error", err)
+				}
+				continue
+			}
+		}
 		publicModels := make([]PublicChannelModel, 0, len(channelModels))
 		for _, cm := range channelModels {
 			if !cm.Enabled {
@@ -197,7 +217,7 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 				}
 			}
 
-			publicModel, sanitizeErr := s.sanitizeChannelModel(&cm)
+			publicModel, sanitizeErr := s.sanitizeChannelModel(&cm, transport)
 			if sanitizeErr == nil {
 				sanitizeErr = s.applyGroupCatalogPricing(policy, access, &cm, &publicModel)
 			}
@@ -228,11 +248,11 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 
 // sanitizeChannelModel 脱敏渠道模型，只保留用户可见且可执行的信息。
 // 能力 JSON 无效时返回错误，由目录聚合层执行“隔离 + 告警”，禁止发布缺失能力合同的模型。
-func (s *Service) sanitizeChannelModel(cm *model.ChannelModel) (PublicChannelModel, error) {
+func (s *Service) sanitizeChannelModel(cm *model.ChannelModel, transports ...*ReferenceMediaTransport) (PublicChannelModel, error) {
 	if cm == nil {
 		return PublicChannelModel{}, fmt.Errorf("渠道模型为空")
 	}
-	normalized, err := normalizedChannelModelCapability(cm, s.protocolRegistry())
+	normalized, registry, err := channelModelCapabilityWithReleaseRegistry(cm, s.protocolRegistry())
 	if err != nil {
 		return PublicChannelModel{}, err
 	}
@@ -280,6 +300,21 @@ func (s *Service) sanitizeChannelModel(cm *model.ChannelModel) (PublicChannelMod
 		capabilityConfig, err = modelCapabilityConfigToMap(normalized)
 		if err != nil {
 			return PublicChannelModel{}, fmt.Errorf("投影渠道模型能力配置失败：%w", err)
+		}
+		// 异形屏文本任务可压缩内联图片。URL 只能交付原件，沿用上游的单图上限。
+		if text := normalized.Text; text != nil && text.References.MaxImages > 0 && text.References.MaxImageBytes > 0 {
+			var channel *ReferenceMediaTransport
+			if len(transports) > 0 {
+				channel = transports[0]
+			}
+			transport := resolveReferenceMediaTransport(channel, normalized.MediaTransport)
+			ctx := withProtocolRegistry(context.Background(), registry)
+			policy := providerMediaHydrationPolicyFor(ctx, canvasGenerationInput{Mode: "text", Config: providerConfig{InterfaceType: string(cm.Protocol)}})
+			limit := text.References.MaxImageBytes
+			if transport.Image != "url" && !policy.requireURL {
+				limit = textModelImageCompressionMaxInput
+			}
+			capabilityConfig["screenImageInputMaxBytes"] = limit
 		}
 	}
 	var defaultOptions map[string]any

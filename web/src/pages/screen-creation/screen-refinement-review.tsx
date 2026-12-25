@@ -96,8 +96,9 @@ export function ScreenRefinementReview({
     busy,
     selectedRound,
     baseLabel,
+    maskOnly,
     draftKey,
-}: ScreenRefinementEditor & { busy: boolean; selectedRound?: number; baseLabel?: string }) {
+}: ScreenRefinementEditor & { busy: boolean; selectedRound?: number; baseLabel?: string; maskOnly?: boolean }) {
     const session = useContext(DraftContext);
     const [localDraft, setLocalDraft] = useState<ScreenRefinementDraft>();
     const promptId = useId();
@@ -186,13 +187,17 @@ export function ScreenRefinementReview({
                             { label: "画面调整", value: "composition" },
                         ]}
                     />
-                    <p>{editMode === "composition" ? "保留屏幕边框、开孔和折缝，允许调整屏内主体位置、大小和地面透视。" : "保留原构图、透视和主体位置，仅调整材质、光影和细节。"}</p>
+                    <p>
+                        {maskOnly && "蒙版只限定显示范围和开孔，屏内装饰框可以移除。"}
+                        {!maskOnly && editMode === "composition" && "保留屏幕边框、开孔和折缝，"}
+                        {editMode === "composition" ? "允许调整屏内主体位置、大小和地面透视。" : "保留原构图、透视和主体位置，调整材质、光影和细节。"}
+                    </p>
                     <label htmlFor={promptId}>精修提示词</label>
                     <Input.TextArea
                         id={promptId}
                         aria-describedby={!run && prompt.trim() ? promptId + "-hint" : undefined}
                         value={prompt}
-                        placeholder={editMode === "composition" ? "例如，将熊猫移到前景，校正地面透视" : "例如，减弱边框反光，增强木纹细节"}
+                        placeholder={editMode === "composition" ? "例如，将熊猫移到前景，校正地面透视" : maskOnly ? "例如，去掉屏内金属装饰框，保留飞碟的位置" : "例如，减弱边框反光，增强木纹细节"}
                         autoSize={{ minRows: 4, maxRows: 10 }}
                         readOnly={running || busy}
                         onChange={(event) => edit({ prompt: event.target.value })}

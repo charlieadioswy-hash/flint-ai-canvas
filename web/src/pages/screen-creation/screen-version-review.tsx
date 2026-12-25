@@ -176,7 +176,7 @@ export function ScreenVersionReview({ results, selected, onSelect, onEdit, onDow
         <>
             <div className="screen-proof-grid">
                 <section className="screen-proof-card screen-proof-info">
-                    {refinement && <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} baseLabel={versionLabels.get(baseId)} />}
+                    {refinement && <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} baseLabel={versionLabels.get(baseId)} maskOnly={draft?.maskSource === "standalone"} />}
                     <h2>
                         {canReviewForDelivery ? "此版交付素材" : "此轮精修素材"} <small>{version(item)}</small>
                     </h2>

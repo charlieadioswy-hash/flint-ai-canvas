@@ -39,6 +39,8 @@ export {
 
 export type ModelCapabilityConfig = {
     mediaTransport?: import("./media-transport").ReferenceMediaTransport;
+    /** 系统模型目录下发的异形屏文本任务单张原图上限，压缩前检查。 */
+    screenImageInputMaxBytes?: number;
     version: number;
     text?: TextCapabilityConfig;
     image?: ImageCapabilityConfig;

@@ -60,16 +60,22 @@ func resolveReferenceMediaTransport(channel, override *ReferenceMediaTransport) 
 	return result
 }
 
+const channelMediaTransportPrefix = "channel_media_transport:"
+
 func (s *Service) channelMediaTransport(id string) (*ReferenceMediaTransport, error) {
-	record, err := s.repo.SystemSetting("channel_media_transport:" + id)
+	record, err := s.repo.SystemSetting(channelMediaTransportPrefix + id)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
+	return decodeChannelMediaTransport(record.ValueJSON)
+}
+
+func decodeChannelMediaTransport(raw string) (*ReferenceMediaTransport, error) {
 	var value ReferenceMediaTransport
-	if err = json.Unmarshal([]byte(record.ValueJSON), &value); err != nil {
+	if err := json.Unmarshal([]byte(raw), &value); err != nil {
 		return nil, errors.New("渠道参考素材发送方式配置无效")
 	}
 	return normalizeReferenceMediaTransport(&value)
@@ -87,7 +93,7 @@ func saveChannelMediaTransport(repo *repository.Repository, id, actor string, va
 	if err != nil {
 		return err
 	}
-	return repo.SaveSystemSetting(&model.SystemSetting{Key: "channel_media_transport:" + id, ValueJSON: string(data), UpdatedBy: actor})
+	return repo.SaveSystemSetting(&model.SystemSetting{Key: channelMediaTransportPrefix + id, ValueJSON: string(data), UpdatedBy: actor})
 }
 
 // The channel and its transport policy commit together; omitted policy preserves the old value.

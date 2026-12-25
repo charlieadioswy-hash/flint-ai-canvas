@@ -136,7 +136,7 @@ const wizardProps: Omit<ComponentProps<typeof ScreenWizard>, "step" | "fields" |
     onDeliveryWidthChange: noop,
 };
 
-test("首次可手写精修提示词并切换画面调整，AI 建议不会覆盖输入", async () => {
+test.each([false, true])("首次可手写精修提示词并切换画面调整，AI 建议不会覆盖输入（仅蒙版 %s）", async (maskOnly) => {
     const submissions: unknown[] = [];
     await act(async () =>
         root.render(
@@ -144,6 +144,7 @@ test("首次可手写精修提示词并切换画面调整，AI 建议不会覆�
                 config={defaultConfig}
                 models={["image"]}
                 textModels={["vision"]}
+                maskOnly={maskOnly}
                 busy={false}
                 onStart={() => submissions.push("AI")}
                 onResume={() => {}}
@@ -162,7 +163,8 @@ test("首次可手写精修提示词并切换画面调整，AI 建议不会覆�
     expect(host.textContent).not.toContain("已有手写提示词");
     await enterPrompt(host.querySelector("textarea")!, prompt);
     await act(async () => host.querySelector<HTMLInputElement>('input[value="composition"]')!.click());
-    expect(host.textContent).toContain("保留屏幕边框");
+    expect(host.textContent).toContain(maskOnly ? "屏内装饰框可以移除" : "保留屏幕边框");
+    if (maskOnly) expect(host.textContent).not.toContain("折缝");
     expect(host.querySelector("textarea")!.value).toBe(prompt);
     await act(async () => findButton("提交精修").click());
     expect(submissions).toEqual([{ prompt, imageModel: "image", textModel: "vision", editMode: "composition" }]);

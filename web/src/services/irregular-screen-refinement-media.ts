@@ -1,5 +1,6 @@
 import { irregularScreenContentRect, MAX_SCREEN_WORKING_DIMENSION, type IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import { extractScreenDisplayArea, normalizeUploadedScreenMask, type IrregularScreenPixels } from "@/lib/canvas/irregular-screen-mask";
+import type { ScreenRefinementStructure } from "@/lib/canvas/irregular-screen-workflow";
 import type { ImageResolutionOption } from "@/lib/image-resolution-tiers";
 import { assertCurrentUserSession, captureUserSession } from "@/lib/user-scope";
 import { getImageBlob } from "@/services/image-storage";
@@ -7,12 +8,9 @@ import { persistScreenImage } from "@/services/irregular-screen-media";
 
 type Size = { width: number; height: number };
 
-type RefinementCandidate = {
+type RefinementCandidate = ScreenRefinementStructure & {
     original: IrregularScreenImage;
     candidate: IrregularScreenImage;
-    /** The draft UV and mask before padding into the generation frame. */
-    uv: IrregularScreenImage;
-    mask?: IrregularScreenImage;
     frame: Size;
     presets?: ImageResolutionOption[];
 };
@@ -77,11 +75,14 @@ function displayAreaPixels(pixels: ImageData, hasMask: boolean) {
     return area.data;
 }
 
-async function readDisplayArea(uv: IrregularScreenImage, mask: IrregularScreenImage | undefined, signal: AbortSignal): Promise<IrregularScreenPixels> {
-    const bitmap = await readBitmap(mask || uv, mask ? "显示范围蒙版" : "线稿图", signal);
+async function readDisplayArea({ uv, mask }: ScreenRefinementStructure, signal: AbortSignal): Promise<IrregularScreenPixels> {
+    const guide = uv ?? mask;
+    const bitmap = await readBitmap(mask ?? guide, mask ? "显示范围蒙版" : "线稿图", signal);
     try {
         signal.throwIfAborted();
-        if (!screenRefinementFrameMatches(bitmap, uv)) throw new ScreenRefinementRegistrationError("显示范围素材与原始线稿图的画幅不一致，无法对位精修");
+        if (!screenRefinementFrameMatches(bitmap, guide)) {
+            throw new ScreenRefinementRegistrationError(uv ? "显示范围素材与原始线稿图的画幅不一致，无法对位精修" : "显示范围蒙版与原版记录的画幅不一致，无法对位精修");
+        }
         const context = imageSurface(bitmap);
         context.drawImage(bitmap, 0, 0);
         const pixels = context.getImageData(0, 0, bitmap.width, bitmap.height);
@@ -99,10 +100,10 @@ function maskAxis(outputLength: number, workingLength: number, start: number, le
     });
 }
 
-function workingDisplayArea(area: IrregularScreenPixels, uv: Size, frame: Size, output: Size) {
-    // The base generation only pads controls when UV and generation proportions differ.
-    const working = uv.width * frame.height === frame.width * uv.height ? uv : frame;
-    const rect = irregularScreenContentRect(uv, working);
+function workingDisplayArea(area: IrregularScreenPixels, guide: Size, frame: Size, output: Size) {
+    // 复用底图生成时对线稿或独立蒙版的等比居中补边。
+    const working = guide.width * frame.height === frame.width * guide.height ? guide : frame;
+    const rect = irregularScreenContentRect(guide, working);
     const xs = maskAxis(output.width, working.width, rect.x, rect.width, area.width);
     const ys = maskAxis(output.height, working.height, rect.y, rect.height, area.height);
     const visible = new Uint8Array(output.width * output.height);
@@ -144,11 +145,12 @@ function applyInterior(original: ImageData, candidate: ImageData, visible: Uint8
             data[p + 3] = candidate.data[p + 3];
         }
     }
-    if (!hasInterior) throw new ScreenRefinementRegistrationError("显示范围内没有可精修的区域，请检查原始线稿图和显示范围蒙版");
+    if (!hasInterior) throw new ScreenRefinementRegistrationError("显示范围内没有可精修的区域，请检查原版的显示范围");
 }
 
 /** Normalize the raster and lock the display edge. Interior UV landmarks require visual review. */
-export async function registerScreenRefinementCandidate({ original, candidate, uv, mask, frame, presets }: RefinementCandidate, signal: AbortSignal): Promise<IrregularScreenImage> {
+export async function registerScreenRefinementCandidate(input: RefinementCandidate, signal: AbortSignal): Promise<IrregularScreenImage> {
+    const { original, candidate, uv, mask, frame, presets } = input;
     const session = captureUserSession();
     const active = AbortSignal.any([signal, session.signal]);
     const base = await readBitmap(original, "原始底图", active);
@@ -167,14 +169,15 @@ export async function registerScreenRefinementCandidate({ original, candidate, u
     try {
         active.throwIfAborted();
         if (!screenRefinementFrameMatches(edit, frame) && !screenRefinementPresetMatches(edit, frame, presets)) {
-            throw new ScreenRefinementRegistrationError(`精修结果（${edit.width}×${edit.height}）与原生成画幅（${frame.width}×${frame.height}）不一致，无法与线稿图对齐`);
+            throw new ScreenRefinementRegistrationError(`精修结果（${edit.width}×${edit.height}）与原生成画幅（${frame.width}×${frame.height}）不一致，无法与底图对齐`);
         }
         context.drawImage(edit, 0, 0, pixels.width, pixels.height);
     } finally {
         edit.close();
     }
-    const area = await readDisplayArea(uv, mask, active);
-    const visible = workingDisplayArea(area, uv, frame, pixels);
+    const guide = uv ?? mask;
+    const area = await readDisplayArea(input, active);
+    const visible = workingDisplayArea(area, guide, frame, pixels);
     applyInterior(pixels, context.getImageData(0, 0, pixels.width, pixels.height), visible);
     context.putImageData(pixels, 0, 0);
     const blob = await new Promise<Blob>((resolve, reject) => context.canvas.toBlob((value) => (value ? resolve(value) : reject(new Error("无法保存已对位的精修图"))), "image/png"));
@@ -182,7 +185,7 @@ export async function registerScreenRefinementCandidate({ original, candidate, u
     assertCurrentUserSession(session);
     const name = "异形屏精修-已对位.png";
     const { width, height } = pixels;
-    const identity = JSON.stringify([original.storageKey, candidate.storageKey, uv.storageKey, mask?.storageKey, frame.width, frame.height]);
+    const identity = JSON.stringify([original.storageKey, candidate.storageKey, guide.storageKey, mask?.storageKey, frame.width, frame.height]);
     const saved = await persistScreenImage({ storageKey: "", url: "", blob, name, width, height }, `screen-refinement-v1-${identity}`, active);
     assertCurrentUserSession(session);
     return { storageKey: saved.storageKey, name, width, height, mimeType: saved.mimeType, bytes: saved.bytes };
