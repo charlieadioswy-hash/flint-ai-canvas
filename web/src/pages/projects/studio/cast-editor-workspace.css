@@ -22,8 +22,8 @@
     overflow: hidden auto;
 }
 
-.drama-editor.is-workspace.is-character {
-    grid-template-columns: minmax(520px, 40%) minmax(0, 1fr) minmax(180px, 18%);
+.drama-editor.is-workspace.is-split-editor {
+    grid-template-columns: clamp(320px, 26vw, 410px) minmax(0, 1fr) clamp(196px, 16vw, 264px);
 }
 
 .drama-editor.is-workspace > .drama-editor-settings,
@@ -45,37 +45,55 @@
     border-right: 1px solid var(--border);
 }
 
-.drama-editor.is-workspace.is-character > .drama-editor-settings {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    grid-template-rows: auto auto minmax(0, 1fr);
-    padding: var(--space-3) 0 0;
-    overflow: hidden;
-    gap: var(--space-3) 0;
+.drama-editor.is-workspace.is-split-editor > .drama-editor-settings {
+    grid-template-columns: minmax(0, 1fr);
+    padding: var(--space-4);
+    gap: var(--space-4);
 }
 
-.drama-editor.is-workspace.is-character .drama-editor-settings > .drama-editor-row,
-.drama-editor.is-workspace.is-character .drama-editor-assistance {
-    grid-column: 1 / -1;
-    padding-inline: var(--space-3);
+.drama-editor.is-workspace.is-split-editor .cast-setting-switch {
+    position: sticky;
+    top: 0;
+    z-index: 2;
+    background: var(--drama-sunken);
+    box-shadow:
+        0 -1rem var(--surface),
+        0 6px var(--surface);
 }
-
+.cast-setting-switch .drama-tab[aria-pressed="true"] {
+    background: var(--surface);
+    color: var(--text-primary);
+    box-shadow: 0 1px 4px rgb(0 0 0 / 10%);
+}
+.cast-setting-switch .drama-tab:disabled {
+    opacity: 0.5;
+    cursor: not-allowed;
+}
+.drama-editor.is-workspace.is-split-editor .drama-editor-settings > [hidden] {
+    display: none;
+}
+.drama-editor.is-workspace.is-split-editor .drama-editor-assistance:not(:empty) {
+    padding-bottom: var(--space-4);
+    border-bottom: 1px solid var(--drama-line);
+}
+.drama-editor.is-workspace.is-split-editor .drama-cast-assistance-actions {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(124px, 100%), 1fr));
+}
+.drama-editor.is-workspace.is-split-editor .drama-cast-assistance-actions > .ant-btn {
+    min-height: 34px;
+    padding-inline: var(--space-2);
+    border-color: var(--drama-line);
+    border-radius: var(--radius-md);
+    font-size: var(--fs-label);
+    box-shadow: none;
+}
 .drama-editor-assistance:empty {
     display: none;
 }
 
 .drama-editor-assistance[inert] {
     opacity: 0.55;
-}
-
-.drama-editor.is-workspace.is-character .drama-editor-text-settings,
-.drama-editor.is-workspace.is-character .drama-editor-image-settings {
-    padding: var(--space-3);
-    overflow-y: auto;
-    scrollbar-width: thin;
-}
-
-.drama-editor.is-workspace.is-character .drama-editor-image-settings {
-    border-left: 1px solid var(--border);
 }
 
 .drama-editor-image-settings h3 {
@@ -337,8 +355,9 @@
     display: grid;
     flex: 0 0 104px;
     min-width: 0;
-    align-content: start;
+    align-content: center;
     justify-items: center;
+    text-align: center;
     gap: var(--space-1);
     padding: var(--space-2);
     color: var(--text-secondary);
@@ -405,32 +424,129 @@
     min-width: 0;
 }
 
-@media (min-width: 1001px) and (max-width: 1279px) {
-    .drama-editor.is-workspace.is-character {
-        grid-template-columns: minmax(290px, 32%) minmax(0, 1fr) 180px;
-    }
-
-    .drama-editor.is-workspace.is-character > .drama-editor-settings {
-        grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: none;
-        overflow-y: auto;
-        padding-bottom: var(--space-3);
-    }
-
-    .drama-editor.is-workspace.is-character .drama-editor-text-settings,
-    .drama-editor.is-workspace.is-character .drama-editor-image-settings {
-        overflow: visible;
-        border-left: 0;
-    }
+.cast-portrait-empty {
+    display: grid;
+    justify-items: center;
+    gap: var(--space-2);
+    font-size: var(--fs-label);
+    color: var(--text-secondary);
+}
+.cast-portrait-empty > svg {
+    width: 48px;
+    height: 48px;
+    padding: 11px;
+    border-radius: 50%;
+    background: var(--drama-sunken);
+    stroke-width: 1.5;
+    margin-bottom: var(--space-1);
+}
+.cast-portrait-empty strong {
+    color: var(--text-primary);
+    font-size: var(--fs-ui);
+    font-weight: 500;
+}
+/* 操作单独占一行，避免遮住图片和历史版本的拖放区域。 */
+.drama-editor.is-workspace.is-split-editor {
+    grid-template-rows: minmax(220px, 1fr) auto auto clamp(178px, 27dvh, 320px);
+    grid-template-areas: "settings preview history" "settings actions history" "settings feedback history" "settings extras history";
+}
+.drama-editor.is-workspace.is-split-editor > .drama-editor-preview {
+    grid-template-rows: auto minmax(0, 1fr);
+    align-content: stretch;
+    background: var(--drama-sunken);
+    padding: var(--space-4) var(--space-4) 0;
+    gap: var(--space-3);
+}
+.drama-editor.is-workspace.is-split-editor > .drama-editor-preview .drama-editor-workspace-heading {
+    padding-inline: 0;
+}
+.drama-editor.is-workspace.is-split-editor > .drama-editor-preview .drama-cast-hero {
+    height: 100%;
+    min-height: 0;
+    max-height: none;
+    aspect-ratio: auto;
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--surface) 55%, transparent);
+}
+.drama-editor.is-workspace.is-split-editor > .drama-editor-preview .drama-cast-hero img {
+    object-fit: contain;
+    object-position: center;
+}
+.drama-editor.is-workspace.is-split-editor .drama-editor-action-buttons {
+    grid-area: actions;
+    padding: var(--space-3) var(--space-4);
+    background: var(--drama-sunken);
+    justify-content: center;
+}
+.drama-editor.is-workspace.is-split-editor .drama-editor-status {
+    background: var(--drama-sunken);
+}
+.drama-editor.is-workspace.is-split-editor > :is(.drama-editor-extras, .drama-editor-history) {
+    padding: var(--space-4);
+}
+.drama-editor.is-workspace.is-split-editor .drama-takes-list li {
+    border-radius: var(--radius-lg);
+    background: var(--drama-sunken);
+    border-color: transparent;
+}
+.drama-editor.is-workspace.is-split-editor .drama-takes-list li:hover {
+    border-color: var(--drama-line);
 }
 
+.drama-editor.is-workspace.is-scene .drama-cast-assistance-actions {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.drama-editor.is-workspace.is-scene .drama-cast-assistance-actions > :last-child:nth-child(odd) {
+    grid-column: 1/-1;
+}
+.drama-editor.is-workspace.is-scene .drama-editor-text-settings textarea {
+    line-height: 1.75;
+    resize: none;
+}
+.drama-editor.is-workspace.is-scene .drama-cast-view-strip {
+    --drama-view-thumb-width: 112px;
+    --drama-view-thumb-height: 63px;
+}
+.drama-editor.is-workspace.is-scene .drama-cast-view-strip > button:is([role="tab"], .drama-cast-add-tile) {
+    flex: 0 0 136px;
+    min-height: 88px;
+    aspect-ratio: auto;
+    align-self: stretch;
+    grid-template-columns: minmax(0, 1fr);
+}
+.drama-editor.is-workspace.is-scene .drama-cast-view-strip strong {
+    max-width: 100%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.drama-editor.is-workspace.is-scene .drama-editor-extras > .drama-editor-note {
+    margin: 0;
+}
+@media (min-width: 1001px) {
+    .drama-editor.is-workspace.is-scene {
+        grid-template-rows: minmax(210px, 1fr) auto auto clamp(190px, 26dvh, 250px);
+    }
+    .drama-editor.is-workspace.is-scene > .drama-editor-extras {
+        gap: var(--space-2);
+        padding-block: var(--space-3);
+    }
+}
+@media (min-width: 641px) and (max-width: 1199px) {
+    .drama-editor.is-workspace.is-split-editor .drama-editor-main-actions {
+        display: none;
+    }
+    .drama-editor.is-workspace.is-split-editor .drama-editor-more-actions {
+        display: inline-flex;
+    }
+}
 @media (max-width: 1000px) {
     .drama-editor.is-workspace,
-    .drama-editor.is-workspace.is-character {
+    .drama-editor.is-workspace.is-split-editor {
         height: auto;
         grid-template-columns: minmax(240px, 1fr) minmax(0, 1.3fr);
-        grid-template-rows: clamp(240px, 41vw, 410px) max-content minmax(140px, 1fr) auto;
-        grid-template-areas: "settings preview" "settings feedback" "settings extras" "history history";
+        grid-template-rows: clamp(240px, 41vw, 410px) auto max-content minmax(140px, 1fr) auto;
+        grid-template-areas: "settings preview" "settings actions" "settings feedback" "settings extras" "history history";
     }
 
     .drama-editor.is-workspace > .drama-editor-preview {
@@ -444,22 +560,22 @@
         aspect-ratio: auto;
     }
 
-    .drama-editor.is-workspace.is-character > .drama-editor-settings {
+    .drama-editor.is-workspace.is-split-editor > .drama-editor-settings {
         display: grid;
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: none;
         padding: var(--space-3);
     }
 
-    .drama-editor.is-workspace.is-character .drama-editor-text-settings,
-    .drama-editor.is-workspace.is-character .drama-editor-image-settings {
+    .drama-editor.is-workspace.is-split-editor .drama-editor-text-settings,
+    .drama-editor.is-workspace.is-split-editor .drama-editor-image-settings {
         padding: 0;
         overflow: visible;
         border-left: 0;
     }
 
-    .drama-editor.is-workspace.is-character .drama-editor-settings > .drama-editor-row,
-    .drama-editor.is-workspace.is-character .drama-editor-assistance {
+    .drama-editor.is-workspace.is-split-editor .drama-editor-settings > .drama-editor-row,
+    .drama-editor.is-workspace.is-split-editor .drama-editor-assistance {
         padding-inline: 0;
     }
 
@@ -478,12 +594,15 @@
 
 @media (max-width: 640px) {
     .drama-editor.is-workspace,
-    .drama-editor.is-workspace.is-character {
+    .drama-editor.is-workspace.is-split-editor {
         grid-template-columns: minmax(0, 1fr);
-        grid-template-rows: clamp(240px, 68vw, 420px) auto auto auto auto;
-        grid-template-areas: "preview" "feedback" "extras" "settings" "history";
+        grid-template-rows: clamp(240px, 68vw, 420px) auto auto auto auto auto;
+        grid-template-areas: "preview" "actions" "feedback" "extras" "settings" "history";
     }
 
+    .drama-editor.is-workspace.is-split-editor {
+        grid-template-areas: "preview" "actions" "feedback" "settings" "extras" "history";
+    }
     .drama-editor.is-workspace .drama-editor-main-actions {
         display: none;
     }

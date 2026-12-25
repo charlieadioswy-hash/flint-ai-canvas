@@ -261,6 +261,9 @@ func TestDramaCastAssistanceImageReverseRequiresOwnedImageAndVision(t *testing.T
 		t.Fatal(err)
 	}
 	stored, _ := s.repo.Task(task.ID)
+	if !strings.Contains(stored.InputJSON, `"thinkingLevel":"off"`) {
+		t.Fatal("image prompt should request the lowest thinking level")
+	}
 	if !strings.Contains(stored.InputJSON, "resource:assist-image") || strings.Contains(stored.InputJSON, "assist-private") {
 		t.Fatalf("real source missing: %s", stored.InputJSON)
 	}

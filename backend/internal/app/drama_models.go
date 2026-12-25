@@ -750,6 +750,10 @@ func (s *Service) quoteDramaChoice(userID string, choice DramaModelChoice, inten
 	if err != nil || quote == nil {
 		return 0, false
 	}
+	quote, err = s.dramaChargeQuote(quote)
+	if err != nil {
+		return 0, false
+	}
 	return quote.AmountMicrocredits, true
 }
 
@@ -875,6 +879,13 @@ func (s *Service) EstimateDrama(userID string, req DramaEstimateRequest) (DramaE
 	// 上限包含失败重试与返工的余量。
 	estimate.MaxMicrocredits = (baseTotal + int64(estimate.Videos)*maxVideoCost) * 14 / 10
 	estimate.SampleMicrocredit = sample
+	enabled, err := s.FeatureEnabled(FeatureCredits)
+	if err != nil {
+		return DramaEstimate{}, err
+	}
+	if !enabled {
+		estimate.MinMicrocredits, estimate.MaxMicrocredits, estimate.SampleMicrocredit = 0, 0, 0
+	}
 	notes := []string{}
 	if !(okText && okImage && okVideo) {
 		notes = append(notes, "部分模型暂无报价，费用按已知部分估算")

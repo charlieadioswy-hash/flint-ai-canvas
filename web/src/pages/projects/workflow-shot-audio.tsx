@@ -1,3 +1,4 @@
+import { generationReason } from "./workflow-generation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Input, Select } from "antd";
@@ -6,7 +7,6 @@ import { ModelPicker } from "@/components/model-picker";
 import { audioVoiceOptionsForConfig } from "@/lib/audio-generation";
 import { audioFileExtension } from "@/lib/character-voice-formats";
 import { createClientUUID } from "@/lib/client-id";
-import { formatDramaCredits } from "@/lib/drama/drama-format";
 import { dramaChoiceToModel, modelToDramaChoice } from "@/lib/drama/model-choice";
 import type { DramaShot } from "@/services/api/drama";
 import {
@@ -263,7 +263,7 @@ export function WorkflowShotAudioEditor({ projectId, shot, userId, onChanged, on
                 </div>
                 {quote || pending ? (
                     <div role="status">
-                        {pending ? "提交结果待确认，将复用原提交标识。" : quote?.preview.reason || `${quote?.preview.estimated ? "预估" : "本次"} ${formatDramaCredits(quote?.preview.amountMicrocredits || 0)} 积分`}
+                        {pending ? "提交结果待确认，将复用原提交标识。" : generationReason(quote?.preview.reason) || "确认后生成。"}
                         {pending || quote?.preview.ready ? (
                             <Button type="primary" disabled={Boolean(busy) || (!pending && (!quote?.preview.priced || stale))} onClick={() => void execute()}>
                                 {pending ? "核对音频提交结果" : "确认生成镜头音频"}

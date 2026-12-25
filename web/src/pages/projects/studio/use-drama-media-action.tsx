@@ -63,7 +63,7 @@ type Operation = { entry: Prepared; pendingVideo: PendingVideo | null; open: boo
 const CLOSED: DramaMediaActionState = { open: false, request: null, preview: null, loading: false, submitting: false, submitted: false, queued: 0, pendingVideo: null };
 const PENDING_RECEIPT_NOTICE = "提交结果待核对，请查看制作队列，避免重复生成。";
 const CONDITIONS_CHANGED_NOTICE = "条件或费用已变化，请查看最新结果后重新确认";
-const INLINE_QUOTE_CHANGED_NOTICE = "生成条件或费用已更新，请查看按钮上的最新积分后再点击。";
+const INLINE_QUOTE_CHANGED_NOTICE = "生成条件或费用已更新，请确认设置后重新生成。";
 const accountKey = () => JSON.stringify([getActiveUserScope(), useUserStore.getState().user?.id ?? null]);
 function payload(request: DramaMediaActionTarget, fresh = false): DramaStudioActionRequest {
     const { episodeNumber: _episodeNumber, segmentTitle: _segmentTitle, ...input } = request;

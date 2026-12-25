@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
-import { dramaStudioPath, isAdvancedDramaStudio } from "@/pages/projects/studio/studio-route";
+import { advancedBackTarget, dramaStudioPath, isAdvancedDramaStudio } from "@/pages/projects/studio/studio-route";
 
 test("默认简易，既有详细面板深链保留详细模式，显式模式优先", () => {
     expect(isAdvancedDramaStudio(new URLSearchParams())).toBe(false);
@@ -29,3 +29,11 @@ test("详细台导航与段资产弹窗保留模式、定位并正确刷新", ()
     expect(output).toContain("14 pass");
     expect(output).toContain("0 fail");
 }, 20_000);
+
+test("详细制作台先退出编辑，再回到制作台或原步骤", () => {
+    const back = (query: string) => advancedBackTarget("p", "e", new URLSearchParams(query)).to;
+    expect(back("mode=advanced&segment=1&shot=s&edit=prompt")).toBe("?mode=advanced");
+    expect(back("mode=advanced&view=cast&cast=c")).toBe("?mode=advanced");
+    expect(back("mode=advanced&step=assets")).toBe("/projects/p/e/e?mode=simple&step=assets");
+    expect(back("mode=advanced")).toBe("/projects/p/guide?manage=episodes");
+});

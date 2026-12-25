@@ -1,3 +1,4 @@
+import { generationReason } from "../workflow-generation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -27,7 +28,6 @@ import { useUserStore } from "@/stores/use-user-store";
 
 import { DramaModelPicker, useDramaModelCatalog } from "../drama-model-picker";
 import { MediaThumb } from "../drama-shared";
-import { generationLabel } from "../workflow-generation";
 import { useCastHistoryDrag, type CastHistoryImage } from "./cast-history-drag";
 import { CastLibraryPicker } from "./cast-library-picker";
 import { readCastImageOptions, resolveCastImageSpecifications } from "./cast-image-options";
@@ -753,7 +753,7 @@ function CastViewGenerationButton({
     const stale = Boolean(preview && (preview.revision !== revision || preview.viewRevision !== row.revision));
     const quoting = enabled && (quote.isPending || quote.isFetching);
     const ready = enabled && !quoting && !quote.isError && !stale && preview?.ready && preview.priced && Boolean(preview.confirmationToken);
-    const reason = quote.isError ? "报价读取失败，请重新进入后再试" : stale ? "作品配置已更新，正在更新报价" : preview && !preview.ready ? preview.reason || "当前无法生成" : preview && !preview.priced ? "当前参数暂无有效报价" : "";
+    const reason = quote.isError ? "报价读取失败，请重新进入后再试" : stale ? "作品配置已更新，正在更新报价" : preview && !preview.ready ? generationReason(preview.reason) || "当前无法生成" : preview && !preview.priced ? "当前参数暂无有效报价" : "";
     return (
         <span className="drama-cast-view-generation">
             <Button
@@ -770,7 +770,7 @@ function CastViewGenerationButton({
                     });
                 }}
             >
-                {generationLabel("生成图片", preview, quoting)}
+                生成图片
             </Button>
             {reason ? <small role="status">{reason}</small> : null}
         </span>
@@ -866,7 +866,7 @@ function CastViewEditor({
           : quoteVersionStale
             ? "版本已有更新，请刷新或重新打开后再生成"
             : quote.data && (!quote.data.ready || !quote.data.priced)
-              ? quote.data.reason || "当前参数暂无有效报价"
+              ? generationReason(quote.data.reason) || "当前参数暂无有效报价"
               : "";
     const settings = episodeId ? episodeSettings.data?.settings : summary.data?.production.settings;
     const { effectiveModel, inheritedRatio, inheritedResolution, defaultResolution, ratios, resolutions } = resolveCastImageSpecifications(
@@ -945,7 +945,7 @@ function CastViewEditor({
                 preview = await preflightDramaCastView(projectId, cast.id, saved.id, { viewRevision: saved.revision, ...(episodeId ? { episodeId } : {}) });
                 if (!operation.isCurrent(ticket)) return;
                 if (!preview.ready || !preview.priced || preview.amountMicrocredits !== displayed.amountMicrocredits || !displayed.scopeHash || preview.scopeHash !== displayed.scopeHash) {
-                    await onSaved(saved, preview.reason || "报价或生成配置已更新，请核对更新后的按钮后再次生成", true);
+                    await onSaved(saved, generationReason(preview.reason) || "报价或生成配置已更新，请确认设置后重新生成", true);
                     return;
                 }
             }
@@ -993,7 +993,7 @@ function CastViewEditor({
     );
     const generateButton = (
         <Button className="drama-editor-generate" type="primary" icon={slots ? <RefreshCw className="size-4" /> : undefined} loading={saving || quotePending} disabled={!quoteReady} onClick={() => void generate()}>
-            {generationLabel("生成图片", quote.data, quotePending)}
+            生成图片
         </Button>
     );
     return (

@@ -250,9 +250,13 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 	if err != nil || quote == nil {
 		return blocked("当前文字任务无法取得有效报价")
 	}
+	quote, err = s.dramaChargeQuote(quote)
+	if err != nil {
+		return plan, err
+	}
 	maxShots := production.MaxScriptShots - len(shots) + len(group)
 	canRetry := maxShots > req.TargetShotCount && quote.AmountMicrocredits <= math.MaxInt64/2
-	if p.BudgetMicrocredits > 0 {
+	if quote.AmountMicrocredits > 0 && p.BudgetMicrocredits > 0 {
 		totals, err := dramaBillingTotals(repo, p)
 		if err != nil {
 			return plan, err

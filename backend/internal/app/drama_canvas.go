@@ -683,8 +683,9 @@ func (s *Service) dramaTotalSpent(production *model.DramaProduction) (int64, err
 }
 
 func (s *Service) dramaBudgetExhausted(production *model.DramaProduction) (bool, error) {
-	if production.BudgetMicrocredits <= 0 {
-		return false, nil
+	enabled, err := s.dramaBudgetEnabled(production.BudgetMicrocredits)
+	if err != nil || !enabled {
+		return false, err
 	}
 	spent, err := s.dramaTotalSpent(production)
 	if err != nil {

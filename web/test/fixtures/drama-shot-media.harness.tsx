@@ -526,7 +526,7 @@ function button(host: HTMLElement, text: string) {
 async function waitPrice(host: HTMLElement) {
     for (let attempt = 0; attempt < 80; attempt++) {
         const generate = host.querySelector<HTMLButtonElement>(".drama-shot-media-generate");
-        if (generate?.textContent?.includes("积分") && !generate.disabled) return;
+        if (generate && !generate.disabled) return;
         await act(settle);
     }
     throw new Error(`报价尚未就绪: ${host.textContent}`);
@@ -614,11 +614,11 @@ test("镜头配置自动同步并重新计价，单击以真实镜头和单次�
         expect(saves).toHaveLength(1);
         expect(draftChecks.at(-1)).toMatchObject({ expectedRevision: 4, config: { prompt: "修改后的镜头提示词" } });
         expect(executions).toHaveLength(0);
-        expect(view.host.textContent).toContain("生成图片 - 1积分");
+        expect(view.host.textContent).toContain("生成图片");
         expect(view.host.textContent).not.toContain("确认生成");
         expect(view.host.textContent).not.toContain("保存配置");
         await act(async () => {
-            const confirm = button(view.host, "生成图片 - 1积分");
+            const confirm = button(view.host, "生成图片");
             confirm.click();
             confirm.click();
             await settle();
@@ -960,12 +960,12 @@ test("旧模型目录中的时长档位不盖过服务端值，预检时长变�
         expect(duration()).toBe("12");
         expect(draftChecks.at(-1)?.config.seconds).toBe(12);
         preflightConfig = (config) => ({ ...config, seconds: 13 });
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(checks).toHaveLength(1);
         expect(executions).toHaveLength(0);
         expect(duration()).toBe("13");
         await waitPrice(view.host);
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(checks).toHaveLength(2);
         expect(executions).toHaveLength(1);
         expect(saves).toHaveLength(0);
@@ -979,7 +979,7 @@ test("回执不确定保留提交标识并阻止关闭，版本变化仍能核�
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         await rejectExecution(new Error("连接中断"));
         const original = structuredClone(executions[0].input);
         expect(button(view.host, "关闭媒体").disabled).toBe(true);
@@ -1001,7 +1001,7 @@ test("回执不确定保留提交标识并阻止关闭，版本变化仍能核�
 test("生成提交与回执不确定向主壳报告普通忙状态，核对仍复用同次提交", async () => {
     const view = await mount();
     try {
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         expect(editingStates.at(-1)).toEqual({ dirty: false, busy: true, automatic: false });
         await rejectExecution(new Error("连接中断"));
         expect(editingStates.at(-1)).toEqual({ dirty: false, busy: true, automatic: false });
@@ -1019,13 +1019,13 @@ test("明确拒绝释放编辑锁，重新预检使用新的提交标识", async
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         await rejectExecution(new ApiError("报价已变化", { status: 409 }));
         expect(view.host.textContent).toContain("报价已变化");
         expect(view.host.textContent).not.toContain("核对提交结果");
         expect(button(view.host, "关闭媒体").disabled).toBe(false);
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         expect(executions[1].input.clientOperationId).not.toBe(executions[0].input.clientOperationId);
         await resolveExecution();
     } finally {
@@ -1037,7 +1037,7 @@ test("已收到任务回执而刷新失败时保留入队提示，不提供重�
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         readsFail = true;
         await resolveExecution();
         expect(view.host.textContent).toContain("已提交镜头图片");
@@ -1054,7 +1054,7 @@ test("已收到任务回执而刷新失败时保留入队提示，不提供重�
 test("单镜视频首次刷新失败后同步真实任务版本，完成后恢复生成按钮", async () => {
     const view = await mount(true, undefined, "video");
     try {
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(button(view.host, "提交中…").disabled).toBe(true);
         readsFail = true;
         await resolveExecution();
@@ -1071,7 +1071,7 @@ test("单镜视频首次刷新失败后同步真实任务版本，完成后恢�
             if (status === "running") expect(button(view.host, "生成中").disabled).toBe(true);
         }
         await waitPrice(view.host);
-        expect(button(view.host, "生成视频 - 1积分").disabled).toBe(false);
+        expect(button(view.host, "生成视频").disabled).toBe(false);
         expect(view.host.textContent).not.toContain("最新进度暂未刷新");
         expect(draftChecks.at(-1)?.expectedRevision).toBe(server.video.revision);
         expect(executions).toHaveLength(1);
@@ -1138,7 +1138,7 @@ test("已提交的视频状态读取卡住时解除编辑器提交锁，下一�
     const view = await mount(true, undefined, "video");
     const firstRead = deferred<void>();
     try {
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         nextMediaRead = firstRead;
         await resolveExecution();
         expect(nextMediaRead).toBeUndefined();
@@ -1151,7 +1151,7 @@ test("已提交的视频状态读取卡住时解除编辑器提交锁，下一�
             await settle();
         });
         await waitPrice(view.host);
-        expect(button(view.host, "生成视频 - 1积分").disabled).toBe(false);
+        expect(button(view.host, "生成视频").disabled).toBe(false);
         expect(executions).toHaveLength(1);
     } finally {
         firstRead.resolve(undefined);
@@ -1195,7 +1195,7 @@ test("从图片切换到缺图的文生视频，展示参考内容并允许生�
         expect(button(view.host, "视频").getAttribute("aria-pressed")).toBe("true");
         expect(view.host.querySelector(".shot-reference-card.is-missing")?.textContent).toContain("缺少参考图钥匙");
         expect(view.host.querySelector(".shot-reference-grid img")?.getAttribute("data-resource")).toBe(characterReference.resourceId);
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(executions).toHaveLength(1);
         await resolveExecution();
     } finally {
@@ -1238,7 +1238,7 @@ test("参考生视频缺图可保存提示词，移除缺图引用后按原序�
         expect(server.video.config.referenceResourceIds).toEqual([characterReference.resourceId, sceneReference.resourceId]);
         expect(server.video.config.referenceSubjects).toEqual({ [characterReference.resourceId]: characterReference.assetId, [sceneReference.resourceId]: sceneReference.assetId });
         expect(deletions).toHaveLength(0);
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(executions).toHaveLength(1);
         await resolveExecution();
     } finally {
@@ -1258,7 +1258,7 @@ test("参考生视频报价就绪后引用失效，预检更新缺图状态并�
     );
     try {
         preflightConfig = (config) => ({ ...config, referenceSlots: [{ ...keyReference, previousResourceId: "key-current" }, characterReference], referenceResourceIds: [characterReference.resourceId] });
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(checks).toHaveLength(1);
         expect(executions).toHaveLength(0);
         expect(view.host.querySelector(".shot-reference-card.is-missing")?.textContent).toContain("缺少参考图钥匙");
@@ -1495,7 +1495,7 @@ test("重开旧的混合首尾帧配置会自动清理隐藏参考图，再点�
         await click(view.host, "首尾帧");
         for (let i = 0; i < 40; i++) await act(settle);
         expect(saves).toHaveLength(1);
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(executions).toHaveLength(1);
         expect(executions[0].input.expectedRevision).toBe(4);
         expect(deletions).toHaveLength(0);
@@ -2036,7 +2036,7 @@ test("切换作品后迟到提交不操作新作品或触发刷新", async () =>
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         await view.rerender("project-b");
         await resolveExecution();
         expect(changed).toBe(0);
@@ -2188,7 +2188,7 @@ test("镜头页面提交期间禁止同段切镜且不触发重复确认或生�
     const view = await mount(true);
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         const next = view.host.querySelector<HTMLButtonElement>("[aria-label='切换分镜 3']")!;
         expect(next.disabled).toBe(true);
         await act(async () => next.click());
@@ -2205,12 +2205,12 @@ test("最新报价变价先更新按钮，第二次点击才按已展示新价�
     const view = await mount();
     try {
         nextPreflightAmount = 2_000_000;
-        await click(view.host, "生成图片 - 1积分");
+        await click(view.host, "生成图片");
         expect(executions).toHaveLength(0);
         expect(view.host.textContent).toContain("费用或生成范围已更新");
         await waitPrice(view.host);
-        expect(view.host.textContent).toContain("生成图片 - 2积分");
-        await click(view.host, "生成图片 - 2积分");
+        expect(view.host.textContent).toContain("生成图片");
+        await click(view.host, "生成图片");
         expect(executions).toHaveLength(1);
         expect(confirmations).toHaveLength(0);
         await resolveExecution();
@@ -2235,7 +2235,7 @@ test("报价阻断或读取失败不影响配置自动同步，也不自动生�
         quoteFailure = "报价服务暂不可用";
         await prompt(view.host, "另一个未保存草稿");
         for (let i = 0; i < 75 && !view.host.textContent?.includes("报价服务暂不可用"); i++) await act(settle);
-        expect(view.host.textContent).toContain("生成图片 - 暂无报价");
+        expect(view.host.textContent).toContain("生成图片");
         expect(view.host.textContent).toContain("报价服务暂不可用");
         expect(view.host.querySelector<HTMLButtonElement>(".drama-shot-media-generate")!.disabled).toBe(true);
         expect(saves).toHaveLength(2);
@@ -2267,7 +2267,7 @@ test("只读报价补齐自动视频稿后同步显示，不写配置或重复�
         expect(draftChecks).toHaveLength(1);
         expect(saves).toHaveLength(0);
         expect(editingStates.at(-1)?.dirty).toBe(false);
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(checks).toHaveLength(1);
         expect(executions).toHaveLength(1);
         expect(confirmations).toHaveLength(0);
@@ -2281,7 +2281,7 @@ test("重新预检发现自动稿更新时先同步编辑框和报价，再次�
     const view = await mount(false, undefined, "video");
     try {
         preflightConfig = (config) => ({ ...config, prompt: "段落上下文更新后的完整视频稿", promptSourceHash: "updated-prompt" });
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(executions).toHaveLength(0);
         expect(view.host.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe("段落上下文更新后的完整视频稿");
         expect(view.host.textContent).toContain("费用或生成范围已更新");
@@ -2290,7 +2290,7 @@ test("重新预检发现自动稿更新时先同步编辑框和报价，再次�
         expect(draftChecks).toHaveLength(1);
         expect(saves).toHaveLength(0);
         expect(editingStates.at(-1)?.dirty).toBe(false);
-        await click(view.host, "生成视频 - 1积分");
+        await click(view.host, "生成视频");
         expect(executions).toHaveLength(1);
         expect(confirmations).toHaveLength(0);
         await resolveExecution();
@@ -2356,7 +2356,7 @@ test("手工稿的空来源标记在报价刷新与自动保存中保留，报�
         await click(view.host, "图片");
         await click(view.host, "视频");
         await waitPrice(view.host);
-        expect(view.host.textContent).toContain("生成视频 - 2积分");
+        expect(view.host.textContent).toContain("生成视频");
         expect(saves).toHaveLength(1);
     } finally {
         await view.close();

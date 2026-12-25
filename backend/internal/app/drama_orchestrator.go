@@ -1109,7 +1109,11 @@ func (r *dramaRun) dispatchJobs(queued []model.DramaJob) error {
 	// 预算按订单口径保守判断：流水线与画布精修的实收加上所有未结算订单的冻结额。每轮只汇总一次，
 	// 本轮新提交任务的冻结额逐项累加；同时把流水线实收回写到 spent_microcredits 缓存。
 	var committed int64
-	budgeted := r.production.BudgetMicrocredits > 0 && slices.ContainsFunc(queued, func(job model.DramaJob) bool {
+	budgeted, err := r.s.dramaBudgetEnabled(r.production.BudgetMicrocredits)
+	if err != nil {
+		return err
+	}
+	budgeted = budgeted && slices.ContainsFunc(queued, func(job model.DramaJob) bool {
 		return dramaDispatchPool(job.Kind) != dramaPoolRender
 	})
 	if budgeted {

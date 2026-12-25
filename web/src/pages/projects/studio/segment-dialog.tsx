@@ -265,7 +265,7 @@ export function SegmentDialog({
                                             <span>重新处理只针对这条已生成的视频，不会重新生成或扣费。</span>
                                             <div className="drama-sd-error-actions">
                                                 <Button size="small" icon={<RotateCcw className="size-3.5" />} loading={reprocessing} disabled={busy} onClick={() => onReprocess(segment)}>
-                                                    重新处理视频 - 0积分
+                                                    重新处理视频
                                                 </Button>
                                             </div>
                                         </>

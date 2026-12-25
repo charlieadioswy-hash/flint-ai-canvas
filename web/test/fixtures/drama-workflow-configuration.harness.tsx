@@ -112,15 +112,15 @@ function parameterSections(host: HTMLElement) {
     if (!summary) throw new Error("未找到制作参数区域");
     const parameters = summary.parentElement as HTMLDetailsElement;
     const advancedSummary = [...parameters.querySelectorAll<HTMLElement>("details > summary")].find((item) => item.textContent?.trim() === "更多参数");
-    if (!advancedSummary) throw new Error("未找到更多参数区域");
-    return [parameters, advancedSummary.parentElement as HTMLDetailsElement];
+    expect(advancedSummary).toBeUndefined();
+    return [parameters];
 }
 afterAll(() => browser.happyDOM.abort());
 
 test("画幅错误自动展开外层但保留原焦点，用户定位后才聚焦画幅", async () => {
     const view = await mount(baseSettings, { videoRatios: ["16:9"] });
     try {
-        expect(parameterSections(view.host).map((item) => item.open)).toEqual([true, false]);
+        expect(parameterSections(view.host).map((item) => item.open)).toEqual([true]);
         expect(view.host.textContent).toContain("分集与预算参考时长");
         expect(view.host.querySelector("input[aria-label='分集与预算参考时长']")).not.toBeNull();
         expect(document.activeElement).toBe(view.sentinel);
@@ -135,7 +135,7 @@ test("画幅错误自动展开外层但保留原焦点，用户定位后才聚�
 test("逐镜视频模型缺少尾帧能力时不触发配置错误", async () => {
     const view = await mount({ ...baseSettings, videoContinuity: "tail_frame" }, { tailFrameChain: false });
     try {
-        expect(parameterSections(view.host).map((item) => item.open)).toEqual([false, false]);
+        expect(parameterSections(view.host).map((item) => item.open)).toEqual([false]);
         expect(document.activeElement).toBe(view.sentinel);
         const alert = [...view.host.querySelectorAll('[role="alert"]')].find((item) => item.textContent?.includes("尾帧续接"));
         expect(alert).toBeUndefined();
@@ -148,7 +148,7 @@ test("逐镜视频模型缺少尾帧能力时不触发配置错误", async () =>
 test("分辨率错误只展开外层，错误旁定位到对应分辨率控件", async () => {
     const view = await mount({ ...baseSettings, videoResolution: "1080p" }, {});
     try {
-        expect(parameterSections(view.host).map((item) => item.open)).toEqual([true, false]);
+        expect(parameterSections(view.host).map((item) => item.open)).toEqual([true]);
         expect(document.activeElement).toBe(view.sentinel);
         const alert = [...view.host.querySelectorAll('[role="alert"]')].find((item) => item.textContent?.includes("分辨率"));
         await click(alert!.querySelector<HTMLButtonElement>("button")!);
@@ -158,26 +158,14 @@ test("分辨率错误只展开外层，错误旁定位到对应分辨率控件",
     }
 });
 
-test("文字步骤按各自模型预选具体最高档，显式的模型默认档可选", async () => {
+test("制作参数隐藏高级项并保留原有分步设置", async () => {
     const view = await mount({ ...baseSettings, models: { ...baseSettings.models, text: textModel, scriptText: scriptModel }, textThinking: { plan: "auto", script: "high", prompt: "off" } }, {}, false, "episode");
     try {
-        const [parameters, advanced] = parameterSections(view.host);
+        const [parameters] = parameterSections(view.host);
         await click(parameters.querySelector<HTMLElement>("summary")!);
-        await click(advanced.querySelector<HTMLElement>("summary")!);
-        const select = (step: string) => advanced.querySelector<HTMLSelectElement>(`select[aria-label="${step}思考等级"]`)!;
-        const plan = select("分集规划");
-        const script = select("分镜拆分");
-        expect([plan.value, select("资产提取").value, script.value, select("视频提示词").value]).toEqual(["auto", "high", "max", "off"]);
-        expect(script.selectedOptions[0]?.textContent).toBe("极限");
-        expect(Array.from(script.options, (option) => option.value)).toEqual(["auto", "low", "max", "deep"]);
-        const choose = async (field: HTMLSelectElement, value: string) => {
-            await act(async () => {
-                field.value = value;
-                field.dispatchEvent(new Event("change", { bubbles: true }));
-            });
-        };
-        await choose(script, "auto");
-        expect(JSON.parse(JSON.stringify(view.changes.at(-1)?.textThinking))).toEqual({ plan: "auto", script: "auto", prompt: "off" });
+        expect(parameters.textContent).toContain("文本模型");
+        expect(parameters.textContent).not.toContain("思考等级");
+        expect(view.changes).toHaveLength(0);
     } finally {
         await view.close();
     }
@@ -190,7 +178,7 @@ test("本集对白语言置顶且制作参数默认收起，完整长提示词�
         const [parameters] = parameterSections(view.host);
         expect(parameters.textContent).not.toContain("分集与预算参考时长");
         expect(parameters.textContent).not.toContain("单集参考时长");
-        expect(parameterSections(view.host).map((item) => item.open)).toEqual([false, false]);
+        expect(parameterSections(view.host).map((item) => item.open)).toEqual([false]);
         expect(view.host.textContent).not.toContain("绘图配置（本集）");
         expect(view.host.textContent).not.toContain("绘图配置（作品）");
         const language = view.host.querySelector<HTMLSelectElement>('[aria-label="对白语言"]')!;

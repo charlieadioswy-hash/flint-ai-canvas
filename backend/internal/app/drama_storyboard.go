@@ -387,8 +387,12 @@ func (s *Service) prepareDramaStoryboardBoard(repo *repository.Repository, userI
 	if err != nil || quote == nil {
 		return blocked("故事板参数无法取得有效报价")
 	}
+	quote, err = s.dramaChargeQuote(quote)
+	if err != nil {
+		return plan, err
+	}
 	plan.view.Priced, plan.view.AmountMicrocredits, plan.view.Estimated = true, quote.AmountMicrocredits, quote.Estimated
-	if p.BudgetMicrocredits > 0 {
+	if quote.AmountMicrocredits > 0 && p.BudgetMicrocredits > 0 {
 		totals, err := repo.DramaBillingTotals(userID, []string{projectID})
 		if err != nil {
 			return plan, err

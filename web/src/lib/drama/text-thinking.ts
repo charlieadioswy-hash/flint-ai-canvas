@@ -26,8 +26,8 @@ export function dramaTextThinkingLevels(step: DramaTextStep, models: Partial<Dra
 
 export function resolveDramaTextThinkingLevel(saved: ThinkingRequest | undefined, levels: ThinkingLevel[] | undefined): ThinkingRequest | undefined {
     if (!levels || saved === "auto" || saved === "deep" || (saved && levels.includes(saved))) return saved;
-    if (saved === "off" && levels.length) return levels[0];
-    return levels.at(-1) ?? "auto";
+    // 没有共同档位时，由服务端按实际线路把 off 解析为该模型支持的最低档。
+    return levels[0] ?? "off";
 }
 
 /** 保存编辑器所显示的具体档位。 */

@@ -306,7 +306,7 @@ func (s *Service) prepareDramaStudioActionWithOptions(repo *repository.Repositor
 		if s.dramaTaskHook == nil && !v.Priced {
 			blocked("当前模型无法报价，请检查模型与计费配置")
 		}
-		if v.Priced {
+		if v.Priced && v.AmountMicrocredits > 0 {
 			account, err := repo.CreditAccount(userID)
 			if err != nil {
 				return plan, err

@@ -1,3 +1,4 @@
+import { generationReason } from "./workflow-generation";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Checkbox, Input, Select } from "antd";
@@ -29,7 +30,6 @@ import { useUserStore } from "@/stores/use-user-store";
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
 import { MediaThumb } from "./drama-shared";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
-import { generationLabel } from "./workflow-generation";
 import "./workflow-storyboard.css";
 
 type Props = { open: boolean; projectId: string; shots: DramaShot[]; referenceResourceIds?: string[]; title?: string; onClose: () => void };
@@ -460,12 +460,12 @@ function StoryboardSession({ projectId, shots, referenceResourceIds = [], title 
                                 loading={busy === "execute"}
                                 onClick={() => void execute()}
                             >
-                                {quote?.uncertain ? "核对故事板提交" : generationLabel("生成图片", displayedPrice, canGenerate && pricing === draftKey)}
+                                {quote?.uncertain ? "核对故事板提交" : "生成图片"}
                             </Button>
                         ) : null}
                         {!boardId && !selected.length ? <p role="status">请选择至少一个镜头。</p> : null}
                         {quote?.uncertain ? <p role="status">回执未确认，核对会复用本次提交标识。</p> : null}
-                        {displayedPrice && (!displayedPrice.ready || !displayedPrice.priced) ? <p role="status">{displayedPrice.reason || "当前参数暂无法取得报价，请调整配置。"}</p> : null}
+                        {displayedPrice && (!displayedPrice.ready || !displayedPrice.priced) ? <p role="status">{generationReason(displayedPrice.reason) || "当前参数暂无法取得报价，请调整配置。"}</p> : null}
                         {priceError?.key === draftKey ? <p role="alert">{priceError.message}</p> : null}
                     </section>
                     <section className="drama-storyboard-output" aria-label="故事板原图与真实裁片">

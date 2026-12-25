@@ -40,8 +40,8 @@ function summary({ settings, budgetMicrocredits }: DramaSettingsSnapshot) {
     const models: Record<string, string> = {};
     for (const step of Object.keys(stepLabels) as Array<keyof typeof stepLabels>) {
         skills[`${stepLabels[step]}技能`] = skillText(settings[`${step}Skill`]);
-        const level = settings.textThinking?.[step]?.trim() || "auto";
-        thinking[`${stepLabels[step]}思考等级`] = THINKING_REQUEST_OPTIONS.find(({ value }) => value === level)!.label;
+        const level = settings.textThinking?.[step]?.trim();
+        thinking[`${stepLabels[step]}思考等级`] = level ? THINKING_REQUEST_OPTIONS.find(({ value }) => value === level)!.label : "最低档";
     }
     for (const key of Object.keys(modelLabels) as Array<keyof typeof modelLabels>) models[`${modelLabels[key]}模型`] = modelText(settings.models[key]);
     const unit = (value: number | undefined, suffix: string) => (value === undefined ? "使用预设" : `${value} ${suffix}`);

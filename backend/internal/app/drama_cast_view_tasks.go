@@ -185,21 +185,27 @@ func (s *Service) prepareDramaCastViewWithDraft(repo *repository.Repository, use
 	if err != nil || quote == nil {
 		return block("当前视图参数无法取得有效报价")
 	}
-	plan.view.AmountMicrocredits, plan.view.Priced, plan.view.Estimated = quote.AmountMicrocredits, true, quote.Estimated
-	account, err := repo.CreditAccount(userID)
+	quote, err = s.dramaChargeQuote(quote)
 	if err != nil {
 		return plan, err
 	}
-	if account.AvailableMicrocredits < quote.AmountMicrocredits {
-		return block("积分不足")
-	}
-	if p.BudgetMicrocredits > 0 {
-		totals, err := dramaBillingTotals(repo, p)
+	plan.view.AmountMicrocredits, plan.view.Priced, plan.view.Estimated = quote.AmountMicrocredits, true, quote.Estimated
+	if quote.AmountMicrocredits > 0 {
+		account, err := repo.CreditAccount(userID)
 		if err != nil {
 			return plan, err
 		}
-		if totals.ChargedMicrocredits()+totals.HeldMicrocredits()+quote.AmountMicrocredits > p.BudgetMicrocredits {
-			return block("剩余制作预算不足")
+		if account.AvailableMicrocredits < quote.AmountMicrocredits {
+			return block("积分不足")
+		}
+		if p.BudgetMicrocredits > 0 {
+			totals, err := dramaBillingTotals(repo, p)
+			if err != nil {
+				return plan, err
+			}
+			if totals.ChargedMicrocredits()+totals.HeldMicrocredits()+quote.AmountMicrocredits > p.BudgetMicrocredits {
+				return block("剩余制作预算不足")
+			}
 		}
 	}
 	plan.view.Ready = true

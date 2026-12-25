@@ -189,7 +189,7 @@ test("新建九集原文全部进入报价与提交，点击第九集只切预�
         expect(saves[0].input.chapters).toHaveLength(9);
         expect(saves[0].input.selectedChapters).toBeUndefined();
         expect(saves[0].input.start).toBe(false);
-        expect(saves[0].input.settings?.textThinking).toEqual({ plan: "high", bible: "high", script: "high", prompt: "high" });
+        expect(saves[0].input.settings?.textThinking).toEqual({ plan: "off", bible: "off", script: "off", prompt: "off" });
     } finally {
         await view.close();
     }
@@ -324,7 +324,7 @@ test("旧草稿重新保存包含全部九集，并单独保存开头的参考�
         expect(saves[0].input.budgetMicrocredits).toBe(0);
         expect(saves[0].input.selectedChapters).toBeUndefined();
         expect(saves[0].input.start).toBe(false);
-        expect(saves[0].input.settings?.textThinking).toEqual({ plan: "auto", bible: "high", script: "max", prompt: "off" });
+        expect(saves[0].input.settings?.textThinking).toEqual({ plan: "auto", bible: "off", script: "off", prompt: "off" });
     } finally {
         draft = undefined;
         await view.close();

@@ -59,7 +59,7 @@ export function useCastImageQuote({
             JSON.stringify(accepted.items.map((view) => [view.targetId, view.amountMicrocredits])) !== JSON.stringify(fresh.items.map((view) => [view.targetId, view.amountMicrocredits]))
         ) {
             void query.refetch();
-            throw new Error(fresh.reason || "图片费用或生成范围已更新，请查看按钮上的最新积分后生成");
+            throw new Error(fresh.reason || "图片费用或生成范围已更新，请确认设置后重新生成");
         }
         return fresh;
     };

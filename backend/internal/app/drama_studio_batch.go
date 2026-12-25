@@ -224,7 +224,7 @@ func (s *Service) prepareDramaStudioBatch(repo *repository.Repository, userID, p
 	}
 	plan.propagateBlockedDependencies()
 	plan.summarize()
-	if plan.view.Counts["ready"] > 0 && plan.view.Priced {
+	if plan.view.Counts["ready"] > 0 && plan.view.Priced && plan.view.AmountMicrocredits > 0 {
 		account, err := repo.CreditAccount(userID)
 		if err != nil {
 			return plan, err

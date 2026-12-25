@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 
 import type { DramaGuideStep, DramaSummary } from "../src/services/api/drama";
-import { allowedWorkflowSteps, defaultWorkflowStep, episodeWorkflowEntryStep, EPISODE_WORKFLOW_STEPS, isWorkflowStepAllowed, resolveWorkflowStep, WORKFLOW_STEPS } from "../src/pages/projects/workflow-state";
+import { allowedWorkflowSteps, defaultWorkflowStep, episodeWorkflowEntryStep, EPISODE_WORKFLOW_STEPS, isWorkflowStepAllowed, resolveWorkflowStep, workflowBackTarget, WORKFLOW_STEPS } from "../src/pages/projects/workflow-state";
 
 function summary(guideStep: DramaGuideStep | "", chapterCount = 1): DramaSummary {
     return {
@@ -106,4 +106,24 @@ describe("短剧简易工作台步骤", () => {
         expect(resolveWorkflowStep(current, "preview", boarded.id)).toBe("preview");
         expect(resolveWorkflowStep(summary("configuring"), "assets", fresh.id)).toBe("review");
     });
+});
+
+test("各创作步骤按顺序返回，单集首步回分集管理", () => {
+    for (const single of [true, false]) {
+        const steps = single ? EPISODE_WORKFLOW_STEPS : WORKFLOW_STEPS;
+        steps.forEach(({ key }, i) => {
+            const params = new URLSearchParams({ step: key, segment: "7", shot: "old" });
+            const back = workflowBackTarget("p", params, key, single, false);
+            expect(back.to).toBe(i ? `?step=${steps[i - 1].key}` : single ? "/projects/p/guide?manage=episodes" : "/projects");
+            expect(params.get("shot")).toBe("old");
+        });
+    }
+});
+
+test("详情先返回当前集分镜，作品设置返回分集管理", () => {
+    for (const editor of ["media", "segment", "multi-shot"]) {
+        const params = new URLSearchParams({ step: "story", episode: "e", editor, media: "video", shot: "s", segment: "2" });
+        expect(workflowBackTarget("p", params, "story", false, false).to).toBe("?step=story&episode=e&segment=2");
+    }
+    expect(workflowBackTarget("p", new URLSearchParams("manage=assets"), "assets", false, true).to).toBe("/projects/p/guide?manage=episodes");
 });

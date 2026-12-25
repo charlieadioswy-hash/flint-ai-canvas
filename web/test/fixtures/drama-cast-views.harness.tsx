@@ -219,7 +219,7 @@ async function mount(options: { preserve?: boolean; rows?: CastView[]; cast?: Pa
     };
 }
 function generationButton(host: HTMLElement) {
-    return [...host.querySelectorAll<HTMLButtonElement>("button")].filter((item) => item.textContent?.startsWith("生成图片 - ")).at(-1)!;
+    return [...host.querySelectorAll<HTMLButtonElement>("button")].filter((item) => item.textContent?.startsWith("生成图片")).at(-1)!;
 }
 async function generate(host: HTMLElement) {
     for (let attempt = 0; attempt < 100 && (!generationButton(host) || generationButton(host).disabled); attempt++) await act(settle);
@@ -289,7 +289,7 @@ test("卡片自动报价后单击直接生成，使用返回的作品和视图�
     const ui = await mount({ rows: [view()] });
     expect(checks).toEqual([{ viewId: "view-a", action: { viewRevision: 1 } }]);
     expect(executions).toHaveLength(0);
-    expect(generationButton(ui.host).textContent).toBe("生成图片 - 2积分");
+    expect(generationButton(ui.host).textContent).toBe("生成图片");
     await generate(ui.host);
     expect(confirmations).toHaveLength(0);
     expect(executions).toHaveLength(1);
@@ -344,8 +344,8 @@ test("配置自动保存后展示新报价，单击按最新已显示价格生�
     await waitForAutoSave();
     expect(saves).toHaveLength(1);
     expect(executions).toHaveLength(0);
-    for (let attempt = 0; attempt < 100 && generationButton(ui.host)?.textContent !== "生成图片 - 3积分"; attempt++) await act(settle);
-    expect(generationButton(ui.host).textContent).toBe("生成图片 - 3积分");
+    for (let attempt = 0; attempt < 100 && generationButton(ui.host)?.disabled; attempt++) await act(settle);
+    expect(generationButton(ui.host).textContent).toBe("生成图片");
     await generate(ui.host);
     expect(saves).toHaveLength(1);
     expect(executions).toHaveLength(1);
@@ -379,7 +379,7 @@ test("版本更新后旧报价迟到不会启用生成，必须展示当前版�
         await settle();
     });
     await generate(ui.host);
-    expect(generationButton(ui.host).textContent).toBe("生成图片 - 3积分");
+    expect(generationButton(ui.host).textContent).toBe("生成图片");
     expect(executions[0].action).toEqual(expect.objectContaining({ expectedRevision: 4, viewRevision: 2, confirmationToken: "current-token" }));
     await act(async () => {
         executions[0].result.resolve({ id: "task" });

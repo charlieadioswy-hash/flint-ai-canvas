@@ -1,3 +1,4 @@
+import { generationReason } from "./workflow-generation";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Select, Switch } from "antd";
@@ -35,7 +36,6 @@ import { WorkflowShotAudioEditor } from "./workflow-shot-audio";
 import { WorkflowShotReferences } from "./workflow-shot-references";
 import { WorkflowShotPromptEditor } from "./workflow-shot-prompt";
 import { preserveShotImageMentions } from "./workflow-shot-reference-bindings";
-import { generationLabel } from "./workflow-generation";
 import "./workflow-shot-media.css";
 import "./workflow-shot-detail.css";
 
@@ -746,7 +746,7 @@ function ShotMediaEditor({
     const previewId = previewTake?.resourceId || current?.resourceId;
     const usable = current?.takes.filter((t) => t.resourceId) || [];
     const listedTakeCount = current?.takes.length ?? 0;
-    let generateLabel = generationLabel(isVideo ? "生成视频" : "生成图片", displayedPrice, pricing === draftKey);
+    let generateLabel = isVideo ? "生成视频" : "生成图片";
     if (busy === "execute") generateLabel = quote?.uncertain ? "核对中…" : "提交中…";
     else if (quote?.uncertain) generateLabel = "核对提交结果";
     else if (active) generateLabel = current?.status === "queued" ? "已排队" : "生成中";
@@ -963,7 +963,7 @@ function ShotMediaEditor({
                         </div>
                         {saving ? <p role="status">正在同步配置…</p> : null}
                         {quote?.uncertain ? <p role="status">提交回执未确认，核对会复用同一次提交标识。</p> : null}
-                        {!active && displayedPrice && (!displayedPrice.ready || !displayedPrice.priced) ? <p role="status">{displayedPrice.reason || "当前参数暂无法取得报价，请调整配置。"}</p> : null}
+                        {!active && displayedPrice && (!displayedPrice.ready || !displayedPrice.priced) ? <p role="status">{generationReason(displayedPrice.reason) || "当前参数暂无法取得报价，请调整配置。"}</p> : null}
                         {priceError?.key === draftKey ? <p role="alert">{priceError.message}</p> : null}
                     </div>
                 </section>

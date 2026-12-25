@@ -1,3 +1,4 @@
+import { generationReason } from "../workflow-generation";
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Checkbox, Dropdown, Input, InputNumber, Select } from "antd";
@@ -84,7 +85,6 @@ import { useCastImageReplacement } from "./use-cast-image-replacement";
 import { useDramaOperationScope } from "./use-drama-operation-scope";
 import { CastImageNotSubmittedError, useCastImageQuote } from "./use-cast-image-quote";
 import { WorkflowBatch } from "../workflow-batch";
-import { generationLabel } from "../workflow-generation";
 import { CastImageFields, useCastImageDraft } from "./cast-image-fields";
 import { castImageFieldsFrom, mergeCastImageEdit } from "./cast-image-edit";
 import { CastCreateDialog } from "./cast-create-dialog";
@@ -540,6 +540,10 @@ function CastEditorForm({
 }) {
     const { message, modal } = App.useApp();
     const historyDrag = useCastHistoryDrag();
+    const [imageTab, setImageTab] = useState(false);
+    const isScene = layout === "workspace" && cast.kind === "scene";
+    const splitSettings = isScene || (layout === "workspace" && cast.kind === "character");
+    const showImage = splitSettings && (imageTab || Boolean(selectedView));
     const [viewActionStatus, setViewActionStatus] = useState<HTMLDivElement | null>(null);
     const [viewSecondaryActions, setViewSecondaryActions] = useState<HTMLDivElement | null>(null);
     const [viewActionButtons, setViewActionButtons] = useState<HTMLDivElement | null>(null);
@@ -809,7 +813,7 @@ function CastEditorForm({
     const mainActions = [
         {
             key: "upload",
-            label: "上传形象图",
+            label: isScene ? "上传场景图" : "上传形象图",
             icon: <Upload className="size-4" />,
             onClick: () => {
                 fileImageVersion.current = cast.imageVersion;
@@ -918,7 +922,7 @@ function CastEditorForm({
         }
     };
     return (
-        <div className={`drama-editor${layout === "workspace" ? ` is-workspace is-${cast.kind}` : ""}`} aria-label={selectedView ? `${selectedView.title}工作区` : undefined}>
+        <div className={`drama-editor${layout === "workspace" ? ` is-workspace is-${cast.kind}${splitSettings ? " is-split-editor" : ""}` : ""}`} aria-label={selectedView ? `${selectedView.title}工作区` : undefined}>
             <section
                 className="drama-editor-preview"
                 aria-label={selectedView ? "当前独立视图" : "当前参考图"}
@@ -927,7 +931,7 @@ function CastEditorForm({
             >
                 {layout === "workspace" ? (
                     <div className="drama-editor-workspace-heading">
-                        <h3>{previewTitle}</h3>
+                        <h3>{isScene && !selectedView ? "场景主视觉" : previewTitle}</h3>
                         <span>{previewStatus}</span>
                     </div>
                 ) : null}
@@ -959,6 +963,12 @@ function CastEditorForm({
                                 </span>
                             ) : mediaBusy(cast.imageStatus) ? (
                                 "参考图生成中…"
+                            ) : splitSettings ? (
+                                <div className="cast-portrait-empty">
+                                    {isScene ? <MapPinned aria-hidden="true" /> : <UserRound aria-hidden="true" />}
+                                    <strong>{isScene ? "尚未生成场景图" : "尚未生成参考图"}</strong>
+                                    <span>{isScene ? "描述空间、光线和氛围，或上传已有场景图" : "填写外观描述后生成，或上传已有形象图"}</span>
+                                </div>
                             ) : (
                                 "尚未生成参考图：确认描述后点下方生成，或上传已有的形象图"
                             )}
@@ -967,22 +977,33 @@ function CastEditorForm({
                 </div>
             </section>
             <section className="drama-editor-settings" aria-label={`${kindLabel}文字与生成设置`}>
-                <div className="drama-editor-row">
-                    <span className="drama-eyebrow">
-                        {kindLabel}设定{selectedView ? " · 在主视图编辑" : ""}
-                    </span>
-                </div>
-                <div className="drama-editor-assistance" inert={Boolean(selectedView)}>
+                {splitSettings ? (
+                    <div className="drama-tabs is-block cast-setting-switch" role="group" aria-label="切换编辑内容">
+                        <button type="button" className="drama-tab" aria-pressed={!showImage} disabled={Boolean(selectedView)} title={selectedView ? "切回主视图后可编辑" : undefined} onClick={() => setImageTab(false)}>
+                            {kindLabel}设定
+                        </button>
+                        <button type="button" className="drama-tab" aria-pressed={showImage} onClick={() => setImageTab(true)}>
+                            生图设置
+                        </button>
+                    </div>
+                ) : (
+                    <div className="drama-editor-row">
+                        <span className="drama-eyebrow">
+                            {kindLabel}设定{selectedView ? " · 在主视图编辑" : ""}
+                        </span>
+                    </div>
+                )}
+                <div className="drama-editor-assistance" hidden={showImage} inert={Boolean(selectedView)}>
                     {tools}
                 </div>
-                <div className="drama-editor-text-settings">
+                <div className="drama-editor-text-settings" hidden={showImage}>
                     {isLook ? <p className="drama-editor-note">所属角色：{parent?.name || cast.name}。造型使用角色的多视图参考图方案，服装、年龄和风格可独立设置。</p> : null}
                     {cast.sourceProjectId ? (
                         <p className="drama-editor-note">
                             <Link2 className="inline size-3.5" /> 已关联其他作品素材，当前设定可独立编辑。
                         </p>
                     ) : null}
-                    <Field label={isLook ? "造型名称" : "名称"}>
+                    <Field label={isLook ? "造型名称" : isScene ? "场景名称" : "名称"}>
                         <Input value={name} maxLength={60} disabled={editBlocked} onChange={(event) => setName(event.target.value)} aria-label={isLook ? "造型名称" : "名称"} />
                     </Field>
                     {isCharacter ? (
@@ -991,7 +1012,15 @@ function CastEditorForm({
                         </Field>
                     ) : null}
                     <Field label={APPEARANCE_LABEL[cast.kind]} hint="用于参考图与剧情段视频提示词">
-                        <Input.TextArea value={appearance} maxLength={1000} disabled={editBlocked} autoSize={{ minRows: 4, maxRows: 10 }} onChange={(event) => setAppearance(event.target.value)} aria-label={APPEARANCE_LABEL[cast.kind]} />
+                        <Input.TextArea
+                            value={appearance}
+                            maxLength={1000}
+                            disabled={editBlocked}
+                            placeholder={isScene ? "例如，雨后的老街，青石路映着暖黄灯光，远处的店铺半掩在薄雾中。" : undefined}
+                            autoSize={{ minRows: isScene ? 7 : 4, maxRows: isScene ? 15 : 10 }}
+                            onChange={(event) => setAppearance(event.target.value)}
+                            aria-label={APPEARANCE_LABEL[cast.kind]}
+                        />
                     </Field>
                     {isLook ? (
                         <Field label="默认适用章节" hint="留空表示不限，按本季原著章节设置">
@@ -1030,8 +1059,8 @@ function CastEditorForm({
                         </Checkbox>
                     </div>
                 </div>
-                <div className="drama-editor-image-settings" aria-label={selectedView ? "独立视图配置" : undefined}>
-                    {layout === "workspace" ? <h3>生图设置</h3> : null}
+                <div className="drama-editor-image-settings" hidden={splitSettings && !showImage} aria-label={selectedView ? "独立视图配置" : undefined}>
+                    {layout === "workspace" && !splitSettings ? <h3>生图设置</h3> : null}
                     {selectedView ? (
                         selectedView.renderSettings({ status: viewActionStatus, secondary: viewSecondaryActions, buttons: viewActionButtons })
                     ) : (
@@ -1094,7 +1123,7 @@ function CastEditorForm({
                             ) : null}
                             {imageQuote.data?.reason || imageQuote.error ? (
                                 <p className="drama-editor-note" role="status">
-                                    {imageQuote.data?.reason || (imageQuote.error instanceof Error ? imageQuote.error.message : "图片计价失败")}
+                                    {generationReason(imageQuote.data?.reason) || (imageQuote.error instanceof Error ? imageQuote.error.message : "图片计价失败")}
                                     {imageQuote.isError ? (
                                         <Button size="small" type="link" disabled={busy || imageQuote.isFetching} onClick={() => void imageQuote.refetch()}>
                                             重新计价
@@ -1158,11 +1187,11 @@ function CastEditorForm({
                                 !appearance.trim() ||
                                 (dirty && (!summary.data || typeof baselineCast.revision !== "number"))
                             }
-                            title={!parentReady ? "请先生成或上传角色本体图" : imageQuote.data?.reason || (imageQuote.error instanceof Error ? imageQuote.error.message : undefined)}
+                            title={!parentReady ? "请先生成或上传角色本体图" : generationReason(imageQuote.data?.reason) || (imageQuote.error instanceof Error ? imageQuote.error.message : undefined)}
                             loading={regenerate.isPending || regenerationGuard.busy || mediaBusy(cast.imageStatus)}
                             onClick={() => void regenerationGuard.request({ castId: cast.id, name: cast.lookName || cast.name, restyleSegments: restyle, execute: (isCurrent) => regenerate.mutateAsync(isCurrent) })}
                         >
-                            {generationLabel("生成图片", imageQuote.data, imageQuote.isFetching)}
+                            生成图片
                         </Button>
                     ) : null}
                 </div>
@@ -1174,7 +1203,7 @@ function CastEditorForm({
                     type="file"
                     accept="image/png,image/jpeg,image/webp"
                     className="hidden"
-                    aria-label={`上传${cast.name}的形象图`}
+                    aria-label={`上传${cast.name}的${isScene ? "场景图" : "形象图"}`}
                     onChange={(event) => {
                         const file = event.target.files?.[0];
                         event.target.value = "";
@@ -1194,8 +1223,8 @@ function CastEditorForm({
             <section className="drama-editor-extras" aria-label="造型与独立视图">
                 {layout === "workspace" ? (
                     <div className="drama-editor-workspace-heading">
-                        <h3>{isCharacter ? "造型与多视图" : "资产多视图"}</h3>
-                        <span>按需补充，独立保存与生成</span>
+                        <h3>{isScene ? "场景视图" : isCharacter ? "造型与多视图" : "资产多视图"}</h3>
+                        <span>{isScene ? "可补充不同机位或光线下的场景" : "按需补充，独立保存与生成"}</span>
                     </div>
                 ) : null}
                 {viewSelector || <CastViews projectId={projectId} episodeId={episodeId} cast={cast} disabled={busy} onChanged={onChanged} />}
@@ -1213,7 +1242,7 @@ function CastEditorForm({
                         />
                     </div>
                 ) : null}
-                <p className="drama-editor-note">上传或从画布采用的形象图会自动锁定。旧图片保留在版本记录中，锁定后需先解锁再重新生成。</p>
+                <p className="drama-editor-note">{isScene ? "上传或从画布采用的场景图会自动锁定，解锁后可重新生成。" : "上传或从画布采用的形象图会自动锁定。旧图片保留在版本记录中，锁定后需先解锁再重新生成。"}</p>
             </section>
             <aside className="drama-editor-history" aria-label={selectedView ? "独立视图版本记录" : "参考图历史"}>
                 {layout === "workspace" ? (

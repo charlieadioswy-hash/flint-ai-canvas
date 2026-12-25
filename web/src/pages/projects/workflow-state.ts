@@ -89,3 +89,21 @@ export function resolveWorkflowStep(summary: DramaSummary, requested?: string | 
     // The storyboard page can start generation on entry; a preview link is not that intent.
     return step === "preview" && fallback === "story" ? "review" : fallback;
 }
+
+export function workflowBackTarget(projectId: string, search: URLSearchParams, active: WorkflowStep, singleEpisode: boolean, managing: boolean, episodeId?: string) {
+    const next = new URLSearchParams(search);
+    const management = { to: `/projects/${encodeURIComponent(projectId)}/guide?manage=episodes`, label: "返回分集管理" };
+    const list = { to: "/projects", label: "返回短剧列表" };
+    if (managing) return ["script", "style", "assets"].includes(next.get("manage") || "") ? management : list;
+    if (active === "story" && ["media", "multi-shot", "segment"].includes(next.get("editor") || "")) {
+        for (const key of ["editor", "shot", "media"]) next.delete(key);
+        return { to: `?${next}`, label: "返回剧集分镜" };
+    }
+    const steps = singleEpisode ? EPISODE_WORKFLOW_STEPS : WORKFLOW_STEPS;
+    const previous = steps[steps.findIndex((step) => step.key === active) - 1];
+    if (!previous) return singleEpisode || next.has("episode") ? management : list;
+    for (const key of ["manage", "scope", "segment", "shot", "editor", "media", "status", "cast"]) next.delete(key);
+    if (!singleEpisode && episodeId) next.set("episode", episodeId);
+    next.set("step", previous.key);
+    return { to: `?${next}`, label: `返回${previous.title}` };
+}

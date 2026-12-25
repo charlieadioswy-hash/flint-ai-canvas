@@ -999,9 +999,13 @@ func (s *Service) prepareDramaShotMediaSubmission(repo *repository.Repository, u
 	if err != nil || quote == nil {
 		return blocked("当前镜头参数无法取得有效报价")
 	}
+	quote, err = s.dramaChargeQuote(quote)
+	if err != nil {
+		return plan, err
+	}
 	plan.view.AmountMicrocredits, plan.view.Priced = quote.AmountMicrocredits, true
 	plan.view.Estimated = quote.Estimated || (kind == "audio" && quote.BillingMode == "per_second")
-	if p.BudgetMicrocredits > 0 {
+	if quote.AmountMicrocredits > 0 && p.BudgetMicrocredits > 0 {
 		totals, err := dramaBillingTotals(repo, p)
 		if err != nil {
 			return plan, err

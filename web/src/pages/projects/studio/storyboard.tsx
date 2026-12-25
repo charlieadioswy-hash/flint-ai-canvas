@@ -185,7 +185,7 @@ const SegmentCard = memo(function SegmentCard({ segment, segmentShots, position,
                 <span className="drama-sg-actions">
                     {segment.videoReprocessable ? (
                         <Button size="small" type="primary" icon={<RotateCcw className="size-3" />} disabled={busy} loading={reprocessing} title="只重新处理已生成的视频，不重新生成、不扣费" onClick={() => act().onReprocess(segment.index)}>
-                            重新处理 - 0积分
+                            重新处理
                         </Button>
                     ) : null}
                     <Button size="small" disabled={busy} onClick={() => act().onOpen(segment.index)}>

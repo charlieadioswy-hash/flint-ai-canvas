@@ -25,15 +25,15 @@ const catalog: DramaModelCatalog = {
 test("未选档位按当前步骤模型补齐，保留显式选择", () => {
     const selected: DramaTextThinking = { bible: "auto" };
     const settings = { models: { text: base, promptText: noThinking }, textThinking: selected };
-    expect(withDramaTextThinkingDefaults(settings, catalog).textThinking).toEqual({ plan: "high", bible: "auto", script: "high", prompt: "off" });
+    expect(withDramaTextThinkingDefaults(settings, catalog).textThinking).toEqual({ plan: "off", bible: "auto", script: "off", prompt: "off" });
     const changed = { ...settings, models: { ...settings.models, scriptText: script } };
-    expect(withDramaTextThinkingDefaults(changed, catalog).textThinking).toEqual({ plan: "high", bible: "auto", script: "max", prompt: "off" });
+    expect(withDramaTextThinkingDefaults(changed, catalog).textThinking).toEqual({ plan: "off", bible: "auto", script: "low", prompt: "off" });
     expect(selected).toEqual({ bible: "auto" });
 });
 
-test("逻辑模型没有共同档位时使用线路模型默认值，保留共同支持的关闭档", () => {
+test("逻辑模型没有共同档位时使用线路最低档，保留共同支持的关闭档", () => {
     const settings = { models: { text: noCommonThinking, scriptText: commonOff, promptText: noThinking }, textThinking: { bible: "off" } as DramaTextThinking };
-    expect(withDramaTextThinkingDefaults(settings, catalog).textThinking).toEqual({ plan: "auto", bible: "auto", script: "off", prompt: "off" });
+    expect(withDramaTextThinkingDefaults(settings, catalog).textThinking).toEqual({ plan: "off", bible: "off", script: "off", prompt: "off" });
 });
 
 test("目录不可用或当前模型不在目录时保留已存档位", () => {
@@ -45,7 +45,7 @@ test("目录不可用或当前模型不在目录时保留已存档位", () => {
 test("更换模型后重新选择不再支持的档位，保留仍有效的选择", () => {
     const textThinking: DramaTextThinking = { plan: "medium", bible: "auto", script: "max", prompt: "off" };
     const settings = { models: { text: base, promptText: script }, textThinking };
-    expect(withDramaTextThinkingDefaults(settings, catalog).textThinking).toEqual({ plan: "medium", bible: "auto", script: "high", prompt: "low" });
+    expect(withDramaTextThinkingDefaults(settings, catalog).textThinking).toEqual({ plan: "medium", bible: "auto", script: "off", prompt: "low" });
 });
 
 test("缺少档位或有效文本模型变更时才等待目录", () => {

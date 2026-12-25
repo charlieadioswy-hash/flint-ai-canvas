@@ -1,3 +1,4 @@
+import { generationReason } from "./workflow-generation";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button, Input, Select } from "antd";
@@ -10,7 +11,6 @@ import { ModelPicker } from "@/components/model-picker";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { createClientUUID } from "@/lib/client-id";
 import { audioVoiceOptionsForConfig } from "@/lib/audio-generation";
-import { formatDramaCredits } from "@/lib/drama/drama-format";
 import { dramaChoiceToModel, modelToDramaChoice } from "@/lib/drama/model-choice";
 import type { DramaCast, DramaSummary } from "@/services/api/drama";
 import {
@@ -57,7 +57,7 @@ export function WorkflowCastAssistance(props: Props) {
         <section className="drama-cast-assistance" aria-label="资产 AI 辅助">
             <div className="drama-cast-assistance-actions">
                 <Button size="small" icon={<Sparkles className="size-3.5" />} disabled={props.disabled} onClick={() => setPurpose("fill_description")}>
-                    AI 补写外观
+                    {props.cast.kind === "scene" ? "AI 补写环境" : "AI 补写外观"}
                 </Button>
                 <Button size="small" icon={<ImagePlus className="size-3.5" />} disabled={props.disabled} onClick={() => setPurpose("image_prompt")}>
                     图片反推提示词
@@ -226,7 +226,18 @@ function AssistanceSession({ summary, cast, episodeId, onChanged, purpose, userI
         });
 
     return (
-        <AppModal open title={`${cast.lookName || cast.name} · ${TITLE[purpose]}`} onCancel={onClose} footer={null} centered width="min(720px, calc(100vw - 32px))" rootClassName="drama-root" closable={!busy} maskClosable={!busy} keyboard={!busy}>
+        <AppModal
+            open
+            title={`${cast.lookName || cast.name} · ${cast.kind === "scene" && purpose === "fill_description" ? "AI 补写环境" : TITLE[purpose]}`}
+            onCancel={onClose}
+            footer={null}
+            centered
+            width="min(720px, calc(100vw - 32px))"
+            rootClassName="drama-root"
+            closable={!busy}
+            maskClosable={!busy}
+            keyboard={!busy}
+        >
             <div className="drama-cast-assistance-dialog">
                 <p className="text-sm text-muted-foreground">{DESCRIPTION[purpose]}</p>
                 {castRevision < 0 ? <p role="alert">资产版本未载入，请关闭后刷新资产。</p> : null}
@@ -287,7 +298,7 @@ function AssistanceSession({ summary, cast, episodeId, onChanged, purpose, userI
                 {error ? <p role="alert">{error}</p> : null}
                 {notice ? <p role="status">{notice}</p> : null}
                 {pending ? <p role="status">提交结果待确认，使用原提交标识查询，避免重复计费。</p> : null}
-                {quote ? <p role="status">{quote.view.ready ? `${quote.view.estimated ? "预计" : "本次"} ${formatDramaCredits(quote.view.amountMicrocredits)} 积分，确认后生成。` : quote.view.reason || "当前无法生成"}</p> : null}
+                {quote ? <p role="status">{quote.view.ready ? "确认后生成。" : generationReason(quote.view.reason) || "当前无法生成"}</p> : null}
                 {purpose === "fill_description" && quote?.view.ready ? <p className="text-sm text-muted-foreground">参考范围 · {appearanceScopeLabel(quote.view)}</p> : null}
                 <AssistanceSources sources={quote?.view.sources} />
                 <div className="drama-cast-assistance-actions">
@@ -338,7 +349,7 @@ function AssistanceSession({ summary, cast, episodeId, onChanged, purpose, userI
                                     />
                                 ) : null}
                                 <Button disabled={!ready || Boolean(busy || pending)} loading={busy === result.id} onClick={() => void adopt(result.id, text)}>
-                                    {purpose === "voice_sample" ? "采用为角色声音" : purpose === "image_prompt" ? "采用为生图提示词" : "采用为外观描述"}
+                                    {purpose === "voice_sample" ? "采用为角色声音" : purpose === "image_prompt" ? "采用为生图提示词" : cast.kind === "scene" ? "采用为环境描述" : "采用为外观描述"}
                                 </Button>
                             </article>
                         );

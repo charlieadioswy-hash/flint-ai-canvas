@@ -275,6 +275,7 @@ mock.module("@/pages/projects/workflow-canvas-entry", () => ({
     },
 }));
 mock.module("@/pages/projects/drama-model-picker", () => ({
+    useDramaTextChoices: () => [],
     useDramaModelCatalog: () => ({
         data: {
             defaults: { text: { modelKey: "text" }, image: { modelKey: "image" }, video: { modelKey: "video", channelId: "video-channel" } },

@@ -209,6 +209,9 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 		metadata["sources"] = plan.view.Sources
 	}
 	input := map[string]any{"mode": mode, "prompt": prompt, "config": config, "metadata": metadata}
+	if mode == "text" {
+		input["textOptions"] = map[string]any{"thinkingLevel": ThinkingLevelOff}
+	}
 	if req.Purpose == "image_prompt" {
 		resource, err := repo.ResourceForUser(userID, req.SourceResourceID)
 		if req.SourceResourceID == "" || err != nil || resource.Kind != "image" || resource.Status != model.ResourceStatusReady || !strings.HasPrefix(resource.MimeType, "image/") {
@@ -262,9 +265,13 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	if err != nil || quote == nil {
 		return blocked("当前辅助任务无法取得有效报价")
 	}
+	quote, err = s.dramaChargeQuote(quote)
+	if err != nil {
+		return plan, err
+	}
 	plan.view.AmountMicrocredits, plan.view.Priced = quote.AmountMicrocredits, true
 	plan.view.Estimated = quote.Estimated || (mode == "audio" && quote.BillingMode == "per_second")
-	if p.BudgetMicrocredits > 0 {
+	if quote.AmountMicrocredits > 0 && p.BudgetMicrocredits > 0 {
 		totals, err := repo.DramaBillingTotals(userID, []string{projectID})
 		if err != nil {
 			return plan, err

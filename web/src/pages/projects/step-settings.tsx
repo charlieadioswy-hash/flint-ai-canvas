@@ -96,7 +96,7 @@ export const DramaTextSteps = memo(function DramaTextSteps({
         const value = resolveDramaTextThinkingLevel(saved, levels);
         const canUseDeep = levels?.some((level) => level !== "off" && level !== "max");
         const options = THINKING_REQUEST_OPTIONS.filter((option) => option.value === value || option.value === "auto" || (option.value === "deep" && canUseDeep) || levels?.some((level) => level === option.value)).map((option) =>
-            levels?.length === 0 && option.value === "auto" ? { ...option, label: "按线路模型默认" } : option,
+            levels?.length === 0 && option.value === "off" ? { ...option, label: "按线路最低档" } : option,
         );
         return <Select ariaLabel={`${label}思考等级`} disabled={!levels && !saved} placeholder="请选择文本模型" value={value} options={options} onChange={(level: ThinkingRequest) => onThinkingChange(step, level)} />;
     };

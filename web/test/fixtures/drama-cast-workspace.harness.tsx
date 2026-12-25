@@ -202,7 +202,7 @@ function mainImageTarget() {
     return target!;
 }
 function imageGenerationButton(scope: ParentNode = document) {
-    return [...scope.querySelectorAll<HTMLButtonElement>("button")].find((item) => /^(保存并)?生成图片\s*-/.test(item.textContent || ""))!;
+    return [...scope.querySelectorAll<HTMLButtonElement>("button")].find((item) => /^(保存并)?生成图片$/.test(item.textContent || ""))!;
 }
 async function clickImageGeneration(scope: ParentNode = document) {
     await settleUntil(() => Boolean(imageGenerationButton(scope) && !imageGenerationButton(scope).disabled));
@@ -265,6 +265,13 @@ test("参考图历史打开所选原图，并使用当前参考图的缩放预�
     const onClose = mock();
     await render(<DialogHarness castId={hero.id} items={[original]} onClose={onClose} />);
     const editor = document.querySelector(".drama-cast-dialog")!;
+    const textPanel = editor.querySelector<HTMLElement>(".drama-editor-text-settings")!;
+    const imagePanel = editor.querySelector<HTMLElement>(".drama-editor-image-settings")!;
+    expect([textPanel.hidden, imagePanel.hidden]).toEqual([false, true]);
+    await click("生图设置", editor);
+    expect([textPanel.hidden, imagePanel.hidden]).toEqual([true, false]);
+    await click("角色设定", editor);
+    expect(editor.querySelector(".drama-editor-text-settings")).toBe(textPanel);
     const currentTrigger = button(`放大查看${hero.name}的参考图`, editor);
     await act(async () => currentTrigger.click());
     await settleUntil(() => Boolean(document.querySelector(".canvas-image-preview-modal img")));
@@ -1271,7 +1278,7 @@ for (const [target, label] of [
         const actions = editor.querySelector(".drama-cast-assistance-actions")!;
         const infoButton = button(`${label}信息与出镜`, editor);
         expect(infoButton.parentElement).toBe(actions);
-        expect(button("AI 补写外观", editor).parentElement).toBe(actions);
+        expect(button(target.kind === "scene" ? "AI 补写环境" : "AI 补写外观", editor).parentElement).toBe(actions);
         expect(button("图片反推提示词", editor).parentElement).toBe(actions);
         if (target.kind === "character") expect(button("生成音色试听", editor).parentElement).toBe(actions);
         expect(button("原有工具", editor)).toBeDefined();
@@ -1397,6 +1404,17 @@ for (const [target, appearanceLabel, expectedTitle] of [
         expect(dialog.querySelector<HTMLTextAreaElement>(`[aria-label="${appearanceLabel}"]`)?.value).toBe(target.appearance);
         expect(dialog.querySelector(".drama-cast-grid")).toBeNull();
         await fill(appearanceLabel, `${target.appearance}，保留标志性细节`, dialog);
+        if (target.kind === "scene") {
+            const environment = dialog.querySelector<HTMLTextAreaElement>('[aria-label="环境描述"]')!;
+            const image = dialog.querySelector<HTMLElement>(".drama-editor-image-settings")!;
+            expect(image.hidden).toBe(true);
+            expect(dialog.textContent).toContain("上传场景图");
+            await click("生图设置", dialog);
+            expect(image.hidden).toBe(false);
+            await click("场景设定", dialog);
+            expect(environment.value).toBe(`${target.appearance}，保留标志性细节`);
+            await click("生图设置", dialog);
+        }
         await click("为此设定单独设置风格", dialog);
         await fill("参考图生成提示词", "暖色侧光，完整保留设定细节", dialog);
         await waitForAutoSave();
@@ -1703,10 +1721,10 @@ test("主视觉保存后费用变化只更新报价，核对新按钮后再次�
     const generation = spyGeneration();
     await render(<DialogHarness castId={hero.id} items={[hero]} />);
     await fill("外貌描述", "新风衣与银纽扣");
-    await settleUntil(() => imageGenerationButton().textContent?.includes("2积分") === true && !imageGenerationButton().disabled);
+    await settleUntil(() => imageGenerationButton().textContent === "生成图片" && !imageGenerationButton().disabled);
     amount = 3_000_000;
     await clickImageGeneration();
-    await settleUntil(() => imageGenerationButton().textContent?.includes("3积分") === true && !imageGenerationButton().disabled);
+    await settleUntil(() => imageGenerationButton().textContent === "生成图片" && !imageGenerationButton().disabled);
     expect(save).toHaveBeenCalledTimes(1);
     expectNoGeneration(generation);
     expect(document.querySelector(".drama-cast-dialog")?.textContent).not.toContain("生成提交结果待核对");
@@ -2971,15 +2989,15 @@ test("独立视图在当前工作区单独保存、报价后一键生成和拖�
     await fill("外貌描述", hero.appearance);
     await click("选择正面图独立视图");
     await fill("视图名称", "正面特写");
-    expect(button("生成图片 - 计价中").disabled).toBe(true);
+    expect(button("生成图片").disabled).toBe(true);
     await waitForAutoSave();
     expect(viewSave).toHaveBeenCalledWith("current", hero.id, row.id, expect.objectContaining({ episodeId: "episode-b", expectedRevision: 9, expectedCastRevision: 1, viewRevision: 4, config: expect.objectContaining({ name: "正面特写" }) }));
     expect(mainSave).not.toHaveBeenCalled();
     expect(execute).not.toHaveBeenCalled();
-    await settleUntil(() => Boolean([...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.replace(/\s/g, "") === "生成图片-1积分" && !item.disabled)));
+    await settleUntil(() => Boolean([...document.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.replace(/\s/g, "") === "生成图片" && !item.disabled)));
     expect(check).toHaveBeenCalledWith("current", hero.id, row.id, { episodeId: "episode-b", expectedRevision: 9, viewRevision: 5 });
     expect(execute).not.toHaveBeenCalled();
-    await click("生成图片 - 1积分");
+    await click("生成图片");
     expect(execute).toHaveBeenCalledWith("current", hero.id, row.id, expect.objectContaining({ episodeId: "episode-b", expectedRevision: 9, viewRevision: 5, confirmationToken: "view-token", clientOperationId: expect.stringContaining("cast-view:") }));
     await settleUntil(() => button("选择正面特写独立视图").textContent?.includes("生成中") === true && !button("选择正面特写独立视图").disabled);
     const source = button("放大查看正面特写版本 8");

@@ -1,3 +1,4 @@
+import { generationReason } from "../workflow-generation";
 import { useLayoutEffect } from "react";
 import { Button } from "antd";
 
@@ -5,7 +6,6 @@ import { AppModal } from "@/components/ui/product/app-modal";
 import { formatDramaCredits } from "@/lib/drama/drama-format";
 import type { DramaStudioAction } from "@/services/api/drama";
 import { CastVideoImpact } from "../workflow-impact";
-import { generationLabel } from "../workflow-generation";
 import { useDramaMediaQuote, type DramaMediaActionController, type DramaMediaActionTarget } from "./use-drama-media-action";
 
 const ACTION_LABEL: Record<DramaStudioAction, string> = {
@@ -76,9 +76,7 @@ export function DramaMediaActionDialog({ controller }: { controller: DramaMediaA
             <div className="flex flex-col gap-2 text-sm" aria-live="polite">
                 {state.request ? <p>{scopeLabel(controller)}</p> : null}
                 {preview ? <p>{preview.message}</p> : null}
-                {preview && reprocessing ? (
-                    <p>本次 0 积分</p>
-                ) : preview?.priced ? (
+                {textAction && preview?.priced ? (
                     <p>
                         {textAction ? "预计 " : ""}
                         {formatDramaCredits(preview.amountMicrocredits)} 积分
@@ -89,7 +87,7 @@ export function DramaMediaActionDialog({ controller }: { controller: DramaMediaA
                 {preview?.reason ? (
                     <p role="status">
                         {action === "segment_video" && missing.length ? "还不能生成视频：" : ""}
-                        {preview.reason}
+                        {generationReason(preview.reason)}
                     </p>
                 ) : null}
                 {preview?.warnings.map((warning) => (
@@ -128,7 +126,7 @@ export function DramaMediaActionDialog({ controller }: { controller: DramaMediaA
                 ) : null}
                 {canSwitchToAssets ? (
                     <Button type="default" disabled={busy || assetQuote.disabled} loading={assetQuote.submitting} onClick={controller.requestMissingAssets}>
-                        {generationLabel("生成缺失参考图", assetQuote.preview, assetQuote.loading)}
+                        生成缺失参考图
                     </Button>
                 ) : null}
                 {canRecheckVideo ? (

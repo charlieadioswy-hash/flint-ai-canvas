@@ -81,7 +81,7 @@ async function renderLooks(looks = [look], onChanged = () => {}, episodeId?: str
     );
 }
 async function click(label: string, scope: ParentNode = host) {
-    if (label.startsWith("生成图片-")) {
+    if (label.startsWith("生成图片")) {
         for (let attempt = 0; attempt < 80 && ![...scope.querySelectorAll<HTMLButtonElement>("button")].some((item) => item.textContent?.replace(/\s/g, "") === label && !item.disabled); attempt++) {
             await act(async () => new Promise<void>((resolve) => setTimeout(resolve, 5)));
         }
@@ -385,7 +385,7 @@ test("saved draft quotes automatically and generates through one click", async (
     await renderLooks();
     expect(host.textContent).toContain("已保存，待生成或上传");
     expect(generate).not.toHaveBeenCalled();
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(generate).toHaveBeenCalledWith("project", expect.objectContaining({ action: "cast_image", targetIds: ["look"], regenerate: true, baseRevision: 1, confirmationToken: "quote-token" }));
 });
 
@@ -399,7 +399,7 @@ test("已有依赖视频的造型生成直接提交，不重复弹窗确认", as
         continuitySegments: [],
     } as unknown as DramaWorkflowImpact);
     await renderLooks([{ ...look, imageResourceId: "old-look" }]);
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(generate).toHaveBeenCalledWith("project", expect.objectContaining({ targetIds: ["look"], regenerate: true, confirmationToken: "quote-token" }));
 });
@@ -411,7 +411,7 @@ test("锁定造型先按解锁后配置报价，点击才解锁并核对费用�
     expect(unlock).not.toHaveBeenCalled();
     expect(generate).not.toHaveBeenCalled();
     expect(api.preflightDramaStudioBatch).toHaveBeenCalledWith("project", { action: "cast_image", targetIds: ["look"], regenerate: true, castDrafts: { look: { unlock: true } } });
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     expect(unlock).toHaveBeenCalledWith("project", "look", { locked: false, expectedCastRevision: 1 });
     expect(generate).toHaveBeenCalledWith("project", expect.objectContaining({ targetIds: ["look"], regenerate: true, confirmationToken: "quote-token" }));
@@ -423,7 +423,7 @@ test("锁定造型解锁后复检失败，补偿恢复锁定必须携带解锁�
     spyOn(api, "preflightDramaStudioBatch").mockImplementation(async (_project, input) => lookQuote(input, ++preflightCalls === 1 ? 2_000_000 : 3_000_000));
     const generate = spyOn(api, "executeDramaStudioBatch");
     await renderLooks([{ ...look, locked: true, revision: 4, imageResourceId: "custom-look" }]);
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(generate).not.toHaveBeenCalled();
     expect(unlock).toHaveBeenNthCalledWith(1, "project", "look", { locked: false, expectedCastRevision: 4 });
     expect(unlock).toHaveBeenNthCalledWith(2, "project", "look", { locked: true, expectedCastRevision: 5 });
@@ -434,7 +434,7 @@ test("造型版本变化后解锁冲突，刷新状态且不提交生成或恢�
     const generate = spyOn(api, "executeDramaStudioBatch");
     const refresh = mock();
     await renderLooks([{ ...look, locked: true, revision: 4, imageResourceId: "custom-look" }], refresh);
-    await click("生成图片-2积分");
+    await click("生成图片");
     await settleUntil(() => refresh.mock.calls.length === 1);
     expect(unlock).toHaveBeenCalledTimes(1);
     expect(unlock).toHaveBeenCalledWith("project", "look", { locked: false, expectedCastRevision: 4 });
@@ -446,9 +446,9 @@ test("造型生成费用变动后停止提交，更新按钮后再次点击才�
     let calls = 0;
     spyOn(api, "preflightDramaStudioBatch").mockImplementation(async (_project, input) => lookQuote(input, ++calls === 1 ? 2_000_000 : 3_000_000));
     await renderLooks();
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(generate).not.toHaveBeenCalled();
-    await click("生成图片-3积分");
+    await click("生成图片");
     expect(generate).toHaveBeenCalledTimes(1);
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
@@ -458,11 +458,11 @@ test("造型生成同价但配置范围变化时停止，重新显示报价后�
     let reads = 0;
     spyOn(api, "preflightDramaStudioBatch").mockImplementation(async (_project, input) => ({ ...lookQuote(input), scopeHash: ++reads === 1 ? "original-scope" : "changed-scope" }));
     await renderLooks();
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(generate).not.toHaveBeenCalled();
     expect(host.textContent).not.toContain("生成提交结果待核对");
     await settleUntil(() => reads >= 3);
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(generate).toHaveBeenCalledTimes(1);
 });
 
@@ -470,10 +470,10 @@ test("造型生成提交结果未知时阻止再次生成，只读取已有任�
     const generate = spyOn(api, "executeDramaStudioBatch").mockRejectedValue(new Error("响应断开"));
     const read = spyOn(api, "listDramaCast").mockResolvedValue({ cast: [{ ...look, imageStatus: "queued" }] });
     await renderLooks();
-    await click("生成图片-2积分");
+    await click("生成图片");
     expect(generate).toHaveBeenCalledTimes(1);
     expect(host.textContent).toContain("生成提交结果待核对");
-    const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.replace(/\s/g, "") === "生成图片-2积分")!;
+    const button = [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.replace(/\s/g, "") === "生成图片")!;
     expect(button.disabled).toBe(true);
     await act(async () => button.click());
     expect(generate).toHaveBeenCalledTimes(1);
@@ -486,7 +486,7 @@ test("造型报价阻断时按钮禁用并在原处说明原因", async () => {
     const generate = spyOn(api, "executeDramaStudioBatch");
     spyOn(api, "preflightDramaStudioBatch").mockImplementation(async (_project, input) => ({ ...lookQuote(input), ready: false, reason: "积分不足", items: [{ ...lookQuote(input).items[0], status: "blocked" }] }));
     await renderLooks();
-    await settleUntil(() => host.textContent?.includes("积分不足") || false);
+    await settleUntil(() => host.textContent?.includes("当前账户生成额度不足") || false);
     expect([...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.startsWith("生成图片"))?.disabled).toBe(true);
     expect(generate).not.toHaveBeenCalled();
 });

@@ -28,7 +28,7 @@ import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
 import { MediaThumb, useResourceMediaUrl } from "./drama-shared";
 import { secondsLabel } from "./studio/segment-parts";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
-import { generationLabel, sameGenerationCost } from "./workflow-generation";
+import { generationReason, sameGenerationCost } from "./workflow-generation";
 import { WorkflowShotImagePreview } from "./workflow-shot-image-preview";
 import { buildShotAssetPromptReferences, useDramaShotReferenceCasts, WorkflowShotPromptEditor } from "./workflow-shot-prompt";
 import { preserveShotImageMentions, shotImageMentionToken } from "./workflow-shot-reference-bindings";
@@ -512,13 +512,13 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                             disabled={Boolean(busy || referenceBusy || (!uncertain && (groupFailed || group.isFetching || quote.isFetching || shotDraft || active || !price?.ready || !price?.confirmationToken || !price.priced)))}
                             onClick={() => void submit()}
                         >
-                            {uncertain ? "核对提交结果" : generationLabel("生成多镜头视频", price, quote.isFetching)}
+                            {uncertain ? "核对提交结果" : "生成多镜头视频"}
                         </Button>
                     </div>
                     {uncertain ? <p role="status">提交回执未确认，核对会复用本次提交。</p> : null}
                     {settings && !validSeconds ? <p role="status">请选择大于零的整秒时长。</p> : null}
                     {shotDraft ? <p role="status">保存本镜修改后会更新合成提示词与报价。</p> : null}
-                    {!active && !shotDraft && !durationMismatch && !quote.isFetching && (price ? price.reason : current?.reason) ? <p role="status">{price ? price.reason : current?.reason}</p> : null}
+                    {!active && !shotDraft && !durationMismatch && !quote.isFetching && (price ? price.reason : current?.reason) ? <p role="status">{generationReason(price ? price.reason : current?.reason)}</p> : null}
                     {quote.isError ? (
                         <p role="alert">
                             {quote.error.message}{" "}

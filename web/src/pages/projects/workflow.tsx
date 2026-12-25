@@ -8,11 +8,11 @@ import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { WorkspacePage } from "@/components/layout/workspace-page";
 import { AppModal } from "@/components/ui/product/app-modal";
 import { WorkspaceErrorState, WorkspaceLoadingState } from "@/components/layout/workspace-state";
-import { dramaChoiceKey, dramaVideoRatioIssue, dramaVideoResolutionIssue } from "@/lib/drama/model-choice";
+import { resolveDramaTextModels, dramaChoiceKey, dramaVideoRatioIssue, dramaVideoResolutionIssue } from "@/lib/drama/model-choice";
 import { dramaDrawingConfiguration } from "@/lib/drama/drawing-configuration";
 import { applyDramaGenerationConfiguration, dramaGenerationConfiguration } from "@/lib/drama/generation-configuration";
 import { DRAMA_STYLE_PROMPT_MAX_LENGTH } from "@/lib/drama/style-limits";
-import { needsDramaTextThinkingCatalog, withDramaTextThinkingDefaults } from "@/lib/drama/text-thinking";
+import { withDramaTextThinkingDefaults } from "@/lib/drama/text-thinking";
 import { ApiError } from "@/services/api/request";
 import {
     confirmDramaGuide,
@@ -37,7 +37,7 @@ import { DramaMediaActionDialog } from "./studio/drama-media-action-dialog";
 import { useDramaMediaAction } from "./studio/use-drama-media-action";
 import { DramaMediaActionProvider } from "./studio/drama-media-action-context";
 import { dramaKeys, useDramaCast, useDramaSummary } from "./studio/use-studio";
-import { useDramaModelCatalog } from "./drama-model-picker";
+import { useDramaModelCatalog, useDramaTextChoices } from "./drama-model-picker";
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
 import { QueueBar } from "./studio/queue-bar";
 import { dramaStudioPath, isAdvancedDramaStudio } from "./studio/studio-route";
@@ -49,7 +49,7 @@ import { WorkflowImpact } from "./workflow-impact";
 import { WorkflowSourceReview } from "./workflow-source";
 import { WorkflowModeDialog } from "./workflow-mode-dialog";
 import { WorkflowEpisodes } from "./workflow-episodes";
-import { episodeAssetsPending, episodeWorkflowEntryStep, EPISODE_WORKFLOW_STEPS, isWorkflowStepAllowed, resolveWorkflowStep, smartDramaDirectoryPending, WORKFLOW_STEPS, type WorkflowStep } from "./workflow-state";
+import { episodeAssetsPending, episodeWorkflowEntryStep, EPISODE_WORKFLOW_STEPS, isWorkflowStepAllowed, resolveWorkflowStep, smartDramaDirectoryPending, workflowBackTarget, WORKFLOW_STEPS, type WorkflowStep } from "./workflow-state";
 import "./drama.css";
 import "./guide.css";
 import "./workflow.css";
@@ -239,7 +239,12 @@ function DramaWorkflowSession({
     const episodeConfigurationBusy = Boolean(episodeStyleId && (!episodeStyle || episodeStyleQuery.isPlaceholderData || episodeStyleQuery.isError));
     const episodeSummary = useMemo(() => (summary && episodeStyle ? { ...summary, production: { ...summary.production, settings: episodeStyle.settings } } : summary), [summary, episodeStyle]);
     const savedSettings = episodeStyleId ? episodeStyle?.settings : summary?.production.settings;
-    const settings = settingsDraft?.value || savedSettings || summary?.production.settings;
+    const originalSettings = settingsDraft?.value || savedSettings || summary?.production.settings;
+    const editingModels = active === "style" && (initialConfiguration || Boolean(episodeStyleId));
+    const availableText = useDramaTextChoices(active === "style" ? catalog.data?.options.text : undefined);
+    const models = useMemo(() => (originalSettings && availableText.length ? resolveDramaTextModels(originalSettings.models, availableText, catalog.data?.defaults?.text) : undefined), [originalSettings, availableText, catalog.data]);
+    const corrected = Boolean(editingModels && models && models !== originalSettings?.models);
+    const settings = useMemo(() => (originalSettings && models && corrected ? { ...originalSettings, models } : originalSettings), [originalSettings, models, corrected]);
     const settingsStale = Boolean(
         settingsDraft && (settingsDraft.revision !== revision || (episodeStyleId && settingsDraft.episodeRevision !== undefined && episodeStyle?.episodeRevision !== undefined && settingsDraft.episodeRevision !== episodeStyle.episodeRevision)),
     );
@@ -247,7 +252,7 @@ function DramaWorkflowSession({
     const generationKey = settings ? JSON.stringify(dramaGenerationConfiguration(settings)) : "";
     const generationDirty = Boolean(settingsDraft && generationKey !== JSON.stringify(dramaGenerationConfiguration(settingsDraft.baseline)));
     const otherSettingsDirty = Boolean(settingsDraft && !sameSettings(settingsDraft.value, applyDramaGenerationConfiguration(settingsDraft.baseline, settingsDraft.value)));
-    const styleCatalogUnavailable = (initialConfiguration || Boolean(episodeStyleId && otherSettingsDirty)) && !catalog.data && Boolean(settings && needsDramaTextThinkingCatalog(settings, savedSettings?.models));
+    const styleCatalogUnavailable = editingModels && (initialConfiguration || settingsDirty) && !models;
     const confirmedNavigation = useRef<string | undefined>(undefined);
     const confirmedPathNavigation = useRef<{ pathname: string; search: string } | undefined>(undefined);
     const blocker = useBlocker(({ currentLocation, nextLocation }) => {
@@ -606,6 +611,8 @@ function DramaWorkflowSession({
         <DramaMediaActionProvider controller={media} projectId={projectId} revision={summary?.production.revision} episodeId={routeEpisodeId}>
             <WorkspacePage className="drama-root drama-workflow-page" fluid scroll={false}>
                 <DramaProjectTopbar
+                    back={workflowBackTarget(projectId, searchParams, active, Boolean(routeEpisodeId), managing, stage === "configuring" ? undefined : selectedEpisodeId)}
+                    backDisabled={workflowBusy || summaryQuery.isLoading}
                     name={summary?.project.name || "短剧制作"}
                     stage={managing ? "作品管理" : routeEpisodeId ? "单集创作" : "短剧创作"}
                     inlineControls={!managing}
@@ -793,6 +800,7 @@ function DramaWorkflowSession({
                                             ref={configuration}
                                             summary={summary}
                                             settings={settings}
+                                            textModel={models?.text}
                                             disabled={confirm.isPending || saveStyle.isPending || settingsStale || episodeConfigurationBusy}
                                             styleOnly={stage !== "configuring" && !episodeStyleId}
                                             scope={episodeStyleId ? "episode" : "project"}
@@ -902,9 +910,13 @@ function DramaWorkflowSession({
                                                 styleCatalogUnavailable || saveStyle.isPending || episodeConfigurationBusy || (episodeStyleId ? Boolean(configIssue || episodeStyleIssue) : !settings?.styleName.trim() || !settings?.stylePrompt.trim())
                                             }
                                             loading={saveStyle.isPending}
-                                            onClick={() => (settingsDirty && settingsDraft ? saveStyle.mutate({ ticket: operation.capture(), draft: settingsDraft }) : continueToAssets())}
+                                            onClick={() => {
+                                                if ((settingsDirty || corrected) && settings && savedSettings) {
+                                                    saveStyle.mutate({ ticket: operation.capture(), draft: { ...(settingsDraft ?? { baseline: savedSettings, revision, episodeRevision: episodeStyle?.episodeRevision }), value: settings } });
+                                                } else continueToAssets();
+                                            }}
                                         >
-                                            {otherSettingsDirty ? "保存并继续" : managing ? "继续：主体资产" : "继续：角色场景"}
+                                            {otherSettingsDirty || corrected ? "保存并继续" : managing ? "继续：主体资产" : "继续：角色场景"}
                                         </Button>
                                     </>
                                 ) : active === "source" ? (
@@ -927,8 +939,8 @@ function DramaWorkflowSession({
                                 ) : null}
                                 {active === "style" && styleCatalogUnavailable ? (
                                     <span role={catalog.isError ? "alert" : "status"}>
-                                        {catalog.isError ? "制作模型加载失败" : "正在加载制作模型…"}
-                                        {catalog.isError ? (
+                                        {catalog.isError ? "制作模型加载失败" : catalog.data ? "暂无可用文本模型" : "正在加载制作模型…"}
+                                        {catalog.isError || catalog.data ? (
                                             <Button type="link" size="small" loading={catalog.isFetching} onClick={() => void catalog.refetch()}>
                                                 重新加载
                                             </Button>

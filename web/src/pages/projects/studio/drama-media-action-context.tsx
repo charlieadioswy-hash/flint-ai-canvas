@@ -1,9 +1,9 @@
+import { generationReason } from "../workflow-generation";
 import { createContext, useContext, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { Button, type ButtonProps } from "antd";
 import { RefreshCw } from "lucide-react";
 import { Tooltip } from "@/components/ui/base/tooltip/tooltip";
 
-import { generationLabel } from "../workflow-generation";
 import { dramaMediaActionKey, type DramaMediaActionTarget } from "./drama-media-action-request";
 import type { DramaMediaActionController, DramaMediaQuote } from "./use-drama-media-action";
 
@@ -39,12 +39,11 @@ export function useContextMediaQuote(request: DramaMediaActionTarget | null): Dr
 export function QuotedMediaButton({ request, label, disabled, loading, title, tooltip, iconOnly = false, ...props }: Omit<ButtonProps, "children"> & { request: DramaMediaActionTarget | null; label: string; tooltip?: boolean; iconOnly?: boolean }) {
     const context = useDramaMediaContext();
     const quote = useContextMediaQuote(request);
-    const priceLabel = generationLabel(label, quote.preview, quote.loading);
-    const description = quote.error || quote.preview?.reason || quote.notice || title || priceLabel;
-    const tooltipLabel = iconOnly && description !== priceLabel ? `${priceLabel}；${description}` : description;
+    const description = generationReason(quote.error || quote.preview?.reason || quote.notice) || title || label;
+    const tooltipLabel = iconOnly && description !== label ? `${label}；${description}` : description;
     const button = (
         <Button {...props} aria-label={iconOnly ? props["aria-label"] || label : props["aria-label"]} disabled={disabled || quote.disabled} loading={loading || quote.submitting} title={iconOnly ? undefined : description}>
-            {iconOnly ? undefined : priceLabel}
+            {iconOnly ? undefined : label}
         </Button>
     );
     const retry =

@@ -151,12 +151,16 @@ func (s *Service) dramaDispatchWaits(p *model.DramaProduction, snapshot *dramaDi
 	sortDramaJobsForDispatch(queued)
 	ahead := make(map[string]int, len(queued))
 	budgetWaiting := make(map[string]bool)
+	budgeted, err := s.dramaBudgetEnabled(p.BudgetMicrocredits)
+	if err != nil {
+		return nil, err
+	}
 	productionWait := dramaProductionWait(p)
 	seen := map[string]int{}
 	for _, job := range queued {
 		pool := dramaDispatchPool(job.Kind)
 		ahead[job.ID] = seen[pool]
-		if p.BudgetMicrocredits > 0 && job.Error == dramaBudgetPauseReason {
+		if budgeted && job.Error == dramaBudgetPauseReason {
 			budgetWaiting[job.ID] = true
 		}
 		if job.NextRetryAt != nil && time.Now().Before(*job.NextRetryAt) {
@@ -179,7 +183,7 @@ func (s *Service) dramaDispatchWaits(p *model.DramaProduction, snapshot *dramaDi
 		return nil, err
 	}
 	extractionBudgetWait := ""
-	if p.BudgetMicrocredits > 0 {
+	if budgeted {
 		for _, job := range queued {
 			if scope, _ := dramaAssetExtraction(&job); scope != nil {
 				totals, err := s.dramaBillingTotals(p)

@@ -411,7 +411,10 @@ mock.module("@/pages/projects/workflow-configuration", () => ({
         </>
     ),
 }));
-mock.module("@/pages/projects/drama-model-picker", () => ({ useDramaModelCatalog: () => ({ data: modelCatalogReady ? { options: { video: videoOptions, text: textOptions } } : undefined }) }));
+mock.module("@/pages/projects/drama-model-picker", () => ({
+    useDramaTextChoices: (options?: DramaModelOption[]) => options?.map((o) => o.choice) ?? [],
+    useDramaModelCatalog: () => ({ data: modelCatalogReady ? { options: { video: videoOptions, text: textOptions } } : undefined }),
+}));
 mock.module("@/pages/projects/drama-shared", () => ({
     parseList: (raw?: string) => JSON.parse(raw || "[]"),
     formatCount: (count: number) => count.toLocaleString(),
@@ -601,7 +604,7 @@ function makeSummary(projectId: string, stage: DramaGuideStep = "configuring", r
                 stylePrompt: "原始提示",
                 aspectRatio: "9:16",
                 language: "中文",
-                models: { text: {}, image: {}, video: {} },
+                models: { text: { logicalModelId: "configured-text" }, image: {}, video: {} },
                 assets: { mode: "custom", characterPrompt: "原始角色模板", scenePrompt: "原始场景模板", characterRatio: "16:9" },
             },
         },
@@ -668,7 +671,7 @@ async function mount(path = "/projects/project-a/guide?step=review", strict = fa
     queueJobs = [];
     chapterReads = 0;
     videoOptions = [];
-    textOptions = [];
+    textOptions = [{ choice: { logicalModelId: "configured-text" }, capability: "text", label: "当前文本", priceLabel: "" }];
     modelCatalogReady = true;
     summaries.clear();
     summaries.set("project-a", makeSummary("project-a", stage));
@@ -866,7 +869,7 @@ test("确认配置复用 CAS 并进入资产步骤，不触发媒体生成", asy
     try {
         const data = makeSummary("project-a");
         const choice = { logicalModelId: "configured-text" };
-        data.production.settings.models.text = choice;
+        data.production.settings.models.text = { logicalModelId: "retired", label: "已下架" };
         modelCatalogReady = false;
         textOptions = [{ choice, capability: "text", label: "测试文本", priceLabel: "", thinkingLevels: ["medium", "high"] }];
         summaries.set("project-a", data);
@@ -883,8 +886,8 @@ test("确认配置复用 CAS 并进入资产步骤，不触发媒体生成", asy
         expect(button(mounted.host, "下一步：角色场景").disabled).toBe(false);
         await click(button(mounted.host, "下一步：角色场景"));
         expect(confirms).toHaveLength(1);
-        expect(confirms[0]).toMatchObject({ projectId: "project-a", input: { expectedStep: "configuring", expectedRevision: 1, settings: { styleName: "目录加载后的风格" } } });
-        expect(confirms[0].input.settings?.textThinking).toEqual({ plan: "high", bible: "high", script: "high", prompt: "high" });
+        expect(confirms[0]).toMatchObject({ projectId: "project-a", input: { expectedStep: "configuring", expectedRevision: 1, settings: { styleName: "目录加载后的风格", models: { text: choice } } } });
+        expect(confirms[0].input.settings?.textThinking).toEqual({ plan: "medium", bible: "medium", script: "medium", prompt: "medium" });
         const next = makeSummary("project-a", "assets", 2);
         summaries.set("project-a", next);
         await act(async () => {
@@ -2478,7 +2481,7 @@ test("本集完整配置随双版本一次保存，允许清空画风并修改�
         expect(episodeStyleSaves[0].input).toEqual({
             expectedRevision: 1,
             expectedEpisodeRevision: 3,
-            settings: { ...saved.settings, styleName: "", stylePrompt: "", language: "日语", models: { ...saved.settings.models, video: { logicalModelId: "episode-video-new" } } },
+            settings: { ...saved.settings, styleName: "", stylePrompt: "", language: "日语", textThinking: { plan: "off", bible: "off", script: "off", prompt: "off" }, models: { ...saved.settings.models, video: { logicalModelId: "episode-video-new" } } },
         });
         expect(styleSaves).toHaveLength(0);
         expect(mounted.query.getQueryData<DramaSummary>(summaryKey("project-a"))?.production.settings.language).toBe("中文");
@@ -2502,7 +2505,7 @@ test("本集绘图模板修改后自动同步，作品和其他集配置保持�
         expect(episodeStyleSaves).toHaveLength(1);
         const input = episodeStyleSaves[0].input;
         expect(input).toMatchObject({ expectedRevision: 1, expectedEpisodeRevision: 3, settings: { styleName: "原始风格", stylePrompt: "原始提示", assets: { mode: "closeup_fullbody" } } });
-        expect(input.settings.models).toEqual({ text: {}, image: {}, video: {} });
+        expect(input.settings.models).toEqual(makeSummary("project-a").production.settings.models);
         const next = makeSummary("project-a", "assets", 2);
         summaries.set("project-a", next);
         const saved = { ...makeEpisodeStyle("project-a", "episode-a"), episodeRevision: 4, settings: input.settings };

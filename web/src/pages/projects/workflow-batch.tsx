@@ -1,3 +1,4 @@
+import { generationReason } from "./workflow-generation";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button, Popover } from "antd";
@@ -11,7 +12,6 @@ import { executeDramaStudioBatch, preflightDramaStudioBatch, type DramaModelChoi
 import { useUserStore } from "@/stores/use-user-store";
 
 import { useDramaOperationScope } from "./studio/use-drama-operation-scope";
-import { generationLabel } from "./workflow-generation";
 import "./workflow-batch.css";
 
 const ACTION_LABEL: Record<DramaStudioBatchAction, string> = {
@@ -61,7 +61,7 @@ function batchMatches(view: DramaStudioBatchView, action: DramaStudioBatchAction
 }
 
 function castImageQuoteDisabledReason(quote: ButtonQuote | undefined, reason: string | undefined) {
-    if (!quote || quote.loading) return "正在计算图片生成费用，请稍候";
+    if (!quote || quote.loading) return "正在检查图片生成条件，请稍候";
     const preview = quote.preview;
     if (!preview?.ready) return reason || preview?.items.find((item) => item.reason)?.reason || "所选资产暂时无法生成图片";
     if (!preview.priced) return preview.reason || "当前图片模型无法报价，请检查模型与计费配置";
@@ -317,18 +317,18 @@ function WorkflowBatchSession({
                 const media = action !== "segment_prompt";
                 const canGenerate = preview?.ready && preview.priced && preview.confirmationToken;
                 const reason = quoted?.error || preview?.reason || preview?.items.find((item) => item.status === "blocked" || item.status === "failed" || item.status === "conflict")?.reason;
-                const tooltipTitle = action === "cast_image" ? batchDisabledReason || (!canGenerate ? castImageQuoteDisabledReason(quoted, reason) : undefined) : undefined;
+                const tooltipTitle = action === "cast_image" ? batchDisabledReason || (!canGenerate ? generationReason(castImageQuoteDisabledReason(quoted, reason)) : undefined) : undefined;
                 const label = triggerLabel || (action === "cast_image" ? "批量生成图片" : action === "segment_assets" ? "生成缺失图片" : ACTION_LABEL[action]);
                 const readyCount = preview?.counts.ready || 0;
                 const scopedLabel = action === "segment_video" && readyCount > 0 && readyCount < ids.length ? `${label}（${readyCount}/${ids.length}段）` : label;
-                const buttonLabel = media ? generationLabel(scopedLabel, preview, Boolean(validScope && !disabled && (!quoted || quoted.loading))) : label;
+                const buttonLabel = scopedLabel;
                 const button = (
                     <Button
                         key={action}
                         size="small"
                         disabled={Boolean(batchDisabledReason) || (media && !canGenerate)}
                         aria-hidden={tooltipTitle ? true : undefined}
-                        title={tooltipTitle ? undefined : reason}
+                        title={tooltipTitle ? undefined : generationReason(reason)}
                         loading={busy && state.action === action}
                         onClick={() => {
                             closeActions();
@@ -400,7 +400,7 @@ function WorkflowBatchSession({
                 const reason = quoted?.error || quoted?.preview?.reason || quoted?.preview?.items.find((item) => item.status === "blocked" || item.status === "failed" || item.status === "conflict")?.reason;
                 return reason ? (
                     <span key={action} role="status">
-                        {reason}
+                        {generationReason(reason)}
                     </span>
                 ) : null;
             }),
@@ -492,8 +492,8 @@ function WorkflowBatchSession({
                     {state.notice ? <p role="status">{state.notice}</p> : null}
                     {preview ? (
                         <>
-                            <p className="drama-workflow-batch-price">{preview.priced ? `预计合计 ${formatDramaCredits(preview.amountMicrocredits)} 积分` : "费用尚未确认，请检查模型计费配置后重新预检"}</p>
-                            {preview.reason ? <p role="status">{preview.reason}</p> : null}
+                            {state.action === "segment_prompt" && <p className="drama-workflow-batch-price">{preview.priced ? `预计合计 ${formatDramaCredits(preview.amountMicrocredits)} 积分` : "费用尚未确认，请检查模型计费配置后重新预检"}</p>}
+                            {preview.reason ? <p role="status">{generationReason(preview.reason)}</p> : null}
                             {state.phase === "submitted" ? <p role="status">{queued ? `已加入队列 ${queued} 项，可在制作队列查看进度。` : "本批次没有新增任务，请按下方逐项状态核对。"}</p> : null}
                             {preview.dispatchPending ? <p role="status">任务已入队，正在等待调度，无需重复提交。</p> : null}
                             {preview.warnings?.map((warning) => (
@@ -508,7 +508,7 @@ function WorkflowBatchSession({
                                             <strong>{item.name || targetLabels[item.targetId] || (item.segmentIndex === undefined ? "所选资产或剧情段" : `第 ${item.segmentIndex + 1} 段`)}</strong>
                                             <span>{STATUS_LABEL[item.status]}</span>
                                         </div>
-                                        {item.reason ? <p>{item.reason}</p> : null}
+                                        {item.reason ? <p>{generationReason(item.reason)}</p> : null}
                                         {item.missingCasts?.length ? <p>缺少参考图：{item.missingCasts.map((cast) => cast.name).join("、")}</p> : null}
                                         {item.warnings?.map((warning) => (
                                             <p key={warning}>{warning}</p>

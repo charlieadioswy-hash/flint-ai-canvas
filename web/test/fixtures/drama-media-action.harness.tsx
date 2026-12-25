@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeEach, expect, mock, spyOn, test } from "bun:
 import { Window } from "happy-dom";
 import type { DramaModelChoice, DramaSegment, DramaStudioActionPreflight, DramaStudioActionRequest, DramaWorkflowAffectedSegment, DramaWorkflowImpact } from "../../src/services/api/drama";
 import type { DramaMediaActionController } from "../../src/pages/projects/studio/use-drama-media-action";
-import { generationLabel } from "../../src/pages/projects/workflow-generation";
 
 const dom = new Window({ url: "http://localhost/projects/drama", settings: { disableJavaScriptEvaluation: true, disableCSSFileLoading: true } });
 const globals = new Map<string, PropertyDescriptor | undefined>();
@@ -162,7 +161,7 @@ function Probe({ id }: { id: string }) {
                 const quote = value.quoteAction(request);
                 return (
                     <button key={index} disabled={quote.disabled} onClick={() => value.requestAction(request)}>
-                        {generationLabel("生成", quote.preview, quote.loading)}
+                        生成
                     </button>
                 );
             })}
@@ -314,7 +313,7 @@ test("段提示词无法估算费用时沿用原确认语义", async () => {
     expect(execute).toHaveBeenCalledTimes(1);
 });
 
-test("自动预检只读、缓存去重，按钮显示报价且正常不打开弹窗", async () => {
+test("自动预检只读、缓存去重，按钮隐藏积分且正常不打开弹窗", async () => {
     const preflight = installQuote();
     const execute = installExecute();
     await render();
@@ -322,11 +321,11 @@ test("自动预检只读、缓存去重，按钮显示报价且正常不打开�
     await prepare();
     expect(preflight).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
-    expect(dialogText()).toContain("生成 - 2.5积分");
+    expect(dialogText()).toContain("生成");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
 
-test("真实共用按钮自动报价，切换模型更新积分且只点击一次直接生成", async () => {
+test("真实共用按钮自动报价，切换模型更新预检且只点击一次直接生成", async () => {
     autoQuoteButton = true;
     const preflight = spyOn(api, "preflightDramaStudioAction").mockImplementation(async (_id, input) =>
         preview({ action: input.action, targetId: input.targetId, episodeId: input.episodeId, confirmationToken: input.videoModel?.modelKey || "default", amountMicrocredits: input.videoModel ? 5_000_000 : 2_500_000 }),
@@ -334,13 +333,15 @@ test("真实共用按钮自动报价，切换模型更新积分且只点击一�
     const execute = installExecute();
     await render();
     await flush();
-    expect(dialogText()).toContain("生成视频 - 2.5积分");
+    expect(dialogText()).toContain("生成视频");
+    expect(dialogText()).not.toContain("积分");
     expect(execute).not.toHaveBeenCalled();
     shownRequests = [{ ...videoRequest(), videoModel: { channelId: "channel", modelKey: "new-model" } }];
     await render();
     await flush();
-    expect(dialogText()).toContain("生成视频 - 5积分");
-    await click("生成视频-5积分");
+    expect(dialogText()).toContain("生成视频");
+    expect(dialogText()).not.toContain("积分");
+    await click("生成视频");
     await flush();
     expect(preflight).toHaveBeenCalledTimes(3);
     expect(execute).toHaveBeenCalledTimes(1);
@@ -369,7 +370,7 @@ test("已显示有效报价后一次点击复检并执行，正常不再确认�
     const execute = installExecute();
     await render();
     await prepare();
-    await click("生成-2.5积分");
+    await click("生成");
     await flush();
     expect(preflight).toHaveBeenCalledTimes(2);
     expect(execute).toHaveBeenCalledTimes(1);
@@ -387,7 +388,7 @@ test("没有已显示报价的点击只读取价格，不自动按新价执行",
     await request();
     expect(preflight).toHaveBeenCalledTimes(1);
     expect(execute).not.toHaveBeenCalled();
-    expect(dialogText()).toContain("2.5积分");
+    expect(dialogText()).not.toContain("积分");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await request();
     expect(execute).toHaveBeenCalledTimes(1);
@@ -421,9 +422,9 @@ test("缺失资产入口先展示自身费用，点击只生成参考图而不�
     await prepare();
     await act(async () => controller!.requestVideo({ id: "episode-1", number: 1 }, segment()));
     await flush();
-    expect(dialogText()).toContain("生成缺失参考图 - 2.5积分");
+    expect(dialogText()).toContain("生成缺失参考图");
     expect(execute).not.toHaveBeenCalled();
-    await click("生成缺失参考图-2.5积分");
+    await click("生成缺失参考图");
     await flush();
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0][1].action).toBe("segment_assets");
@@ -439,7 +440,7 @@ test("金额或令牌变化更新按钮并停止本次，下一次明确点击�
     await prepare();
     await request();
     expect(execute).not.toHaveBeenCalled();
-    expect(dialogText()).toContain("生成 - 9积分");
+    expect(dialogText()).toContain("生成");
     expect(document.querySelector('[role="dialog"]')).toBeNull();
     await request();
     expect(preflight).toHaveBeenCalledTimes(3);
@@ -457,8 +458,9 @@ test("行内报价变化后，后台预检失败只更新按钮，不打开弹�
     const execute = installExecute();
     await render();
     await flush();
-    await click("生成视频-2.5积分");
-    expect(dialogText()).toContain("生成视频 - 9积分");
+    await click("生成视频");
+    expect(dialogText()).toContain("生成视频");
+    expect(dialogText()).not.toContain("积分");
     refreshKey = "job-updated";
     await render();
     await flush();
@@ -478,7 +480,7 @@ test.each([true, false])("行内复检迟到（成功 %s）保留后台更新的
         .mockResolvedValue(latest);
     const execute = installExecute();
     await render();
-    await click("生成视频-2.5积分");
+    await click("生成视频");
     refreshKey = "job-updated";
     await render();
     await flush();
@@ -491,7 +493,7 @@ test.each([true, false])("行内复检迟到（成功 %s）保留后台更新的
     expect(controller!.quoteAction(videoRequest()).preview).toBe(latest);
     expect(controller!.state.open).toBe(false);
     expect(execute).not.toHaveBeenCalled();
-    await click("生成视频-4积分");
+    await click("生成视频");
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0][1].confirmationToken).toBe("latest");
 });
@@ -504,7 +506,7 @@ test("报价不可用或阻断时按钮不可执行，恢复弹窗没有确认�
     expect(controller!.quoteAction(videoRequest()).disabled).toBe(true);
     await request();
     expect(execute).not.toHaveBeenCalled();
-    expect(dialogText()).toContain("积分不足");
+    expect(dialogText()).toContain("当前账户生成额度不足");
     expect(dialogText()).not.toContain("确认提交");
     expect(dialogText()).not.toContain("以实际扣费为准");
 });
@@ -697,14 +699,14 @@ test("主体影响读取失败或身份畸形不能当成可执行报价", async
     expect(controller!.quoteAction(input).disabled).toBe(true);
 });
 
-test("免费后处理自动显示0积分，一次点击使用最新令牌执行", async () => {
+test("免费后处理不显示积分，一次点击使用最新令牌执行", async () => {
     const input = { ...videoRequest(), action: "segment_reprocess" as const };
     shownRequests = [input];
     spyOn(api, "preflightDramaStudioAction").mockResolvedValue(preview({ action: "segment_reprocess", targetId: "segment-1", confirmationToken: "free-token", priced: false, amountMicrocredits: 0 }));
     const execute = installExecute();
     await render();
     await prepare(input);
-    expect(dialogText()).toContain("生成 - 0积分");
+    expect(dialogText()).toContain("生成");
     await request(input);
     expect(execute).toHaveBeenCalledTimes(1);
     expect(execute.mock.calls[0][1].confirmationToken).toBe("free-token");
@@ -745,7 +747,7 @@ test("零任务回执解除提交状态后，已展示的行内报价可再次�
     const execute = installExecute().mockImplementationOnce(() => receipt.promise);
     await render();
     await flush();
-    await click("生成视频-2.5积分");
+    await click("生成视频");
     await flush();
     const pendingQuote = controller!.quoteAction(videoRequest());
     expect(pendingQuote.submitting).toBe(true);
@@ -753,7 +755,7 @@ test("零任务回执解除提交状态后，已展示的行内报价可再次�
     await act(async () => receipt.resolve({ queued: 0, action: "segment_video", targetId: first.targetId }));
     await click("关闭");
     expect(controller!.quoteAction(videoRequest()).preview).toBe(pendingQuote.preview);
-    await click("生成视频-2.5积分");
+    await click("生成视频");
     expect(execute).toHaveBeenCalledTimes(2);
 });
 

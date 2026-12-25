@@ -83,6 +83,7 @@ export async function prepareIdeaSubmission(config: AiConfig, choice: DramaModel
         prompt,
         config: { ...config, model, taskWorkflowProvider: "model", systemPrompt: "" },
         streamText: true,
+        thinkingLevel: "off",
         clientOperationId: id,
         metadata: { source: "drama_idea", nodeId: `${NODE_PREFIX}${id}`, dramaIdea: { idea: input, format, choice } },
     });

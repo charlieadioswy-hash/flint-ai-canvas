@@ -832,7 +832,7 @@ async function waitForQuote() {
 }
 
 async function click(node: HTMLElement) {
-    if (node instanceof HTMLButtonElement && node.disabled && node.textContent?.includes("计价中")) await waitForQuote();
+    if (node instanceof HTMLButtonElement && node.disabled && node.textContent?.includes("生成")) await waitForQuote();
     await act(async () => {
         node.click();
         await settle();
@@ -862,17 +862,17 @@ test("角色、场景、道具的置灰生成按钮可悬停查看当前原因",
     const view = await mount(summaryOf("project-a", 4));
     try {
         for (const label of ["角色", "场景", "道具"]) {
-            await expectGenerationTooltip(button(view.container, `生成${label}图片 - 暂无报价`), "请先勾选要生成图片的资产");
+            await expectGenerationTooltip(button(view.container, `生成${label}图片`), "请先勾选要生成图片的资产");
         }
         await click(field(view.container, "选择本集全部场景"));
-        await expectGenerationTooltip(button(view.container, "生成场景图片 - 计价中"), "正在计算图片生成费用，请稍候");
+        await expectGenerationTooltip(button(view.container, "生成场景图片"), "正在检查图片生成条件，请稍候");
         const reason = "当前模型无法报价，请检查模型与计费配置";
         await act(async () => {
             const quote = batchResponse(batchChecks[0].input, "ready");
             pendingBatchChecks[0].resolve({ ...quote, ready: false, amountMicrocredits: 0, items: quote.items.map((item) => ({ ...item, status: "blocked", reason })), counts: { ...quote.counts, ready: 0, blocked: 1 } });
             await settle();
         });
-        const blocked = button(view.container, "生成场景图片 - 0积分");
+        const blocked = button(view.container, "生成场景图片");
         await expectGenerationTooltip(blocked, reason);
         const trigger = blocked.parentElement!;
         expect(trigger.getAttribute("aria-describedby")).toBeNull();

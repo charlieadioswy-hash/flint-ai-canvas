@@ -108,7 +108,7 @@ mock.module("@/lib/localforage-storage", () => ({
     }),
 }));
 mock.module("@/services/api/generation-task", () => ({
-    prepareBackendGenerationTask: async (input: { prompt: string; mode: string; config: AiConfig; metadata: Record<string, unknown>; clientOperationId: string }) => ({
+    prepareBackendGenerationTask: async (input: { thinkingLevel?: string; prompt: string; mode: string; config: AiConfig; metadata: Record<string, unknown>; clientOperationId: string }) => ({
         type: `canvas_${input.mode}`,
         operation: input.mode,
         prompt: input.prompt,
@@ -116,6 +116,7 @@ mock.module("@/services/api/generation-task", () => ({
         logicalModelId: input.config.model,
         input: {
             mode: input.mode,
+            textOptions: { thinkingLevel: input.thinkingLevel },
             prompt: input.prompt,
             config: { apiKey: "fixture-private-key", secretKey: "fixture-private-secret", headers: { authorization: "fixture" }, model: input.config.model },
             metadata: { ...input.metadata, clientOperationId: input.clientOperationId },
@@ -307,6 +308,7 @@ test("报价与明确确认后才创建，进度正文可编辑且刷新不覆�
         expect(creates).toHaveLength(0);
         await click(ui.container, "确认并生成");
         expect(creates).toHaveLength(1);
+        expect(creates[0]?.input?.textOptions).toEqual({ thinkingLevel: "off" });
         expect(writes.some((item) => (item.state.pending as { request?: CreateTaskInput })?.request?.clientOperationId === creates[0]!.clientOperationId)).toBe(true);
         expect(ui.container.textContent).toContain("排队中");
         expect(ui.adopted).toHaveLength(0);

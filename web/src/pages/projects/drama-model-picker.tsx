@@ -3,13 +3,18 @@ import { useQuery } from "@tanstack/react-query";
 
 import { ModelPicker } from "@/components/model-picker";
 import type { ModelRequirements } from "@/lib/model-selection";
-import { dramaChoiceKey, dramaChoiceKeys, dramaChoiceToModel, dramaVideoRatioIssue, modelToDramaChoice } from "@/lib/drama/model-choice";
+import { selectableDramaTextChoices, isActiveDramaTextModel, dramaChoiceKey, dramaChoiceKeys, dramaChoiceToModel, dramaVideoRatioIssue, modelToDramaChoice } from "@/lib/drama/model-choice";
 import { cn } from "@/lib/utils";
-import { getDramaModels, type DramaCapability, type DramaModelChoice } from "@/services/api/drama";
+import { getDramaModels, type DramaModelOption, type DramaCapability, type DramaModelChoice } from "@/services/api/drama";
 import { useEffectiveConfig } from "@/stores/use-config-store";
 
 export function useDramaModelCatalog(enabled = true) {
     return useQuery({ queryKey: ["drama-models"], queryFn: getDramaModels, staleTime: 60_000, enabled });
+}
+
+export function useDramaTextChoices(options?: DramaModelOption[]) {
+    const config = useEffectiveConfig();
+    return useMemo(() => (options ? selectableDramaTextChoices(config, options) : []), [config, options]);
 }
 
 /**
@@ -25,6 +30,7 @@ export function DramaModelPicker({
     placeholder,
     aspectRatio,
     videoOperation,
+    platformOnly = false,
     requirements,
     size = "md",
     showPrice = true,
@@ -38,6 +44,7 @@ export function DramaModelPicker({
     placeholder?: string;
     aspectRatio?: string;
     videoOperation?: string;
+    platformOnly?: boolean;
     /** 当前剧情段实际生成规格，用于价格档匹配和服务端报价。 */
     requirements?: ModelRequirements;
     size?: "sm" | "md";
@@ -65,7 +72,7 @@ export function DramaModelPicker({
             }),
         [allowed, config, videoOperation],
     );
-    const filterByOperation = useCallback((model: string) => Boolean(matchChoice(model)), [matchChoice]);
+    const filterByOperation = useCallback((model: string) => (!platformOnly || capability !== "text" || isActiveDramaTextModel(config, model)) && Boolean(matchChoice(model)), [matchChoice, platformOnly, capability, config]);
     const modelDisabledReason = useCallback(
         (model: string) => {
             const keys = dramaChoiceKeys(config, model);
@@ -86,10 +93,10 @@ export function DramaModelPicker({
     return (
         <ModelPicker
             config={config}
-            value={current}
+            value={platformOnly && !matchChoice(current) ? "" : current}
             capability={capability}
             requirements={requirements}
-            modelFilter={videoOperation ? filterByOperation : undefined}
+            modelFilter={platformOnly || videoOperation ? filterByOperation : undefined}
             variant="creation"
             fullWidth
             adaptiveTrigger={adaptiveTrigger}
@@ -98,14 +105,14 @@ export function DramaModelPicker({
             modelDisabledReason={modelDisabledReason}
             className={cn("drama-model-picker", size === "sm" && "is-sm", className)}
             popoverClassName={popoverClassName}
-            placeholder={current || videoOperation ? placeholder || "选择模型" : value?.label || placeholder || "选择模型"}
+            placeholder={platformOnly || current || videoOperation ? placeholder || "选择模型" : value?.label || placeholder || "选择模型"}
             onChange={(model) => {
                 const choice = modelToDramaChoice(config, model);
                 if (!choice) return;
                 // 以后端登记的选择为准，避免提交一个后端不认的键。
                 const matched = matchChoice(model);
                 const known = matched ? allowed.get(matched)?.choice : undefined;
-                if (videoOperation && (!known || modelDisabledReason(model))) return;
+                if ((platformOnly || videoOperation) && (!known || modelDisabledReason(model))) return;
                 onChange(known ? { ...known, label: choice.label || known.label } : choice);
             }}
         />

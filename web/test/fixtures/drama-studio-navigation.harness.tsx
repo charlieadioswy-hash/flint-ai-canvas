@@ -219,18 +219,18 @@ for (const search of ["tab=script", "tab=final", "view=cast", "view=inbox", "vie
     });
 }
 
-test("单集成片深链在有待生成视频时可从详细制作台返回作品列表", async () => {
+test("单集成片深链在有待生成视频时可返回本集制作台", async () => {
     episode.awaitingMedia = true;
     const view = await fixture("tab=final");
     try {
         expect(view.host.querySelector('[role="tab"][aria-selected="true"]')?.textContent?.trim()).toBe("成片");
         expect(view.host.querySelector('button[aria-label="待生成内容 · 1 集"]')).not.toBeNull();
-        const back = view.host.querySelector<HTMLAnchorElement>('a[aria-label="返回作品列表"]');
+        const back = view.host.querySelector<HTMLAnchorElement>('a[aria-label="返回制作台"]');
         expect(back).not.toBeNull();
         await act(() => back!.click());
         const location = view.host.querySelector("[data-location]")!;
-        expect(location.getAttribute("data-pathname")).toBe("/projects");
-        expect(location.textContent).toBe("");
+        expect(location.getAttribute("data-pathname")).toBe("/projects/project/e/episode");
+        expect(location.textContent).toBe("?mode=advanced");
     } finally {
         episode.awaitingMedia = false;
         await view.close();

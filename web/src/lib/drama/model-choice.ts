@@ -13,6 +13,37 @@ export function dramaChoiceKey(choice?: DramaModelChoice) {
     return channel && model ? `c:${channel}:${model}` : "";
 }
 
+// 只在作品和平台同时可用的文本模型中回退，保留有效的分步覆盖。
+export function resolveDramaTextModels(models: DramaModels, available: DramaModelChoice[], preferred?: DramaModelChoice) {
+    const choices = new Map(available.filter((choice) => dramaChoiceKey(choice)).map((choice) => [dramaChoiceKey(choice), choice]));
+    const text = choices.get(dramaChoiceKey(models.text)) || choices.get(dramaChoiceKey(preferred)) || choices.values().next().value;
+    if (!text) return undefined;
+    const next = { ...models, text: dramaChoiceKey(text) === dramaChoiceKey(models.text) ? models.text : text };
+    let changed = next.text !== models.text;
+    for (const step of ["bibleText", "scriptText", "promptText"] as const) {
+        const key = dramaChoiceKey(models[step]);
+        if (key && !choices.has(key)) {
+            delete next[step];
+            changed = true;
+        }
+    }
+    return changed ? next : models;
+}
+
+export function isActiveDramaTextModel(config: AiConfig, model: string) {
+    const channel = resolveModelChannel(config, model);
+    return channel.scope === "system" && channel.modelCosts?.find((item) => item.model === modelOptionName(model))?.available !== false;
+}
+
+export function selectableDramaTextChoices(config: AiConfig, options: DramaModelOption[]) {
+    const keys = new Set(
+        selectableModelsByCapability(config, "text")
+            .filter((model) => isActiveDramaTextModel(config, model))
+            .flatMap((model) => dramaChoiceKeys(config, model)),
+    );
+    return options.map((option) => option.choice).filter((choice) => keys.has(dramaChoiceKey(choice)));
+}
+
 export function dramaTextModelFor(models: DramaModels, step: "bibleText" | "scriptText" | "promptText") {
     const override = models[step];
     return override && dramaChoiceKey(override) ? override : models.text;

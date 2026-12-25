@@ -269,7 +269,7 @@ function WorkflowModeSession({ summary, episodeStyle, onCancel, onConfirm, onGen
                             {mode === "grid_image" ? (
                                 <div className="drama-workflow-mode-empty">
                                     <strong>当前无额外配置项</strong>
-                                    <p>进入剧集分镜后，选择本段镜头与宫格规格，查看按钮积分后点击生成原图并裁切。</p>
+                                    <p>进入剧集分镜后，选择本段镜头与宫格规格，点击生成原图并裁切。</p>
                                 </div>
                             ) : (
                                 <>

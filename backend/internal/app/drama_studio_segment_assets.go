@@ -157,7 +157,7 @@ func (s *Service) prepareDramaStudioSegmentAssets(repo *repository.Repository, u
 	if s.dramaTaskHook == nil && !v.Priced && len(plan.casts) > 0 {
 		blocked("当前图片模型无法报价，请检查模型与计费配置")
 	}
-	if v.Priced {
+	if v.Priced && v.AmountMicrocredits > 0 {
 		account, err := repo.CreditAccount(userID)
 		if err != nil {
 			return plan, err

@@ -277,8 +277,8 @@ function button(host: HTMLElement, text: string) {
 }
 async function waitPrice(host: HTMLElement) {
     for (let attempt = 0; attempt < 80; attempt++) {
-        const generate = [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.startsWith("生成图片 - "));
-        if (generate?.textContent?.includes("积分") && !generate.disabled) return;
+        const generate = [...host.querySelectorAll<HTMLButtonElement>("button")].find((item) => item.textContent?.startsWith("生成图片"));
+        if (generate && !generate.disabled) return;
         await act(settle);
     }
     throw new Error(`故事板报价未就绪: ${host.textContent}`);
@@ -305,10 +305,10 @@ test("自动报价不创建草稿，点击按真实镜头范围单次生成", as
         expect(creations).toHaveLength(0);
         expect(draftQuotes).toBeGreaterThan(0);
         expect(executions).toHaveLength(0);
-        expect(view.host.textContent).toContain("生成图片 - 2积分");
+        expect(view.host.textContent).toContain("生成图片");
         expect(view.host.textContent).not.toContain("确认生成");
         await act(async () => {
-            const confirm = button(view.host, "生成图片 - 2积分");
+            const confirm = button(view.host, "生成图片");
             confirm.click();
             confirm.click();
             await settle();
@@ -373,7 +373,7 @@ test("故事板按模型联动画幅与分辨率，报价和生成使用已选�
             prompt: "保持镜头人物比例与光影一致",
         });
         expect([...view.host.querySelectorAll("button")].some((item) => item.textContent?.includes("保存配置"))).toBe(false);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         expect(creations).toHaveLength(1);
         expect(creations[0].config).toEqual(draftQuoteInputs.at(-1)!.config);
         expect(executions).toHaveLength(1);
@@ -387,7 +387,7 @@ test("未知回执保持同一标识核对并阻止关闭", async () => {
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await act(async () => {
             executions[0].result.reject(new Error("连接中断"));
             await settle();
@@ -406,7 +406,7 @@ test("明确拒绝不锁住页面，已提交但刷新失败保留排队状态",
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await act(async () => {
             executions[0].result.reject(new ApiError("报价变化", { status: 409 }));
             await settle();
@@ -414,7 +414,7 @@ test("明确拒绝不锁住页面，已提交但刷新失败保留排队状态",
         expect(view.host.textContent).not.toContain("核对故事板提交");
         expect(button(view.host, "关闭故事板").disabled).toBe(false);
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         readsFail = true;
         await finish();
         expect(view.host.textContent).toContain("故事板最新状态读取失败");
@@ -428,7 +428,7 @@ test("明确拒绝不锁住页面，已提交但刷新失败保留排队状态",
 test("收到任务回执立即显示排队并更新底部队列，无需等待故事板详情", async () => {
     const view = await mount();
     try {
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         const summaryKey = dramaKeys.summary("project-a");
         const jobsKey = dramaKeys.jobList("project-a", { status: "active" });
         view.client.setQueryData(summaryKey, {});
@@ -453,7 +453,7 @@ test("收到任务回执立即显示排队并更新底部队列，无需等待�
 test("重开故事板时恢复本段最近提交，历史缓存为空也能找回", async () => {
     const view = await mount();
     try {
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await finish();
         await view.setOpen(false);
         view.client.setQueryData(historyKey, []);
@@ -476,7 +476,7 @@ test("重开故事板时恢复本段最近提交，历史缓存为空也能找�
 test("首次读取故事板历史失败后可刷新恢复排队任务", async () => {
     const view = await mount();
     try {
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await finish();
         await view.setOpen(false);
         view.client.setQueryData(historyKey, []);
@@ -496,12 +496,12 @@ test("首次读取故事板历史失败后可刷新恢复排队任务", async ()
 test("同一弹窗按原配置重做会创建独立故事板并提交生成", async () => {
     const view = await mount();
     try {
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await finish();
         await view.update({ status: "image_ready", resourceId: "real-parent", revision: 3 });
         await click(view.host, "新建故事板");
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         expect(creations).toHaveLength(2);
         expect(creations[1].config).toEqual(creations[0].config);
         expect(creations[1].clientOperationId).not.toBe(creations[0].clientOperationId);
@@ -515,7 +515,7 @@ test("同一弹窗按原配置重做会创建独立故事板并提交生成", as
 test("有旧草稿缓存且详情读取失败时，按历史中的在途任务继续轮询", async () => {
     const view = await mount();
     try {
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         const staleDraft = structuredClone(server);
         await finish();
         await view.setOpen(false);
@@ -541,7 +541,7 @@ test("真实原图显式裁切后才展示独立资源，采用传递双版本",
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await finish();
         await view.update({ status: "image_ready", resourceId: "real-parent", revision: 3, sourceWidth: 200, sourceHeight: 200 });
         expect(splitCalls).toHaveLength(0);
@@ -561,7 +561,7 @@ test("原稿过期时保留可见分图并禁止继续采用", async () => {
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await finish();
         await view.update({ status: "image_ready", resourceId: "real-parent", revision: 3 });
         await click(view.host, "裁切为独立图片");
@@ -579,7 +579,7 @@ test("切换作品后旧生成响应不会更新新作品", async () => {
     const view = await mount();
     try {
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         await view.rerender("project-b");
         await finish();
         expect(view.host.textContent).not.toContain("2×2 · 排队中");
@@ -593,12 +593,12 @@ test("故事板变价先更新按钮，重复点击不按未展示新价执行",
     const view = await mount();
     try {
         nextPreflightAmount = 3_000_000;
-        await click(view.host, "生成图片 - 2积分");
+        await click(view.host, "生成图片");
         expect(creations).toHaveLength(1);
         expect(executions).toHaveLength(0);
         expect(view.host.textContent).toContain("费用或生成范围已更新");
         await waitPrice(view.host);
-        await click(view.host, "生成图片 - 3积分");
+        await click(view.host, "生成图片");
         expect(creations).toHaveLength(1);
         expect(executions).toHaveLength(1);
         await finish();
@@ -618,7 +618,7 @@ test("草稿报价失败不给生成入口，也不创建故事板历史", async
             await settle();
         });
         await act(async () => new Promise((resolve) => setTimeout(resolve, 350)));
-        expect(button(view.host, "生成图片 - 暂无报价").disabled).toBe(true);
+        expect(button(view.host, "生成图片").disabled).toBe(true);
         expect(view.host.textContent).toContain("故事板暂无法计价");
         expect(creations).toHaveLength(0);
         expect(executions).toHaveLength(0);

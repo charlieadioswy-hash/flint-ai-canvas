@@ -11,6 +11,28 @@ import (
 // 已结算记实收、已退回记 0、其余状态记冻结额并单独展示为“冻结中”。
 // drama_productions.spent_microcredits 只是流水线实收的缓存，展示与预算都不以它为准。
 
+// 先保留模型、权限、参数与线路校验，再按任务创建时使用的积分开关计算实际需授权的金额。
+// 不修改共享报价，也不改变开关关闭前已创建订单的结算与退款。
+func (s *Service) dramaChargeQuote(quote *LogicalModelQuote) (*LogicalModelQuote, error) {
+	enabled, err := s.FeatureEnabled(FeatureCredits)
+	if err != nil {
+		return nil, err
+	}
+	if enabled {
+		return quote, nil
+	}
+	free := *quote
+	free.AmountMicrocredits = 0
+	return &free, nil
+}
+
+func (s *Service) dramaBudgetEnabled(limit int64) (bool, error) {
+	if limit <= 0 {
+		return false, nil
+	}
+	return s.FeatureEnabled(FeatureCredits)
+}
+
 // dramaBillingSettleGrace 是任务进入终态后等待订单结算或退回的时间。正常结算紧跟任务终态；
 // 超时仍未落到终态（如结算失败、等待人工核对）时按冻结额记作业花费，不让作业一直挂起。
 const dramaBillingSettleGrace = 2 * time.Minute

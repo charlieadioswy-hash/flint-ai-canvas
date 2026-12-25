@@ -17,8 +17,8 @@ import { AssetSchemePicker, useAssetSchemes } from "./asset-scheme";
 import { CharacterTemplatePicker } from "./character-template-picker";
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
 import { dramaLibraryStyleInstructions, dramaPresetSettings, dramaTypeLabel, matchesLegacyLibraryStyle } from "./drama-style-selection";
-import { DramaAssetImageModels, DramaTextSteps, VideoResolutionField } from "./step-settings";
-import { EpisodeDurationInput, StoryboardRules } from "./storyboard-rules";
+import { VideoResolutionField } from "./step-settings";
+import { EpisodeDurationInput } from "./storyboard-rules";
 import { resolveWorkflowConfigurationStyle, workflowConfigurationSamples } from "./workflow-configuration-preview";
 import "./workflow-configuration.css";
 
@@ -34,6 +34,7 @@ export type WorkflowConfigurationHandle = { focusIssue: () => void };
 export function WorkflowConfiguration({
     summary,
     settings,
+    textModel = settings.models.text,
     onChange,
     disabled,
     styleOnly = false,
@@ -42,6 +43,7 @@ export function WorkflowConfiguration({
 }: {
     summary: DramaSummary;
     settings: DramaSettings;
+    textModel?: DramaSettings["models"]["text"];
     onChange: (settings: DramaSettings) => void;
     disabled: boolean;
     styleOnly?: boolean;
@@ -58,7 +60,6 @@ export function WorkflowConfiguration({
     const [previewImage, setPreviewImage] = useState<string>();
     const [unavailableImages, setUnavailableImages] = useState<Set<string>>(() => new Set());
     const [parametersOpen, setParametersOpen] = useState(false);
-    const [advancedOpen, setAdvancedOpen] = useState(false);
     const ratioField = useRef<HTMLDivElement>(null);
     const resolutionField = useRef<HTMLDivElement>(null);
     const profiles = useQuery({ queryKey: ["style-profiles"], queryFn: listStyleProfiles });
@@ -234,7 +235,8 @@ export function WorkflowConfiguration({
                         <span>{capability === "text" ? "文本模型" : capability === "image" ? "图片模型" : "视频模型"}</span>
                         <DramaModelPicker
                             capability={capability}
-                            value={settings.models[capability]}
+                            value={capability === "text" ? textModel : settings.models[capability]}
+                            platformOnly={capability === "text"}
                             aspectRatio={capability === "video" ? settings.aspectRatio : undefined}
                             onChange={(choice) => {
                                 const next = capability === "video" ? catalog.data?.options.video.find((item) => dramaChoiceKey(item.choice) === dramaChoiceKey(choice)) : undefined;
@@ -243,28 +245,6 @@ export function WorkflowConfiguration({
                         />
                     </label>
                 ))}
-                <details className="drama-workflow-more" open={advancedOpen} onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}>
-                    <summary>
-                        更多参数
-                        <ChevronDown className="wf-caret" />
-                    </summary>
-                    <DramaTextSteps
-                        models={settings.models}
-                        onModelsChange={(change) => patch({ models: { ...settings.models, ...change } })}
-                        textThinking={settings.textThinking || {}}
-                        onThinkingChange={(step, level) => patch({ textThinking: { ...settings.textThinking, [step]: level } })}
-                        skills={{ bible: settings.bibleSkill, script: settings.scriptSkill, prompt: settings.promptSkill }}
-                        onDirectorPreset={(preset) => patch({ bibleSkill: preset.bible, scriptSkill: preset.script, promptSkill: preset.prompt })}
-                        onSkillChange={(step, value) => patch({ [step === "bible" ? "bibleSkill" : step === "script" ? "scriptSkill" : "promptSkill"]: value })}
-                    />
-                    <StoryboardRules value={settings.storyboard} onChange={(storyboard) => patch({ storyboard })} episodeSeconds={settings.episodeSeconds} maxVideoSeconds={videoOption?.maxVideoSeconds} videoModelLabel={videoOption?.label} />
-                    <DramaAssetImageModels
-                        models={settings.models}
-                        onModelsChange={(change) => patch({ models: { ...settings.models, ...change } })}
-                        resolutions={settings.assets}
-                        onResolutionChange={(field, value) => patch({ assets: { ...settings.assets, [field]: value } })}
-                    />
-                </details>
             </fieldset>
         </details>
     );

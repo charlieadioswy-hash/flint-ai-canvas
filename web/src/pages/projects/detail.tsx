@@ -53,7 +53,7 @@ import { Storyboard, type EpisodeEmpty } from "./studio/storyboard";
 import { dramaKeys, isTypingTarget, useDramaCast, useDramaEpisode, useDramaInvalidate, useDramaSummary, useOpenDramaCanvas } from "./studio/use-studio";
 import { progressFillStyle } from "@/lib/progress-fill";
 import DramaWorkflowPage from "./workflow";
-import { dramaStudioPath, isAdvancedDramaStudio } from "./studio/studio-route";
+import { advancedBackTarget, dramaStudioPath, isAdvancedDramaStudio } from "./studio/studio-route";
 import { ProjectAssetAudit } from "./studio/project-asset-audit";
 import { WorkflowStoryboardDraft } from "./workflow-storyboard-draft";
 import { agentPageContextKey, type AgentPageContext } from "@/lib/agent-page-context";
@@ -350,7 +350,8 @@ function AdvancedDramaStudioPage() {
 
     // 直接打开草稿的制作台地址时回到创建页，草稿参数都在那里编辑。
     if (summary?.production.hasDraftForm) return <Navigate to={`/projects/new?draft=${encodeURIComponent(summary.project.id)}`} replace />;
-    if (summaryQuery.isLoading) return <StudioOpening />;
+    const back = advancedBackTarget(projectId, routeEpisodeId, searchParams);
+    if (summaryQuery.isLoading) return <StudioOpening back={back} />;
     if (summaryQuery.isError || !summary)
         return (
             <WorkspacePage>
@@ -491,7 +492,7 @@ function AdvancedDramaStudioPage() {
             <WorkspacePage className="!overflow-hidden" fluid scroll={false}>
                 <StudioSegmentFocus className="drama-root drama-studio" episodeId={episodeId} openIndex={openSegmentIndex}>
                     <header className="drama-topbar">
-                        <Link to="/projects" viewTransition className="product-icon-button" aria-label="返回作品列表">
+                        <Link to={back.to} replace viewTransition className="product-icon-button" aria-label={back.label} title={back.label}>
                             <ArrowLeft className="size-4" />
                         </Link>
                         <div className="drama-topbar-title">
@@ -808,7 +809,7 @@ function AdvancedDramaStudioPage() {
                                                 <strong>本集遇到问题</strong>
                                                 <span>{episodeError}</span>
                                             </div>
-                                            <span className="text-[var(--fs-tiny)] text-foreground/50">文字可在底部队列重试；图片与视频在对应生成位置查看积分后重试。</span>
+                                            <span className="text-[var(--fs-tiny)] text-foreground/50">文字可在底部队列重试；图片与视频在对应生成位置重试。</span>
                                         </div>
                                     ) : null}
                                 </div>

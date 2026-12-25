@@ -17,3 +17,19 @@ export function dramaStudioPath(projectId: string, episodeId: string | undefined
     const path = `/projects/${encodeURIComponent(projectId)}${episodeId ? `/e/${encodeURIComponent(episodeId)}` : ""}`;
     return `${path}?${next}`;
 }
+
+export function advancedBackTarget(projectId: string, episodeId: string, search: URLSearchParams) {
+    const next = new URLSearchParams(search);
+    if (next.has("segment") || next.has("view") || next.has("tab") || next.has("shot")) {
+        const detail = next.has("segment");
+        for (const key of ["segment", "shot", "edit", "cast", "assets"]) next.delete(key);
+        if (!detail) {
+            next.delete("view");
+            next.delete("tab");
+        }
+        next.set("mode", "advanced");
+        return { to: `?${next}`, label: detail ? "返回分镜" : "返回制作台" };
+    }
+    if (next.has("step") || next.has("manage")) return { to: dramaStudioPath(projectId, episodeId, next, "simple"), label: "返回简易制作台" };
+    return { to: `/projects/${encodeURIComponent(projectId)}/guide?manage=episodes`, label: "返回分集管理" };
+}

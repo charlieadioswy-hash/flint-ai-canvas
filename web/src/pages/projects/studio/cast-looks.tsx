@@ -1,3 +1,4 @@
+import { generationReason } from "../workflow-generation";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { App, Button, Input, InputNumber } from "antd";
@@ -16,7 +17,6 @@ import { CastLibraryPicker } from "./cast-library-picker";
 import { CastImageNotSubmittedError, useCastImageQuote } from "./use-cast-image-quote";
 import { useCastImageReplacement } from "./use-cast-image-replacement";
 import { useDramaOperationScope } from "./use-drama-operation-scope";
-import { generationLabel } from "../workflow-generation";
 
 import { mediaBusy, MediaThumb } from "../drama-shared";
 
@@ -555,7 +555,7 @@ function LookGenerationButton({
     const operation = useDramaOperationScope(projectId);
     const missingVersion = look.locked && look.revision === undefined;
     const quote = useCastImageQuote({ projectId, episodeId, cast: look, draft: look.locked ? { unlock: true } : undefined, enabled: parentReady && !busy && !uncertain && !missingVersion && !mediaBusy(look.imageStatus) });
-    const reason = uncertain ? "生成提交结果待核对" : !parentReady ? "请先生成或上传角色本体图" : missingVersion ? "缺少当前造型版本，请刷新后重试" : quote.isError ? "图片费用读取失败，请重新进入后再试" : quote.data?.reason;
+    const reason = uncertain ? "生成提交结果待核对" : !parentReady ? "请先生成或上传角色本体图" : missingVersion ? "缺少当前造型版本，请刷新后重试" : quote.isError ? "图片费用读取失败，请重新进入后再试" : generationReason(quote.data?.reason);
     return (
         <span className="drama-look-generation">
             <Button
@@ -570,7 +570,7 @@ function LookGenerationButton({
                     onGenerate({ look, accepted: quote.data, execute: quote.execute, isCurrent: () => operation.isCurrent(ticket) });
                 }}
             >
-                {generationLabel("生成图片", quote.data, quote.isFetching)}
+                生成图片
             </Button>
             {reason ? <small role="status">{reason}</small> : null}
         </span>

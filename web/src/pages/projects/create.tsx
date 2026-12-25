@@ -747,7 +747,7 @@ function DramaCreateForm({ draft, recommendation, onFirstSave }: { draft: DramaD
                                 setPromptSkill(preset.prompt);
                             }}
                             textThinking={textThinking}
-                            onThinkingChange={(step, level) => setTextThinking((current) => ({ ...current, [step]: level === "auto" ? undefined : level }))}
+                            onThinkingChange={(step, level) => setTextThinking((current) => ({ ...current, [step]: level }))}
                         />
                     </section>
                     <section>
