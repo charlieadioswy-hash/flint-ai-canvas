@@ -325,6 +325,36 @@ test("中断后提出新的要求，继续精修卡仍显示原任务内容", as
     expect(agent.refiner.submit).not.toHaveBeenCalled();
 });
 
+test("精修对位失败时滚动到重试入口，继续校对不重新提交精修", async () => {
+    const { studio, agent, render } = editFixture();
+    agent.model = "vision";
+    await render();
+    await ask("优化上图");
+    studio.busy = true;
+    await render();
+    const area = host.querySelector<HTMLElement>(".screen-dialog-scroll")!;
+    Object.defineProperty(area, "scrollHeight", { value: 1200 });
+    area.scrollTop = 200;
+    const retry = mock();
+    studio.refinement!.run = {
+        id: "registration",
+        status: "failed",
+        textModel: "vision",
+        imageModel: "edit",
+        agent: { draftId: "main", messageCount: 2, sourceVersionId: "new", startedAt: "2026-01-01" },
+        base: { storageKey: "resource:new", width: 1280, height: 720 },
+        rounds: [{ round: 1, editPrompt: "调整光线", rawImage: { storageKey: "resource:raw", width: 1280, height: 720 }, outcome: "rejected" }],
+    };
+    studio.refinement!.onRetryRegistration = retry;
+    studio.refinement!.retryTextModels = ["vision"];
+    studio.busy = false;
+    await render();
+    expect(area.scrollTop).toBe(area.scrollHeight - area.clientHeight);
+    await click("继续对位和校对");
+    expect(retry).toHaveBeenCalledWith("vision");
+    expect(agent.refiner.submit).toHaveBeenCalledTimes(1);
+});
+
 test("引导按实际草稿逐项推进，例句不会提交，只有点击生成才出图", async () => {
     const { studio, send, render } = setup({ scene: "", useSubject: true });
     studio.mask = null;
@@ -790,7 +820,7 @@ test("生图在当前轮预留画幅，45 秒按预估进度等待，收到成�
         await render();
         expect(progress()).toBeUndefined();
         expect(host.querySelector(".screen-dialog-complete")).toBeNull();
-        agent.generation = { messageCount: 0, size: "1280x720", startedAt: new Date(start).toISOString() };
+        agent.generation = { messageCount: 0, size: "1280x720", phase: "generate", startedAt: new Date(start).toISOString() };
         await render();
         expect(progress()).toBe("0");
         expect(host.querySelector<HTMLElement>(".screen-dialog-pending .screen-dialog-photo")?.style.aspectRatio).toBe("1280 / 720");
@@ -818,10 +848,39 @@ test("生图在当前轮预留画幅，45 秒按预估进度等待，收到成�
     }
 });
 
+test.each(["generate", "refine"] as const)("准备图片时进度按时间增长，进入 %s 后继续计时", async (phase) => {
+    const { studio, agent, render } = setup(ready);
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    const interval = spyOn(window, "setInterval");
+    studio.busy = true;
+    agent.generation = { phase: "prepare", startedAt: new Date(start).toISOString(), messageCount: 0, size: "720x1280" };
+    try {
+        await render();
+        const pending = () => host.querySelector(".screen-dialog-pending")?.textContent;
+        expect(pending()).toContain("正在准备图片");
+        const tick = interval.mock.calls.find(([, delay]) => delay === 450)?.[0] as () => void;
+        clock.mockReturnValue(start + 4_500);
+        await act(async () => tick());
+        expect(pending()).toContain("预估 10%");
+        expect(host.querySelector<HTMLElement>('[role="progressbar"] > span')?.style.width).toBe("10%");
+        agent.generation = { ...agent.generation, phase };
+        await render();
+        expect(pending()).toContain(phase === "refine" ? "正在精修图片" : "正在生成图片");
+        expect(pending()).toContain("预估 10%");
+        clock.mockReturnValue(start + 22_500);
+        await act(async () => tick());
+        expect(pending()).toContain("预估 50%");
+    } finally {
+        interval.mockRestore();
+        clock.mockRestore();
+    }
+});
+
 test("生图准备中显示占位，失败后撤掉进度，不为上传和保存画布显示生图框", async () => {
     const { studio, agent, render } = setup(ready);
     studio.busy = true;
-    agent.generation = { messageCount: 0, size: "720x1280" };
+    agent.generation = { messageCount: 0, size: "720x1280", phase: "prepare", startedAt: new Date().toISOString() };
     await render();
     expect(host.querySelector(".screen-dialog-pending")?.textContent).toContain("正在准备图片");
     agent.generation = undefined;

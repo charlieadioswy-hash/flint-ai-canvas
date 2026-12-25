@@ -139,6 +139,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const pending = agent.thread?.pending;
     const run = studio.refinement?.run;
     const continuing = run?.status === "running" && run.agent?.draftId === studio.activeDraft && run.agent.sourceVersionId === reference?.versionId;
+    const retryRegistration = reference?.prompt && run?.agent?.sourceVersionId === reference.versionId ? studio.refinement?.onRetryRegistration : undefined;
     const reviewReplacement = continuing && studio.refinement?.replacement?.capability === "text" ? studio.refinement.replacement : undefined;
     const editPrompt = continuing ? run.rounds.at(-1)?.editPrompt : reference?.prompt;
     const retry = pending && pending.source === turnSource && pending.message === input.trim() && pending.model === agent.model ? pending.receipt : undefined;
@@ -179,7 +180,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const retrying = (text: string) => lastMessage?.incomplete && lastMessage.text === text;
     const reviewingTurn = useRef<number | undefined>(undefined);
     const pendingTurn = useRef<number | undefined>(undefined);
-    const showResume = continuing && !studio.busy && !sending;
+    const showResume = (continuing || !!retryRegistration) && !studio.busy && !sending;
     useLayoutEffect(() => {
         const area = scroll.current;
         if (!area) return;
@@ -479,8 +480,8 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                                     ) : (
                                         reference.prompt && (
                                             <div className="screen-review-actions">
-                                                {studio.refinement?.onRetryRegistration && run?.agent?.sourceVersionId === reference.versionId && (
-                                                    <Button disabled={blocked || !studio.refinement.retryTextModels?.includes(agent.model)} onClick={() => studio.refinement?.onRetryRegistration?.(agent.model)}>
+                                                {retryRegistration && (
+                                                    <Button disabled={blocked || !studio.refinement?.retryTextModels?.includes(agent.model)} onClick={() => retryRegistration(agent.model)}>
                                                         继续对位和校对
                                                     </Button>
                                                 )}

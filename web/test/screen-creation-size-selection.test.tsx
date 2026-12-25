@@ -1238,14 +1238,27 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().agent?.stage).toBe("ready");
                 expect(screen().canGenerate, screen().disabledReason).toBe(true);
                 expect(prepareWorking.mock.calls.at(-1)?.[3]).toBe("mask");
-                await act(async () => screen().generate());
+                const saving = Promise.withResolvers<ReturnType<typeof project>>();
+                save.mockReturnValueOnce(saving.promise);
+                let generation!: Promise<void>;
+                await act(async () => {
+                    generation = screen().generate();
+                });
+                const preparing = screen().agent!.generation!;
+                expect(preparing).toMatchObject({ phase: "prepare", messageCount: 1 });
+                expect(preparing.startedAt).toBeString();
+                await act(async () => {
+                    saving.resolve(project());
+                    await generation;
+                });
                 expect(save.mock.calls[0][1]).toMatchObject({
                     controlImage: { storageKey: mask.storageKey },
                     outputMask: { storageKey: mask.storageKey },
                     controlParameters: { controlType: "inpaint" },
                     secondaryControlParameters: { controlType: "canny" },
                 });
-                expect(submit.mock.calls[0][3]).toMatchObject({ agentMessageCount: 1, draftId: "main", draft: { maskSource: "standalone", step: 1, completedSteps: [] } });
+                expect(submit.mock.calls[0][3]).toMatchObject({ createdAt: preparing.startedAt, agentMessageCount: 1, draftId: "main", draft: { maskSource: "standalone", step: 1, completedSteps: [] } });
+                expect(screen().agent!.generation).toBeUndefined();
                 await act(async () => screen().agent!.setActive(false));
                 expect(screen().canGenerate).toBe(false);
                 await act(async () => screen().agent!.setActive(true));
@@ -1481,8 +1494,15 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await agent().send("水面提亮", [], new AbortController().signal);
                 expect(send.mock.calls[0][0]).toMatchObject({ version: "V01", refinement: { referenced: true, prompt: "水面提亮" } });
                 expect(await Promise.all(send.mock.calls[0][0].references!.map(async (image) => (await image.prepare()).storageKey))).toEqual(["resource:first", "resource:first-line"]);
+                const syncing = Promise.withResolvers<void>();
+                save.mockReturnValueOnce(syncing.promise);
                 await act(async () => agent().refiner.submit(reference));
+                const preparing = agent().generation!;
+                expect(preparing).toMatchObject({ phase: "prepare", messageCount: 2 });
+                expect(preparing.startedAt).toBeString();
+                await act(async () => syncing.resolve());
                 expect(edit).toHaveBeenCalledTimes(1);
+                expect(edit.mock.calls[0][2].agent?.startedAt).toBe(preparing.startedAt);
                 expect(edit.mock.calls[0][1]).toMatchObject({ baseVersionId: "first", uv: { storageKey: "resource:first-line" } });
                 expect(edit.mock.calls[0][2]).toMatchObject({ manual: true, imageModel: editor, textModel: vision, base: { storageKey: "resource:first" }, rounds: [{ round: 1, editPrompt: "水面提亮" }] });
                 expect(agent().thread?.refinement).toBeUndefined();
@@ -1530,8 +1550,27 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(saved.refinement).toMatchObject({ versionId: "first", runId: edit.mock.calls[2][2].id });
                 const messages = [...saved.messages, { role: "user" as const, text: "这张图的光线如何？" }, { role: "assistant" as const, text: "光线自然。" }];
                 await act(async () => screen().agent!.saveThread({ ...saved, messages }));
+                const savingFailure = Promise.withResolvers<void>();
+                edit.mockImplementationOnce(async (_config, _input, run, _signal, checkpoint) => {
+                    const failed = { ...run, status: "failed" as const, rounds: [{ ...run.rounds[0], outcome: "rejected" as const, summary: "对位失败" }] };
+                    save.mockReturnValueOnce(savingFailure.promise);
+                    await checkpoint(run, failed);
+                    return failed;
+                });
                 await act(async () => screen().refinement!.onResume());
                 expect(edit.mock.calls[3][2]).toMatchObject({ id: edit.mock.calls[2][2].id, rounds: [{ rawImage: { storageKey: "resource:paid" } }] });
+                expect(screen().refinement!.run!.status).toBe("failed");
+                expect(screen().busy).toBe(true);
+                expect(screen().agent!.generation).toBeUndefined();
+                await act(async () => savingFailure.resolve());
+
+                const syncingRetry = Promise.withResolvers<void>();
+                save.mockReturnValueOnce(syncingRetry.promise);
+                await act(async () => screen().refinement!.onRetryRegistration!(vision));
+                expect(screen().busy).toBe(true);
+                expect(screen().agent!.generation).toBeUndefined();
+                await act(async () => syncingRetry.resolve());
+                expect(edit.mock.calls[4][2]).toMatchObject({ id: edit.mock.calls[2][2].id, rounds: [{ rawImage: { storageKey: "resource:paid" } }] });
                 expect(screen().agent!.thread?.messages).toEqual(messages);
                 expect(screen().agent!.thread?.refinement).toBeUndefined();
                 expect(screen().agent!.refiner.versionId).toBe(screen().selectedResultId);
@@ -2690,7 +2729,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(screen().agent!.generation).toBeUndefined();
             });
             await withScreen(path + "from-A", async (screen) => {
-                expect(screen().agent!.generation).toEqual({ messageCount: 2, startedAt: snapshot.createdAt, size: "720x1280" });
+                expect(screen().agent!.generation).toEqual({ phase: "generate", messageCount: 2, startedAt: snapshot.createdAt, size: "720x1280" });
                 await act(async () => pending.reject(new Error("暂时无法读取")));
                 expect(screen().busy).toBe(false);
                 expect(screen().agent!.generation).toBeUndefined();

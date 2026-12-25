@@ -87,6 +87,7 @@ import { createScreenCreationSession, type ScreenCreationSession } from "./scree
 import type { ScreenStudioProps, ScreenAgentGeneration, ScreenCreationResult, ScreenCreationRefinement, ScreenMaskMode } from "./screen-creation-types";
 
 type ScreenPrompts = { positive: string; negative: string };
+type ScreenOperation = { kind: "prepare"; startedAt: string; size: string } | { kind: "generate" | "refine" | "export" | "canvas" };
 const geometryControlTypes = new Set(["canny", "softedge", "mlsd", "lineart", "scribble", "depth", "normal", "segment"]);
 
 function screenPromptFingerprint(context: string, prompts: ScreenPrompts) {
@@ -212,7 +213,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const results = useMemo(() => (project ? screenVersionResults(project) : []), [project]);
     const versionLabels = useMemo(() => screenVersionLabels(results), [results]);
     const [selectedResultId, setSelectedResultId] = useState("");
-    const [operation, setOperation] = useState<"prepare" | "generate" | "refine" | "export" | "canvas">();
+    const [operation, setOperation] = useState<ScreenOperation>();
     const busy = operation !== undefined;
     const [promptWait, setPromptWait] = useState<ScreenStudioProps["promptWait"]>();
     const optimizingPrompt = promptWait && !promptWait.automatic;
@@ -469,7 +470,7 @@ export function useScreenCreation(): ScreenStudioProps {
         session.signal.addEventListener("abort", abort, { once: true });
         const token = Symbol("recover");
         lock.current = token;
-        setOperation("generate");
+        setOperation({ kind: "generate" });
         setStatusText("正在读取已提交的任务…");
         void recover(canvasId, session, controller.signal)
             .catch((failure) => {
@@ -616,10 +617,10 @@ export function useScreenCreation(): ScreenStudioProps {
     // 续读任务可能来自另一份草稿或分步创作。只在发起生图的对话位置显示进度。
     const pendingSnapshot = pendingTask?.screenVersionSnapshot;
     let agentGeneration: ScreenAgentGeneration | undefined;
-    if (agentMode && operation === "prepare") {
-        agentGeneration = { messageCount: thread?.messages.length ?? 0, size };
-    } else if (agentMode && operation === "generate" && pendingSnapshot?.agentMessageCount !== undefined && (pendingSnapshot.draftId || "main") === draftKey.current) {
-        agentGeneration = { messageCount: pendingSnapshot.agentMessageCount, size: pendingSnapshot.draft.size, startedAt: pendingSnapshot.createdAt };
+    if (agentMode && operation?.kind === "prepare") {
+        agentGeneration = { phase: "prepare", messageCount: thread?.messages.length ?? 0, size: operation.size, startedAt: operation.startedAt };
+    } else if (agentMode && operation?.kind === "generate" && pendingSnapshot?.agentMessageCount !== undefined && (pendingSnapshot.draftId || "main") === draftKey.current) {
+        agentGeneration = { phase: "generate", messageCount: pendingSnapshot.agentMessageCount, size: pendingSnapshot.draft.size, startedAt: pendingSnapshot.createdAt };
     }
     const chosenLoras = (protocol === "liblib-image" ? advanced.additionalNetwork || [] : []).map((item) => {
         const entry = profile?.lora?.models.find((candidate) => liblibLoraModelId(candidate.id) === liblibLoraModelId(item.modelId));
@@ -1052,7 +1053,7 @@ export function useScreenCreation(): ScreenStudioProps {
         try {
             const existingId = canvasId || draftId.current;
             if (existingId && screenTaskNeedsRecovery(useCanvasStore.getState().openProject(existingId))) {
-                setOperation("generate");
+                setOperation({ kind: "generate" });
                 setStatusText("正在读取已提交的任务…");
                 await recover(existingId, session, session.signal);
                 session.assertActive();
@@ -1061,7 +1062,9 @@ export function useScreenCreation(): ScreenStudioProps {
             }
             if (generationDisabledReason) throw new Error(generationDisabledReason);
             if (!workingStructure || !workingSignal) throw new Error("请在第 4 步确认屏幕结构工作图");
-            setOperation("prepare");
+            // 对话进度包含自动优化和素材保存，提交及续读时沿用同一起点。
+            const startedAt = new Date().toISOString();
+            setOperation({ kind: "prepare", startedAt, size });
             let signal = workingSignal;
             let input = readyPrompts;
             if (optimizeBeforeGeneration && promptOptimization) {
@@ -1097,9 +1100,9 @@ export function useScreenCreation(): ScreenStudioProps {
                 modelLabel: modelDisplayName(baseConfig, model),
                 ...(standardImageModel ? { standardImageModel: true } : {}),
                 loras: chosenLoras.map(({ modelId, name, weight }) => ({ modelId, name, weight })),
-                createdAt: new Date().toISOString(),
+                createdAt: agentMode ? startedAt : new Date().toISOString(),
             };
-            setOperation("generate");
+            setOperation({ kind: "generate" });
             await submitScreenGeneration(saved, { ...baseConfig, model, imageModel: model, size: modelSize, quality, imageResolution, count: "1", transparentBackground: "false" }, session.signal, snapshot);
             session.assertActive();
             if (canvasId !== saved.id) navigate(`/screen-creation/${saved.id}`, { replace: true });
@@ -1243,12 +1246,12 @@ export function useScreenCreation(): ScreenStudioProps {
     else if (!editIssue && (!chatModel || !refinementOptions?.start.textModels.includes(chatModel.model))) editIssue = `请切换到支持至少 ${refinementReferenceCount + 1} 张图片的文本模型，用于精修校对。`;
     else if (!editIssue && editImages.length !== refinementReferenceCount) editIssue = "当前文本模型无法读取底图或全部原始素材，请切换文本模型。";
     else if (!editIssue && !reference && chatImages.filter(({ role, source }) => role === "result" || source).length !== refinementReferenceCount) editIssue = "本轮参考图超出文本模型上限，请点击对应版本下的「引用精修」后再发送。";
-    if (chatting && operation === "refine" && reference && (!runningRefinement || !refinementRun.rounds.at(-1)?.rawImage)) {
+    if (chatting && operation?.kind === "refine" && reference && runningRefinement && refinementRun.agent && !pendingScreenRefinementStage(refinementRun)) {
         agentGeneration = {
-            messageCount: runningRefinement && refinementRun.agent ? refinementRun.agent.messageCount : thread.messages.length,
+            phase: "refine",
+            messageCount: refinementRun.agent.messageCount,
             size: refinementSize,
-            startedAt: runningRefinement ? refinementRun.agent?.startedAt : undefined,
-            refining: true,
+            startedAt: refinementRun.agent.startedAt,
         };
     }
     const selectVersion = (id: string) => {
@@ -1272,7 +1275,10 @@ export function useScreenCreation(): ScreenStudioProps {
         const signal = session.signal;
         const token = Symbol("screen-refinement");
         lock.current = token;
-        setOperation("refine");
+        // 只有新提交的对话精修需要准备图片。续读、重试对位和校对直接沿用原任务。
+        const conversation = selection?.action === "submit" ? selection.conversation : undefined;
+        const startedAt = new Date().toISOString();
+        setOperation(conversation ? { kind: "prepare", startedAt, size: refinementSize } : { kind: "refine" });
         setError("");
         setStatusText(ending ? "正在保存精修进度…" : selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、屏幕结构与创作要求…");
         let activeRun: ScreenRefinementRun | undefined;
@@ -1325,7 +1331,6 @@ export function useScreenCreation(): ScreenStudioProps {
                 if (editPrompt === "") throw new Error("请填写精修提示词");
                 // The save above can replace local media keys without changing what the user edited.
                 if (screenRefinementPrompt(current) !== screenRefinementPrompt(refinementRun)) throw new Error("精修提示词已在其他位置更新，请核对后重新提交");
-                const conversation = selection.action === "submit" && selection.conversation;
                 let agent: ScreenRefinementRun["agent"];
                 let base = { storageKey: savedBase.storageKey, width: savedBase.naturalWidth || refinementFrame.width, height: savedBase.naturalHeight || refinementFrame.height, bytes: savedBase.bytes, name: "生成底图" };
                 if (conversation) {
@@ -1338,7 +1343,8 @@ export function useScreenCreation(): ScreenStudioProps {
                         base = { storageKey: source.storageKey, width: source.width, height: source.height, bytes: source.bytes, name: "精修底图" };
                     }
                     if (resourceIdFromStorageKey(chatResult.storageKey || "") && base.storageKey !== chatResult.storageKey) throw new Error("精修底图已变化，请重新引用。");
-                    agent = { draftId, messageCount: conversation.messages.length, sourceVersionId: chatResult.id, startedAt: new Date().toISOString() };
+                    agent = { draftId, messageCount: conversation.messages.length, sourceVersionId: chatResult.id, startedAt };
+                    setOperation({ kind: "refine" });
                 }
                 await saveCheckpoint(current, {
                     id: nanoid(),
@@ -1633,7 +1639,7 @@ export function useScreenCreation(): ScreenStudioProps {
             if (!item?.snapshot || !item.storageKey || (item.refinementBaseId && item.refinementOutcome !== "accepted") || !canvasId || !session?.isActive() || lock.current) return;
             const token = Symbol("export");
             lock.current = token;
-            setOperation("export");
+            setOperation({ kind: "export" });
             setError("");
             try {
                 await exportScreenVersion(item.storageKey, item.snapshot, `${project?.title || "异形屏"}-${versionLabels.get(item.id) || "交付"}`, session.signal, async () => {
@@ -1797,7 +1803,7 @@ export function useScreenCreation(): ScreenStudioProps {
             if (result.refinementBaseId && result.refinementOutcome !== "accepted") return;
             const token = Symbol("open-version");
             lock.current = token;
-            setOperation("canvas");
+            setOperation({ kind: "canvas" });
             setError("");
             setStatusText("正在保存画布…");
             try {
@@ -1829,7 +1835,7 @@ export function useScreenCreation(): ScreenStudioProps {
             }
             const token = Symbol("initialize-canvas");
             lock.current = token;
-            setOperation("canvas");
+            setOperation({ kind: "canvas" });
             try {
                 const signal = workingSignal || session.signal;
                 const working = workingStructure ?? (await prepareScreenWorkingStructure(structureInput.control, structureInput.display, structureInput.size, structureInput.kind, signal));

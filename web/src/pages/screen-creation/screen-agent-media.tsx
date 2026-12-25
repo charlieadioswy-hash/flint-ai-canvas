@@ -142,6 +142,8 @@ export function ScreenAgentWelcome({ pick, disabled }: { pick: (role: Role) => v
 }
 
 const estimatedImageDuration = 45_000;
+const progressInterval = estimatedImageDuration / 100;
+const progressLabels = { prepare: "正在准备图片", generate: "正在生成图片", refine: "正在精修图片" };
 
 function photoStyle(size?: string, image?: ScreenCreationResult) {
     const frame = image?.width && image.height ? { width: image.width, height: image.height } : parseIrregularScreenOutputSize(size || "");
@@ -149,15 +151,15 @@ function photoStyle(size?: string, image?: ScreenCreationResult) {
 }
 
 export function ScreenAgentImageProgress({ generation }: { generation: ScreenAgentGeneration }) {
-    const start = generation.startedAt ? Date.parse(generation.startedAt) : NaN;
+    const start = Date.parse(generation.startedAt);
     const [now, setNow] = useState(Date.now);
     const elapsed = Number.isFinite(start) ? Math.max(0, now - start) : 0;
     const overdue = elapsed >= estimatedImageDuration;
-    // 只估算等待时间。恢复任务时沿用提交时间，真正收到成图后才显示 100%。
-    const progress = Math.min(99, Math.floor((elapsed / estimatedImageDuration) * 100));
+    // 从准备图片起计时，收到成图后才显示 100%。
+    const progress = Math.min(99, Math.floor(elapsed / progressInterval));
     useEffect(() => {
         if (!Number.isFinite(start) || overdue) return;
-        const timer = window.setInterval(() => setNow(Date.now()), 450);
+        const timer = window.setInterval(() => setNow(Date.now()), progressInterval);
         return () => window.clearInterval(timer);
     }, [start, overdue]);
     return (
@@ -165,7 +167,7 @@ export function ScreenAgentImageProgress({ generation }: { generation: ScreenAge
             <div className="screen-dialog-photo screen-dialog-progress" style={photoStyle(generation.size)}>
                 <LoaderCircle aria-hidden size={26} strokeWidth={1.7} className="motion-safe:animate-spin" />
                 <div className="screen-dialog-progress-label">
-                    <span>{!generation.startedAt ? "正在准备图片" : overdue ? "仍在生成，请稍候" : generation.refining ? "正在精修图片" : "正在生成图片"}</span>
+                    <span>{overdue && generation.phase !== "prepare" ? "仍在生成，请稍候" : progressLabels[generation.phase]}</span>
                     <span>预估 {progress}%</span>
                 </div>
                 <div role="progressbar" aria-label="图片生成预估进度" aria-valuenow={progress} aria-valuemin={0} aria-valuemax={100}>

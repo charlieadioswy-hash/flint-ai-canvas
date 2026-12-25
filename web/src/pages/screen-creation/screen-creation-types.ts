@@ -38,9 +38,9 @@ export type ScreenCreationResult = {
 
 export type ScreenAgentGeneration = {
     messageCount: number;
-    refining?: boolean;
+    phase: "prepare" | "generate" | "refine";
     size?: string;
-    startedAt?: string;
+    startedAt: string;
 };
 
 type RefinementSelection = Pick<ScreenRefinementRun, "imageModel" | "textModel" | "editMode">;
