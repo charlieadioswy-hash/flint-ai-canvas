@@ -11,6 +11,7 @@ import { useUserStore } from "@/stores/use-user-store";
 import { recentProjects, loadProject, saveProject, removeProject, motionScope, takeMotion, type MotionProject } from "./motion-project";
 import { motionLabels, editMotionPlan, validateMotionPlan, requestMotionPlan, type MotionPlan } from "./motion-plan";
 import { splitSheet, failedShot, recoverShot, shootFrame, inspectFrames } from "./motion-production";
+import { motionDefaults } from "./motion-defaults";
 import { scoreStyle } from "./motion-render";
 import { renderProject } from "./motion-export";
 import "./motion.css";
@@ -112,6 +113,8 @@ function Project({ id }: { id: string }) {
                 if (selected) {
                     setChoice(selected.model);
                     await revise(data, data.messages[0].text, selected.model, { imageModel: selected.imageModel });
+                } else {
+                    setChoice(motionDefaults(config, data.files.length, data.plan.ratio).model || config.textModel);
                 }
             } catch (e) {
                 if (!disposed) {
@@ -517,7 +520,7 @@ function Project({ id }: { id: string }) {
                             </button>
                         </div>
                     )}
-                    <MotionComposer key={item.updated} item={item} config={config} choice={choice} setChoice={setChoice} busy={busy} onSend={(edit) => void revise(item, edit.text, edit.model, { edit })} />
+                    <MotionComposer key={item.updated} item={item} config={config} choice={choice} busy={busy} onSend={(edit) => void revise(item, edit.text, edit.model, { edit })} />
                 </section>
             </div>
         </div>

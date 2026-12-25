@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from "react";
-import { App, Dropdown, Tooltip } from "antd";
-import { ArrowUp, ChevronDown, CodeXml, Info, Plus, X, Zap } from "lucide-react";
-import { modelOptionName, selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
+import { App, Tooltip } from "antd";
+import { ArrowUp, Info, Plus, X, Zap } from "lucide-react";
+import { selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 import { modelCompatibilityError } from "@/lib/model-selection";
+import { LockedThinkingControl } from "@/components/locked-thinking-control";
+import { motionThinkingConfig } from "./motion-defaults";
 import { MotionFormatPicker } from "./motion-format-picker";
 import type { FilmRatio } from "./motion-format";
 import type { MotionProject } from "./motion-project";
@@ -21,11 +23,10 @@ type Props = {
     busy: boolean;
     config: AiConfig;
     choice: string;
-    setChoice: (model: string) => void;
     onSend: (edit: MotionEdit) => void;
 };
 
-export function MotionComposer({ item, busy, config, choice, setChoice, onSend }: Props) {
+export function MotionComposer({ item, busy, config, choice, onSend }: Props) {
     const { message } = App.useApp();
     const input = useRef<HTMLInputElement>(null);
     const [text, setText] = useState("");
@@ -107,22 +108,7 @@ export function MotionComposer({ item, busy, config, choice, setChoice, onSend }
             />
             <div className="fm-row">
                 {model ? (
-                    <Dropdown
-                        trigger={["click"]}
-                        placement="topLeft"
-                        menu={{
-                            selectedKeys: [model],
-                            items: models.map((m) => ({ key: m, label: modelOptionName(m) })),
-                            onClick: ({ key }) => setChoice(key),
-                            style: { maxHeight: 300, overflowY: "auto" },
-                        }}
-                    >
-                        <button className="fm-model" disabled={busy} aria-label={`选择编排模型，当前为 ${modelOptionName(model)}`}>
-                            <CodeXml size={16} />
-                            <span>{modelOptionName(model)}</span>
-                            <ChevronDown size={13} />
-                        </button>
-                    </Dropdown>
+                    <LockedThinkingControl thinking={motionThinkingConfig(config, model)} open={panel === "effort"} onOpenChange={(open) => setPanel(open ? "effort" : "")} disabled={busy} />
                 ) : (
                     <small>{files.length ? "无可用模型" : "本机编辑"}</small>
                 )}

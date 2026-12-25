@@ -23,7 +23,7 @@
     min-width: 0;
 }
 .fm-entry button:not(:where(.agent-thinking-trigger)),
-.fm-studio button {
+.fm-studio button:not(:where(.agent-thinking-trigger)) {
     border: 0;
     color: inherit;
     background: none;
@@ -293,18 +293,6 @@
     padding: 4px;
     gap: 4px;
 }
-.fm-chat .fm-model {
-    max-width: 36%;
-    padding-inline: 4px;
-}
-.fm-model span {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-.fm-model svg {
-    flex: none;
-}
 @container motion-chat (max-width: 520px) {
     .fm-chat .fm-billing span,
     .fm-chat .fm-billing svg:first-child,
@@ -313,9 +301,6 @@
     }
     .fm-chat .fm-format-button {
         padding-inline: 3px;
-    }
-    .fm-chat .fm-model {
-        max-width: 26%;
     }
 }
 @media (max-height: 550px) {
