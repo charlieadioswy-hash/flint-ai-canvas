@@ -244,6 +244,8 @@ function mergeEntities<T extends { id: string }>(input: {
     merge: (base: T | undefined, local: T, durable: T) => T;
     conflict: (id: string) => CanvasStorageConflict;
     conflicts: CanvasStorageConflict[];
+    /** 数组顺序本身是语义（连线顺序=参考顺序）时，本地改过顺序就按本地顺序落盘。 */
+    preserveLocalOrder?: boolean;
 }) {
     const baseById = new Map(input.base.map((item) => [item.id, item]));
     const localById = new Map(input.local.map((item) => [item.id, item]));
@@ -306,6 +308,14 @@ function mergeEntities<T extends { id: string }>(input: {
         set(input.merge(base, local, durable));
     }
 
+    if (input.preserveLocalOrder) {
+        const baseOrder = input.base.map((item) => item.id).filter((id) => localById.has(id));
+        const localOrder = input.local.map((item) => item.id).filter((id) => baseById.has(id));
+        if (baseOrder.join("\n") !== localOrder.join("\n")) {
+            const rank = new Map(input.local.map((item, index) => [item.id, index]));
+            result.sort((a, b) => (rank.get(a.id) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b.id) ?? Number.MAX_SAFE_INTEGER));
+        }
+    }
     return result;
 }
 
@@ -575,6 +585,7 @@ function mergeProject(base: CanvasProject | undefined, local: CanvasProject, dur
                 concurrentConflictRecorder(conflicts, { kind: "connection", id: localConnection.id, projectId: local.id }),
             ) as unknown as CanvasConnection,
         conflict: (id) => ({ kind: "connection", id, projectId: local.id }),
+        preserveLocalOrder: true,
     }).filter((connection) => !layerGroups.released.has(connection.fromNodeId) && !layerGroups.released.has(connection.toNodeId) && layerGroups.detached.get(connection.toNodeId) !== connection.fromNodeId);
     merged.chatSessions = mergeSessions({
         ...common,
