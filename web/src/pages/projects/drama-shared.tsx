@@ -247,7 +247,23 @@ const THUMB_RETRY_DELAYS_MS = [1500, 5000];
 /**
  * 资源缩略图。加载失败自动重试两次，未指定占位时用简短文字区分读取与失败。
  */
-export function MediaThumb({ resourceId, alt, className, fallback, loading, failed }: { resourceId?: string; alt: string; className?: string; fallback?: ReactNode; loading?: ReactNode; failed?: ReactNode }) {
+export function MediaThumb({
+    resourceId,
+    alt,
+    className,
+    fallback,
+    loading,
+    failed,
+    variant = "thumbnail",
+}: {
+    variant?: "original" | "thumbnail";
+    resourceId?: string;
+    alt: string;
+    className?: string;
+    fallback?: ReactNode;
+    loading?: ReactNode;
+    failed?: ReactNode;
+}) {
     const [retry, setRetry] = useState({ resourceId, attempt: 0 });
     const attempt = retry.resourceId === resourceId ? retry.attempt : 0;
     if (!resourceId) return <>{fallback ?? null}</>;
@@ -272,7 +288,19 @@ export function MediaThumb({ resourceId, alt, className, fallback, loading, fail
                 {pending}
             </ThumbRetry>
         );
-    return <CachedResourceImage key={`${resourceId}:${attempt}`} storageKey={`resource:${resourceId}`} alt={alt} className={className} variant="thumbnail" fallback={failure} loadingFallback={pending} draggable={false} />;
+    return (
+        <CachedResourceImage
+            key={`${resourceId}:${variant}:${attempt}`}
+            storageKey={`resource:${resourceId}`}
+            alt={alt}
+            className={className}
+            variant={variant}
+            eager={variant === "original"}
+            fallback={failure}
+            loadingFallback={pending}
+            draggable={false}
+        />
+    );
 }
 
 function ThumbRetry({ delayMs, onRetry, children }: { delayMs: number; onRetry: () => void; children: ReactNode }) {

@@ -351,6 +351,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                             episodeId={activeEpisodeId}
                             userId={userId}
                             shots={groupShots}
+                            episodeShots={openDetail?.shots}
                             onClose={() => openShot(activeEpisodeId, undefined, undefined, true)}
                             onDirtyChange={mediaEditingChanged}
                             onChanged={() => void refresh()}

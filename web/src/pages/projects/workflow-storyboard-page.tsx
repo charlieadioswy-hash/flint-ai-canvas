@@ -1,3 +1,4 @@
+import { GroupFilms, useGroupFilms } from "./use-group-films";
 import { useLayoutEffect, useRef, useState } from "react";
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input } from "antd";
@@ -69,6 +70,7 @@ export function WorkflowStoryboardPage({
     const selectionScope = JSON.stringify([userId, summary.project.id, detail.episode.id]);
     const [shotSelection, setShotSelection] = useState<{ scope: string; ids: ReadonlySet<string> }>();
     const selectedShotIds = shotSelection?.scope === selectionScope ? shotSelection.ids : undefined;
+    const library = useGroupFilms(userId, summary.project.id, detail.episode.id);
     const episodeShots = detail.shots.slice().sort((left, right) => left.position - right.position);
     const selectedShots = selectedShotIds ? episodeShots.filter((shot) => selectedShotIds.has(shot.id)) : [];
     const firstSelectedIndex = episodeShots.findIndex((shot) => shot.id === selectedShots[0]?.id);
@@ -338,6 +340,9 @@ export function WorkflowStoryboardPage({
                                 </Button>
                             </div>
                         ) : null}
+                        <Button size="small" icon={<Play className="size-4" />} onClick={library.show}>
+                            多镜头成片{library.films.length ? " · " + library.films.length + (library.history.hasNextPage ? "+" : "") : ""}
+                        </Button>
                         {onOpenShotGroup && episodeShots.length > 1 ? (
                             <Button
                                 size="small"
@@ -398,6 +403,7 @@ export function WorkflowStoryboardPage({
                                 video={video}
                                 state={state}
                                 onPreview={previewVideo}
+                                filmCount={library.counts.get(shot.id)}
                                 onRelated={
                                     onOpenShotGroup && !selectedShotIds
                                         ? () => {
@@ -443,6 +449,7 @@ export function WorkflowStoryboardPage({
                     </p>
                 ) : null}
             </section>
+            <GroupFilms key={library.scope} library={library} shots={episodeShots} onEdit={shotActionsDisabled ? undefined : onOpenShotGroup} />
             {relatedShot && (
                 <WorkflowRelatedShotGroups
                     userId={userId}
@@ -543,6 +550,7 @@ function StoryboardShotCard({
     video,
     state,
     onPreview,
+    filmCount,
     onRelated,
     defaultKind,
     onOpen,
@@ -561,6 +569,7 @@ function StoryboardShotCard({
     video?: DramaShotMedia;
     state: ReturnType<typeof shotVideoState>;
     onPreview: (resourceId: string, title: string) => void;
+    filmCount?: number;
     onRelated?: () => void;
     defaultKind: "image" | "video";
     onOpen: (kind: "image" | "video") => void;
@@ -698,7 +707,7 @@ function StoryboardShotCard({
                 {videoResourceId ? <Button type="text" size="small" aria-label={`预览分镜视频：${name}`} title="预览视频" icon={<Play className="size-3.5" />} onClick={() => onPreview(videoResourceId, `预览分镜视频：${name}`)} /> : null}
                 {onRelated && (
                     <Button type="text" size="small" aria-label={`关联多镜头：${name}`} onClick={onRelated}>
-                        关联多镜头
+                        关联多镜头{filmCount ? " · " + filmCount : ""}
                     </Button>
                 )}
                 <Button className="drama-storyboard-shot-edit" type="text" size="small" aria-label={`编辑分镜名称：${name}`} title="编辑分镜名称" icon={<Pencil className="size-3.5" />} onClick={onRename}>

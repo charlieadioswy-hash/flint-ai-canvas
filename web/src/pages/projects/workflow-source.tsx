@@ -5,7 +5,6 @@ import { CheckCircle2, Download, FileText, PencilLine, Plus, Save, Trash2, Uploa
 
 import { dramaEpisodeLabel, dramaEpisodeSubtitle } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
-import { defaultDramaStyleForType, dramaStylePresetsForType } from "@/lib/drama/drama-styles";
 import { analyzeNovel, DRAMA_REFERENCE_SOURCE_CHARS, EPISODE_SOURCE_CHARS, MAX_CHAPTER_WORDS, sourceChars } from "@/lib/drama/novel-parse";
 import { formatDramaSourceMarkdown } from "@/lib/drama/source-reference-markdown";
 import { ApiError } from "@/services/api/request";
@@ -32,7 +31,6 @@ import { EpisodeDeleteModal } from "./studio/episode-delete-modal";
 import { AddEpisodeModal } from "./studio/episode-source";
 import { dramaKeys, useDramaInvalidate } from "./studio/use-studio";
 import { DRAMA_SOURCE_FILE_MAX_BYTES, formatDramaSourceFileSize, readDramaSourceFile } from "./drama-source-file";
-import { DRAMA_TYPE_OPTIONS, dramaPresetSettings } from "./drama-style-selection";
 import { WorkflowImportEpisodes } from "./workflow-import-episodes";
 import { episodeAssetsPending } from "./workflow-state";
 
@@ -117,10 +115,6 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
     const [reloading, setReloading] = useState(false);
     const [downloading, setDownloading] = useState(false);
     const [creation, setCreation] = useState<CreationDraft | null>(null);
-    const [editType, setEditType] = useState(false);
-    const { dramaType, styleSelection } = summary.production.settings;
-    const selectedType = DRAMA_TYPE_OPTIONS.find((item) => item.value === dramaType);
-    const selectedPreset = selectedType && styleSelection?.mode === "preset" ? dramaStylePresetsForType(selectedType.value).find((item) => item.id === styleSelection.presetId) : undefined;
     const [creationError, setCreationError] = useState("");
     const creationLock = useRef(false);
     const fileRef = useRef<HTMLInputElement>(null);
@@ -302,9 +296,7 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
             let next = checkpoint(await saveDramaGuideSource(projectId, { expectedRevision: input.revision, sourceFormat: input.format }));
             const previousType = next.production.settings.dramaType;
             if (next.production.settings.aspectRatio !== input.aspectRatio || previousType !== input.dramaType) {
-                const selectedDifferentType = (previousType || DEFAULT_CREATION_DRAMA_TYPE) !== input.dramaType;
-                const style = selectedDifferentType ? dramaPresetSettings(defaultDramaStyleForType(input.dramaType)) : {};
-                next = checkpoint(await updateDramaSettings(projectId, { expectedRevision: next.production.revision, settings: { ...next.production.settings, ...style, aspectRatio: input.aspectRatio, dramaType: input.dramaType } }));
+                next = checkpoint(await updateDramaSettings(projectId, { expectedRevision: next.production.revision, settings: { ...next.production.settings, aspectRatio: input.aspectRatio, dramaType: input.dramaType } }));
             }
             if (next.project.name !== input.name.trim() || next.project.description !== input.description || next.project.aspectRatio !== input.aspectRatio) {
                 const result = await updateProject(projectId, { name: input.name.trim(), description: input.description, aspectRatio: input.aspectRatio });
@@ -392,7 +384,6 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
     const openCreation = (mode: CreationDraft["mode"]) => {
         if (working || chapterDraftDirty || replacement || pasteText.trim() || !configuring || !metadata) return;
         setCreationError("");
-        setEditType(false);
         setCreation({
             mode,
             revision,
@@ -985,36 +976,6 @@ function SourceReview({ summary, step = "review", episodeId, onChanged, onContin
                                 onChange={(event) => setCreation({ ...creation, name: event.target.value })}
                             />
                         </div>
-                        {selectedType && selectedPreset && !editType ? (
-                            <div className="drama-source-origin" aria-label="已选画风">
-                                <CheckCircle2 className="size-4" aria-hidden />
-                                <span>
-                                    {selectedType.label} · <strong>{selectedPreset.name}</strong>
-                                </span>
-                                <Button type="link" size="small" disabled={createEpisodes.isPending} onClick={() => setEditType(true)}>
-                                    更换类型
-                                </Button>
-                            </div>
-                        ) : (
-                            <fieldset className="drama-source-type-field" disabled={createEpisodes.isPending}>
-                                <legend>
-                                    <span className="drama-source-required">*</span>剧集类型
-                                </legend>
-                                <p className="drama-source-type-help">{selectedPreset ? "更换剧集类型会切换到对应的默认画风。" : "确认制作方案后不可修改剧集类型。"}</p>
-                                <div className="drama-source-type-cards">
-                                    {DRAMA_TYPE_OPTIONS.map(({ value, label, cover }) => (
-                                        <label key={value} className={`drama-source-type-card ${creation.dramaType === value ? "is-selected" : ""}`}>
-                                            <input type="radio" name={`drama-type-${projectId}`} value={value} checked={creation.dramaType === value} onChange={() => setCreation({ ...creation, dramaType: value })} />
-                                            <span className="drama-source-type-art">
-                                                <img src={cover} alt="" />
-                                            </span>
-                                            <strong>{label}</strong>
-                                        </label>
-                                    ))}
-                                </div>
-                                {creation.dramaType === "narration" ? <p className="drama-source-type-help">当前类型为解说漫，可保留或改选。</p> : null}
-                            </fieldset>
-                        )}
                         <div className="drama-source-form-field">
                             <label>导入现有剧本项目</label>
                             <div className="drama-source-origin">

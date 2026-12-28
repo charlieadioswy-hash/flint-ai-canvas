@@ -1181,6 +1181,7 @@ test("新建单集保留全部原文章节，类型比例备注真实写入且�
     const initial = summaryOf("project-a", 4);
     initial.production.settings.episodeMode = "auto";
     initial.production.settings.chaptersPerEpisode = 3;
+    Object.assign(initial.production.settings, { dramaType: "live_action", styleSelection: { mode: "preset", presetId: "live-family" } });
     projectSettings.set("project-a", initial.production.settings);
     let continued = 0;
     const view = await mount(
@@ -1201,11 +1202,10 @@ test("新建单集保留全部原文章节，类型比例备注真实写入且�
         });
         await tap(view.container, "创建单集");
         expect(view.container.querySelector('[role="dialog"]')?.textContent).toContain("全部章节已加入分集列表");
-        expect(view.container.querySelectorAll(".drama-source-type-card img")).toHaveLength(2);
+        expect(creationDialog(view.container).textContent).not.toContain("更换类型");
         await edit(field(view.container, "剧集名称"), "雨夜单集");
         await edit(field(view.container, "剧集备注"), "以解说推进剧情");
         await act(async () => {
-            view.container.querySelector<HTMLInputElement>('input[type="radio"][value="live_action"]')!.click();
             view.container.querySelector<HTMLInputElement>('input[type="radio"][value="16:9"]')!.click();
             await settle();
         });
@@ -1230,11 +1230,8 @@ test("新建单集保留全部原文章节，类型比例备注真实写入且�
     }
 });
 
-for (const [action, selectedTypes] of [
-    ["直接确认", []],
-    ["切回默认类型后确认", ["live_action", "comic"]],
-] as const) {
-    test(`旧草稿${action}保留原有风格`, async () => {
+for (const changeRatio of [false, true]) {
+    test(`旧草稿${changeRatio ? "更改比例" : "直接确认"}保留原有风格`, async () => {
         resetFixture();
         const initial = summaryOf("project-a", 4);
         const { styleName, stylePrompt, styleSelection } = initial.production.settings;
@@ -1243,13 +1240,12 @@ for (const [action, selectedTypes] of [
         try {
             view.client.setQueryDefaults(dramaKeys.summary("project-a"), { gcTime: Infinity });
             await tap(view.container, "创建剧集");
-            expect(view.container.querySelector<HTMLInputElement>('input[type="radio"][value="comic"]')?.checked).toBe(true);
-            for (const type of selectedTypes) {
+            expect(creationDialog(view.container).textContent).not.toContain("剧集类型");
+            if (changeRatio)
                 await act(async () => {
-                    view.container.querySelector<HTMLInputElement>(`input[type="radio"][value="${type}"]`)!.click();
+                    view.container.querySelector<HTMLInputElement>('input[type="radio"][value="4:3"]')!.click();
                     await settle();
                 });
-            }
             await tap(creationDialog(view.container), "新建");
             expect(settingsWrites).toHaveLength(1);
             expect(settingsWrites[0]?.input.settings).toMatchObject({ dramaType: "comic", styleName, stylePrompt });
@@ -2440,7 +2436,7 @@ test("套用武侠江湖模板后按真人剧预设创建，保留画风提示�
     }
 });
 
-test("模板进入创建剧集时直接确认画风，改画幅不会还原为默认画风", async () => {
+test("模板进入创建剧集时隐藏画风选择，改画幅不会还原为默认画风", async () => {
     resetFixture();
     const initial = summaryOf("project-a", 4);
     const { findDramaStyle } = await import("@/lib/drama/drama-styles");
@@ -2453,7 +2449,7 @@ test("模板进入创建剧集时直接确认画风，改画幅不会还原为�
         await tap(view.container, "创建剧集");
         const dialog = creationDialog(view.container);
         expect(dialog.querySelector(".drama-source-type-card")).toBeNull();
-        expect(dialog.querySelector('[aria-label="已选画风"]')?.textContent).toContain(style.name);
+        expect(dialog.querySelector('[aria-label="已选画风"]')).toBeNull();
         await act(async () => {
             dialog.querySelector<HTMLInputElement>('input[value="16:9"]')!.click();
             await settle();

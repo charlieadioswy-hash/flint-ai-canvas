@@ -936,7 +936,7 @@ function CastEditorForm({
                     </div>
                 ) : null}
                 <div className="drama-cast-hero" style={castRatio(cast.kind, ratios).style}>
-                    {previewResource ? <MediaThumb resourceId={previewResource} alt={selectedView?.title || cast.name} loading={castImageLoading} failed={castImageFailed} /> : null}
+                    {previewResource ? <MediaThumb variant="original" resourceId={previewResource} alt={selectedView?.title || cast.name} loading={castImageLoading} failed={castImageFailed} /> : null}
                     {previewResource ? (
                         <button
                             type="button"

@@ -1,3 +1,4 @@
+import { GroupFilms, useGroupFilms } from "./use-group-films";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Select, Switch } from "antd";
@@ -42,6 +43,7 @@ type Props = {
     episodeId: string;
     userId: string;
     shots: DramaShot[];
+    episodeShots?: DramaShot[];
     onClose: () => void;
     onChanged?: () => void;
     onDirtyChange?: (dirty: boolean, busy?: boolean) => void;
@@ -112,11 +114,12 @@ function ordinaryGroupReferences({ referenceResourceIds, referenceSlots, referen
     return { referenceResourceIds, referenceSlots, referenceNames, referenceSubjects };
 }
 
-export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, onClose, onChanged, onDirtyChange }: Props) {
+export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, episodeShots, onClose, onChanged, onDirtyChange }: Props) {
     const client = useQueryClient();
     const operation = useDramaOperationScope(projectId);
     const { message } = App.useApp();
     const catalog = useDramaModelCatalog();
+    const library = useGroupFilms(userId, projectId, episodeId);
     const [shotId, setShotId] = useState(shots[0].id);
     const shot = shots.find((item) => item.id === shotId) || shots[0];
     const shotIds = shots.map((item) => item.id);
@@ -313,6 +316,7 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
             setPendingRevision(request.expectedRevision);
             void group.refetch();
             onChanged?.();
+            library.show();
             message.success("已提交多镜头视频生成");
         } catch (reason) {
             if (!operation.isCurrent(ticket)) return;
@@ -583,6 +587,7 @@ export function WorkflowShotGroupEditor({ projectId, episodeId, userId, shots, o
                     ) : null}
                 </aside>
             </div>
+            {library.open && <GroupFilms key={library.scope} library={library} shots={episodeShots ?? shots} />}
             {preview?.resourceId ? <WorkflowVideoPreviewDialog key={preview.id} resourceId={preview.resourceId} title={`${name} · 版本 ${preview.version}`} onClose={() => setPreview(undefined)} /> : null}
         </div>
     );

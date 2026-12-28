@@ -3,10 +3,11 @@ import { useMemo } from "react";
 
 import { listDramaEpisodeVideoTakes, type DramaEpisodeVideoTake } from "@/services/api/drama";
 
-export function useEpisodeVideoTakes(userId: string, projectId: string, episodeId: string, { jobsActive, groupMemberShotId }: { jobsActive?: boolean; groupMemberShotId?: string }) {
+export function useEpisodeVideoTakes(userId: string, projectId: string, episodeId: string, { jobsActive, groupMemberShotId, enabled = true }: { enabled?: boolean; jobsActive?: boolean; groupMemberShotId?: string }) {
     const history = useInfiniteQuery({
         queryKey: ["drama-shot-media", userId, projectId, "episode-video-takes", episodeId, groupMemberShotId],
         queryFn: ({ pageParam, signal }) => listDramaEpisodeVideoTakes(projectId, episodeId, { beforeTakeId: pageParam, groupMemberShotId }, signal),
+        enabled,
         initialPageParam: undefined as string | undefined,
         getNextPageParam: (page) => page.nextBeforeTakeId,
         refetchOnMount: "always",

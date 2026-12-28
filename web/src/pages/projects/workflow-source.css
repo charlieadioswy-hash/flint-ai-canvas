@@ -534,7 +534,6 @@
 }
 
 .drama-source-form-field > label > span,
-.drama-source-type-field > legend > span,
 .drama-source-ratio-field > legend > span {
     margin-left: var(--space-1);
     color: var(--text-secondary);
@@ -542,7 +541,6 @@
     font-weight: 400;
 }
 
-.drama-source-type-field,
 .drama-source-ratio-field {
     min-width: 0;
     margin: 0;
@@ -550,52 +548,17 @@
     border: 0;
 }
 
-.drama-source-type-field > legend,
 .drama-source-ratio-field > legend {
     margin-bottom: var(--space-2);
 }
 
-.drama-source-type-help {
-    margin: 0 0 var(--space-3);
-    color: var(--text-secondary);
-    font-size: var(--fs-label);
-}
-
 .drama-source-form-field > label > .drama-source-required,
-.drama-source-type-field > legend > .drama-source-required,
 .drama-source-ratio-field > legend > .drama-source-required {
     margin: 0 var(--space-1) 0 0;
     color: var(--danger);
     font-size: var(--fs-body);
 }
 
-.drama-source-type-cards {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-3);
-}
-
-.drama-source-type-card {
-    position: relative;
-    display: flex;
-    min-width: 0;
-    flex-direction: column;
-    gap: 0;
-    overflow: hidden;
-    padding: 0;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--surface);
-    color: var(--text-primary);
-    cursor: pointer;
-}
-
-.drama-source-type-card.is-selected {
-    border-color: var(--control-selected-border);
-    background: var(--control-selected-bg);
-}
-
-.drama-source-type-card input,
 .drama-source-ratio-option input {
     position: absolute;
     width: 1px;
@@ -603,40 +566,6 @@
     overflow: hidden;
     clip-path: inset(50%);
     accent-color: var(--control-check-bg);
-}
-
-.drama-source-type-art {
-    display: block;
-    width: 100%;
-    height: 100px;
-    background: var(--surface-hover);
-    color: var(--text-secondary);
-}
-
-.drama-source-type-art img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-    object-position: center 30%;
-}
-
-.drama-source-type-card strong {
-    display: block;
-    padding: var(--space-2);
-    font-size: var(--fs-body);
-    font-weight: 400;
-    text-align: center;
-}
-
-.drama-source-type-card.is-selected strong {
-    background: var(--control-selected-bg);
-    color: var(--control-selected-fg);
-}
-
-.drama-source-type-card small {
-    color: var(--text-secondary);
-    font-size: var(--fs-label);
-    line-height: var(--lh-body);
 }
 
 .drama-source-origin {
@@ -750,8 +679,7 @@
 .drama-source-reading-content:focus-visible,
 .drama-source-chapter-item > button:focus-visible,
 .drama-source-page input[type="checkbox"]:focus-visible,
-.drama-source-ratio-option:focus-within,
-.drama-source-type-card:focus-within {
+.drama-source-ratio-option:focus-within {
     outline: var(--focus-ring-width) solid var(--control-selected-fg);
     outline-offset: var(--space-1);
 }
@@ -791,13 +719,5 @@
     .drama-source-chapter-list {
         padding-right: 0;
         border-bottom: 1px solid var(--border);
-    }
-
-    .drama-source-type-cards {
-        gap: var(--space-2);
-    }
-
-    .drama-source-type-art {
-        height: 80px;
     }
 }

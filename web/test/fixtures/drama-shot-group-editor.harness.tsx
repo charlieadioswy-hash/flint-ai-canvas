@@ -107,7 +107,11 @@ const submit = mock(async (_project: string, _episode: string, _input: DramaShot
 });
 const listCast = mock(async () => ({ cast: castRows }));
 
+mock.module("@/components/ui/product/app-drawer", () => ({ AppDrawer: ({ children }: { children: ReactNode }) => <aside>{children}</aside> }));
 mock.module("antd", () => ({
+    Segmented: () => null,
+    Empty: () => null,
+    message: { error() {} },
     App: { useApp: () => ({ message: { success() {} } }) },
     Tooltip: ({ children }: { children: ReactNode }) => children,
     Button: ({ children, disabled, onClick }: { children: ReactNode; disabled?: boolean; onClick?: () => void }) => (
@@ -126,11 +130,15 @@ mock.module("@/pages/projects/drama-model-picker", () => ({
 }));
 mock.module("@/pages/projects/studio/segment-parts", () => ({ secondsLabel: (ms: number) => `${ms / 1000} 秒` }));
 mock.module("@/pages/projects/drama-shared", () => ({
+    downloadResource: async () => {},
     useResourceMediaUrl: (id?: string) => (id ? `/play/${id}` : ""),
     MediaThumb: ({ resourceId, alt }: { resourceId: string; alt: string }) => <img src={`/thumbnail/${resourceId}`} alt={alt} />,
     parseList: (raw?: string) => (raw ? JSON.parse(raw) : []),
 }));
-mock.module("@/services/api/drama", () => ({ listDramaCast: listCast }));
+mock.module("@/services/api/drama", () => ({
+    listDramaCast: listCast,
+    listDramaEpisodeVideoTakes: async () => ({ takes: [{ id: "film", shotIds: ["A", "B"], kind: "group", status: "ready", resourceId: "film-video", version: 1, createdAt: "2026-01-01" }] }),
+}));
 mock.module("@/pages/projects/workflow-shot-references", () => ({
     WorkflowShotReferences: ({
         shot,
@@ -486,6 +494,11 @@ test("按组读取历史，切镜先保存当前提示词，回执丢失复用�
         expect(submit.mock.calls).toHaveLength(2);
         expect(submit.mock.calls[0][2]).toEqual(submit.mock.calls[1][2]);
         expect(submit.mock.calls[0][2].shotIds).toEqual(["A", "B"]);
+        for (let i = 0; i < 20 && !view.host.querySelector("aside video[src]"); i++)
+            await act(async () => {
+                await Bun.sleep(10);
+            });
+        expect(view.host.querySelector('aside video[src="/play/film-video"]')).not.toBeNull();
     } finally {
         await view.close();
     }

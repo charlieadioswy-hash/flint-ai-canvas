@@ -299,7 +299,7 @@ test("同一剧情段直接展示全部镜头和保留的段工具", async () =>
         expect(view.host.textContent).not.toContain("视频片段");
         expect(view.host.textContent).not.toContain("生成本段视频");
         const toolbar = view.host.querySelector(".drama-storyboard-segment-toolbar");
-        expect([...toolbar!.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["生成故事板", "重拆本段", "收起"]);
+        expect([...toolbar!.querySelectorAll("button")].map((button) => button.textContent)).toEqual(["生成故事板", "重拆本段", "收起", "多镜头成片"]);
     } finally {
         await view.close();
     }

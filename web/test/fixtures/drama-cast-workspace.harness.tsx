@@ -256,6 +256,7 @@ function castHistoryTake(version: number, resourceId: string, current: boolean):
 }
 
 test("参考图历史打开所选原图，并使用当前参考图的缩放预览", async () => {
+    const access = spyOn(resources, "getResourceAccess");
     const original = { ...hero, imageVersion: 3, imageResourceId: "current-hero-image" };
     const historyResourceId = "history-hero-image";
     const originalImageUrl = (storageKey?: string) => `https://example.test/${storageKey?.replace(/^resource:/, "")}.png`;
@@ -272,6 +273,9 @@ test("参考图历史打开所选原图，并使用当前参考图的缩放预�
     expect([textPanel.hidden, imagePanel.hidden]).toEqual([true, false]);
     await click("角色设定", editor);
     expect(editor.querySelector(".drama-editor-text-settings")).toBe(textPanel);
+    const accessCalls = access.mock.calls;
+    expect(accessCalls.find(([key]) => key === `resource:${original.imageResourceId}`)?.[2]).toBe("original");
+    expect(accessCalls).toContainEqual([`resource:${historyResourceId}`, "display", "thumbnail"]);
     const currentTrigger = button(`放大查看${hero.name}的参考图`, editor);
     await act(async () => currentTrigger.click());
     await settleUntil(() => Boolean(document.querySelector(".canvas-image-preview-modal img")));
