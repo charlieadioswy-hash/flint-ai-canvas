@@ -42,6 +42,12 @@ test("补图预设用首张作为封面，按顺序展示全部专属样图", ()
     expect(findDramaStyle("live-campus")?.sampleImages).toHaveLength(5);
     expect(findDramaStyle("3d-guoman")?.sampleImages).toHaveLength(11);
     for (const style of DRAMA_STYLES) {
+        if (style.source) {
+            expect(style.source.url).toMatch(/^https:\/\//);
+            expect(style.cover).toStartWith(`/inspiration-thumbs/${style.source.library}/`);
+            expect(workflowConfigurationSamples(resolveWorkflowConfigurationStyle(style.prompt)), style.name).toEqual([{ url: style.cover, label: style.name, illustrative: false }]);
+            continue;
+        }
         const sampleImages = style.sampleImages ?? [];
         expect(sampleImages.length, style.name).toBeGreaterThanOrEqual(5);
         expect(new Set(sampleImages).size, style.name).toBe(sampleImages.length);
@@ -50,10 +56,14 @@ test("补图预设用首张作为封面，按顺序展示全部专属样图", ()
     }
 });
 
-test("每个预设的封面与样图都能在静态资源目录找到", () => {
+test("内置样图来自静态资源目录，灵感库封面使用独立资源路径", () => {
     for (const style of DRAMA_STYLES) {
         expect(style.cover, style.name).toBeDefined();
         for (const { url } of workflowConfigurationSamples(style)) {
+            if (style.source) {
+                expect(url).toMatch(/^\/inspiration-thumbs\/(seedance|youmind)\/[a-zA-Z0-9_-]+\.webp$/);
+                continue;
+            }
             expect(existsSync(new URL(`../public${url}`, import.meta.url)), `${style.name} ${url}`).toBe(true);
         }
     }
