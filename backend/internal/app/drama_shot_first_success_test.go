@@ -27,3 +27,19 @@ func TestDramaShotVideoFirstSuccessAfterFailures(t *testing.T) {
 		t.Fatal("regeneration replaced the adopted version")
 	}
 }
+
+func TestDramaShotVideoRecoverStoredFirstTake(t *testing.T) {
+	s, db, _ := shotMediaFixture(t)
+	id := submitShotVideo(t, s, "stored-first")
+	completeShotMedia(t, s, db, id, "stored-video")
+	if err := db.Model(&model.DramaShotMedia{}).Where("task_id = ?", id).Updates(map[string]any{"current_take_id": "", "resource_id": "", "pending_take_id": "", "status": "stale"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	view := mustShotMedia(t, s)
+	if view.ResourceID != "stored-video" || view.CurrentTakeID == "" || !view.Takes[0].Current || view.Status != model.DramaMediaReady {
+		t.Fatalf("first take not recovered: %+v", view)
+	}
+	if again := mustShotMedia(t, s); again.Revision != view.Revision {
+		t.Fatal("duplicate adoption")
+	}
+}

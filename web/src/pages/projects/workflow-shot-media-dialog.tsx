@@ -26,7 +26,7 @@ import {
     type DramaShotMediaPreflight,
 } from "@/services/api/drama-shot-media";
 import { ApiError } from "@/services/api/request";
-import { getResourceAccess, resolveResourceAccessURL } from "@/services/api/resources";
+import { ShotVideoCover } from "./shot-video-cover";
 import { useUserStore } from "@/stores/use-user-store";
 
 import { DramaModelPicker, useDramaModelCatalog } from "./drama-model-picker";
@@ -284,60 +284,12 @@ function ShotStripItem({
     const fallback = imageId ? <MediaThumb resourceId={imageId} alt="" /> : <span>{shot.shotSize || "待生成画面"}</span>;
     return (
         <button ref={stripCard} type="button" aria-label={`切换分镜 ${shot.position + 1}`} aria-pressed={active} disabled={disabled} onClick={onClick}>
-            <span>{videoId ? <ShotStripVideo key={videoId} resourceId={videoId} fallback={fallback} /> : fallback}</span>
+            <span>{videoId ? <ShotVideoCover key={videoId} resourceId={videoId} fallback={fallback} /> : fallback}</span>
             <strong>
                 分镜 {shot.position + 1}
                 <small>{shot.durationMs > 0 ? `${+(shot.durationMs / 1000).toFixed(1)}s` : null}</small>
             </strong>
         </button>
-    );
-}
-
-function ShotStripVideo({ resourceId, fallback }: { resourceId: string; fallback: ReactNode }) {
-    const initialUrl = useResourceMediaUrl(resourceId, "playback");
-    const [retry, setRetry] = useState(false);
-    const [retryUrl, setRetryUrl] = useState("");
-    const [frameReady, setFrameReady] = useState(false);
-    useEffect(() => {
-        if (!retry) return;
-        let active = true;
-        void getResourceAccess(`resource:${resourceId}`, "display", "playback", "", { forceRefresh: true }).then(
-            (access) => {
-                if (active) setRetryUrl(resolveResourceAccessURL(access.url));
-            },
-            () => {},
-        );
-        return () => {
-            active = false;
-        };
-    }, [resourceId, retry]);
-    const url = retry ? retryUrl : initialUrl;
-    return (
-        <>
-            {frameReady ? null : fallback}
-            {url ? (
-                <video
-                    key={retry ? "retry" : "initial"}
-                    src={`${url}#t=0.1`}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    tabIndex={-1}
-                    aria-hidden
-                    data-ready={frameReady ? "" : undefined}
-                    onLoadedMetadata={(event) => {
-                        const video = event.currentTarget;
-                        if (video.currentTime === 0 && video.duration > 0) video.currentTime = Math.min(0.1, video.duration / 2);
-                    }}
-                    onLoadedData={() => setFrameReady(true)}
-                    onError={() => {
-                        setFrameReady(false);
-                        if (retry) setRetryUrl("");
-                        else setRetry(true);
-                    }}
-                />
-            ) : null}
-        </>
     );
 }
 
@@ -523,7 +475,10 @@ function ShotMediaEditor({
         }
         // The storyboard also caches this slot. Open the video editor against a fresh response.
         if (!draft && (kind !== "video" || (!query.isFetching && !query.isError))) {
-            setDraft(visibleReferenceConfig(current.config, kind));
+            if (isVideo && !catalog.data && catalog.isPending) return;
+            const initial = visibleReferenceConfig(current.config, kind);
+            const selected = isVideo && catalog.data?.options.video.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(initial.model));
+            setDraft(selected && !active ? { ...initial, generateAudio: selected.generateAudio !== false } : initial);
             setBaseline({ config: JSON.stringify(current.config), revision: current.revision });
         } else if (
             draft &&
@@ -539,7 +494,7 @@ function ShotMediaEditor({
             setDraft(visibleReferenceConfig(current.config, kind));
             setBaseline({ config: JSON.stringify(current.config), revision: current.revision });
         }
-    }, [current, draft, kind, query.isFetching, query.isError, dirty, stale, busy, saving, pendingReceipt, quote?.uncertain]);
+    }, [current, draft, kind, isVideo, catalog.data, catalog.isPending, active, query.isFetching, query.isError, dirty, stale, busy, saving, pendingReceipt, quote?.uncertain]);
 
     const catalogDuration = model ? dramaVideoDurationLimits(model) : undefined;
     const seconds = draft?.seconds ?? catalogDuration?.min ?? 1;
@@ -559,7 +514,7 @@ function ShotMediaEditor({
                 const limits = dramaVideoDurationLimits(option);
                 next.seconds = snapDramaVideoSeconds(next.seconds ?? limits.min, limits);
                 next.resolution = dramaVideoResolutionValue(option, next.resolution) || option.defaultVideoResolution || option.videoResolutions?.[0] || "";
-                if (option.generateAudio === false) next.generateAudio = false;
+                next.generateAudio = option.generateAudio !== false;
             }
         }
         editor.current.draft = next;

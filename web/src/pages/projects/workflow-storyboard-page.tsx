@@ -1,3 +1,4 @@
+import { ShotVideoCover } from "./shot-video-cover";
 import { GroupFilms, type useGroupFilms } from "./use-group-films";
 import { useLayoutEffect, useRef, useState } from "react";
 import { queryOptions, useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -106,7 +107,7 @@ export function WorkflowStoryboardPage({
                 queryFn: ({ signal }) => getDramaShotMedia(shot.projectId, shot.id, "video", signal),
                 staleTime: 20_000,
                 refetchOnMount: "always",
-                refetchInterval: (query) => (["queued", "running"].includes(query.state.data?.status || "") ? 3000 : false),
+                refetchInterval: (query) => (["queued", "running"].includes(query.state.data?.status || "") || (query.state.data?.status === "succeeded" && !!query.state.data.pendingTakeId) ? 3000 : false),
             }),
         ),
     });
@@ -590,7 +591,7 @@ function StoryboardShotCard({
         refetchInterval: (query) => (["queued", "running"].includes(query.state.data?.status || "") ? 3000 : false),
     });
     const videoResourceId = video?.resourceId;
-    const videoUrl = useResourceMediaUrl(videoResourceId, "playback");
+
     const draft = state.tone === "draft";
     const hasManualVideoPrompt = video?.config?.promptSourceHash === "";
     const coverKind = draft || video?.resourceId ? "video" : defaultKind;
@@ -617,6 +618,14 @@ function StoryboardShotCard({
     });
     const visibleSubjects = subjects.length > 6 ? subjects.slice(0, 5) : subjects;
     const overflowSubjects = subjects.slice(visibleSubjects.length);
+    const fallback = image.data?.resourceId ? (
+        <MediaThumb resourceId={image.data.resourceId} alt={`分镜 ${shot.position + 1}`} />
+    ) : (
+        <span>
+            <Clapperboard className="size-7" />
+            {draft ? "编辑本镜提示词" : coverKind === "video" ? "生成视频" : "生成图片"}
+        </span>
+    );
     const overflowSubjectLabel = `另有 ${overflowSubjects.length} 个主体：${overflowSubjects.map((cast) => cast.name).join("、")}`;
     return (
         <article className="drama-storyboard-shot" data-tone={state.tone} data-selected={selected}>
@@ -627,16 +636,7 @@ function StoryboardShotCard({
                 aria-pressed={onSelect ? selected : undefined}
                 onClick={() => (onSelect ? onSelect(!selected) : openVideoForEditing ? onEditVideo() : onOpen(coverKind))}
             >
-                {image.data?.resourceId ? (
-                    <MediaThumb resourceId={image.data.resourceId} alt={`分镜 ${shot.position + 1}`} />
-                ) : videoUrl ? (
-                    <video src={videoUrl} muted preload="metadata" playsInline />
-                ) : (
-                    <span>
-                        <Clapperboard className="size-7" />
-                        {draft ? "编辑本镜提示词" : coverKind === "video" ? "生成视频" : "生成图片"}
-                    </span>
-                )}
+                {videoResourceId ? <ShotVideoCover key={videoResourceId} resourceId={videoResourceId} fallback={fallback} /> : fallback}
                 <span className="drama-storyboard-shot-time">
                     <Clock3 size={12} aria-hidden />
                     {(shot.durationMs / 1000).toFixed(1)}s

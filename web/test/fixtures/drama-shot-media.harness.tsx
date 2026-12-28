@@ -656,7 +656,7 @@ test("镜头模型标题命名控件组，点击标题不会转发到选择器",
     }
 });
 
-test.each([true, false])("同步生成声音初始为 %s，只有操作开关才切换并保存", async (enabled) => {
+test.each([true, false])("支持声音的模型在原始值为 %s 时默认开启，允许手动关闭", async (enabled) => {
     const view = await mount(
         false,
         () => {
@@ -670,25 +670,26 @@ test.each([true, false])("同步生成声音初始为 %s，只有操作开关才
         const row = view.host.querySelector<HTMLElement>(".drama-shot-media-audio")!;
         const control = row.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
         const title = document.getElementById(control.getAttribute("aria-labelledby") || "");
-        const initialSaves = enabled ? 1 : 0;
+        await waitPrice(view.host);
+        const initialSaves = 1;
 
         expect(title?.textContent).toBe("同步生成声音");
         expect(control.closest("label")).toBeNull();
-        expect(control.checked).toBe(enabled);
+        expect(control.checked).toBe(true);
         expect(saves).toHaveLength(initialSaves);
-        if (enabled) expect(saves[0].input.config.generateAudio).toBe(true);
+        expect(saves[0].input.config.generateAudio).toBe(true);
         await act(async () => {
             title?.click();
             row.click();
         });
-        expect(control.checked).toBe(enabled);
+        expect(control.checked).toBe(true);
         expect(saves).toHaveLength(initialSaves);
 
         await act(async () => control.click());
-        expect(control.checked).toBe(!enabled);
+        expect(control.checked).toBe(false);
         await waitPrice(view.host);
         expect(saves).toHaveLength(initialSaves + 1);
-        expect(saves.at(-1)?.input.config.generateAudio).toBe(!enabled);
+        expect(saves.at(-1)?.input.config.generateAudio).toBe(false);
     } finally {
         await view.close();
     }
@@ -883,13 +884,13 @@ test("手动切换镜头视频模型时在同一次保存中校正秒数、分�
         const duration = view.host.querySelector<HTMLSelectElement>('select[aria-label="镜头视频秒数"]')!;
         expect(Array.from(duration.options, (option) => Number(option.value))).toEqual([6, 10, 12]);
         expect(duration.value).toBe("10");
-        expect(audio().checked).toBe(false);
+        expect(audio().checked).toBe(true);
         expect(audio().disabled).toBe(false);
         await waitPrice(view.host);
         expect(saves).toHaveLength(1);
         expect(resolution()).toBe("720p");
-        expect(saves[0].input.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p", generateAudio: false });
-        expect(draftChecks.at(-1)?.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p", generateAudio: false });
+        expect(saves[0].input.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p", generateAudio: true });
+        expect(draftChecks.at(-1)?.config).toMatchObject({ model: enumVideoChoice, seconds: 10, resolution: "720p", generateAudio: true });
 
         await act(async () => {
             duration.value = "12";
@@ -899,7 +900,7 @@ test("手动切换镜头视频模型时在同一次保存中校正秒数、分�
         });
         await waitPrice(view.host);
         expect(saves).toHaveLength(2);
-        expect(saves[1].input.config).toMatchObject({ model: enumVideoChoice, seconds: 12, generateAudio: true });
+        expect(saves[1].input.config).toMatchObject({ model: enumVideoChoice, seconds: 12, generateAudio: false });
 
         await act(async () => {
             model.value = rangeVideoChoice.modelKey;
@@ -1852,6 +1853,7 @@ test("文生视频可在已带入的镜头参考图上手动添加和移除图�
         () => {
             casts = [cast()];
             server.video.config.model = enumVideoChoice;
+            server.video.config.generateAudio = true;
             server.video.config.seconds = 6;
             server.video.config.referenceResourceIds = ["cast-current"];
             server.video.config.referenceSubjects = { "cast-current": "cast-one" };

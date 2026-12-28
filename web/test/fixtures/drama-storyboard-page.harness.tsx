@@ -1141,6 +1141,13 @@ test("就绪筛选只显示已有单镜视频的镜头，图片和旧段视频�
             expect(cards[0].getAttribute("data-tone")).toBe("ready");
             expect(cards[0].textContent).toContain("分镜 1");
             expect(cards[0].querySelector("[data-resource='image-1']")).toBeTruthy();
+            const cover = cards[0].querySelector("video")!;
+            expect(cover.getAttribute("src")).toBe("/resources/video-1#t=0.1");
+            await act(async () => {
+                cover.dispatchEvent(new Event("loadeddata"));
+            });
+            expect(cover.hasAttribute("data-ready")).toBe(true);
+            expect(cards[0].querySelector("[data-resource='image-1']")).toBeNull();
             expect(cards[0].querySelector(".drama-storyboard-shot-state")?.textContent).toBe("视频已就绪");
             expect(view.host.querySelectorAll(".drama-storyboard-segment-row")).toHaveLength(2);
         } finally {
@@ -1238,7 +1245,7 @@ test("预览保留打开时的视频，即使镜头换版或被筛选隐藏", as
             view.client.setQueryData(["drama-shot-media", "user", shots[0].projectId, shots[0].id, "video"], { status: "ready", resourceId: "new-video", takes: [] });
             await settle();
         });
-        expect(view.host.querySelector(".drama-storyboard-shot-cover video")?.getAttribute("src")).toBe("/resources/new-video");
+        expect(view.host.querySelector(".drama-storyboard-shot-cover video")?.getAttribute("src")).toBe("/resources/new-video#t=0.1");
         expect(player() === opened).toBe(true);
         expect(player()?.getAttribute("src")).toBe("/resources/old-video");
         await view.render(videoFilterPage("busy"));
@@ -1270,7 +1277,7 @@ test("收起段分镜时停止读取镜头视频，展开时立即更新生成�
         await act(settle);
         expect(observed()).toBe(1);
         expect(tone()).toBe("ready");
-        expect(view.host.querySelector(".drama-storyboard-shot-cover video")?.getAttribute("src")).toBe("/resources/new-video");
+        expect(view.host.querySelector(".drama-storyboard-shot-cover video")?.getAttribute("src")).toBe("/resources/new-video#t=0.1");
     } finally {
         await view.close();
         mediaStates.clear();

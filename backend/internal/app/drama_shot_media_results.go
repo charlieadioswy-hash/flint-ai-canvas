@@ -67,8 +67,12 @@ func (s *Service) dramaShotMediaTakeViewsFor(userID string, row *model.DramaShot
 			view.Status, view.Error, view.Model = string(task.Status), task.Error, task.Model
 			// 旧回写可能已保存视频，但因解绑角色使媒体版本递增，未能清除待处理状态。
 			pendingVideo := row.Kind == "video" && row.GroupShotIDsJSON == "" && row.PendingTakeID == take.ID && row.TaskID == task.ID
-			if task.Status == model.TaskStatusSucceeded && (take.ResourceID == "" || pendingVideo) {
-				if _, err := s.RegisterDramaShotMediaTaskOutput(*task); err != nil {
+			// 已回写的首版可能先于采用操作结束。仅重试仍绑定原任务的空槽，沿用完整的脚本、配置和参考素材校验。
+			recoverFirst := row.Kind == "video" && row.GroupShotIDsJSON == "" && row.TaskID == task.ID &&
+				row.PendingTakeID == "" && row.CurrentTakeID == "" && row.ResourceID == "" &&
+				take.ResourceID != "" && take.ResourceID == dramaTaskResource(task)
+			if task.Status == model.TaskStatusSucceeded && (take.ResourceID == "" || pendingVideo || recoverFirst) {
+				if _, err := s.RegisterDramaShotMediaTaskOutput(*task); err != nil && !recoverFirst {
 					return nil, err
 				}
 				stored, err := s.repo.DramaShotMediaTake(row.ProjectID, row.ShotID, row.Kind, take.ID)
@@ -222,6 +226,7 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 	if err != nil || resource.Status != model.ResourceStatusReady || resource.Kind != kind || kind == "audio" && !isSupportedVoiceSampleMimeType(resource.MimeType) {
 		return true, errors.New("镜头任务结果尚未就绪或媒体类型不匹配")
 	}
+	alreadyStored := take.ResourceID == resource.ID
 	take.ResourceID, take.DurationMs = resource.ID, resource.DurationMs
 	err = s.repo.Transaction(func(repo *repository.Repository) error {
 		p, err := repo.DramaProductionForUpdate(task.ProjectID)
@@ -309,6 +314,13 @@ func (s *Service) RegisterDramaShotMediaTaskOutput(task model.Task) (bool, error
 			default:
 				activate = false
 			}
+		}
+		if alreadyStored && kind == "video" && row.PendingTakeID == "" {
+			if !activate || row.TaskID != task.ID || row.ResourceID != "" || input.Metadata.PromptHash == "" {
+				return nil
+			}
+			row.ScriptHash = input.Metadata.ScriptHash
+			return repo.AdoptDramaShotMediaTake(row, take, revision)
 		}
 		adoptedHash := ""
 		if shot != nil && row.CurrentTakeID != "" && row.ResourceID != "" {

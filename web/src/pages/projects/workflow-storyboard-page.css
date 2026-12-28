@@ -358,6 +358,10 @@
     font-size: var(--fs-tiny);
 }
 
+.drama-storyboard-shot-cover video:not([data-ready]) {
+    visibility: hidden;
+}
+
 .drama-storyboard-shot-cover img,
 .drama-storyboard-shot-cover video {
     width: 100%;
