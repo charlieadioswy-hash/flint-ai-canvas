@@ -109,7 +109,9 @@ mock.module("@/pages/projects/workflow-shot-media-dialog", () => ({
             : null,
 }));
 
+let historicalFilms = false;
 beforeEach(() => {
+    historicalFilms = false;
     userStore.setState({ user: { id: "user" } });
     calls.retried = [];
     calls.videos = [];
@@ -160,7 +162,17 @@ mock.module("@/components/layout/workspace-state", () => ({
     WorkspaceLoadingState: ({ label }: { label: string }) => createElement("div", null, label),
 }));
 mock.module("@/services/api/drama", () => ({
-    listDramaEpisodeVideoTakes: async () => ({ takes: [] }),
+    listDramaEpisodeVideoTakes: async (_p: string, _e: string, { beforeTakeId }: { beforeTakeId?: string }) =>
+        !historicalFilms
+            ? { takes: [] }
+            : beforeTakeId === "solo"
+              ? {
+                    takes: [
+                        { id: "old", kind: "group", status: "ready", shotIds: ["shot-segment-1", "shot-segment-2"] },
+                        { id: "pending", kind: "group", status: "generating", shotIds: ["shot-segment-1", "shot-segment-2"] },
+                    ],
+                }
+              : { takes: [{ id: "solo", kind: "shot", status: "ready" }], nextBeforeTakeId: "solo" },
     updateDramaShot: async () => {
         throw new Error("此测试不应修改分镜");
     },
@@ -1522,5 +1534,17 @@ test("完成引导后的分镜仍可重试失败的段提示词", async () => {
         } finally {
             await view.dispose();
         }
+    }
+});
+
+test("分镜页首次加载自动跨页统计多镜头成片与进行中任务", async () => {
+    historicalFilms = true;
+    const view = await renderProduction("story", summary("completed", [ready]), "/projects/project/e/ep-ready?step=story&segment=1");
+    try {
+        await waitFor(() => !!view.host.querySelector(".drama-workflow-production-guidance")?.textContent?.includes("多镜头成片 · 1"));
+        expect(view.host.querySelector(".drama-workflow-production-guidance")?.textContent).toContain("1 生成中");
+        expect(view.host.querySelector(".drama-storyboard-segment-toolbar")?.textContent || "").not.toContain("多镜头成片");
+    } finally {
+        await view.dispose();
     }
 });

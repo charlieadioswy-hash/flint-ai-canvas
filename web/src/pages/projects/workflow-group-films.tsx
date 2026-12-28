@@ -110,7 +110,7 @@ export default function GroupFilms({ library, shots, onEdit }: { library: Return
                         </div>
                     </section>
                 ) : (
-                    history.isSuccess && <Empty description={history.hasNextPage ? "当前页暂无匹配作品，请加载更早记录" : "暂无匹配的多镜头视频"} />
+                    history.isSuccess && <Empty description={history.hasNextPage ? "正在读取更早的多镜头记录…" : "暂无匹配的多镜头视频"} />
                 )}
                 {list.length > 0 && (
                     <div className="grid min-w-0 gap-2">
@@ -133,11 +133,7 @@ export default function GroupFilms({ library, shots, onEdit }: { library: Return
                         ))}
                     </div>
                 )}
-                {history.hasNextPage && (
-                    <Button loading={history.isFetching} onClick={() => void history.fetchNextPage()}>
-                        加载更早记录
-                    </Button>
-                )}
+                {history.isFetchingNextPage && <p role="status">正在加载更多版本…</p>}
             </div>
         </AppDrawer>
     );

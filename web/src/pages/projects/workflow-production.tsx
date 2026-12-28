@@ -24,6 +24,7 @@ import { WorkflowEpisodeVideoPreview } from "./workflow-episode-video-preview";
 import { WorkflowStoryboardPage } from "./workflow-storyboard-page";
 import { WorkflowStoryboardDraft } from "./workflow-storyboard-draft";
 import { WorkflowShotMediaDialog } from "./workflow-shot-media-dialog";
+import { useGroupFilms, GroupFilms } from "./use-group-films";
 import { WorkflowShotGroupEditor } from "./workflow-shot-group-editor";
 import { keepWorkflowQuery, useWorkflowJobNavigation, workflowPath } from "./workflow-job-navigation";
 import { episodeAssetsPending, episodeCanPreview, isWorkflowStepAllowed } from "./workflow-state";
@@ -312,6 +313,8 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
     const mediaSegmentShots = mediaShot ? openDetail?.shots.filter((shot) => shot.segmentIndex === mediaShot.segmentIndex) : undefined;
     const groupShotIds = step === "story" && search.get("editor") === "multi-shot" ? (search.get("shot") || "").split(",").filter(Boolean) : undefined;
     const groupShots = groupShotIds && openDetail ? openDetail.shots.filter((shot) => groupShotIds.includes(shot.id)).sort((left, right) => left.position - right.position) : undefined;
+    const showFilms = step === "story" && !!activeEpisodeId && !groupShotIds && !mediaShot;
+    const library = useGroupFilms(userId, projectId, activeEpisodeId, showFilms, jobsActive);
     const requestPrompt = (episode: DramaEpisodeRow, segment: DramaSegment) => {
         media.requestAction({ action: "segment_prompt", targetId: segment.id, episodeId: episode.id, episodeNumber: episode.number, segmentTitle: segment.title, targetRevision: segment.revision });
     };
@@ -418,6 +421,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                     icon={<RefreshCw className="size-4" />}
                                     aria-label="刷新制作进度"
                                     onClick={() => {
+                                        if (showFilms) void library.history.refetch();
                                         void refresh();
                                     }}
                                 />
@@ -455,6 +459,20 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                             />
                                         </div>
                                     ) : null}
+                                    {showFilms && (
+                                        <>
+                                            <Button icon={<Film className="size-4" />} aria-expanded={library.open} onClick={library.show}>
+                                                多镜头成片{library.history.isPending ? " · …" : library.history.isError ? " · 读取失败" : " · " + library.completed + (library.history.hasNextPage ? "+" : "")}
+                                                {library.running > 0 && (
+                                                    <span role="status" className="inline-flex items-center gap-1 text-xs">
+                                                        <RefreshCw className="size-3 motion-safe:animate-spin" />
+                                                        {library.running} 生成中
+                                                    </span>
+                                                )}
+                                            </Button>
+                                            {!openDetail?.segments.length && <GroupFilms key={library.scope} library={library} shots={openDetail?.shots ?? []} />}
+                                        </>
+                                    )}
                                     {canPreview ? (
                                         <Button
                                             type="primary"
@@ -552,6 +570,7 @@ export function WorkflowProduction({ summary, step, onChanged, headerActions, em
                                           ) : null}
                                           {detail?.segments.length ? (
                                               <WorkflowStoryboardPage
+                                                  library={library}
                                                   summary={summary}
                                                   detail={detail}
                                                   castById={castQuery.byId}
