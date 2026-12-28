@@ -60,7 +60,6 @@ function setup(initial: Partial<ScreenWizardFields> = {}) {
         generation: undefined as ScreenAgentGeneration | undefined,
         recovering: false,
         isCurrentDraft: () => true,
-        setActive: mock(),
         attachments: ["线稿工作图"],
         config: defaultConfig,
         choices: [],
@@ -98,7 +97,7 @@ function setup(initial: Partial<ScreenWizardFields> = {}) {
         return (
             <ScreenAgentPanel
                 studio={studio}
-                agent={{ ...agent, thread, saveThread: (next) => saveThread(next), stage: screenAgentStage(studio.fields, !!studio.mask, !!studio.styleReference, skipped), skip: (stage) => setSkipped([...skipped, stage]) }}
+                agent={{ ...agent, thread, skipped, saveThread: (next) => saveThread(next), stage: screenAgentStage(studio.fields, !!studio.mask, !!studio.styleReference, skipped), skip: (stage) => setSkipped([...skipped, stage]) }}
             />
         );
     }
@@ -147,10 +146,11 @@ function editFixture() {
     return fixture;
 }
 
-test("优化上图只触发一次精修，底部三个模型独立显示，精修不写基础草稿", async () => {
+test("优化上图只触发一次精修，输入栏不常驻模型，精修不写基础草稿", async () => {
     const { studio, agent, render } = editFixture();
     await render();
-    expect([...host.querySelectorAll(".screen-dialog-model > span")].map((entry) => entry.textContent)).toEqual(["文本模型", "基础模型", "精修模型"]);
+    expect(host.querySelector(".screen-dialog-dock .screen-dialog-model")).toBeNull();
+    expect(host.querySelector(".screen-agent-choice strong")?.textContent).toBe("选择精修模型");
     await ask("对上面的图片优化");
     expect(agent.refiner.submit).toHaveBeenCalledTimes(1);
     expect(agent.refiner.submit.mock.calls[0][0].refinement).toMatchObject({ versionId: "new", prompt: "保持构图，色温略暖。" });
@@ -375,6 +375,7 @@ test("引导按实际草稿逐项推进，例句不会提交，只有点击生�
     await click("跳过此项");
     expect(host.textContent).toContain("光影氛围");
     await click("暖金主光");
+    expect(host.querySelector(".screen-agent-choice strong")?.textContent).toBe("选择生图模型");
     expect(studio.fields.lighting).toContain("暖金");
     expect(studio.generate).not.toHaveBeenCalled();
     expect(choice()?.contains(button("用这版生成"))).toBe(true);
@@ -410,20 +411,17 @@ test("仅有旧材质时，助手写入场景描述前也要等待确认", async
     await click("忽略");
     expect(screenSceneDescription(studio.fields)).toBe("屏内材质：青铜拉丝");
 });
-test("模型自己追问，后续回复只携带用户实际见到的问题", async () => {
+test("模型不能绕过未选择的风格提前进入构图", async () => {
     const { send, render } = setup({ scene: "" });
     send.mockResolvedValueOnce({ intent: "update", askFor: "composition", reply: "白鲸从哪一侧探出屏幕？", patch: { scene: "白鲸跃出水面" } }).mockResolvedValueOnce({ intent: "answer", reply: "沿用左侧。", patch: {} });
     await render();
     await ask("白鲸跃出水面");
     expect(host.textContent).toContain("白鲸从哪一侧探出屏幕？");
-    expect(host.querySelector(".screen-dialog-guide")?.textContent).toContain("主体与空间");
-    expect(host.querySelector(".screen-dialog-guide")?.textContent).not.toContain("制作风格");
-    expect(host.querySelector(".screen-dialog-guide p")).toBeNull();
+    expect(host.querySelector(".screen-dialog-guide")?.textContent).toContain("制作风格");
+    expect(host.querySelector(".screen-dialog-guide")?.textContent).not.toContain("主体与空间");
     await ask("左侧");
-    expect(send.mock.calls[1][1].at(-1)).toMatchObject({ role: "assistant", text: "白鲸从哪一侧探出屏幕？" });
-    expect(send.mock.calls[1][5]?.question).toBeUndefined();
-    expect(send.mock.calls[1][5]?.stage).toBe("composition");
-    expect(host.querySelector(".screen-dialog-guide")).toBeNull();
+    expect(send.mock.calls[1][5]?.stage).toBe("style");
+    expect(host.querySelector(".screen-dialog-guide")).not.toBeNull();
 });
 
 test("一次回复填写多项空白，不重复提问，不自动生图", async () => {
@@ -495,7 +493,7 @@ test.each(["结构", "主题"])("缺少%s时建议只供选择，忽略不改稿
     expect(studio.generate).not.toHaveBeenCalled();
 });
 
-test("用户明确要求出图时无需逐项跳过，缺少结构时不会排队等补图后自动提交", async () => {
+test("未完成引导前不自动提交，缺少结构时不会排队等补图后生图", async () => {
     const { studio, send, render } = setup({ scene: "" });
     const image = studio.mask;
     studio.mask = null;
@@ -507,7 +505,8 @@ test("用户明确要求出图时无需逐项跳过，缺少结构时不会排�
     await render();
     expect(studio.generate).not.toHaveBeenCalled();
     await ask("就按这版生成");
-    expect(studio.generate).toHaveBeenCalledTimes(1);
+    expect(studio.generate).not.toHaveBeenCalled();
+    expect(host.querySelector("[aria-current=step]")?.textContent).toContain("制作风格");
 });
 
 test("只改设置不生图，越权、无效设置整组拒绝，新的草稿不会被部分写入", async () => {
@@ -1064,4 +1063,13 @@ test("重试成功只留一轮，换草稿再返回恢复未发送原文，已�
     studio.activeDraft = "main";
     await render();
     expect(field().value).toBe("");
+});
+
+test("异形屏不发送无关问题，也不允许填入草稿", async () => {
+    const { send, render, studio } = setup();
+    await render();
+    await ask("成都天气怎么样？");
+    expect(send).not.toHaveBeenCalled();
+    expect(studio.onFieldsChange).not.toHaveBeenCalled();
+    expect(host.querySelector("[role=alert]")?.textContent).toContain("异形屏制作");
 });

@@ -936,7 +936,7 @@ test("本集提取资产无需分镜即可展示且重载保留，正文关联�
         for (const label of ["角色", "场景", "道具"]) {
             const column = view.container.querySelector(`[aria-label="${label}资产"]`)!;
             expect(column.textContent).toContain(`本集暂无关联${label}`);
-            expect(column.textContent).toContain(`可提取本集全部${label}，或新增资产`);
+            expect(column.textContent).toContain(`可点击右上角新增${label}`);
             expect(column.textContent).not.toContain("编排分镜后会显示本集关联资产");
             expect(column.querySelector('[aria-label="资产卡片"]')).toBeNull();
         }
@@ -2283,7 +2283,7 @@ function extractionJob(kind: DramaCastKind, status: DramaJob["status"] = "queued
     };
 }
 
-test("首次资产提取时当前集三个按钮持续转圈，任务结束后停止", async () => {
+test("首次提取跟随本集任务显示进度，切集与失败后停止动画", async () => {
     resetFixture();
     const initialJob = { ...extractionJob("character"), id: "initial-assets", assetKind: undefined, label: "首次资产提取：第 1 集" };
     projectJobs.set("project-a", [initialJob]);
@@ -2292,12 +2292,8 @@ test("首次资产提取时当前集三个按钮持续转圈，任务结束后�
     summary.jobCounts = { queued: 1 };
     const view = await mount(summary, [], { episodeId: "episode-1" });
     const expectSpinners = (busy: boolean) => {
-        for (const label of ["角色", "场景", "道具"]) {
-            const trigger = button(view.container, `提取全部${label}`);
-            expect(trigger.getAttribute("aria-busy")).toBe(String(busy));
-            expect(Boolean(trigger.querySelector('[class~="motion-safe:animate-spin"]'))).toBe(busy);
-            if (busy) expect(trigger.disabled).toBe(true);
-        }
+        expect(view.container.textContent).not.toContain("提取全部");
+        expect(view.container.querySelector('.drama-extraction[aria-busy="true"]') !== null).toBe(busy);
     };
     const updateJob = async (status: DramaJob["status"]) => {
         projectJobs.set("project-a", [{ ...initialJob, status }]);
@@ -2322,327 +2318,137 @@ test("首次资产提取时当前集三个按钮持续转圈，任务结束后�
     }
 });
 
-test("单集三类资产直接按当前集提取，空列表可提交且在途不重复、不清空已有资产", async () => {
-    for (const [kind, label] of [
-        ["character", "角色"],
-        ["scene", "场景"],
-        ["prop", "道具"],
-    ] as const) {
+function pendingEpisode() {
+    const summary = extractionSummary();
+    summary.episodes[0].assetsReady = false;
+    return summary;
+}
+test("初次进入未提取剧集自动并行提交三类，同一剧集重绘不重复", async () => {
+    resetFixture();
+    const summary = pendingEpisode();
+    const view = await mount(summary, [], { episodeId: summary.episodes[0].id });
+    try {
+        await view.update({ summary });
+        expect(extractCalls.map((call) => call.input.kind)).toEqual(["character", "scene", "prop"]);
+        for (const call of extractCalls) expect(call.input.episodeIds).toEqual([summary.episodes[0].id]);
+        expect(view.container.textContent).not.toContain("提取全部");
+        expect(view.container.querySelector(".drama-extraction")?.textContent).toContain("正在提取");
+        await act(async () => {
+            pendingExtractions.forEach((item, index) => item.resolve({ job: extractionJob(extractCalls[index].input.kind), revision: 4 }));
+            await settle();
+        });
+        expect(extractCalls).toHaveLength(3);
+    } finally {
+        await view.dispose();
+    }
+});
+test("已完成的剧集、资产库、无效集和风格设置阶段不会触发提取", async () => {
+    for (const scenario of ["ready", "library", "missing", "configuring"]) {
         resetFixture();
-        const originalCast = kind === "character" ? projectCast() : projectCast().filter((item) => item.kind !== kind);
-        const view = await mount(extractionSummary(), originalCast);
+        const summary = pendingEpisode();
+        if (scenario === "ready") summary.episodes[0].assetsReady = true;
+        if (scenario === "configuring") summary.guide = { step: "configuring", canConfirm: false };
+        const view = await mount(summary, [], { episodeId: scenario === "missing" ? "missing" : summary.episodes[0].id, variant: scenario === "library" ? "library" : "episode" });
         try {
-            const targetEpisodeId = kind === "prop" ? "episode-2" : "episode-1";
-            if (targetEpisodeId === "episode-2") await click(button(view.container, "下一集主体资产"));
-            const trigger = button(view.container, `提取全部${label}`);
-            expect(trigger.disabled).toBe(false);
-            await act(async () => {
-                trigger.click();
-                trigger.click();
-                await settle();
-            });
-            expect(extractCalls).toEqual([{ projectId: "project-a", input: { expectedRevision: 4, kind, episodeIds: [targetEpisodeId] } }]);
-            expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-            expect(button(view.container, `提取全部${label}`).textContent).toContain(`正在提取${label}`);
-            expect(button(view.container, `提取全部${label}`).querySelector('[class~="motion-safe:animate-spin"]')).not.toBeNull();
-            for (const other of ["角色", "场景", "道具"]) expect(button(view.container, `提取全部${other}`).disabled).toBe(other === label);
-            expect(view.container.querySelector('[aria-label="character:林夏"]')).not.toBeNull();
-            const job = { ...extractionJob(kind), sourceEpisodeIds: [targetEpisodeId] };
-            projectJobs.set("project-a", [job]);
-            await act(async () => {
-                pendingExtractions[0].resolve({ job, revision: 4 });
-                await settle();
-            });
-            expect(view.changed).toEqual(["project-a"]);
-            expect(button(view.container, `提取全部${label}`).textContent).toContain(`正在提取${label}`);
-            expect(button(view.container, `提取全部${label}`).querySelector('[class~="motion-safe:animate-spin"]')).not.toBeNull();
-            for (const other of ["角色", "场景", "道具"]) expect(button(view.container, `提取全部${other}`).disabled).toBe(other === label);
-            expect(extractCalls).toHaveLength(1);
-            expect(createCalls).toHaveLength(0);
-            expect(view.generated).toEqual([]);
-            expect(chapterReads).toHaveLength(0);
+            expect(extractCalls).toHaveLength(0);
+            expect(view.container.textContent).not.toContain("提取全部");
         } finally {
             await view.dispose();
         }
     }
-}, 10_000);
-
-test("单集提取默认按集号选首集，目录倒序仍只发送本集来源", async () => {
+});
+test("刷新时跳过成功、在途、失败的任务，只允许重试失败项", async () => {
     resetFixture();
-    const summary = extractionSummary();
-    summary.episodes.reverse();
+    const summary = pendingEpisode();
+    projectJobs.set("project-a", [extractionJob("character", "succeeded"), extractionJob("scene", "running"), extractionJob("prop", "failed")]);
+    const view = await mount(summary, [], { episodeId: "episode-1" });
+    try {
+        expect(extractCalls).toHaveLength(0);
+        await click(button(view.container, "重试失败项"));
+        expect(extractCalls.map((call) => call.input.kind)).toEqual(["prop"]);
+    } finally {
+        await view.dispose();
+    }
+});
+
+test("第二集只按其自身来源提交，不使用首集记录", async () => {
+    resetFixture();
+    const summary = pendingEpisode();
+    summary.episodes[1].assetsReady = false;
+    projectJobs.set("project-a", [extractionJob("character", "succeeded")]);
+    const view = await mount(summary, [], { episodeId: "episode-2" });
+    try {
+        expect(extractCalls).toHaveLength(3);
+        for (const call of extractCalls) expect(call.input.episodeIds).toEqual(["episode-2"]);
+    } finally {
+        await view.dispose();
+    }
+});
+test("只补齐未提交的类别", async () => {
+    resetFixture();
+    projectJobs.set("project-a", [extractionJob("character", "succeeded"), extractionJob("scene", "running")]);
+    const view = await mount(pendingEpisode());
+    try {
+        expect(extractCalls.map((c) => c.input.kind)).toEqual(["prop"]);
+    } finally {
+        await view.dispose();
+    }
+});
+test("暂停期间不自动提交，恢复后开始提取", async () => {
+    resetFixture();
+    const summary = pendingEpisode();
+    summary.production.status = "paused";
     const view = await mount(summary);
     try {
-        expect(view.container.querySelector<HTMLSelectElement>('[aria-label="主体管理剧集"]')?.value).toBe("episode-1");
-        await click(button(view.container, "提取全部角色"));
-        expect(extractCalls).toEqual([{ projectId: "project-a", input: { expectedRevision: 4, kind: "character", episodeIds: ["episode-1"] } }]);
-        expect(extractCalls[0].input.allChapters).toBeUndefined();
-    } finally {
-        await view.dispose();
-    }
-});
-
-test("单集缺失或选择已失效时不回退全剧提取，恢复有效选集后只提取该集", async () => {
-    for (const episodeId of ["", "removed-episode"] as const) {
-        resetFixture();
-        const summary = extractionSummary();
-        const view = await mount(episodeId ? summary : { ...summary, episodes: [] }, projectCast(), { episodeId });
-        try {
-            expect(view.container.querySelector('[aria-label="资产卡片"]')).toBeNull();
-            for (const trigger of view.container.querySelectorAll<HTMLButtonElement>('[aria-label^="提取全部"]')) {
-                expect(trigger.disabled).toBe(true);
-                await click(trigger);
-            }
-            expect(extractCalls).toHaveLength(0);
-            await view.update({ summary, episodeId: "episode-2" });
-            await click(button(view.container, "提取全部场景"));
-            expect(extractCalls).toEqual([{ projectId: "project-a", input: { expectedRevision: 4, kind: "scene", episodeIds: ["episode-2"] } }]);
-            expect(extractCalls[0].input.allChapters).toBeUndefined();
-        } finally {
-            await view.dispose();
-        }
-    }
-});
-
-test("作品资产库只展示当前分类的提取入口，提交对应种类而非当前集", async () => {
-    resetFixture();
-    const view = await mount(extractionSummary(), projectCast(), { variant: "library" });
-    const kinds = [
-        ["character", "角色"],
-        ["scene", "场景"],
-        ["prop", "道具"],
-    ] as const;
-    try {
-        const tabs = view.container.querySelector<HTMLElement>('[aria-label="主体资产分类"]')!;
-        for (const [index, [, label]] of kinds.entries()) {
-            if (index) {
-                expect(button(tabs, label).disabled).toBe(false);
-                await click(button(tabs, label));
-            }
-            expect(view.container.querySelectorAll('[aria-label^="提取全部"]')).toHaveLength(1);
-            expect(button(view.container, `提取全部${label}`).disabled).toBe(false);
-            await click(button(view.container, `提取全部${label}`));
-            expect(extractCalls).toEqual(kinds.slice(0, index + 1).map(([kind]) => ({ projectId: "project-a", input: { expectedRevision: 4, kind, allChapters: true } })));
-            expect(button(view.container, `提取全部${label}`).textContent).toContain(`正在提取${label}`);
-            expect(view.container.querySelector('[role="dialog"]')).toBeNull();
-        }
-        await click(button(tabs, "角色"));
-        expect(button(view.container, "提取全部角色").disabled).toBe(true);
-        expect(button(view.container, "提取全部角色").textContent).toContain("正在提取角色");
-        expect(pendingExtractions).toHaveLength(3);
-    } finally {
-        await view.dispose();
-    }
-}, 10_000);
-
-test("重进页面只禁用正在提取的类型，任务完成后恢复，其他文字任务仍阻止全部提取", async () => {
-    resetFixture();
-    projectJobs.set("project-a", [extractionJob("scene", "running")]);
-    const view = await mount(extractionSummary());
-    try {
-        expect(button(view.container, "提取全部场景").textContent).toContain("正在提取场景");
-        for (const label of ["角色", "场景", "道具"]) expect(button(view.container, `提取全部${label}`).disabled).toBe(label === "场景");
         expect(extractCalls).toHaveLength(0);
-        projectJobs.set("project-a", [extractionJob("scene", "succeeded")]);
-        await act(async () => {
-            await view.client.invalidateQueries({ queryKey: ["drama", "project-a", "jobs"] });
-            await settle();
-        });
-        expect(button(view.container, "提取全部场景").textContent).not.toContain("正在提取");
-        expect(button(view.container, "提取全部场景").disabled).toBe(false);
-        projectJobs.set("project-a", [{ ...extractionJob("prop"), id: "writing-script", kind: "script", assetKind: undefined }]);
-        await act(async () => {
-            await view.client.invalidateQueries({ queryKey: ["drama", "project-a", "jobs"] });
-            await settle();
-        });
-        for (const label of ["角色", "场景", "道具"]) expect(button(view.container, `提取全部${label}`).disabled).toBe(true);
-        await click(button(view.container, "提取全部角色"));
-        expect(extractCalls).toHaveLength(0);
-    } finally {
-        await view.dispose();
-    }
-});
-
-test("单类提取失败不影响其他类型运行，保留资产并能用最新作品版本重试", async () => {
-    resetFixture();
-    projectJobs.set("project-a", [extractionJob("character", "running")]);
-    const view = await mount(extractionSummary());
-    try {
-        await click(button(view.container, "提取全部道具"));
-        await act(async () => {
-            pendingExtractions[0].reject(new Error("道具提取暂时不可用"));
-            await settle();
-        });
-        expect(notices.at(-1)).toEqual({ kind: "error", text: "道具提取暂时不可用" });
-        expect(view.container.querySelector('[aria-label="prop:铜钥匙"]')).not.toBeNull();
-        expect(view.changed).toEqual(["project-a"]);
-        expect(notices.some((notice) => notice.kind === "success")).toBe(false);
-        expect(button(view.container, "提取全部道具").disabled).toBe(false);
-        expect(button(view.container, "提取全部场景").disabled).toBe(false);
-        expect(button(view.container, "提取全部角色").disabled).toBe(true);
-        expect(button(view.container, "提取全部角色").textContent).toContain("正在提取角色");
-        await view.update({ summary: extractionSummary("project-a", 6) });
-        await click(button(view.container, "提取全部道具"));
-        expect(extractCalls.at(-1)).toEqual({ projectId: "project-a", input: { expectedRevision: 6, kind: "prop", episodeIds: ["episode-1"] } });
-        expect(view.generated).toEqual([]);
-    } finally {
-        await view.dispose();
-    }
-});
-
-test("三类资产可同一版本同时提取，每类防重且并发回执不丢任务，刷新恢复各自状态", async () => {
-    resetFixture();
-    episodeDetails.set("episode-1", episodeWithExtractedAssets("episode-1", []));
-    const view = await mount(extractionSummary());
-    const kinds = [
-        ["character", "角色"],
-        ["scene", "场景"],
-        ["prop", "道具"],
-    ] as const;
-    try {
-        await act(async () => {
-            for (const [, label] of kinds) {
-                const trigger = button(view.container, `提取全部${label}`);
-                trigger.click();
-                trigger.click();
-            }
-            await settle();
-        });
-        expect(extractCalls).toEqual(kinds.map(([kind]) => ({ projectId: "project-a", input: { expectedRevision: 4, kind, episodeIds: ["episode-1"] } })));
-        for (const [, label] of kinds) {
-            expect(button(view.container, `提取全部${label}`).disabled).toBe(true);
-            expect(button(view.container, `提取全部${label}`).textContent).toContain(`正在提取${label}`);
-        }
-        const jobs = kinds.map(([kind]) => extractionJob(kind));
-        projectJobs.set("project-a", jobs);
-        await act(async () => {
-            pendingExtractions[1].resolve({ job: jobs[1], revision: 4 });
-            await settle();
-        });
-        expect(view.changed).toEqual(["project-a"]);
-        for (const [, label] of kinds) expect(button(view.container, `提取全部${label}`).disabled).toBe(true);
-        await act(async () => {
-            pendingExtractions[2].resolve({ job: jobs[2], revision: 4 });
-            pendingExtractions[0].resolve({ job: jobs[0], revision: 4 });
-            await settle();
-        });
-        const queryKey = assetJobsKey("project-a");
-        const queued = view.client.getQueryData<{ jobs: DramaJob[] }>(queryKey);
-        expect(queued?.jobs.map((job) => job.id).sort()).toEqual(jobs.map((job) => job.id).sort());
-        expect(view.changed).toEqual(["project-a", "project-a", "project-a"]);
+        await view.update({ summary: pendingEpisode() });
         expect(extractCalls).toHaveLength(3);
-        expect(view.container.querySelector('[aria-label="character:林夏"]')).toBeNull();
-        episodeDetails.set("episode-1", episodeWithExtractedAssets("episode-1", ["hero"]));
-        projectJobs.set("project-a", [extractionJob("character", "succeeded"), extractionJob("scene", "running"), extractionJob("prop", "failed")]);
-        await act(async () => {
-            await view.client.invalidateQueries({ queryKey: ["drama", "project-a", "jobs"] });
-            await settle();
-        });
-        expect(button(view.container, "提取全部角色").disabled).toBe(false);
-        expect(button(view.container, "提取全部角色").textContent).not.toContain("正在提取");
-        expect(button(view.container, "提取全部场景").disabled).toBe(true);
-        expect(button(view.container, "提取全部场景").textContent).toContain("正在提取场景");
-        expect(button(view.container, "提取全部道具").disabled).toBe(false);
-        expect(button(view.container, "提取全部道具").textContent).not.toContain("正在提取");
-        expect(view.container.querySelector('[aria-label="character:林夏"]')).not.toBeNull();
-        expect(view.container.querySelector('[aria-label="scene:旧宅"]')).toBeNull();
-        expect(view.container.querySelector('[aria-label="prop:铜钥匙"]')).toBeNull();
-        const changedBeforeFinal = view.changed.length;
-        episodeDetails.set("episode-1", episodeWithExtractedAssets("episode-1", ["hero", "room"]));
-        projectJobs.set("project-a", [extractionJob("character", "succeeded"), extractionJob("scene", "succeeded"), extractionJob("prop", "failed")]);
-        await act(async () => {
-            await view.client.invalidateQueries({ queryKey: ["drama", "project-a", "jobs"] });
-            await settle();
-        });
-        expect(view.changed.length).toBeGreaterThan(changedBeforeFinal);
-        expect(view.container.querySelector('[aria-label="scene:旧宅"]')).not.toBeNull();
-        expect(view.container.querySelector('[aria-label="prop:铜钥匙"]')).toBeNull();
-        for (const [, label] of kinds) expect(button(view.container, `提取全部${label}`).disabled).toBe(false);
-        await click(button(view.container, "提取全部角色"));
-        const fastJob = { ...extractionJob("character"), id: "extract-character-fast" };
-        projectJobs.set("project-a", [...(projectJobs.get("project-a") || []), { ...fastJob, status: "succeeded" }]);
-        const changedBeforeFast = view.changed.length;
-        let completedBeforeRender = false;
-        const assetQuery = view.client.getQueryCache().find({ queryKey, exact: true });
-        const unsubscribe = view.client.getQueryCache().subscribe((event) => {
-            if (event.type !== "updated" || event.query !== assetQuery || completedBeforeRender) return;
-            const data = event.query.state.data as { jobs: DramaJob[] } | undefined;
-            if (!data?.jobs.some((job) => job.id === fastJob.id && job.status === "queued")) return;
-            completedBeforeRender = true;
-            view.client.setQueryData(queryKey, { jobs: data.jobs.map((job) => (job.id === fastJob.id ? { ...job, status: "succeeded" } : job)) });
-        });
-        try {
-            await act(async () => {
-                pendingExtractions[3].resolve({ job: fastJob, revision: 4 });
-                await settle();
-            });
-            expect(completedBeforeRender).toBe(true);
-            expect(view.client.getQueryData<{ jobs: DramaJob[] }>(queryKey)?.jobs.find((job) => job.id === fastJob.id)?.status).toBe("succeeded");
-            expect(button(view.container, "提取全部角色").disabled).toBe(false);
-            expect(view.changed.length - changedBeforeFast).toBeGreaterThanOrEqual(2);
-        } finally {
-            unsubscribe();
-        }
-        expect(view.generated).toEqual([]);
     } finally {
         await view.dispose();
     }
 });
-
-test("未完成首次建档、风格配置中、草稿或页面忙碌时不能提交全部资产提取", async () => {
+test("进入时已有首次任务则不追加三类请求", async () => {
     resetFixture();
-    const view = await mount(summaryOf("project-a", 4));
+    projectJobs.set("project-a", [{ ...extractionJob("character", "running"), assetKind: undefined }]);
+    const view = await mount(pendingEpisode());
     try {
-        expect(button(view.container, "提取全部角色").disabled).toBe(true);
-        await view.update({ summary: { ...extractionSummary(), guide: { step: "configuring", canConfirm: false } } });
-        expect(button(view.container, "提取全部角色").disabled).toBe(true);
-        await view.update({ summary: extractionSummary(), busy: true });
-        expect(button(view.container, "提取全部角色").disabled).toBe(true);
-        await view.update({ busy: false });
-        expect(button(view.container, "提取全部角色").disabled).toBe(false);
-        await click(button(view.container, "新增角色"));
-        await edit(field(view.container, "资产名称"), "未完成的新增角色");
-        expect(button(view.container, "提取全部角色").disabled).toBe(true);
-        await click(button(view.container, "提取全部角色"));
         expect(extractCalls).toHaveLength(0);
-        expect(field(view.container, "资产名称").value).toBe("未完成的新增角色");
-        await click(button(view.container, "取消"));
-        expect(button(view.container, "提取全部角色").disabled).toBe(false);
+        expect(view.container.textContent).toContain("正在提取角色、场景和道具");
     } finally {
         await view.dispose();
     }
 });
-
-test("切换作品或账号后隔离迟到的提取成功和失败，不污染当前队列或弹出旧提示", async () => {
-    for (const boundary of ["project", "account"] as const) {
-        for (const outcome of ["success", "failure"] as const) {
-            resetFixture();
-            const view = await mount(extractionSummary());
-            try {
-                await click(button(view.container, "提取全部场景"));
-                expect(extractCalls).toHaveLength(1);
-                if (boundary === "project") await view.update({ summary: extractionSummary("project-b", 1), cast: [castOf("project-b", "other-room", "scene", "其他作品场景")] });
-                else
-                    await act(async () => {
-                        userStore.getState().setUser({ id: "user-b", username: "b", displayName: "账号B", role: "user", status: "active" });
-                        await settle();
-                    });
-                const changedBefore = view.changed.length;
-                const noticesBefore = notices.length;
-                const queryKey = assetJobsKey(boundary === "project" ? "project-b" : "project-a");
-                const jobsBefore = structuredClone(view.client.getQueryData(queryKey));
-                await act(async () => {
-                    if (outcome === "success") pendingExtractions[0].resolve({ job: extractionJob("scene"), revision: 4 });
-                    else pendingExtractions[0].reject(new ApiError("旧范围提取失败", { status: 409, reason: "conflict" }));
-                    await settle();
-                });
-                expect(view.changed.length).toBe(changedBefore);
-                expect(notices.slice(noticesBefore)).toEqual([]);
-                expect(view.client.getQueryData(queryKey)).toEqual(jobsBefore);
-                expect(view.container.textContent).not.toContain("正在提取场景");
-            } finally {
-                await view.dispose();
-            }
-        }
+test("请求被拒后不自动重复，明确重试只补交失败类型", async () => {
+    resetFixture();
+    const view = await mount(pendingEpisode());
+    try {
+        await act(async () => {
+            pendingExtractions[0].reject(new Error("服务繁忙"));
+            await settle();
+        });
+        expect(view.container.textContent).toContain("服务繁忙");
+        expect(extractCalls).toHaveLength(3);
+        await click(button(view.container, "重试失败项"));
+        expect(extractCalls.map((c) => c.input.kind)).toEqual(["character", "scene", "prop", "character"]);
+    } finally {
+        await view.dispose();
     }
-}, 15_000);
+});
+test("切集后旧集回执不改变新集状态", async () => {
+    resetFixture();
+    const view = await mount(pendingEpisode(), [], { episodeId: "episode-1" });
+    try {
+        await view.update({ episodeId: "episode-2" });
+        const count = view.changed.length;
+        await act(async () => {
+            pendingExtractions[0].resolve({ job: extractionJob("character"), revision: 4 });
+            pendingExtractions[1].reject(new Error("旧集错误"));
+            await settle();
+        });
+        expect(view.changed).toHaveLength(count);
+        expect(view.container.textContent).not.toContain("旧集错误");
+        expect(view.container.querySelector(".drama-extraction")).toBeNull();
+    } finally {
+        await view.dispose();
+    }
+});

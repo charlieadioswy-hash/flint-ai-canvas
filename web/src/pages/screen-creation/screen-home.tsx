@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { onlineManager, useInfiniteQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import { App, Button, Input, Modal, Radio } from "antd";
-import { ArrowRight, Clock3, Download, Images, Layers3, Plus, ScanLine, Trash2 } from "lucide-react";
+import { ArrowRight, Clock3, Download, Images, Layers3, FilePlus2, Plus, ScanLine, Trash2 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
 import { nanoid } from "nanoid";
 import { PageHeader, WorkspacePage } from "@/components/layout/workspace-page";
@@ -70,7 +70,7 @@ function ProjectExportButton({ id, local }: { id: string; local: boolean }) {
     );
 }
 
-function NewScreenProject({ close, openProject }: { close: () => void; openProject: (id: string, agent: boolean) => void }) {
+function NewScreenProject({ close, openProject }: { close: () => void; openProject: (id: string) => void }) {
     const [agent, setAgent] = useState(false);
     const [name, setName] = useState(""),
         [example, setExample] = useState(false),
@@ -99,7 +99,7 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
                 created.current = createScreenProject(name, draft, agent);
             }
             await saveRemoteUserDataNow(created.current);
-            if (alive.current && getActiveUserScope() === scope) openProject(created.current, agent);
+            if (alive.current && getActiveUserScope() === scope) openProject(created.current);
         } catch (failure) {
             if (alive.current && getActiveUserScope() === scope) setError(failure instanceof Error ? failure.message : "保存项目失败，请重试");
         } finally {
@@ -107,11 +107,14 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
             if (alive.current) setBusy(false);
         }
     }
+    const locked = busy || Boolean(created.current);
     return (
         <Modal
             open
             centered
             title="新建异形屏创作"
+            width={600}
+            className="screen-project-dialog"
             okText={created.current ? "重试保存" : "创建并开始"}
             cancelText="取消"
             onOk={() => void create()}
@@ -124,25 +127,56 @@ function NewScreenProject({ close, openProject }: { close: () => void; openProje
             okButtonProps={{ disabled: !name.trim() }}
         >
             <div className="screen-home-new">
-                <label>
-                    项目名称
-                    <Input autoFocus maxLength={80} value={name} disabled={busy || Boolean(created.current)} onChange={(e) => setName(e.target.value)} onPressEnter={() => void create()} placeholder="例如，商场中庭转角屏" />
-                </label>
-                <fieldset disabled={busy || Boolean(created.current)}>
+                <div>
+                    <label htmlFor="screen-project-name">项目名称</label>
+                    <Input
+                        id="screen-project-name"
+                        autoFocus
+                        size="large"
+                        maxLength={80}
+                        value={name}
+                        disabled={locked}
+                        onChange={(e) => setName(e.target.value)}
+                        onPressEnter={(e) => {
+                            if (!e.nativeEvent.isComposing) void create();
+                        }}
+                        placeholder="例如，商场中庭转角屏"
+                    />
+                </div>
+                <fieldset>
                     <legend>创作方式</legend>
-                    <Radio.Group aria-label="创作方式" value={agent} onChange={(e) => setAgent(e.target.value)} disabled={busy || Boolean(created.current)}>
-                        <Radio value={false}>分步创作</Radio>
-                        <Radio value={true}>Agent 对话</Radio>
+                    <Radio.Group aria-label="创作方式" className="screen-mode-options" value={agent} onChange={(e) => setAgent(e.target.value)} disabled={locked}>
+                        <Radio value={false}>
+                            <svg className="screen-mode-art" viewBox="0 0 260 116" aria-hidden="true">
+                                <g stroke="currentColor" fill="none" strokeLinejoin="round">
+                                    <path d="M23 36 130 8 237 36V99L130 83 23 99Z M130 8V83" strokeWidth="1.6" />
+                                    <path opacity=".5" d="M23 52 130 27 237 52M23 68 130 46 237 68M23 84 130 65 237 84 M50 29V95M77 22V91M104 15V87M156 15V87M183 22V91M210 29V95" />
+                                    <path strokeDasharray="3 3" d="M9 40 23 36V24M251 40 237 36V24M9 101 23 99V110M251 101 237 99V110" />
+                                </g>
+                            </svg>
+                            <strong>分步创作</strong>
+                            <small>逐步设置屏幕结构、风格和画面</small>
+                        </Radio>
+                        <Radio value={true}>
+                            <img className="screen-mode-art" src={new URL("./screen-example/whale.webp", import.meta.url).href} alt="" />
+                            <strong>Agent 对话</strong>
+                            <small>上传线稿或蒙版，和 AI 对话生成</small>
+                        </Radio>
                     </Radio.Group>
-                    <p>{agent ? "上传线稿或蒙版，跟随裸眼 3D 助手逐步完善画面，在对话中生成图片。" : "按步骤上传结构图、选择风格、描述画面并生成单帧。"}</p>
                 </fieldset>
-                <fieldset disabled={busy || Boolean(created.current)}>
+                <fieldset>
                     <legend>起始素材</legend>
-                    <Radio.Group aria-label="起始素材" value={example} onChange={(e) => setExample(e.target.value)} disabled={busy || Boolean(created.current)}>
-                        <Radio value={false}>空白项目</Radio>
-                        <Radio value={true}>八音盒示例</Radio>
+                    <Radio.Group aria-label="起始素材" className="screen-start-options" value={example} onChange={(e) => setExample(e.target.value)} disabled={locked}>
+                        <Radio value={false}>
+                            <FilePlus2 size={18} aria-hidden />
+                            空白项目
+                        </Radio>
+                        <Radio value={true}>
+                            <img src={new URL("./screen-example/music-box-subject.jpg", import.meta.url).href} alt="" />
+                            八音盒示例
+                        </Radio>
                     </Radio.Group>
-                    <p>{example ? "载入八音盒的结构图、显示范围、双人木雕参考图和场景设定。" : "上传自己的屏幕结构图，也可以补充主体参考图。"}</p>
+                    <p aria-live="polite">{example ? "已包含结构图、显示范围、双人木雕参考图和场景设定。" : "进入项目后上传自己的屏幕结构图和参考素材。"}</p>
                 </fieldset>
                 {error && (
                     <p role="alert" className="screen-home-error">
@@ -201,7 +235,7 @@ export function ScreenHome() {
     }, [recentProjects]);
     const last = listed[0],
         newProject = () => setParams({ new: "1" });
-    const openProject = (id: string, agent = false) => navigate(`/screen-creation/${encodeURIComponent(id)}${agent ? "?mode=agent" : ""}`);
+    const openProject = (id: string) => navigate(`/screen-creation/${encodeURIComponent(id)}`);
     const review = (id: string, taskId?: string) => navigate(`/screen-creation/${encodeURIComponent(id)}?review=1${taskId ? "&version=" + encodeURIComponent(taskId) : ""}`);
     const waiting = !library.ready || (Boolean(library.userId) && library.query.isPending && !listed.length);
 

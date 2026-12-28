@@ -30,15 +30,6 @@ function editWorkflow(projectId: string, edit: (workflow: ScreenProjectWorkflow,
     store.updateProject(project.id, { creationScene: { ...scene, workflow } });
 }
 
-export function setScreenAgentMode(projectId: string, agentMode: boolean, draft: ScreenProjectDraft) {
-    editWorkflow(projectId, (workflow, project) => ({
-        ...workflow,
-        // 旧画布仅在节点中保存了设置。首次启用对话时沿用刚从节点恢复的草稿。
-        drafts: project.creationScene?.workflow ? workflow.drafts : { main: draft },
-        agentMode,
-    }));
-}
-
 export function saveScreenAgentThread(projectId: string, draftId: string, thread: ScreenAgentThread, previous?: ScreenAgentThread) {
     editWorkflow(projectId, (workflow) => {
         if (!workflow.drafts[draftId] || canonicalize(workflow.agentThreads?.[draftId] ?? null) !== canonicalize(previous ?? null)) throw new Error("对话已在其他位置更新，请核对最新消息。");

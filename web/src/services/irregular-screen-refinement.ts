@@ -57,6 +57,7 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
 
     if (run.status !== "running") return run;
     let pending = run.rounds.at(-1);
+    if (run.referenceMode === "free" && (!run.manual || !pending?.editPrompt?.trim())) throw new Error("请填写自由精修提示词");
     if (run.plan && (!pending || pending.outcome)) {
         // A plan from the automatic workflow has no submitted image task yet.
         await checkpoint({ ...run, status: "awaiting-prompt" });
@@ -86,7 +87,11 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
                 return run;
             }
             pending = { ...pending, rawImage, imageModel: run.imageModel, createdAt: new Date().toISOString() };
-            await checkpoint(updateRound(pending));
+            if (run.referenceMode !== "free") await checkpoint(updateRound(pending));
+        }
+        if (run.referenceMode === "free") {
+            await checkpoint({ ...updateRound({ ...pending, rawImage: undefined, image: rawImage, outcome: "accepted" }), status: "complete", bestRound: pending.round, summary: "已保留模型原图，交付时适配屏幕。" });
+            return run;
         }
         try {
             const presets = modelCapabilityConfigFor(config, pending.imageModel || run.imageModel).image?.size.presets;

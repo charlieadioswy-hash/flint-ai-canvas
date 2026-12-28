@@ -363,6 +363,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const path = "/screen-creation/" + id + "?review=1&version=" + encodeURIComponent(baseVersionId);
         try {
             await withScreen(path, async (screen) => {
+                expect(screen().refinement?.free).toBe(true);
+                await act(async () => screen().refinement!.onFreeChange!(false));
                 expect(screen().selectedResultId).toBe(baseVersionId);
                 expect(screen().refinement?.run).toBeUndefined();
                 expect(models.mock.calls.at(-1)?.slice(1)).toEqual([frame, 4, preparedSubject.bytes, 5, preparedSubject.bytes]);
@@ -412,6 +414,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             storage.updateScreenProjectRefinement(id, baseVersionId, (run) => ({ ...run!, base: { ...base, storageKey: "image:imported-base" } }));
             models.mockReturnValue({ imageModels: [model, replacementImageModel], textModels: [replacementTextModel] });
             await withScreen(path, async (screen) => {
+                await act(async () => screen().refinement!.onFreeChange!(false));
                 const previous = screen().refinement!.run!;
                 expect(previous).toMatchObject({ status: "complete", rounds: [{ editPrompt }] });
                 const firstVersion = workflow.screenRefinementRoundId(baseVersionId, 1, previous.id);
@@ -491,6 +494,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             .mockImplementationOnce(async (_config, _input, run) => run);
         try {
             await withScreen(`/screen-creation/${id}?review=1&version=${baseId}`, async (screen) => {
+                expect(screen().refinement?.free).toBe(true);
+                await act(async () => screen().refinement!.onFreeChange!(false));
                 await act(async () => screen().refinement!.onSubmitPrompt(editPrompt, selection));
                 expect(refine.mock.calls[0][1].uv).toEqual(maskOnly ? undefined : uv);
                 expect(refine.mock.calls[0][1].mask).toEqual(maskOnly ? mask : undefined);
@@ -560,6 +565,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             .mockImplementation(async (_config, _input, run) => run);
         try {
             await withScreen(route, async (screen) => {
+                expect(screen().refinement?.free).toBe(true);
+                await act(async () => screen().refinement!.onFreeChange!(false));
                 await act(async () => screen().refinement!.onSubmitPrompt(editPrompt, selection));
                 expect(screen().error).toContain("对位阶段中断。读取线稿失败");
                 expect(screen().refinement?.onEndRound).toBeDefined();
@@ -580,6 +587,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             });
             models.mockReturnValue({ imageModels: ["image"], textModels: ["vision"] });
             await withScreen(route, async (screen) => {
+                await act(async () => screen().refinement!.onFreeChange!(false));
                 const previous = screen().refinement!.run!;
                 expect(workflow.screenRefinementPrompt(previous)).toBe(editPrompt);
                 await act(async () => screen().refinement!.onSubmitPrompt("校正地面透视", selection));
@@ -793,7 +801,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         });
     });
 
-    test("对话与分步共用草稿，返回交付保留原选版，显式前往交付才采用历史版本", async () => {
+    test("Agent 历史与交付不会改动创作模式和草稿", async () => {
         const [{ createCanvasNode }, { CanvasNodeType }, { createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync] = await Promise.all([
             import("../src/lib/canvas/canvas-project-domain"),
             import("../src/types/canvas"),
@@ -804,7 +812,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         ]);
         const uv = { storageKey: "resource:screen-structure", width: 1280, height: 720 };
         const draft = { ...emptyScreenWorkflow().drafts.main, step: 4 as const, model, uv, size: "1280x720", selectedVersionId: "base-b" };
-        const id = createScreenProject("两种创作方式", draft);
+        const id = createScreenProject("两种创作方式", draft, true);
         const project = () => useCanvasStore.getState().openProject(id)!;
         const nodes = ["base-a", "base-b"].map((taskId, i) =>
             createCanvasNode(
@@ -838,26 +846,16 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await act(async () => screen().setSelectedResultId("base-a"));
                 await act(async () => screen().goStep(3));
                 expect(screen().resumeDraft).toBeUndefined();
-                expect(screen().step).toBe(3);
-                expect(screen().agent?.active).toBe(false);
-                expect(project().creationScene!.workflow!.agentMode).toBe(false);
-                expect(screen().selectedResultId).toBe("base-b");
-                expect(screen().prompt).toContain("跃出水面");
-                await act(async () => screen().goStep(6));
-                await act(async () => screen().openHistory());
-                await act(async () => screen().setSelectedResultId("base-a"));
+                expect(screen().agent?.active).toBe(true);
+                expect(project().creationScene!.workflow!.agentMode).toBe(true);
+                await act(async () => screen().openDelivery!("base-a"));
+                expect(screen().step).toBe(6);
                 expect(screen().selectedResultId).toBe("base-a");
                 await act(async () => screen().resumeDraft!());
-                expect(screen().step).toBe(6);
-                expect(screen().selectedResultId).toBe("base-b");
-                await act(async () => screen().openHistory());
-                await act(async () => screen().setSelectedResultId("base-a"));
-                await act(async () => screen().goStep(6));
-                expect(screen().selectedResultId).toBe("base-a");
+                expect(screen().agent?.active).toBe(true);
             });
             await withScreen(path, async (screen, _upload, location) => {
-                expect(screen().step).toBe(6);
-                expect(screen().selectedResultId).toBe("base-a");
+                expect(screen().agent?.active).toBe(true);
                 expect(screen().fields).toMatchObject({ productionStyle: "3D卡通", styleTags: ["可爱", "海底"], scene: "小海豚", atmosphere: "欢快" });
                 save.mockRejectedValueOnce(new Error("画布尚未同步"));
                 await act(async () => screen().openVersionInCanvas());
@@ -1259,9 +1257,6 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 });
                 expect(submit.mock.calls[0][3]).toMatchObject({ createdAt: preparing.startedAt, agentMessageCount: 1, draftId: "main", draft: { maskSource: "standalone", step: 1, completedSteps: [] } });
                 expect(screen().agent!.generation).toBeUndefined();
-                await act(async () => screen().agent!.setActive(false));
-                expect(screen().canGenerate).toBe(false);
-                await act(async () => screen().agent!.setActive(true));
                 expect(screen().agent?.stage).toBe("ready");
                 await act(async () => screen().clearDisplayMask());
                 expect(screen().agent?.stage).toBe("structure");
@@ -1388,7 +1383,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test("Agent 引用较早成图按其原始结构精修，保留时间线和历史，并在下一轮使用实际精修图", async () => {
+    test("Agent 引用较早成图自由精修，保留时间线和历史，并在下一轮使用实际精修图", async () => {
         const [{ createCanvasNode }, { CanvasNodeType }, { createScreenProject }, { emptyScreenWorkflow }, { useCanvasStore }, sync, service, agentTask] = await Promise.all([
             import("../src/lib/canvas/canvas-project-domain"),
             import("../src/types/canvas"),
@@ -1488,12 +1483,12 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(agent().refiner.choices).toContain(editor);
                 await act(async () => agent().refiner.setModel(editor));
                 await act(async () => agent().setModel(configModule.encodeChannelModel(text.id, "one")));
-                expect(agent().refiner.unavailable).toContain("文本模型");
+                expect(agent().refiner.unavailable).toBeUndefined();
                 await act(async () => agent().setModel(vision));
                 expect(agent().refiner.unavailable).toBeUndefined();
                 await agent().send("水面提亮", [], new AbortController().signal);
                 expect(send.mock.calls[0][0]).toMatchObject({ version: "V01", refinement: { referenced: true, prompt: "水面提亮" } });
-                expect(await Promise.all(send.mock.calls[0][0].references!.map(async (image) => (await image.prepare()).storageKey))).toEqual(["resource:first", "resource:first-line"]);
+                expect(await Promise.all(send.mock.calls[0][0].references!.map(async (image) => (await image.prepare()).storageKey))).toEqual(["resource:first"]);
                 const syncing = Promise.withResolvers<void>();
                 save.mockReturnValueOnce(syncing.promise);
                 await act(async () => agent().refiner.submit(reference));
@@ -1504,7 +1499,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(edit).toHaveBeenCalledTimes(1);
                 expect(edit.mock.calls[0][2].agent?.startedAt).toBe(preparing.startedAt);
                 expect(edit.mock.calls[0][1]).toMatchObject({ baseVersionId: "first", uv: { storageKey: "resource:first-line" } });
-                expect(edit.mock.calls[0][2]).toMatchObject({ manual: true, imageModel: editor, textModel: vision, base: { storageKey: "resource:first" }, rounds: [{ round: 1, editPrompt: "水面提亮" }] });
+                expect(edit.mock.calls[0][2]).toMatchObject({ manual: true, referenceMode: "free", imageModel: editor, textModel: "", base: { storageKey: "resource:first" }, rounds: [{ round: 1, editPrompt: "水面提亮" }] });
                 expect(agent().thread?.refinement).toBeUndefined();
                 const result = screen().results.find((entry) => entry.refinementBaseId)!;
                 expect(result.snapshot).toMatchObject({ draftId: "main", agentMessageCount: 2, draft: { sourceVersionId: "first" } });
@@ -1536,7 +1531,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 const third = { messages: [...screen().agent!.thread!.messages, { role: "user" as const, text: "精修第一版" }], refinement: { versionId: "first", prompt: "调整水面" } };
                 await act(async () => screen().agent!.saveThread(third));
                 edit.mockImplementationOnce(async (_config, _input, run, _signal, checkpoint) => {
-                    await checkpoint(run, { ...run, rounds: [{ ...run.rounds[0], rawImage: { ...raster, storageKey: "resource:paid" } }] });
+                    // Simulate recovery of a protected edit from an older session.
+                    await checkpoint(run, { ...run, referenceMode: "multi", textModel: vision, rounds: [{ ...run.rounds[0], rawImage: { ...raster, storageKey: "resource:paid" } }] });
                     throw new Error("网络中断");
                 });
                 await act(async () => screen().agent!.refiner.submit(third));
@@ -1584,8 +1580,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 await agent().send("就这样精修", [], new AbortController().signal);
                 const turn = send.mock.calls.at(-1)![0];
                 expect(turn).toMatchObject({ maskOnly: true, hasStructure: true, hasMask: true, refinement: { referenced: true } });
-                expect(turn.references!.map(({ role }) => role)).toEqual(["result", "mask"]);
-                expect(await Promise.all(turn.references!.map(async (image) => (await image.prepare()).storageKey))).toEqual(["resource:second", originalMask.storageKey]);
+                expect(turn.references!.map(({ role }) => role)).toEqual(["result"]);
+                expect(await Promise.all(turn.references!.map(async (image) => (await image.prepare()).storageKey))).toEqual(["resource:second"]);
                 await act(async () => agent().refiner.submit(reference));
                 const [, input, run] = edit.mock.calls.at(-1)!;
                 expect(input).toMatchObject({ baseVersionId: "second", mask: originalMask });
@@ -3034,7 +3030,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test.each(["切换模式", "直接打开链接"])("无工作流的旧画布%s进入 Agent，保留节点设置并可重新打开", async (entry) => {
+    test("无工作流的旧画布不能通过链接切换到 Agent，保留节点设置", async () => {
         const [{ buildIrregularScreenTemplate }, { screenControlParameters, screenDefaultSettings }, { useCanvasStore }, sync, storage] = await Promise.all([
             import("../src/lib/canvas/irregular-screen-domain"),
             import("../src/lib/canvas/irregular-screen-model"),
@@ -3060,19 +3056,9 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         const resolve = spyOn(storage, "resolveImageUrl").mockResolvedValue("/synthetic-mask.png");
         const path = "/screen-creation/" + id;
         try {
-            await withScreen(path + (entry === "切换模式" ? "" : "?mode=agent"), async (screen) => {
-                if (entry === "切换模式") {
-                    expect(project().creationScene!.workflow).toBeUndefined();
-                    await act(async () => screen().agent!.setActive(true));
-                }
-                expect(screen().agent?.active).toBe(true);
-                expect(screen().fields.legacyPrompt).toBe("历史提示词");
-                await act(async () => screen().agent!.saveThread({ messages: [{ role: "user", text: "继续" }] }));
-                expect(project().creationScene!.workflow!.drafts.main).toMatchObject({ model, size: "1280x720", uv: controlImage, mask: outputMask, fields: { legacyPrompt: "历史提示词" } });
-            });
-            await withScreen(path, async (screen) => {
-                expect(screen().agent?.active).toBe(true);
-                expect(screen().agent?.thread?.messages[0].text).toBe("继续");
+            await withScreen(path + "?mode=agent", async (screen) => {
+                expect(screen().agent?.active).toBe(false);
+                expect(project().creationScene?.workflow?.agentMode).not.toBe(true);
                 expect(screen().mask?.storageKey).toBe(controlImage.storageKey);
                 expect(screen().effectiveMaskStorageKey).toBe(outputMask.storageKey);
                 expect(screen().prompt).toBe("历史提示词");

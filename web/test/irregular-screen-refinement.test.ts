@@ -256,3 +256,16 @@ test("首次手写的画面调整只出一张图，对位失败后复用原图�
     expect(result).toMatchObject({ status: "complete", bestRound: 1, rounds: [{ editPrompt, outcome: "accepted" }] });
     expect(screenRefinementRegistrationRetry(result)).toBeUndefined();
 });
+
+test("自由精修按原始分辨率保存，不对位和校对", async () => {
+    const original = { ...asset("untouched"), width: 3072, height: 1728 };
+    const result = await runScreenRefinement(config, input, { ...initial, manual: true, referenceMode: "free", textModel: "", rounds: [{ round: 1, editPrompt: "加强光影" }] }, signal, async () => {}, {
+        edit: async () => original,
+        register: unexpected,
+        assess: unexpected,
+        recoverEdit: unexpected,
+    });
+    expect(result.status).toBe("complete");
+    expect(result.rounds[0].image).toEqual(original);
+    expect(result.bestRound).toBe(1);
+});

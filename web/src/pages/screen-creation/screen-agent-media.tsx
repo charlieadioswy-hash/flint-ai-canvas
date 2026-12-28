@@ -1,6 +1,6 @@
 import { Button } from "antd";
-import { Check, Download, Expand, ImagePlus, LoaderCircle, PenTool, Scan, Workflow, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { Check, Download, Expand, ImagePlus, LoaderCircle, Upload, Workflow, X } from "lucide-react";
+import { useId, useEffect, useRef, useState } from "react";
 import { CanvasImagePreview } from "@/components/canvas/canvas-image-preview";
 import { pickerModelDisplayName } from "@/components/model-picker";
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -117,26 +117,76 @@ export function useScreenAttachments(studio: ScreenStudioProps, blocked: boolean
     return { pick, choose, addMenu, tray, dialogs };
 }
 
+function ScreenDiagram({ mask = false }: { mask?: boolean }) {
+    const id = useId();
+    const outline = "M34 41 142 14 226 46 V111 L142 94 34 116Z";
+    return (
+        <svg className="screen-entry-diagram" viewBox="0 0 260 134" fill="none" aria-hidden="true">
+            <defs>
+                <linearGradient id={id} x1="0" x2="1" y1="0" y2=".6">
+                    <stop stopColor="currentColor" stopOpacity={mask ? 1 : 0.26} />
+                    <stop offset="1" stopColor="currentColor" stopOpacity={mask ? 0.65 : 0.04} />
+                </linearGradient>
+            </defs>
+            <g stroke="currentColor" strokeLinejoin="round">
+                <path d="M16 45L165 8 M16 120L165 89 M121 6L244 53 M121 90L244 115 M34 26V125 M226 32V124 M142 5V124" strokeDasharray="3 4" opacity=".36" />
+                <path d={outline} fill={`url(#${id})`} strokeWidth="1.6" />
+                {mask ? (
+                    <path d="M26 43V34L36 31 M224 37L234 41V51 M26 115V125L36 123 M224 119L234 121V111" strokeWidth="1.6" />
+                ) : (
+                    <>
+                        <path d="M142 14V94" strokeWidth="1.5" />
+                        <g opacity=".58" strokeWidth=".9">
+                            {[1, 2, 3, 4, 5].map((i) => {
+                                const t = i / 6;
+                                return <path key={i} d={`M${34 + 108 * t} ${41 - 27 * t}V${116 - 22 * t} M${142 + 84 * t} ${14 + 32 * t}V${94 + 17 * t} M34 ${41 + 75 * t} L142 ${14 + 80 * t} 226 ${46 + 65 * t}`} />;
+                            })}
+                        </g>
+                        {[
+                            [34, 41],
+                            [142, 14],
+                            [226, 46],
+                            [226, 111],
+                            [142, 94],
+                            [34, 116],
+                        ].map(([x, y]) => (
+                            <circle key={x + "-" + y} cx={x} cy={y} r="2.6" fill="currentColor" />
+                        ))}
+                    </>
+                )}
+            </g>
+        </svg>
+    );
+}
+
 export function ScreenAgentWelcome({ pick, disabled }: { pick: (role: Role) => void; disabled: boolean }) {
     return (
         <div className="screen-dialog-welcome">
-            <img src={new URL("./screen-example/whale.webp", import.meta.url).href} alt="白鲸探出转角屏的裸眼 3D 示例" />
-            <h2>你好，我是裸眼 3D 助手</h2>
-            <p>上传线稿或蒙版，告诉我想画什么。也可以先聊创意，确定后再说「就按这版生成」。</p>
+            <h2>从屏幕结构开始</h2>
+            <p>上传线稿或蒙版，开始设计裸眼 3D 画面。</p>
             <div className="screen-dialog-entry">
                 <button type="button" aria-label="上传线稿" disabled={disabled} onClick={() => pick("line")}>
-                    <PenTool size={24} />
-                    <span>
-                        上传线稿<small>确定屏幕折角与透视</small>
+                    <span className="screen-entry-art">
+                        <ScreenDiagram />
                     </span>
+                    <span>
+                        上传线稿<small>控制转角和空间透视</small>
+                    </span>
+                    <Upload size={17} aria-hidden />
                 </button>
                 <button type="button" aria-label="上传蒙版" disabled={disabled} onClick={() => pick("mask")}>
-                    <Scan size={24} />
-                    <span>
-                        上传蒙版<small>限定显示范围与开孔</small>
+                    <span className="screen-entry-art">
+                        <ScreenDiagram mask />
                     </span>
+                    <span>
+                        上传蒙版<small>限定显示范围和开孔</small>
+                    </span>
+                    <Upload size={17} aria-hidden />
                 </button>
             </div>
+            <small>
+                支持拖放或粘贴图片<span>线稿 JPG、PNG · 蒙版 PNG</span>
+            </small>
         </div>
     );
 }
@@ -255,7 +305,12 @@ export function ScreenAgentResult({
             <div className="screen-review-actions">
                 {usable && (
                     <>
-                        <Button disabled={disabled} type="primary" icon={<Workflow size={15} />} onClick={() => void studio.openVersionInCanvas(item.id)}>
+                        {studio.openDelivery && (
+                            <Button type="primary" disabled={disabled} onClick={() => studio.openDelivery?.(item.id)}>
+                                前往交付
+                            </Button>
+                        )}
+                        <Button disabled={disabled} icon={<Workflow size={15} />} onClick={() => void studio.openVersionInCanvas(item.id)}>
                             进入画布
                         </Button>
                         <Button disabled={disabled} onClick={() => onReference(item.id)}>

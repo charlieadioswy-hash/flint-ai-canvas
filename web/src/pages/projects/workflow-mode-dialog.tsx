@@ -76,7 +76,8 @@ function WorkflowModeSession({ summary, episodeStyle, onCancel, onConfirm, onGen
     const catalog = useDramaModelCatalog();
     const selected = MODES.find((item) => item.value === mode)!;
     const preset = resolveWorkflowConfigurationStyle(draft.stylePrompt, draft.styleSelection?.mode === "preset" ? draft.styleSelection : undefined);
-    const sample = (preset && preset.name === draft.styleName ? preset.cover : undefined) || "/short-drama-styles/chinese-2d.jpg";
+    const episode = summary.episodes?.find((item) => item.id === episodeStyle?.episodeId);
+    const sample = preset && preset.name === draft.styleName ? preset.cover : undefined;
     const videoOptions = catalog.data?.options.video || [];
     const videoModel = videoOptions.find((option) => dramaChoiceKey(option.choice) === dramaChoiceKey(draft.models.video));
     const resolutionOptions = dramaVideoResolutionTiers(videoModel ? [videoModel] : []).map((value) => ({ value, label: formatVideoResolutionLabel(value) }));
@@ -241,30 +242,47 @@ function WorkflowModeSession({ summary, episodeStyle, onCancel, onConfirm, onGen
         }
     };
     return (
-        <AppModal open centered width="min(1500px, calc(100vw - 48px))" flush title="选择分镜生成默认模式" onCancel={() => void cancel()} closable={!busy} maskClosable={!busy} footer={null}>
+        <AppModal
+            open
+            centered
+            width="min(620px, calc(100vw - 24px))"
+            flush
+            className="drama-arrange-modal"
+            title={<span className="drama-arrange-title">确认剧本编排{episode && <small>第 {episode.number} 集</small>}</span>}
+            onCancel={() => void cancel()}
+            closable={!busy}
+            maskClosable={!busy}
+            footer={null}
+        >
             <div className="drama-root drama-workflow-mode">
                 <div className="drama-workflow-mode-layout">
                     <div className="drama-workflow-mode-controls thin-scrollbar">
-                        <nav aria-label="分镜生成默认模式" className="drama-workflow-mode-options">
-                            {AVAILABLE_MODES.map((item) => (
-                                <button
-                                    type="button"
-                                    key={item.value}
-                                    disabled={disabled}
-                                    aria-pressed={mode === item.value}
-                                    onClick={() => {
-                                        setMode(item.value);
-                                        setError("");
-                                    }}
-                                >
-                                    <span>
-                                        <strong>{item.title}</strong>
-                                        <small>{item.detail}</small>
-                                    </span>
-                                </button>
-                            ))}
-                        </nav>
-                        <p className="drama-workflow-mode-intro">选择后仍可在镜头编辑中调整图片、视频和参考参数。</p>
+                        <dl className="drama-arrange-summary">
+                            <dt>画面风格</dt>
+                            <dd>
+                                {sample && <img src={sample} alt="" />}
+                                <strong>{draft.styleName || (draft.stylePrompt?.trim() ? "自定义风格" : "默认风格")}</strong>
+                            </dd>
+                            <dt>制作模式</dt>
+                            <dd>{selected.title}</dd>
+                        </dl>
+                        {AVAILABLE_MODES.length > 1 && (
+                            <nav aria-label="分镜生成默认模式" className="drama-workflow-mode-options">
+                                {AVAILABLE_MODES.map((item) => (
+                                    <Button
+                                        key={item.value}
+                                        disabled={disabled}
+                                        aria-pressed={mode === item.value}
+                                        onClick={() => {
+                                            setMode(item.value);
+                                            setError("");
+                                        }}
+                                    >
+                                        {item.title}
+                                    </Button>
+                                ))}
+                            </nav>
+                        )}
                         <section className="drama-workflow-mode-config" aria-label={`${selected.title}参数`}>
                             {mode === "grid_image" ? (
                                 <div className="drama-workflow-mode-empty">
@@ -302,7 +320,7 @@ function WorkflowModeSession({ summary, episodeStyle, onCancel, onConfirm, onGen
                                             </label>
                                         ) : null}
                                     </div>
-                                    <p className="drama-workflow-mode-intro">{fixedShotCount ? "固定模式要求生成指定数量。导入已有分镜保留原镜数。" : "按本集原文的剧情、动作和完整台词确定镜数与总时长。"}</p>
+                                    <p className="drama-workflow-mode-intro">{fixedShotCount ? "固定模式要求生成指定数量。导入已有分镜保留原镜数。" : "根据本集剧情与台词确定镜数与总时长。"}</p>
                                     {hasImage ? (
                                         <label>
                                             <span>生图模型</span>
@@ -332,7 +350,7 @@ function WorkflowModeSession({ summary, episodeStyle, onCancel, onConfirm, onGen
                                     ) : null}
                                     <div className="drama-workflow-mode-fields">
                                         <label>
-                                            <span>视频与生图比例</span>
+                                            <span>画面比例</span>
                                             <Select
                                                 aria-label="分镜视频与生图比例"
                                                 disabled={disabled}
@@ -375,35 +393,9 @@ function WorkflowModeSession({ summary, episodeStyle, onCancel, onConfirm, onGen
                             {error ? <p role="alert">{error}</p> : null}
                         </section>
                     </div>
-                    <figure className={`drama-workflow-mode-preview is-${mode}`} aria-label={`${selected.title}示意`}>
-                        <div className="drama-workflow-mode-art">
-                            {mode === "grid_image" || mode === "storyboard" ? (
-                                <div className="drama-workflow-mode-grid" aria-hidden>
-                                    {Array.from({ length: mode === "grid_image" ? 4 : 6 }, (_, cell) => (
-                                        <img key={cell} src={sample} alt="" style={{ objectPosition: `${cell % 2 ? 75 : 25}% ${cell > 1 ? 75 : 25}%` }} />
-                                    ))}
-                                </div>
-                            ) : (
-                                <img src={sample} alt="模式说明使用的风格参考样图" />
-                            )}
-                            <span>风格参考 · 模式示意</span>
-                        </div>
-                        <figcaption>
-                            <div className="drama-workflow-mode-sequence" aria-label="制作顺序">
-                                {selected.sequence.map((label, index) => (
-                                    <span key={label}>
-                                        <b>{String(index + 1).padStart(2, "0")}</b>
-                                        {label}
-                                    </span>
-                                ))}
-                            </div>
-                            <h3>{selected.title}</h3>
-                            <p>{selected.detail}</p>
-                        </figcaption>
-                    </figure>
                 </div>
                 <footer>
-                    <p>图片与视频配置修改后自动生效。确认仅应用制作模式，不会生成媒体。</p>
+                    <p>模型与画幅设置自动保存。此次只编排分镜，不生成图片或视频。</p>
                     <Button disabled={busy} onClick={() => void cancel()}>
                         取消
                     </Button>

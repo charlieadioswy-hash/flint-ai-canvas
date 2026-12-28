@@ -561,9 +561,6 @@ body:has(.canvas-agent-launcher:not([aria-hidden="true"])) .screen-step-footer {
         gap: 4px;
         padding: 6px 1px;
     }
-    .screen-studio .screen-mode-switch button {
-        padding: 6px 8px;
-    }
     .screen-studio .app-page-header .screen-review-actions {
         gap: 6px;
     }
@@ -586,4 +583,8 @@ body:has(.canvas-agent-launcher:not([aria-hidden="true"])) .screen-step-footer {
     .screen-studio .screen-proof-card {
         padding: 14px;
     }
+}
+
+.screen-studio .screen-step-nav[data-review-only] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
 }

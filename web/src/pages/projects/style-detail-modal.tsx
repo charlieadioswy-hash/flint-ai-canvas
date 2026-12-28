@@ -146,6 +146,24 @@ export function DramaStyleDetailModal({
                                 <dd className="is-prompt">{style.prompt}</dd>
                             </div>
                         </dl>
+                        {style.source && (
+                            <p className="drama-style-detail-note">
+                                画风参考{" "}
+                                <a href={style.source.reference} target="_blank" rel="noopener noreferrer">
+                                    {style.source.author}（{style.source.date}）
+                                </a>
+                                <br />
+                                示例图来自 {style.source.library === "seedance" ? "LearnPrompt" : "YouMind"} ·{" "}
+                                <a href={style.source.url} target="_blank" rel="noopener noreferrer">
+                                    {style.source.artist}
+                                </a>{" "}
+                                ·{" "}
+                                <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener noreferrer">
+                                    CC BY 4.0
+                                </a>
+                                （缩略图，非本平台生成）
+                            </p>
+                        )}
                         <p className="drama-style-detail-note">生成时使用画面媒介和色彩光影。具体场景、服饰与道具以剧本和角色设定为准。{style.cover || style.sampleImages?.length ? "" : "该风格暂无样图，左侧为主色示意。"}</p>
                         <footer className="drama-style-detail-foot">
                             <Button icon={<ChevronLeft className="size-4" />} disabled={!prevId} onClick={() => prevId && onNavigate(prevId)} aria-label="上一个风格" />

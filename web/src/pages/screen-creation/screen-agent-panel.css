@@ -1,6 +1,4 @@
 .screen-mode-bar,
-.screen-mode-switch,
-.screen-mode-switch button,
 .screen-upscale-placeholder h3 {
     display: flex;
     gap: 8px;
@@ -9,27 +7,6 @@
 .screen-mode-bar {
     justify-content: space-between;
     flex-wrap: wrap;
-}
-.screen-mode-switch {
-    border-radius: var(--r-lg);
-    border: 1px solid var(--border);
-    padding: 3px;
-    background: var(--surface);
-    gap: 2px;
-}
-.screen-mode-switch button {
-    border-radius: var(--r-md);
-    padding: 7px 12px;
-    color: var(--muted-foreground);
-    font-size: var(--fs-caption);
-}
-.screen-mode-switch button[aria-pressed="true"] {
-    background: var(--foreground);
-    color: var(--background);
-}
-.screen-mode-switch button:hover:not([aria-pressed="true"]) {
-    background: var(--surface-card);
-    color: var(--foreground);
 }
 .screen-step-content,
 .screen-step-main {
@@ -81,13 +58,47 @@
     padding: 12px 20px;
     min-height: 0;
 }
-.screen-dialog-page .app-page-header {
-    flex: none;
+.screen-agent-header {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    padding-bottom: var(--space-3);
     border-bottom: 1px solid var(--border);
-    padding-block: 8px;
+}
+.screen-agent-header .screen-back {
+    width: 32px;
+    height: 32px;
+    justify-content: center;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+}
+.screen-agent-header .screen-back:hover {
+    background: var(--surface-hover);
+    color: var(--foreground);
+}
+.screen-agent-header .app-page-header {
+    flex: 1;
+    min-width: 0;
 }
 .screen-dialog-page .app-page-header-title {
     font-size: var(--fs-body);
+}
+.screen-agent-header .screen-review-actions .ant-btn:not(:disabled) {
+    background: var(--surface-card);
+}
+.screen-agent-header .screen-review-actions .ant-btn:not(:disabled):hover {
+    background: var(--surface-hover);
+}
+@media (max-width: 639px) {
+    .screen-agent-header {
+        align-items: flex-start;
+    }
+    .screen-agent-header .app-page-header-title {
+        line-height: 32px;
+    }
+    .screen-agent-header .app-page-header .screen-review-actions {
+        margin-inline-start: -44px;
+    }
 }
 .screen-dialog {
     --agent-ink: var(--foreground);
@@ -96,7 +107,9 @@
     --agent-surface-soft: var(--surface-card);
     --agent-surface-hover: var(--surface-hover);
     --agent-caption: var(--foreground);
-    --dialog-width: 820px;
+    --dialog-width: 800px;
+    --line-ink: var(--color-sky-300, #7dd3fc);
+    --mask-ink: var(--color-violet-300, #c4b5fd);
     min-width: 0;
     min-height: 0;
     flex: 1;
@@ -137,17 +150,12 @@
     text-align: center;
     padding: 20px 0;
 }
-.screen-dialog-welcome > img {
-    height: clamp(90px, 19dvh, 176px);
-    max-width: 90%;
-    object-fit: contain;
-    border-radius: var(--r-xl);
-}
 .screen-dialog :is(h2, p):not(.screen-dialog-dock > p) {
     margin: 0;
 }
 .screen-dialog-welcome h2 {
-    font-size: clamp(21px, 3cqw, 30px);
+    font-size: clamp(22px, 3cqw, 32px);
+    letter-spacing: 0.015em;
     line-height: 1.4;
     font-weight: 650;
 }
@@ -156,7 +164,6 @@
 .screen-dialog-summary small,
 .screen-dialog-result summary,
 .screen-dialog-caption span,
-.screen-dialog-footnote,
 .screen-dialog-dock > p {
     font-size: var(--fs-caption);
     color: var(--muted-foreground);
@@ -164,23 +171,90 @@
 .screen-dialog-welcome > p {
     font-size: var(--fs-body);
 }
+.screen-dialog-welcome > small {
+    font-size: var(--fs-caption);
+    color: var(--muted-foreground);
+    line-height: 1.7;
+    text-wrap: balance;
+}
+.screen-dialog-welcome > p {
+    line-height: 1.75;
+    text-wrap: balance;
+}
 .screen-dialog-entry {
     display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 14px;
-    width: min(100%, 570px);
-    margin-top: 14px;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+    width: min(100%, 656px);
+    margin-block: var(--space-3) var(--space-1);
 }
 .screen-dialog-entry button {
-    display: flex;
+    --drawing: var(--line-ink);
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: var(--space-4);
     align-items: center;
-    gap: 16px;
     text-align: start;
-    padding: 20px 24px;
+    padding: 10px 10px 18px;
+    min-width: 0;
     border: 1px solid var(--border);
-    border-radius: var(--r-xl);
-    background: var(--surface);
+    border-radius: var(--r-2xl);
+    background: var(--surface-card);
     font-weight: 600;
+}
+.screen-dialog-entry button:last-child {
+    --drawing: var(--mask-ink);
+}
+.screen-dialog-entry .screen-entry-art {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    place-items: center;
+    grid-column: 1/-1;
+    height: clamp(105px, 21cqh, 166px);
+    border-radius: var(--r-lg);
+    color: var(--drawing);
+    background:
+        radial-gradient(ellipse at 50% 85%, color-mix(in srgb, currentColor 14%, transparent), transparent 76%),
+        radial-gradient(color-mix(in srgb, currentColor 14%, transparent) 0.7px, transparent 1px) center/14px 14px,
+        var(--color-neutral-950, #0a0a0a);
+}
+.screen-entry-diagram {
+    width: 95%;
+    height: 92%;
+    min-height: 0;
+    max-height: inherit;
+}
+.screen-dialog-entry button > span:nth-child(2) {
+    padding-inline-start: 10px;
+}
+.screen-dialog-entry button > svg {
+    box-sizing: content-box;
+    margin-inline-end: 8px;
+    padding: 9px;
+    background: var(--surface-hover);
+    border-radius: 50%;
+}
+.screen-dialog-entry button:not(:disabled):hover {
+    border-color: color-mix(in srgb, var(--drawing) 70%, var(--border));
+}
+.screen-dialog-entry button:not(:disabled):hover > svg {
+    background: var(--foreground);
+    color: var(--background);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .screen-entry-diagram,
+    .screen-dialog-entry button {
+        transition:
+            transform 0.24s ease,
+            border-color 0.2s;
+    }
+    .screen-dialog-entry button:not(:disabled):hover .screen-entry-diagram {
+        transform: scale(1.05);
+    }
+}
+.screen-dialog-entry button:focus-visible {
+    outline: 2px solid var(--foreground);
+    outline-offset: 3px;
 }
 .screen-dialog-entry small {
     display: block;
@@ -198,7 +272,7 @@
     padding: 24px 4px;
     overflow-wrap: anywhere;
     line-height: 1.7;
-    gap: 18px;
+    gap: 22px;
 }
 .screen-dialog-message,
 .screen-dialog-summary p,
@@ -233,7 +307,12 @@
     font-size: var(--fs-caption);
 }
 .screen-dialog-guide {
-    gap: 10px;
+    width: 100%;
+    padding: 18px 20px;
+    border: 1px solid var(--border);
+    border-radius: var(--r-2xl);
+    background: var(--surface-card);
+    gap: 12px;
     max-width: 100%;
 }
 .screen-dialog-guide fieldset {
@@ -244,12 +323,10 @@
 .screen-dialog-guide .screen-wizard-choices {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
-    max-width: 620px;
+    width: 100%;
     gap: 10px;
 }
 .screen-dialog-caption,
-.screen-dialog-footnote,
-.screen-dialog-footnote span,
 .screen-dialog-attachments,
 .screen-dialog-attachments > div,
 .screen-dialog-attachments button {
@@ -375,7 +452,7 @@
     max-height: 48%;
     overflow-y: auto;
     scrollbar-width: thin;
-    padding: 6px 2px 0;
+    padding: 8px 2px 6px;
 }
 .screen-dialog-dock > p {
     margin: 0 4px 6px;
@@ -389,7 +466,7 @@
 }
 .screen-dialog-dock .agent-composer-surface {
     border: 1px solid var(--workspace-border-strong);
-    background: var(--surface);
+    background: var(--surface-card);
     padding: 12px 14px;
     border-radius: var(--r-2xl);
 }
@@ -397,7 +474,7 @@
     display: none;
 }
 .screen-dialog-dock .agent-composer-controls {
-    flex: 1 1 540px;
+    flex: 1 1 auto;
     container-type: inline-size;
 }
 .screen-dialog-model {
@@ -462,18 +539,15 @@
     padding: 2px;
     border-radius: var(--r-sm);
 }
-.screen-dialog-footnote {
-    justify-content: space-between;
-    padding: 8px 4px 0;
-    flex-wrap: wrap;
-    font-size: var(--fs-label);
-}
 @container (max-width:650px) {
     .screen-dialog-entry button {
-        padding: 12px 4px;
-        flex-direction: column;
+        padding: 8px;
+        grid-template-columns: 1fr;
         text-align: center;
         gap: 7px;
+    }
+    .screen-dialog-entry button > svg {
+        display: none;
     }
     .screen-dialog-entry {
         gap: 8px;
@@ -504,13 +578,159 @@
     .screen-studio.screen-dialog-page {
         padding: 8px 10px;
     }
-    .screen-dialog-page .screen-mode-switch button {
-        padding: 6px 8px;
-    }
     .screen-dialog-welcome {
         gap: 10px;
     }
     .screen-dialog-entry {
         margin-top: 6px;
+    }
+}
+
+.screen-agent-progress {
+    width: min(100%, var(--dialog-width));
+    margin: 0 auto;
+    padding: 16px 0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex: none;
+    gap: 8px;
+    list-style: none;
+    font-size: var(--fs-label);
+    color: var(--muted-foreground);
+}
+.screen-agent-progress li {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    white-space: nowrap;
+}
+.screen-agent-progress li:not(:last-child) {
+    flex: 1;
+}
+.screen-agent-progress li:not(:last-child)::after {
+    content: "";
+    flex: 1;
+    height: 1px;
+    background: var(--border);
+}
+.screen-agent-progress li > span:first-child {
+    display: grid;
+    place-items: center;
+    width: 23px;
+    height: 23px;
+    border-radius: 50%;
+    background: var(--surface-hover);
+    font-variant-numeric: tabular-nums;
+}
+.screen-agent-progress [aria-current] {
+    color: var(--foreground);
+    font-weight: 600;
+}
+.screen-agent-progress [aria-current] span:first-child {
+    background: var(--foreground);
+    color: var(--background);
+}
+.screen-agent-progress [data-done="true"] span:first-child {
+    color: var(--workspace-accent);
+}
+.screen-agent-choice {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    padding: 10px 12px;
+    width: 100%;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    font-size: var(--fs-label);
+}
+.screen-agent-choice .screen-dialog-model {
+    flex: 1 1 180px;
+    display: block;
+}
+.screen-agent-choice > strong + .screen-dialog-model > span:first-child {
+    display: none;
+}
+.screen-agent-next {
+    color: var(--text-secondary);
+    font-size: var(--fs-label);
+}
+.screen-dialog-entry button > svg {
+    color: var(--workspace-accent);
+}
+.screen-dialog-dock .agent-composer-surface:focus-within {
+    border-color: var(--control-selected-border);
+}
+@media (max-width: 760px) {
+    .screen-agent-progress {
+        padding: 9px 0;
+        gap: 4px;
+        font-size: var(--fs-caption);
+    }
+    .screen-agent-progress li {
+        flex-direction: column;
+        gap: 3px;
+        flex: 1;
+    }
+    .screen-agent-progress li:not(:last-child)::after {
+        display: none;
+    }
+}
+@container (max-width: 540px) {
+    .screen-agent-progress {
+        gap: 5px;
+        padding: 12px 0;
+        align-items: center;
+    }
+    .screen-agent-progress li:not([aria-current]) {
+        flex: 1;
+        position: relative;
+        overflow: hidden;
+        height: 4px;
+        border-radius: var(--r-md);
+        background: var(--surface-hover);
+    }
+    .screen-agent-progress li[data-done="true"] {
+        background: var(--workspace-accent);
+    }
+    .screen-agent-progress li:not([aria-current]) span {
+        position: absolute;
+        clip-path: inset(50%);
+    }
+    .screen-agent-progress li[aria-current] {
+        flex: none;
+        flex-direction: row;
+        gap: 6px;
+    }
+    .screen-agent-progress li::after {
+        display: none;
+    }
+    .screen-dialog-entry button > span:nth-child(2) {
+        padding: 0;
+    }
+    .screen-dialog-entry .screen-entry-art {
+        height: clamp(74px, 25cqw, 117px);
+    }
+    .screen-dialog-welcome > small {
+        max-width: 28ch;
+    }
+}
+.screen-dialog-scroll > .screen-agent-choice {
+    width: min(100%, var(--dialog-width));
+    margin: 0 auto 8px;
+}
+.screen-dialog-scroll:has(> .screen-agent-choice) .screen-dialog-welcome {
+    min-height: calc(100% - 80px);
+}
+.screen-dialog-welcome > small span::before {
+    content: " · ";
+}
+@container (max-width: 540px) {
+    .screen-dialog-welcome > small span {
+        display: block;
+    }
+    .screen-dialog-welcome > small span::before {
+        content: none;
     }
 }

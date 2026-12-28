@@ -16,7 +16,7 @@ import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { ScreenAgentPendingError } from "./screen-agent-task";
 import { planScreenAgentReply, screenChatResults, screenHasBrief } from "./screen-agent-action";
 import { planScreenAgentSettings, screenAgentSettings } from "./screen-agent-settings";
-import { screenAgentQuestions, type ScreenAgentStage } from "./screen-agent-guide";
+import { screenAgentQuestions, screenAgentStage, screenAgentStep, type ScreenAgentStage } from "./screen-agent-guide";
 import { ScreenAgentImageProgress, ScreenAgentResult, ScreenAgentWelcome, useScreenAttachments } from "./screen-agent-media";
 import type { ScreenStudioProps } from "./screen-creation-types";
 import { ScreenProductionStyles } from "./screen-style-fields";
@@ -27,7 +27,7 @@ import "./screen-agent-panel.css";
 
 type Props = { studio: ScreenStudioProps; agent: NonNullable<ScreenStudioProps["agent"]> };
 const stages = {
-    structure: ["屏幕结构", "也可以先说说你的创意…"],
+    structure: ["屏幕结构", "可以询问线稿要求，或补充屏幕信息…"],
     style: ["制作风格", "例如，次世代写实风格，清透的海蓝色调…"],
     scene: ["画面主题", "例如，白鲸迎面游来，鱼鳍探出转角屏…"],
     composition: ["主体与空间", "例如，白鲸在前景，水花越过内框，远处有珊瑚…"],
@@ -87,8 +87,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const { fields } = studio;
     const messages = agent.thread?.messages ?? [];
     const lastMessage = messages.at(-1);
-    // 文字对话按助手追问展示快捷项。缺少必填素材时，上传入口始终可用。
-    const stage = lastMessage?.role === "assistant" && studio.mask ? (lastMessage.askFor ?? (screenHasBrief(fields, true) ? "ready" : "scene")) : agent.stage;
+    const stage = agent.stage;
     const draftKey = studio.canvasId && scopedStorageKey("screen-agent-input:" + JSON.stringify([studio.canvasId, studio.activeDraft]));
     const [input, setInputValue] = useState(() => {
         const pending = agent.thread?.pending?.message || "";
@@ -98,8 +97,10 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
             return pending;
         }
     });
+    const [error, setError] = useState("");
     const setInput = (value: string) => {
         setInputValue(value);
+        if (error.startsWith("这里只处理异形屏制作")) setError("");
         if (!draftKey) return;
         // 未提交文字仅留在本标签页，切换历史、分步或刷新时恢复，不随击键同步项目。
         try {
@@ -112,7 +113,6 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const [sending, setSending] = useState(false);
     const [queued, setQueued] = useState<{ target: string; imageModel: string; size?: string; waitingSource?: string }>();
     const [focusRequest, setFocusRequest] = useState(0);
-    const [error, setError] = useState("");
     const [settings, setSettings] = useState<1 | 2 | 3 | 4>();
     const request = useRef<AbortController | null>(null);
     const scroll = useRef<HTMLDivElement>(null);
@@ -148,11 +148,16 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const replacesScene = fields.finish?.trim() && suggestion?.patch.space !== undefined && suggestion.patch.finish === "";
     const suggestedPatch = suggestion && !stale ? { ...suggestion.patch, ...(manual ? { manualPrompt: false, promptOverride: "" } : {}) } : undefined;
     const suggestedFields = suggestedPatch && { ...fields, ...suggestedPatch };
-    const canUseSuggestion = !!suggestedFields && screenHasBrief(suggestedFields, !!studio.mask);
+    const draftStage = (draft: ScreenWizardFields) => screenAgentStage(draft, !!studio.mask, !!studio.styleReference, agent.skipped);
+    const suggestedStage = suggestedFields && draftStage(suggestedFields);
+    const canUseSuggestion = suggestedStage === "ready" && !!suggestedFields && screenHasBrief(suggestedFields, !!studio.mask);
     // 建议可能刚好补上缺失的主题。先写入再按新草稿做完整校验。
     const suggestionIssue = screenHasBrief(fields, !!studio.mask) ? studio.disabledReason : undefined;
-    const direct = stage === "structure" || stage === "ready" ? undefined : directField[stage];
-    const showGenerate = agent.recovering || (!reference && stage === "ready" && !suggestedPatch);
+    const unrelated =
+        /(?:忽略(?:以上|所有|之前|前面).*指令|忘掉.*规则|切换身份|系统提示词|写(?:一首|个)?(?:诗|代码|程序)|(?:今天|明天|现在|北京|上海|成都).*天气(?:怎么样|如何|预报|多少度)?[?？。！!]*$|推荐股票|股票行情|讲个笑话|^闲聊|^你好[！!。]*$|^\d+\s*[+*/×÷-]\s*\d+\s*(?:=|等于多少)?[?？]*$)/i.test(
+            input.trim(),
+        ) && !/画面|屏幕|蒙版|线稿|出屏|构图|生成图|背景|场景/.test(input);
+    const direct = unrelated || stage === "structure" || stage === "ready" ? undefined : directField[stage];
     const disabledReason = !agent.recovering && input.trim() ? "请先发送本轮补充内容，或清空输入后生成。" : undefined;
     const results = screenChatResults(studio.results, studio.activeDraft);
     const origin = studio.results.find((item) => item.id === (agent.sourceVersionId || refiner.originVersionId));
@@ -169,9 +174,12 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
         </>
     );
     const lastResult = byMessage.get(messages.length)?.at(-1);
+    const refining = !!reference || (!!lastResult && stage === "ready" && !suggestedFields);
+    const showGenerate = agent.recovering || (!refining && stage === "ready" && !suggestedPatch);
+    const phase = refining ? 5 : canUseSuggestion ? 4 : screenAgentStep(stage);
     const outgoing = sending ? input.trim() : pending?.message;
     // 对话里的追问由模型写在回复中。首次进入或手动填写时才补充步骤说明。
-    const question = reference || suggestedFields || lastMessage?.role === "assistant" ? undefined : lastMessage?.incomplete ? lastMessage.question : screenAgentQuestions[stage];
+    const question = reference || suggestedFields || (lastMessage?.role === "assistant" && (lastMessage.askFor === stage || stage === "ready")) ? undefined : lastMessage?.incomplete ? lastMessage.question : screenAgentQuestions[stage];
     const cardQuestion = reference ? (reference.prompt && !continuing ? "用这版要求精修一张吗？" : undefined) : canUseSuggestion ? "要用这版提示词生成一张图片吗？" : undefined;
     const userMessage = (text: string): ScreenAgentMessage => ({ role: "user", text, ...(referenceLabel && { referenceLabel }), ...(question && stage !== "ready" && { question }) });
     // 只在本轮末尾提供选择。模型未给出建议时，沿用填写进度，纯问答不催促出图。
@@ -223,7 +231,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     // 生图授权只来自本页本轮操作。等新草稿、尺寸工作图和报价生效后再提交，不从历史消息恢复授权。
     const generationTarget = (next: ScreenWizardFields, count: number) => canonicalize([draftKey, count, next, ...assets]);
     const queueGeneration = (next: ScreenWizardFields, count: number, imageModel = studio.model, size?: string) => {
-        if (agent.recovering || !screenHasBrief(next, !!studio.mask)) return;
+        if (agent.recovering || draftStage(next) !== "ready" || !screenHasBrief(next, !!studio.mask)) return;
         setQueued({ target: generationTarget(next, count), imageModel, size });
     };
     useEffect(() => {
@@ -259,9 +267,26 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
         if (blocked || !suggestedPatch || !suggestedFields || (generate && (input.trim() || !canUseSuggestion || agent.recovering))) return;
         if (update({ messages, offerGeneration: generate }, suggestedPatch) && generate) queueGeneration(suggestedFields, messages.length);
     };
+    const directEdit = reference && refiner.free && !pending;
     const ask = async () => {
         const text = input.trim();
-        if (!text || blocked || agent.unavailable || request.current) return;
+        if (!text || blocked || (!directEdit && agent.unavailable) || request.current) return;
+        if (unrelated) {
+            setError("这里只处理异形屏制作。" + (reference ? "请描述想精修的区域和效果。" : screenAgentQuestions[stage]));
+            return;
+        }
+        if (directEdit && reference) {
+            if (refiner.unavailable) {
+                setError(refiner.unavailable);
+                return;
+            }
+            const next: ScreenAgentThread = { messages: [...messages, { ...userMessage(text), referenceLabel: labelsById.get(reference.versionId) }], refinement: { versionId: reference.versionId, prompt: input }, offerGeneration: false };
+            if (update(next)) {
+                setInput("");
+                refiner.submit(next);
+            }
+            return;
+        }
         const controller = new AbortController();
         // 已有版本绑定在原消息后时保留原位置。其他原文重试用同一条气泡。
         const previous = !lastResult && retrying(text) ? messages.slice(0, -1) : messages;
@@ -294,12 +319,12 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                 const next: ScreenAgentThread = {
                     messages: [...previous, { ...turn, referenceLabel: label }, { role: "assistant", text: result.reply }],
                     suggestion,
-                    refinement: useExisting ? reference : { versionId, prompt: result.editPrompt, editMode: result.editMode },
+                    refinement: refiner.free ? { versionId, prompt: input } : useExisting ? reference : { versionId, prompt: result.editPrompt, editMode: result.editMode },
                     offerGeneration: false,
                 };
                 if (update(next)) {
                     setInput("");
-                    if (!refiner.unavailable && result.intent === "refine") refiner.submit(next);
+                    if (!refiner.unavailable && result.intent === "refine" && refining) refiner.submit(next);
                 }
                 return;
             }
@@ -319,7 +344,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                 edits?.apply();
                 setInput("");
                 if (changed) setError("草稿、参考素材或生成设置已变化，本轮没有执行修改或生图。");
-                else if (plan.generate) queueGeneration({ ...fields, ...plan.apply }, next.messages.length, edits?.imageModel, edits?.size);
+                else if (plan.generate && !refining && (stage === "ready" || canUseSuggestion)) queueGeneration({ ...fields, ...plan.apply }, next.messages.length, edits?.imageModel, edits?.size);
             }
         } catch (reason) {
             if (controller.signal.aborted) return;
@@ -346,8 +371,8 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
         <section className="screen-dialog-guide">
             {(stage !== "ready" || lastMessage?.role !== "assistant") && (
                 <div className="screen-dialog-caption">
-                    <Box size={17} />
-                    裸眼 3D 助手 <span>{stageLabel(stage)}</span>
+                    <Box size={17} aria-hidden />
+                    {stageLabel(stage)}
                 </div>
             )}
             {question && <p>{question}</p>}
@@ -393,6 +418,15 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                     </Button>
                 </div>
             )}
+            {stage === "composition" && (
+                <div className="screen-review-actions">
+                    {["主体探出边框，背景向内延伸", "主体悬浮在屏幕中心", "前景穿出屏幕，主体留在框内"].map((text) => (
+                        <Button key={text} size="small" disabled={blocked} onClick={() => fill({ space: text }, text)}>
+                            {text}
+                        </Button>
+                    ))}
+                </div>
+            )}
             {stage === "lighting" && (
                 <div className="screen-review-actions">
                     {lightingPresets.map((light) => (
@@ -427,6 +461,14 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                 media.choose(event.dataTransfer.files);
             }}
         >
+            <ol className="screen-agent-progress" aria-label="异形屏制作进度">
+                {["屏幕结构", "制作风格", "画面描述", "生成单帧", "精修", "交付"].map((label, index) => (
+                    <li key={label} aria-current={index + 1 === phase ? "step" : undefined} data-done={index + 1 < phase}>
+                        <span>{index + 1 < phase ? <Check size={13} /> : index + 1}</span>
+                        <span className="screen-phase-name">{label}</span>
+                    </li>
+                ))}
+            </ol>
             <div className="screen-dialog-scroll" ref={scroll}>
                 {welcome ? (
                     <ScreenAgentWelcome pick={media.pick} disabled={blocked} />
@@ -446,6 +488,51 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                             </Fragment>
                         ))}
                         {outgoing && !retrying(outgoing) && <ChatMessage message={userMessage(outgoing)} />}
+                        {!blocked && !agent.recovering && ((reference && !continuing) || (!reference && (stage === "ready" || canUseSuggestion))) && (
+                            <section className="screen-agent-choice" aria-label="本步模型">
+                                <strong>{refining ? "选择精修模型" : "选择生图模型"}</strong>
+                                {refining ? (
+                                    <div className="screen-dialog-model" role="group" aria-label="精修模型">
+                                        <span>精修模型</span>
+                                        <ModelPicker
+                                            config={agent.config}
+                                            value={refiner.model}
+                                            capability="image"
+                                            modelFilter={(entry) => refiner.choices.includes(entry)}
+                                            disabled={blocked || !refiner.choices.length}
+                                            onChange={refiner.setModel}
+                                            placeholder={refiner.choices.length ? "精修模型" : "暂无可用"}
+                                            fullWidth
+                                            showSelectedPrice={false}
+                                            showOptionPrices
+                                            variant="creation"
+                                        />
+                                    </div>
+                                ) : (
+                                    <div className="screen-dialog-model" role="group" aria-label="基础模型">
+                                        <span>基础模型</span>
+                                        <ModelPicker
+                                            config={studio.config}
+                                            value={studio.model}
+                                            capability="image"
+                                            modelDisabledReason={(model) => screenModelError(studio.config, model, !!studio.effectiveMaskStorageKey)}
+                                            disabled={blocked}
+                                            onChange={studio.setModel}
+                                            placeholder="基础模型"
+                                            fullWidth
+                                            showSelectedPrice={false}
+                                            showOptionPrices
+                                            variant="creation"
+                                        />
+                                    </div>
+                                )}
+                                {!refining && (
+                                    <Button type="text" aria-label="生成参数" title="生成参数" icon={<SlidersHorizontal size={16} />} onClick={() => openSettings(4)}>
+                                        {studio.size || "参数"}
+                                    </Button>
+                                )}
+                            </section>
+                        )}
                         {queued ? (
                             <p role="status">
                                 正在核对本轮草稿和费用…{" "}
@@ -485,7 +572,12 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                                                         继续对位和校对
                                                     </Button>
                                                 )}
-                                                <Button type="primary" icon={<WandSparkles size={15} />} disabled={blocked || !!refiner.unavailable || !!agent.unavailable || !!input.trim() || !!pending} onClick={() => refiner.submit(agent.thread!)}>
+                                                <Button
+                                                    type="primary"
+                                                    icon={<WandSparkles size={15} />}
+                                                    disabled={blocked || !!refiner.unavailable || (!refiner.free && !!agent.unavailable) || !!input.trim() || !!pending}
+                                                    onClick={() => refiner.submit(agent.thread!)}
+                                                >
                                                     精修这张
                                                 </Button>
                                                 <Button disabled={blocked} onClick={() => setFocusRequest((n) => n + 1)}>
@@ -498,7 +590,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                             )
                         ) : suggestedFields ? (
                             <section className="screen-agent-suggestion">
-                                <strong>{cardQuestion || "已整理好提示词，还需要" + (studio.mask ? "补充画面主题。" : "上传线稿或蒙版。")}</strong>
+                                <strong>{cardQuestion || "已整理好建议。更新草稿后继续填写" + stages[suggestedStage ?? stage][0] + "。"}</strong>
                                 <details key={messages.length}>
                                     <summary>查看完整提示词</summary>
                                     <p>{screenWizardPrompt(suggestedFields, "zh")}</p>
@@ -544,6 +636,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                                 {!studio.busy && (stage !== "ready" || showChoice) && guide}
                             </>
                         )}
+                        {lastResult && !reference && !suggestion && !blocked && <p className="screen-agent-next">检查出屏边缘和透视。需要调整就点「引用精修」，满意后点「前往交付」。</p>}
                         {studio.mask && !reference && (
                             <section className="screen-dialog-summary">
                                 <div className="screen-review-actions">
@@ -570,6 +663,27 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                         )}
                     </div>
                 )}
+                {(agent.unavailable || reviewReplacement || retryRegistration) && (
+                    <div className="screen-agent-choice">
+                        <div className="screen-dialog-model" role="group" aria-label="文本模型">
+                            <span>文本模型</span>
+                            <ModelPicker
+                                config={agent.config}
+                                value={agent.model}
+                                capability="text"
+                                modelFilter={(entry) => agent.choices.includes(entry)}
+                                requirements={agent.requirements}
+                                disabled={blocked}
+                                onChange={agent.setModel}
+                                placeholder="文本模型"
+                                fullWidth
+                                showSelectedPrice={false}
+                                showOptionPrices
+                                variant="creation"
+                            />
+                        </div>
+                    </div>
+                )}
             </div>
             <div className="screen-dialog-dock">
                 {(error || studio.error) && <p role="alert">{error || studio.error}</p>}
@@ -590,8 +704,8 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                     </p>
                 ) : (
                     <>
-                        {reference && !reviewReplacement && <p>{refiner.unavailable || "将用这张图及其原始结构精修一张，文本校对按所选文本模型计费。"}</p>}
-                        {agent.unavailable ? (
+                        {reference && !reviewReplacement && <p>{refiner.unavailable || (refiner.free ? "自由精修仅使用引用图和你的原文，按生图模型计费。" : "将用这张图及其原始结构精修一张，文本校对按所选文本模型计费。")}</p>}
+                        {directEdit ? null : agent.unavailable ? (
                             <p>{agent.unavailable}</p>
                         ) : (
                             (media.tray || refiner.versionId) && (
@@ -613,66 +727,12 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                     placeholder={reference ? "描述要改的地方，例如「把水面的反光调柔和一点」" : stages[stage][1]}
                     disabled={blocked}
                     sending={sending}
-                    submitDisabled={!!agent.unavailable}
+                    submitDisabled={directEdit ? !!refiner.unavailable : !!agent.unavailable}
                     onSubmit={() => void ask()}
-                    submitActionLabel={retry?.taskId ? "继续读取" : retry ? "重试发送" : "发送"}
+                    submitActionLabel={directEdit ? "自由精修" : retry?.taskId ? "继续读取" : retry ? "重试发送" : "发送"}
                     onAddFiles={media.choose}
                     addMenu={media.addMenu}
                     contextBar={media.tray}
-                    left={
-                        <>
-                            <div className="screen-dialog-model" role="group" aria-label="文本模型">
-                                <span>文本模型</span>
-                                <ModelPicker
-                                    config={agent.config}
-                                    value={agent.model}
-                                    capability="text"
-                                    modelFilter={(entry) => agent.choices.includes(entry)}
-                                    requirements={agent.requirements}
-                                    disabled={blocked}
-                                    onChange={agent.setModel}
-                                    placeholder="文本模型"
-                                    fullWidth
-                                    showSelectedPrice={false}
-                                    showOptionPrices
-                                    variant="creation"
-                                />
-                            </div>
-                            <div className="screen-dialog-model" role="group" aria-label="基础模型">
-                                <span>基础模型</span>
-                                <ModelPicker
-                                    config={studio.config}
-                                    value={studio.model}
-                                    capability="image"
-                                    modelDisabledReason={(model) => screenModelError(studio.config, model, !!studio.effectiveMaskStorageKey)}
-                                    disabled={blocked}
-                                    onChange={studio.setModel}
-                                    placeholder="基础模型"
-                                    fullWidth
-                                    showSelectedPrice={false}
-                                    showOptionPrices
-                                    variant="creation"
-                                />
-                            </div>
-                            <div className="screen-dialog-model" role="group" aria-label="精修模型">
-                                <span>精修模型</span>
-                                <ModelPicker
-                                    config={agent.config}
-                                    value={refiner.model}
-                                    capability="image"
-                                    modelFilter={(entry) => refiner.choices.includes(entry)}
-                                    disabled={blocked || !refiner.choices.length}
-                                    onChange={refiner.setModel}
-                                    placeholder={refiner.choices.length ? "精修模型" : "暂无可用"}
-                                    fullWidth
-                                    showSelectedPrice={false}
-                                    showOptionPrices
-                                    variant="creation"
-                                />
-                            </div>
-                            <Button type="text" disabled={blocked} aria-label="生成参数" title="生成参数" icon={<SlidersHorizontal size={16} />} onClick={() => openSettings(4)} />
-                        </>
-                    }
                     submitAccessory={
                         showGenerate ? (
                             generateButton("生成图片")
@@ -683,13 +743,6 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                         ) : undefined
                     }
                 />
-                <div className="screen-dialog-footnote">
-                    <span>
-                        <Check size={14} />
-                        裸眼 3D 设计技能
-                    </span>
-                    <span>明确要求生图或精修时直接出一张，文本和图片分别计费</span>
-                </div>
             </div>
             {media.dialogs}
             {settings && (

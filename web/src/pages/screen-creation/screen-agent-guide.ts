@@ -7,7 +7,7 @@ export const screenAgentQuestions = {
     scene: "屏幕里要呈现什么？用一句话告诉我画面主题。",
     composition: "主体和周围空间怎么安排？可以补充动作、前后景、边框材质和造型。",
     lighting: "想用什么光影和氛围？可以选一个预设，或写下你的想法。",
-    ready: "画面信息已就绪。要按当前草稿生成一张图片吗？",
+    ready: "请确认生图模型和尺寸，再生成第一张画面。",
 };
 
 export type ScreenAgentStage = keyof typeof screenAgentQuestions;

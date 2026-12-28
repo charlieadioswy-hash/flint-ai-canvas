@@ -3,7 +3,7 @@ import { Select } from "@/components/ui/base/select";
 import { screenVersionLabels } from "./screen-version-label";
 import { Button } from "antd";
 import { Link } from "react-router";
-import { ArrowLeft, ArrowRight, Check, Download, History, GitBranch, ListOrdered, MessagesSquare, ScanSearch } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Download, History, GitBranch, ScanSearch } from "lucide-react";
 import { WorkspacePage, PageHeader } from "@/components/layout/workspace-page";
 import { WorkspaceLoadingState } from "@/components/layout/workspace-state";
 import { CanvasSyncConflict } from "@/components/canvas/canvas-sync-conflict";
@@ -49,64 +49,55 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     const baseVersionCount = props.results.filter((result) => !result.refinementBaseId).length;
     const isRefinement = item?.refinementRound !== undefined;
     const canPackage = !!item?.snapshot?.draft.uv && (!isRefinement || item.refinementOutcome === "accepted");
-    const chatting = props.agent?.active && !props.resumeDraft;
+    const agentProject = props.agent?.active;
+    const chatting = agentProject && !props.resumeDraft;
     const issue = step <= 3 ? screenWizardStepIssue(step, fields, !!props.mask) : undefined;
     const selectedLabel = item && screenVersionLabels(props.results).get(item.id);
     const guidance = ["核对折角和显示范围后，选择制作风格。", "选好风格后，继续填写画面主题。", "下一步可检查提示词、模型和尺寸。", "", "检查精修前后差异，确认后前往交付。", "核对当前版本和显示范围，再导出交付素材。"];
     return (
         <WorkspacePage fluid={chatting} scroll={!chatting}>
             <div className={chatting ? "screen-studio screen-dialog-page" : "screen-creation-page-inner screen-studio"} data-step={step}>
-                <div className="screen-mode-bar">
-                    <Link className="screen-back" to="/screen-creation">
-                        <ArrowLeft size={15} />
-                        异形屏项目首页
-                    </Link>
-                    {props.agent && !props.resumeDraft && (
-                        <div className="screen-mode-switch" role="group" aria-label="创作方式">
-                            <button type="button" disabled={disabled} aria-pressed={!chatting} onClick={() => props.agent?.setActive(false)}>
-                                <ListOrdered size={16} />
-                                分步创作
-                            </button>
-                            <button type="button" disabled={disabled} aria-pressed={chatting} onClick={() => props.agent?.setActive(true)}>
-                                <MessagesSquare size={16} />
-                                Agent 对话
-                            </button>
-                        </div>
-                    )}
+                <div className={chatting ? "screen-agent-header" : "contents"}>
+                    <div className="screen-mode-bar">
+                        <Link aria-label="异形屏项目首页" title="异形屏项目首页" className="screen-back" to="/screen-creation">
+                            <ArrowLeft size={15} />
+                            {!chatting && "异形屏项目首页"}
+                        </Link>
+                    </div>
+                    <PageHeader
+                        title={props.sceneName || "异形屏创作"}
+                        actions={
+                            <div className="screen-review-actions">
+                                {props.canvasId && <CanvasSyncStatus projectId={props.canvasId} />}
+                                {props.drafts.length > 1 && (
+                                    <Select
+                                        className="screen-draft-picker"
+                                        ariaLabel="切换草稿"
+                                        prefix={<GitBranch size={15} aria-hidden />}
+                                        disabled={disabled}
+                                        value={props.activeDraft}
+                                        onChange={props.switchDraft}
+                                        options={props.drafts.map(({ id, label }) => ({ value: id, label }))}
+                                        popupMatchSelectWidth={224}
+                                        placement="bottomRight"
+                                    />
+                                )}
+                                {props.resumeDraft ? (
+                                    <Button disabled={disabled} icon={<ArrowLeft size={15} />} onClick={props.resumeDraft}>
+                                        {agentProject ? "返回对话" : "返回当前草稿"}
+                                    </Button>
+                                ) : (
+                                    <Button disabled={disabled} icon={<History size={15} />} onClick={props.openHistory}>
+                                        生成历史{baseVersionCount ? " · " + baseVersionCount : ""}
+                                    </Button>
+                                )}
+                                <Button disabled={busy || !!promptWait || uploading || loading || !props.canvasId} onClick={props.openCanvas}>
+                                    打开完整画布
+                                </Button>
+                            </div>
+                        }
+                    />
                 </div>
-                <PageHeader
-                    title={props.sceneName || "异形屏创作"}
-                    actions={
-                        <div className="screen-review-actions">
-                            {props.canvasId && <CanvasSyncStatus projectId={props.canvasId} />}
-                            {props.drafts.length > 1 && (
-                                <Select
-                                    className="screen-draft-picker"
-                                    ariaLabel="切换草稿"
-                                    prefix={<GitBranch size={15} aria-hidden />}
-                                    disabled={disabled}
-                                    value={props.activeDraft}
-                                    onChange={props.switchDraft}
-                                    options={props.drafts.map(({ id, label }) => ({ value: id, label }))}
-                                    popupMatchSelectWidth={224}
-                                    placement="bottomRight"
-                                />
-                            )}
-                            {props.resumeDraft ? (
-                                <Button disabled={disabled} icon={<ArrowLeft size={15} />} onClick={props.resumeDraft}>
-                                    返回当前草稿
-                                </Button>
-                            ) : (
-                                <Button disabled={disabled} icon={<History size={15} />} onClick={props.openHistory}>
-                                    生成历史{baseVersionCount ? " · " + baseVersionCount : ""}
-                                </Button>
-                            )}
-                            <Button disabled={busy || !!promptWait || uploading || loading || !props.canvasId} onClick={props.openCanvas}>
-                                打开完整画布
-                            </Button>
-                        </div>
-                    }
-                />
                 {props.canvasId && <CanvasSyncConflict projectId={props.canvasId} />}
                 {loading ? (
                     <WorkspaceLoadingState label="正在读取项目" />
@@ -120,9 +111,10 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                         {!loadFailed && chatting && props.agent && <ScreenAgentPanel key={props.activeDraft} studio={props} agent={props.agent} />}
                         {!loadFailed && !chatting && (
                             <>
-                                <nav ref={navRef} aria-label="异形屏制作步骤" className="screen-step-nav">
+                                <nav ref={navRef} aria-label="异形屏制作步骤" className="screen-step-nav" data-review-only={agentProject || undefined}>
                                     {screenProjectSteps.map((label, index) => {
                                         const number = (index + 1) as ScreenProjectStep;
+                                        if (agentProject && number < 5) return null;
                                         return (
                                             <button
                                                 type="button"
@@ -199,7 +191,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                         )}
                                     </div>
                                     <div className="screen-review-actions">
-                                        {step > 1 && (
+                                        {step > (agentProject ? 5 : 1) && (
                                             <Button icon={<ArrowLeft size={14} />} disabled={disabled} onClick={() => props.goStep((step - 1) as ScreenProjectStep)}>
                                                 上一步
                                             </Button>
@@ -245,7 +237,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
                                             </Button>
                                         )}
                                         {step >= 5 && !item && (
-                                            <Button type="primary" disabled={disabled} onClick={() => props.goStep(4)}>
+                                            <Button type="primary" disabled={disabled} onClick={() => (agentProject ? props.resumeDraft?.() : props.goStep(4))}>
                                                 继续制作
                                             </Button>
                                         )}

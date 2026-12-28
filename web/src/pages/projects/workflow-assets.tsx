@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { App, Button, Input, Select } from "antd";
-import { ArrowRight, ChevronLeft, ChevronRight, Gem, LoaderCircle, MapPinned, Plus, ScanText, UsersRound } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, Gem, Check, MapPinned, Plus, ScanText, UsersRound } from "lucide-react";
 
 import { dramaEpisodeLabel } from "@/lib/drama/drama-format";
 import { AppModal } from "@/components/ui/product/app-modal";
@@ -101,7 +101,8 @@ function WorkflowAssetsSession({
     const [editorState, setEditorState] = useState({ dirty: false, busy: false });
     const [batchActivity, setBatchActivity] = useState<Partial<Record<DramaCastKind, boolean>>>({});
     const [extractingKinds, setExtractingKinds] = useState<Partial<Record<DramaCastKind, boolean>>>({});
-    const extractionLocks = useRef(new Set<DramaCastKind>());
+    const attempted = useRef(new Set<string>());
+    const [failedRequests, setFailedRequests] = useState<Record<string, string>>({});
     const activeExtractionIds = useRef(new Set<string>());
     const mutationLock = useRef(false);
     const latest = useRef({ onChanged, onGenerate, onDirtyChange });
@@ -208,9 +209,9 @@ function WorkflowAssetsSession({
         },
     });
     const extract = useMutation({
-        mutationFn: async (input: { kind: DramaCastKind; expectedRevision: number; episodeId?: string; ticket: ReturnType<typeof operation.capture> }) => {
+        mutationFn: async (input: { kind: DramaCastKind; expectedRevision: number; episodeId: string; key: string; ticket: ReturnType<typeof operation.capture> }) => {
             if (!operation.isCurrent(input.ticket)) throw new Error("作品或登录状态已变化，请重新操作");
-            const source = variant === "library" ? { allChapters: true } : input.episodeId && episodes.some((episode) => episode.id === input.episodeId) ? { episodeIds: [input.episodeId] } : null;
+            const source = input.episodeId && episodes.some((episode) => episode.id === input.episodeId) ? { episodeIds: [input.episodeId] } : null;
             if (!source) throw new Error("请先选择有效剧集，再提取本集资产");
             return extractDramaCast(input.ticket.projectId, { expectedRevision: input.expectedRevision, kind: input.kind, ...source });
         },
@@ -222,15 +223,13 @@ function WorkflowAssetsSession({
             activeExtractionIds.current.add(result.job.id);
             queryClient.setQueryData<{ jobs: DramaJob[] }>(queryKey, (previous) => ({ jobs: [result.job, ...(previous?.jobs || []).filter((job) => job.id !== result.job.id)] }));
             refreshProject(input.ticket);
-            message.success(`已提交全部${CAST_KIND_LABEL[input.kind]}提取，请在任务队列查看进度`);
         },
         onError: (error, input) => {
             if (!operation.isCurrent(input.ticket)) return;
             refreshProject(input.ticket);
-            message.error(error instanceof Error ? error.message : "资产提取失败，请重试");
+            setFailedRequests((prev) => ({ ...prev, [input.key]: error instanceof Error ? error.message : "资产提取失败，请重试" }));
         },
         onSettled: (_, __, input) => {
-            extractionLocks.current.delete(input.kind);
             if (operation.isCurrent(input.ticket)) setExtractingKinds((previous) => ({ ...previous, [input.kind]: false }));
         },
     });
@@ -320,43 +319,52 @@ function WorkflowAssetsSession({
         extractionJobs.isPending ||
         extractionJobs.isError ||
         otherTextJobs.length > 0;
-    const kindExtracting = (kind: DramaCastKind) => initialExtractionActive || Boolean(extractingKinds[kind]) || activeTextJobs.some((job) => job.kind === "bible" && job.assetKind === kind);
-    const submitExtraction = (kind: DramaCastKind) => {
-        if (extractionBlocked || mutationLock.current || extractionLocks.current.has(kind) || kindExtracting(kind)) return;
-        extractionLocks.current.add(kind);
-        setExtractingKinds((previous) => ({ ...previous, [kind]: true }));
-        extract.mutate({ kind, expectedRevision: revision, episodeId: configurationEpisodeId || undefined, ticket: operation.capture() });
+    const needsAssets = variant === "episode" && episodes[episodeIndex]?.assetsReady === false;
+    const scopedJobs = (extractionJobs.data?.jobs || []).filter((job) => job.kind === "bible" && job.sourceEpisodeIds?.includes(selectedEpisodeId)).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const initialJob = scopedJobs.find((job) => !job.assetKind);
+    const tasks = KINDS.map((kind) => {
+        const key = JSON.stringify([userId, projectId, selectedEpisodeId, kind]);
+        const job = scopedJobs.find((job) => job.assetKind === kind);
+        const active = extractingKinds[kind] || activeTextJobs.some((item) => item.assetKind === kind && item.sourceEpisodeIds?.includes(selectedEpisodeId));
+        const failed = failedRequests[key] || (job && ["failed", "canceled"].includes(job.status) && (job.error || "任务未完成"));
+        return { kind, key, job, active, failed };
+    });
+    // The first episode is already queued by guide confirmation. Only fill gaps in later episodes.
+    const submitMissing = (retry = false) => {
+        if (!needsAssets || extractionBlocked || configurationBusy || mutationLock.current || extractionJobs.isFetching || summary.production.status === "paused" || initialJob?.status === "succeeded") return;
+        for (const { kind, key, job, failed } of tasks) {
+            if (job?.status === "succeeded" || activeTextJobs.some((item) => item.assetKind === kind) || extractingKinds[kind]) continue;
+            if (retry ? !failed : failed || attempted.current.has(key)) continue;
+            attempted.current.add(key);
+            setFailedRequests((prev) => ({ ...prev, [key]: "" }));
+            setExtractingKinds((prev) => ({ ...prev, [kind]: true }));
+            extract.mutate({ kind, key, expectedRevision: revision, episodeId: selectedEpisodeId, ticket: operation.capture() });
+        }
     };
-    const renderExtraction = (kind: DramaCastKind) => {
-        const extracting = kindExtracting(kind);
-        const label = `提取全部${CAST_KIND_LABEL[kind]}`;
-        const progressLabel = `正在提取${CAST_KIND_LABEL[kind]}`;
-        return (
-            <Button
-                size="small"
-                icon={extracting ? <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden /> : <ScanText className="size-3.5" aria-hidden />}
-                aria-label={label}
-                aria-busy={extracting}
-                title={
-                    extracting
-                        ? progressLabel
-                        : extractionStageBlocked
-                          ? "请先完成首次资产提取"
-                          : extractionJobs.isError
-                            ? "任务状态暂时读取失败，正在自动更新"
-                            : otherTextJobs.length
-                              ? "请等待当前文字任务完成"
-                              : variant === "episode"
-                                ? `从当前集原文提取全部${CAST_KIND_LABEL[kind]}，保留已有资产设定和图片`
-                                : `从作品全部原文提取${CAST_KIND_LABEL[kind]}，保留已有资产设定和图片`
-                }
-                disabled={extractionBlocked || extracting}
-                onClick={() => submitExtraction(kind)}
-            >
-                {extracting ? progressLabel : label}
-            </Button>
-        );
-    };
+    useEffect(() => {
+        submitMissing();
+    }, [needsAssets, selectedEpisodeId, projectId, userId, extractionBlocked, configurationBusy, extractionJobs.isFetching, extractionJobs.data, summary.production.status]);
+    const inProgress = initialExtractionActive || tasks.some((task) => task.active);
+    const paused = summary.production.status === "paused";
+    const failure = tasks.find((task) => task.failed && !task.active);
+    const showProgress = variant === "episode" && !assetEditBlocked && (inProgress || needsAssets || (!selectedEpisodeId && summary.production.stage === "bible"));
+    const initialFailure = initialJob?.status === "failed" || initialJob?.status === "canceled";
+    const waitingForOtherJob = !inProgress && !!otherTextJobs.length;
+    const showMotion = !paused && !extractionJobs.isError && (inProgress || (!failure && !initialFailure && !waitingForOtherJob));
+    let progressTitle = "正在准备本集资产";
+    let progressHint = "任务状态将自动更新。";
+    if (extractionJobs.isError) progressTitle = "暂时无法读取提取进度";
+    else if (paused) {
+        progressTitle = "提取已暂停";
+        progressHint = summary.production.pauseReason || "恢复制作后可继续提取。";
+    } else if (inProgress) {
+        progressTitle = "正在提取角色、场景和道具";
+        progressHint = "正在分析剧本，完成后自动更新本集资产。";
+    } else if (failure) progressTitle = "部分资产提取未完成";
+    else if (initialFailure) {
+        progressTitle = "本集资产提取失败";
+        progressHint = initialJob.error || "请重试失败的文字任务。";
+    } else if (waitingForOtherJob) progressTitle = "等待当前文字任务完成";
 
     const renderAssets = (libraryControls: WorkflowCharacterLibraryControls) => (
         <section className={`drama-workflow-assets is-${variant}`} aria-label="主体资产">
@@ -397,13 +405,43 @@ function WorkflowAssetsSession({
                         </Button>
                     ) : null}
                     {onContinue ? (
-                        <Button type="primary" icon={<ArrowRight className="size-3.5" />} disabled={continueDisabled || frozen || dirty} loading={continuing} onClick={onContinue}>
+                        <Button type="primary" icon={<ArrowRight className="size-3.5" />} disabled={continueDisabled || frozen || dirty || showProgress} loading={continuing} onClick={onContinue}>
                             编排剧本
                         </Button>
                     ) : null}
                 </div>
             </header>
 
+            {showProgress && (
+                <div className="drama-extraction" role="status" aria-live="polite" aria-busy={showMotion}>
+                    <div className="drama-extraction-sheet" aria-hidden>
+                        <ScanText size={26} />
+                    </div>
+                    <div className="drama-extraction-copy">
+                        <strong>{progressTitle}</strong>
+                        <p>{failure?.failed || progressHint}</p>
+                    </div>
+                    <div className="drama-extraction-items">
+                        {tasks.map(({ kind, job, active, failed }) => {
+                            const done = !initialExtractionActive && job?.status === "succeeded";
+                            const Icon = done ? Check : kind === "character" ? UsersRound : kind === "scene" ? MapPinned : Gem;
+                            return (
+                                <span key={kind} data-active={!!(showMotion && (initialExtractionActive || active))}>
+                                    <Icon size={16} aria-hidden />
+                                    {CAST_KIND_LABEL[kind]}
+                                    {done ? "已完成" : failed && !active ? "待重试" : ""}
+                                </span>
+                            );
+                        })}
+                    </div>
+                    {failure && !paused && (
+                        <Button disabled={extractionBlocked || extractionJobs.isFetching || configurationBusy} onClick={() => submitMissing(true)}>
+                            重试失败项
+                        </Button>
+                    )}
+                    {extractionJobs.isError && <Button onClick={() => void extractionJobs.refetch()}>刷新进度</Button>}
+                </div>
+            )}
             {assetEditBlocked ? <p role="status">请先完成风格设置，进入角色场景后再新增或编辑资产。</p> : null}
             {variant === "episode" && episodeSettingsQuery.isError ? (
                 <p role="alert">
@@ -424,7 +462,6 @@ function WorkflowAssetsSession({
                         ))}
                     </div>
                     <div className="drama-workflow-assets-actions">
-                        {renderExtraction(kind)}
                         {kind === "character" ? (
                             libraryControls.importTrigger
                         ) : (
@@ -537,7 +574,6 @@ function WorkflowAssetsSession({
                                         blockedReason={assetDisabledReason || refreshBlockReason}
                                         loading={loading}
                                         selectable={variant === "episode"}
-                                        extractionAction={variant === "episode" ? renderExtraction(columnKind) : undefined}
                                         headerActions={
                                             variant === "episode" ? (
                                                 columnKind === "character" ? (
@@ -647,7 +683,6 @@ function WorkflowAssetColumn({
     blockedReason,
     loading,
     selectable,
-    extractionAction,
     headerActions,
     onChanged,
     onBusyChange,
@@ -664,7 +699,6 @@ function WorkflowAssetColumn({
     blockedReason?: string;
     loading: boolean;
     selectable: boolean;
-    extractionAction?: ReactNode;
     headerActions?: ReactNode;
     onChanged: () => void;
     onBusyChange: (busy: boolean) => void;
@@ -700,7 +734,6 @@ function WorkflowAssetColumn({
                     {label}
                 </h3>
                 <div className="drama-workflow-assets-column-actions">
-                    {extractionAction}
                     {selectable ? (
                         <WorkflowBatch
                             projectId={summary.project.id}
@@ -766,7 +799,7 @@ function WorkflowAssetColumn({
                     <div className="drama-workflow-assets-column-empty" role="status">
                         <Icon className="size-7" aria-hidden />
                         <strong>{loading ? `正在读取${label}` : selectable ? `本集暂无关联${label}` : `暂无${label}资产`}</strong>
-                        <p>{loading ? "请稍候" : selectable ? `可提取本集全部${label}，或新增资产。` : `可点击右上角新增${label}。`}</p>
+                        <p>{loading ? "请稍候" : `可点击右上角新增${label}。`}</p>
                     </div>
                 )}
             </div>

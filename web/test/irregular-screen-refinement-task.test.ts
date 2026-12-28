@@ -745,3 +745,17 @@ test("recovers an edit's persisted media on the same backend task without resubm
         wait.mockRestore();
     }
 });
+
+test("自由精修只提交所选原图和手写指令", async () => {
+    const output = { ...image("untouched"), width: 3072, height: 1728 };
+    const { requests, run } = backendFixture({ images: [output] });
+    const editPrompt = "增强水面反光，保留主体";
+    const result = await editScreenRefinement(config, gpt, { ...review, manual: true, referenceMode: "free", current: review.previous, editPrompt }, new AbortController().signal, run, async () => undefined);
+    expect(result).toEqual(output);
+    expect(requests).toHaveLength(1);
+    expect(requests[0].prompt).toBe(editPrompt);
+    expect(requests[0].input?.referenceImages).toHaveLength(1);
+    expect(requests[0].input?.referenceImages?.[0].storageKey).toBe(review.previous.storageKey);
+    expect(requests[0].input?.outputMask).toBeUndefined();
+    expect(requests[0].input?.controlNet).toBeUndefined();
+});

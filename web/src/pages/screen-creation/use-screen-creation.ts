@@ -1,3 +1,4 @@
+import { useRefinementModes } from "./screen-refinement-review";
 import { canonicalize } from "json-canonicalize";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
@@ -25,7 +26,7 @@ import {
     type ScreenVersionSnapshot,
 } from "@/lib/canvas/irregular-screen-workflow";
 import { prepareScreenUV, prepareScreenSubject, prepareScreenDisplayMask, screenDisplayAspectMatches } from "./screen-wizard-media";
-import { forkScreenProjectDraft, switchScreenProjectDraft, setScreenProjectDelivery, updateScreenProjectDraft, updateScreenProjectRefinement, saveScreenAgentThread, setScreenAgentMode } from "./screen-project-storage";
+import { forkScreenProjectDraft, switchScreenProjectDraft, setScreenProjectDelivery, updateScreenProjectDraft, updateScreenProjectRefinement, saveScreenAgentThread } from "./screen-project-storage";
 import { screenAgentStage, screenAgentStep } from "./screen-agent-guide";
 import { exportScreenVersion } from "./screen-delivery";
 import { ScreenPromptTooLongError, screenWizardLiblibPromptError, screenWizardEffectivePrompt, screenWizardLiblibPromptLengthError, screenWizardLiblibTriggerError } from "./screen-wizard-prompt-optimization";
@@ -76,7 +77,7 @@ import { loadCanvasProjectForEditing, saveRemoteUserDataNow } from "@/services/u
 import { getImageBlob } from "@/services/image-storage";
 import { persistScreenImage, screenImageFromNode, type ScreenImage } from "@/services/irregular-screen-media";
 import { saveScreenCanvas, saveScreenSources, submitScreenGeneration, recoverScreenGeneration, prepareScreenWorkingStructure, persistScreenWorkingControl, type ScreenWorkingStructure } from "@/services/irregular-screen-generation";
-import { pickScreenRefinementModels, screenRefinementModelCandidates, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "@/services/irregular-screen-refinement-task";
+import { freeScreenModels, pickScreenRefinementModels, screenRefinementModelCandidates, ScreenRefinementAssessmentError, ScreenRefinementEditError, ScreenRefinementModelUnavailableError } from "@/services/irregular-screen-refinement-task";
 import { runScreenRefinement, screenRefinementEditTarget, screenRefinementRegistrationRetry } from "@/services/irregular-screen-refinement";
 import { screenRefinementFrameMatches } from "@/services/irregular-screen-refinement-media";
 import { GenerationPromptLimitError } from "@/services/api/generation-task";
@@ -182,10 +183,11 @@ export function useScreenCreation(): ScreenStudioProps {
     const project = projects.find((item) => item.id === (canvasId || draftId.current));
     const [model, setModelValue] = useState("");
     const [promptTextModel, setPromptTextModel] = useState("");
+    const [freeModes, setFreeModes] = useRefinementModes();
     const [refinementModel, setRefinementModel] = useState("");
     const [agentSkipped, setAgentSkipped] = useState<ScreenAgentOptionalStep[]>([]);
     const workflow = project?.creationScene?.workflow;
-    const agentMode = searchParams.has("mode") ? searchParams.get("mode") === "agent" : !!workflow?.agentMode;
+    const agentMode = !!workflow?.agentMode;
     const [sizeSelection, setSizeSelection] = useState<{ value: string; mode: ScreenOutputSizeMode } | null>(null);
     const [quality, setQuality] = useState("auto");
     const [imageResolution, setImageResolution] = useState("auto");
@@ -363,7 +365,6 @@ export function useScreenCreation(): ScreenStudioProps {
                 const draft = workflow.drafts[key];
                 if (!draft) throw new Error("该修改稿不存在，请从项目首页继续制作");
                 if (key !== workflow.activeDraftId) switchScreenProjectDraft(loaded.id, key);
-                if (searchParams.get("mode") === "agent" && !workflow.agentMode) setScreenAgentMode(loaded.id, true, draft);
                 draftKey.current = key;
                 lastStoredDraft.current = draft;
                 restoreDraft(draft);
@@ -908,12 +909,6 @@ export function useScreenCreation(): ScreenStudioProps {
     };
     useLayoutEffect(() => {
         if (!canvasId || canvasId !== draftId.current || loading || loadFailed || !lifetime.current?.isActive() || !project) return;
-        if (agentMode && !workflow && !lastStoredDraft.current) {
-            setScreenAgentMode(canvasId, true, currentDraft);
-            lastStoredDraft.current = currentDraft;
-            lastDraft.current = currentDraft;
-            return;
-        }
         if (project.creationScene?.workflow) {
             const scene = applyScreenGenerationCompletion(project.creationScene, project.nodes);
             if (scene !== project.creationScene) {
@@ -1169,7 +1164,15 @@ export function useScreenCreation(): ScreenStudioProps {
     const showRefinement = agentMode || reviewOpen || step === 5;
     const baseModel = refinementDraft?.model;
     const runningRefinement = refinementRun?.status === "running";
-    const registrationRetry = screenRefinementRegistrationRetry(refinementRun);
+    const retryRun = screenRefinementRegistrationRetry(refinementRun);
+    const modeKey = JSON.stringify([canvasId, draftKey.current, refinementBase?.id]);
+    const freeRefinement = runningRefinement ? refinementRun.referenceMode === "free" : chatting ? !retryRun : (freeModes[modeKey] ?? (!retryRun && refinementRun?.status !== "awaiting-prompt"));
+    const freeInput = runningRefinement ? refinementRun.base : refinementSource;
+    const freeModels = useMemo(
+        () => (freeRefinement && freeInput && refinementFrame ? freeScreenModels(baseConfig, { width: freeInput.width || refinementFrame.width, height: freeInput.height || refinementFrame.height }, freeInput.bytes || 0) : []),
+        [baseConfig, freeRefinement, freeInput, refinementFrame],
+    );
+    const registrationRetry = freeRefinement ? undefined : retryRun;
     const activeRefinement = runningRefinement ? refinementRun : registrationRetry;
     const legacyRefinement = Boolean(activeRefinement && !activeRefinement.referenceMode);
     const refinementStructure = screenRefinementStructure(refinementDraft);
@@ -1185,7 +1188,7 @@ export function useScreenCreation(): ScreenStudioProps {
         });
     }
     const chatReferences = hasUV ? attachedOptimizationReferences : attachedOptimizationReferences.filter(({ role }) => role !== "structure");
-    const chatImages = reference ? editImages : chatModel ? screenChatImages(chatReferences, chatResult, outputMask, chatLimits, editImages.slice(1)) : [];
+    const chatImages = reference ? (freeRefinement ? editImages.slice(0, 1) : editImages) : chatModel ? screenChatImages(chatReferences, chatResult, outputMask, chatLimits, editImages.slice(1)) : [];
     const attachmentNames = chatImages.map(({ role, source }) => {
         if (role === "result") return chatVersion + " 成图";
         if (reference || source === "original") {
@@ -1222,19 +1225,24 @@ export function useScreenCreation(): ScreenStudioProps {
     const replacementModels = !modelIssue
         ? []
         : modelIssue.capability === "image"
-          ? (refinementOptions?.current.imageModels || []).filter((model) => model !== modelIssue.checkpoint.imageModel)
+          ? (freeRefinement ? freeModels : refinementOptions?.current.imageModels || []).filter((model) => model !== modelIssue.checkpoint.imageModel)
           : (refinementOptions?.current.textModels || []).filter((model) => model !== modelIssue.checkpoint.textModel);
     let refinementUnavailable: string | undefined;
     if (needsRecovery) refinementUnavailable = "请先读取当前生图结果";
     else if (!refinementStructure && refinementDraft?.maskSource === "standalone") refinementUnavailable = "此版本缺少原始显示范围蒙版，无法精修";
     else if (!refinementBase?.storageKey || !refinementStructure || !refinementFrame) refinementUnavailable = "此版本缺少原始屏幕结构或画幅信息，无法精修";
-    else if (refinementBase.width && refinementBase.height && !screenRefinementFrameMatches({ width: refinementBase.width, height: refinementBase.height }, refinementFrame)) {
+    else if (freeRefinement) {
+        if (!runningRefinement && !freeModels.length) refinementUnavailable = "暂无支持此底图尺寸和文件大小的图生图模型";
+    } else if (refinementBase.width && refinementBase.height && !screenRefinementFrameMatches({ width: refinementBase.width, height: refinementBase.height }, refinementFrame)) {
         refinementUnavailable = "底图与原工作画幅不一致，请重新生成可对位的底图";
     }
     const retryTextModels = !refinementUnavailable && registrationRetry ? refinementOptions?.current.textModels : undefined;
-    if (!refinementUnavailable && !runningRefinement && !refinementOptions?.start.textModels.length) refinementUnavailable = "暂无可读取全部素材和对照图的评估文本模型，无法提交新精修";
-    if (!refinementUnavailable && !runningRefinement && !refinementOptions?.start.imageModels.length) refinementUnavailable = `暂无同时支持此画幅、${refinementReferenceCount} 张输入图片及其文件大小的精修模型，无法提交新精修`;
-    const editChoices = useMemo(() => refinementOptions?.start.imageModels ?? (chatting ? screenRefinementModelCandidates(baseConfig).filter((value) => value !== model) : []), [refinementOptions, chatting, baseConfig, model]);
+    if (!refinementUnavailable && !runningRefinement && !freeRefinement && !refinementOptions?.start.textModels.length) refinementUnavailable = "暂无可读取全部素材和对照图的评估文本模型，无法提交新精修";
+    if (!refinementUnavailable && !runningRefinement && !freeRefinement && !refinementOptions?.start.imageModels.length) refinementUnavailable = `暂无同时支持此画幅、${refinementReferenceCount} 张输入图片及其文件大小的精修模型，无法提交新精修`;
+    const editChoices = useMemo(
+        () => (freeRefinement && freeInput ? freeModels : (refinementOptions?.start.imageModels ?? (chatting ? screenRefinementModelCandidates(baseConfig).filter((value) => value !== model) : []))),
+        [freeRefinement, freeInput, freeModels, refinementOptions, chatting, baseConfig, model],
+    );
     // 已明确选过的模型在切换底图后可能不再适用，必须重新选择，不能悄悄更换计费渠道。
     const editModel = refinementModel ? (editChoices.includes(refinementModel) ? refinementModel : "") : editChoices[0] || "";
     let editIssue = refinementUnavailable;
@@ -1242,10 +1250,6 @@ export function useScreenCreation(): ScreenStudioProps {
     else if (runningRefinement) editIssue = "此底图已有精修任务，请先继续原任务。";
     else if (chatResult.refinementBaseId && chatResult.refinementOutcome !== "accepted") editIssue = "这张精修图尚未通过校对，请引用原图或其他已通过的版本。";
     else if (!editIssue && !editModel) editIssue = "所选精修模型不支持这张底图，请重新选择精修模型。";
-    else if (!editIssue && chatLimits?.maxImageBytes && largestStartReference > chatLimits.maxImageBytes) editIssue = "底图或原始素材超过当前文本模型的单图大小上限，请切换文本模型。";
-    else if (!editIssue && (!chatModel || !refinementOptions?.start.textModels.includes(chatModel.model))) editIssue = `请切换到支持至少 ${refinementReferenceCount + 1} 张图片的文本模型，用于精修校对。`;
-    else if (!editIssue && editImages.length !== refinementReferenceCount) editIssue = "当前文本模型无法读取底图或全部原始素材，请切换文本模型。";
-    else if (!editIssue && !reference && chatImages.filter(({ role, source }) => role === "result" || source).length !== refinementReferenceCount) editIssue = "本轮参考图超出文本模型上限，请点击对应版本下的「引用精修」后再发送。";
     if (chatting && operation?.kind === "refine" && reference && runningRefinement && refinementRun.agent && !pendingScreenRefinementStage(refinementRun)) {
         agentGeneration = {
             phase: "refine",
@@ -1326,13 +1330,19 @@ export function useScreenCreation(): ScreenStudioProps {
             } else if (selection?.action === "start" || selection?.action === "submit") {
                 if (selection.action === "start" ? current : current?.status === "running") return;
                 const { imageModel, textModel } = selection;
-                if (!refinementOptions.start.imageModels.includes(imageModel) || !refinementOptions.start.textModels.includes(textModel)) throw new Error("所选精修模型或评估文本模型已不可用，请重新选择");
-                const editPrompt = selection.action === "submit" ? selection.prompt.trim() : undefined;
-                if (editPrompt === "") throw new Error("请填写精修提示词");
+                if (freeRefinement ? selection.action !== "submit" || !freeModels.includes(imageModel) : !refinementOptions.start.imageModels.includes(imageModel) || !refinementOptions.start.textModels.includes(textModel))
+                    throw new Error("所选精修模型或评估文本模型已不可用，请重新选择");
+                const editPrompt = selection.action === "submit" ? (freeRefinement ? selection.prompt : selection.prompt.trim()) : undefined;
+                if (editPrompt !== undefined && !editPrompt.trim()) throw new Error("请填写精修提示词");
                 // The save above can replace local media keys without changing what the user edited.
                 if (screenRefinementPrompt(current) !== screenRefinementPrompt(refinementRun)) throw new Error("精修提示词已在其他位置更新，请核对后重新提交");
                 let agent: ScreenRefinementRun["agent"];
                 let base = { storageKey: savedBase.storageKey, width: savedBase.naturalWidth || refinementFrame.width, height: savedBase.naturalHeight || refinementFrame.height, bytes: savedBase.bytes, name: "生成底图" };
+                if (freeRefinement && !conversation && refinementSource?.refinementBaseId) {
+                    const source = screenVersionResults(synced!).find((entry) => entry.id === refinementSource.id && entry.refinementBaseId === baseId);
+                    if (!source?.storageKey || source.storageKey !== refinementSource.storageKey || !resourceIdFromStorageKey(source.storageKey) || !source.width || !source.height) throw new Error("所选精修图已变化，请重新选择。");
+                    base = { storageKey: source.storageKey, width: source.width, height: source.height, bytes: source.bytes, name: "精修底图" };
+                }
                 if (conversation) {
                     const draftId = draftKey.current;
                     const savedThread = synced?.creationScene?.workflow?.agentThreads?.[draftId];
@@ -1348,11 +1358,12 @@ export function useScreenCreation(): ScreenStudioProps {
                 }
                 await saveCheckpoint(current, {
                     id: nanoid(),
-                    referenceMode: "multi",
+                    referenceMode: freeRefinement ? "free" : "multi",
+                    ...(freeRefinement && { sourceVersionId: refinementSource?.id }),
                     manual: true,
-                    editMode: selection.editMode,
+                    editMode: freeRefinement ? undefined : selection.editMode,
                     imageModel,
-                    textModel,
+                    textModel: freeRefinement ? "" : textModel,
                     base,
                     ...(agent && { agent }),
                     rounds: editPrompt ? [{ round: 1, editPrompt }] : [],
@@ -1398,7 +1409,7 @@ export function useScreenCreation(): ScreenStudioProps {
                 setStatusText("");
             } else {
                 if (completed.bestRound) selectVersion(screenRefinementRoundId(baseId, completed.bestRound, completed.id));
-                setStatusText(completed.bestRound ? "已选中通过审查的精修版" : "本次精修未选出新版本");
+                setStatusText(completed.referenceMode === "free" ? "已保留精修原图" : completed.bestRound ? "已选中通过审查的精修版" : "本次精修未选出新版本");
             }
         } catch (failure) {
             if (!session.isActive()) return;
@@ -1434,20 +1445,27 @@ export function useScreenCreation(): ScreenStudioProps {
     };
     const showDraft = (key: string) => {
         if (!canvasId) return;
-        navigate("/screen-creation/" + encodeURIComponent(canvasId) + "?draft=" + encodeURIComponent(key) + (agentMode ? "&mode=agent" : ""));
+        navigate("/screen-creation/" + encodeURIComponent(canvasId) + "?draft=" + encodeURIComponent(key));
     };
     const goStep = (next: ScreenProjectStep, resumeDraft = false) => {
         if (busy || uploading || loading || loadFailed) return;
+        if (agentMode && reviewOpen) {
+            const params = new URLSearchParams(searchParams);
+            if (resumeDraft || next < 5) {
+                params.delete("review");
+                params.delete("version");
+            }
+            if (!resumeDraft && next === 6) params.set("delivery", "1");
+            else params.delete("delivery");
+            navigate({ search: params.toString() }, { replace: true });
+            return;
+        }
         setStep(next);
         setError("");
         setStatusText("");
         if (reviewOpen) {
             const params = new URLSearchParams(searchParams);
             if (!resumeDraft && next === 6 && selectedResult) setSelectedResultId(selectedResult.id);
-            if (!resumeDraft && agentMode && canvasId) {
-                setScreenAgentMode(canvasId, false, currentDraft);
-                params.delete("mode");
-            }
             params.delete("review");
             params.delete("version");
             navigate({ search: params.toString() }, { replace: true });
@@ -1471,11 +1489,12 @@ export function useScreenCreation(): ScreenStudioProps {
     };
     const previewImage = (image: ScreenImage | null) => (image ? { ...image, name: image.name || "图片" } : null);
     return {
-        step: reviewOpen ? 5 : step,
+        step: reviewOpen ? (agentMode && searchParams.get("delivery") === "1" ? 6 : 5) : step,
         agent: {
             active: agentMode,
             sourceVersionId,
             stage: guide,
+            skipped: agentSkipped,
             skip: (stage) => setAgentSkipped((previous) => (previous.includes(stage) ? previous : [...previous, stage])),
             thread,
             saveThread: (thread, previous = workflow?.agentThreads?.[draftKey.current]) => {
@@ -1486,17 +1505,10 @@ export function useScreenCreation(): ScreenStudioProps {
             generation: agentGeneration,
             // 同一次点击会先修改字段。布局阶段写回项目后，等本轮回调捕获新草稿再生成。
             isCurrentDraft: () => readStoredDraft(draftKey.current) === workflow?.drafts[draftKey.current],
-            setActive: (active) => {
-                if (!canvasId || loading || loadFailed || uploading || lock.current || active === agentMode) return;
-                setScreenAgentMode(canvasId, active, currentDraft);
-                const params = new URLSearchParams(searchParams);
-                if (active) params.set("mode", "agent");
-                else params.delete("mode");
-                navigate({ search: params.toString() }, { replace: true });
-            },
             config: baseConfig,
             model: chatModel?.model || promptTextModel,
             refiner: {
+                free: freeRefinement,
                 originVersionId: origin?.id,
                 versionId: chatResult?.id,
                 model: editModel,
@@ -1505,11 +1517,11 @@ export function useScreenCreation(): ScreenStudioProps {
                 unavailable: editIssue,
                 submit: (conversation) => {
                     const edit = conversation.refinement;
-                    if (!chatting || !edit?.prompt || edit.versionId !== chatResult?.id || editIssue || !chatModel || draftConflict) {
+                    if (!chatting || !edit?.prompt || edit.versionId !== chatResult?.id || editIssue || draftConflict) {
                         setError(editIssue || "当前底图或精修要求已变化，请核对后再提交。");
                         return;
                     }
-                    void refine({ action: "submit", conversation, prompt: edit.prompt, imageModel: editModel, textModel: chatModel.model, editMode: edit.editMode });
+                    void refine({ action: "submit", conversation, prompt: edit.prompt, imageModel: editModel, textModel: chatModel?.model || "", editMode: edit.editMode });
                 },
             },
             setModel: setPromptTextModel,
@@ -1602,10 +1614,18 @@ export function useScreenCreation(): ScreenStudioProps {
             const version = d.sourceVersionId && versionLabels.get(d.sourceVersionId);
             return { id, label: id === "main" ? "主草稿" : version ? `基于 ${version} 的修改稿` : "历史修改稿" };
         }),
+        openDelivery: (version) => {
+            const params = new URLSearchParams(searchParams);
+            params.set("review", "1");
+            params.set("delivery", "1");
+            params.set("version", version);
+            navigate({ search: params.toString() });
+        },
         openHistory: () => {
             setStatusText("");
             const params = new URLSearchParams(searchParams);
             params.set("review", "1");
+            params.delete("delivery");
             if (chatting && reference && chatResult) params.set("version", chatResult.id);
             navigate({ search: params.toString() });
         },
@@ -1621,8 +1641,10 @@ export function useScreenCreation(): ScreenStudioProps {
                 ? {
                       config: baseConfig,
                       run: refinementRun,
-                      models: refinementOptions?.start.imageModels || [],
-                      textModels: refinementOptions?.start.textModels || [],
+                      free: freeRefinement,
+                      onFreeChange: (free) => setFreeModes((prev) => ({ ...prev, [modeKey]: free })),
+                      models: freeRefinement ? freeModels : refinementOptions?.start.imageModels || [],
+                      textModels: freeRefinement ? [] : refinementOptions?.start.textModels || [],
                       unavailableReason: refinementUnavailable,
                       onStart: (models) => void refine({ action: "start", ...models }),
                       onSubmitPrompt: (prompt, models) => void refine({ action: "submit", prompt, ...models }),

@@ -76,6 +76,7 @@ function parseScreenAgentReply(text: string): ScreenAgentReply {
     } catch {
         throw invalid;
     }
+    if (isObject(result) && result.outside === true) return { intent: "answer", reply: "这里只处理异形屏制作，请继续当前步骤。", patch: {} };
     if (!isObject(result) || typeof result.reply !== "string" || !result.reply.trim()) throw invalid;
     // 纯咨询可能只返回 reply。缺少 patch 表示没有草稿改动，显式提供的内容仍须完整校验。
     const { patch: proposed = {}, nextStep } = result;

@@ -27,7 +27,8 @@ export type ScreenRefinementRun = {
     /** 记录对话中的实际底图和消息位置，继续精修已通过的版本时也保留来源。 */
     agent?: { draftId: string; messageCount: number; sourceVersionId: string; startedAt: string };
     /** Existing checkpoints without a mode resume with the original request body. */
-    referenceMode?: "multi";
+    referenceMode?: "multi" | "free";
+    sourceVersionId?: string;
     /** Checkpoints with this flag use the manually approved prompt and single-image review. */
     manual?: true;
     /** Existing runs preserve the original composition. */
@@ -145,7 +146,7 @@ export function screenRefinementRuns(workflow: ScreenProjectWorkflow | undefined
 // 一次精修可以从此前通过校对的成图开始。历史多轮任务中，未通过的结果不会成为下一轮底图。
 export function screenRefinementVersions(workflow: ScreenProjectWorkflow | undefined, baseVersionId: string) {
     return screenRefinementRuns(workflow, baseVersionId).flatMap((run, index) => {
-        let sourceVersionId = run.agent?.sourceVersionId || baseVersionId;
+        let sourceVersionId = run.agent?.sourceVersionId || run.sourceVersionId || baseVersionId;
         let source = run.base;
         return run.rounds.map((round) => {
             const id = screenRefinementRoundId(baseVersionId, round.round, run.id);

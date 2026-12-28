@@ -95,7 +95,7 @@ export function CanvasProjectHeading({
     return (
         <header className="canvas-topbar-cluster canvas-topbar-project-cluster pointer-events-auto flex min-w-0 items-center gap-2 justify-self-start" style={{ color: theme.node.text, "--dock-command-hover": theme.toolbar.itemHover } as CSSProperties}>
             {screenProjectId && (
-                <Link className="shrink-0 text-sm" to={"/screen-creation/" + encodeURIComponent(screenProjectId) + "?mode=agent"}>
+                <Link className="shrink-0 text-sm" to={"/screen-creation/" + encodeURIComponent(screenProjectId)}>
                     返回对话
                 </Link>
             )}

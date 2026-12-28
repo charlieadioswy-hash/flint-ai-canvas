@@ -240,7 +240,7 @@ export function screenDisplayConnections(nodes: CanvasNodeData[], connections: C
             versions.set(id, target);
             if (parent?.metadata?.storageKey !== source.storageKey || parent === target) continue;
             connect(parent.id, target.id, "精修底图");
-            if (run.referenceMode === "multi" || run.agent) connectInputs(target.id, sources);
+            if (run.referenceMode === "multi" || (run.agent && run.referenceMode !== "free")) connectInputs(target.id, sources);
         }
     }
     return projected.length ? [...connections, ...projected] : connections;

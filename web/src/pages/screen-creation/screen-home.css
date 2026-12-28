@@ -180,16 +180,33 @@
     padding: 50px 14px;
     color: var(--text-tertiary);
 }
+.screen-project-dialog .ant-modal-title {
+    font-size: 20px;
+}
+.screen-project-dialog .ant-modal-footer {
+    margin-top: 0;
+    padding-top: 16px;
+    border-top: 1px solid var(--border);
+}
+.screen-project-dialog .ant-modal-footer button {
+    min-height: 38px;
+    padding-inline: 20px;
+}
 .screen-home-new {
     display: grid;
     gap: 20px;
-    padding: 14px 0;
+    padding: 14px 0 18px;
+    max-height: calc(100dvh - 190px);
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding-inline: 4px;
+    margin-inline: -4px;
 }
-.screen-home-new label:has(> input),
-.screen-home-new legend {
-    display: grid;
-    gap: 7px;
-    margin-bottom: 7px;
+.screen-home-new :is(label[for], legend) {
+    display: block;
+    margin: 0 0 9px;
+    font-size: 14px;
+    font-weight: 550;
 }
 .screen-home-new fieldset {
     min-width: 0;
@@ -197,10 +214,100 @@
     margin: 0;
     padding: 0;
 }
-.screen-home-new fieldset p {
-    margin-top: 8px;
+.screen-home-new .ant-radio-group {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.screen-home-new .ant-radio-wrapper {
+    position: relative;
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--r-lg);
+    background: var(--surface-card);
+    padding: 12px;
+    align-items: center;
+    flex-direction: row-reverse;
+    justify-content: space-between;
+}
+.screen-home-new .ant-radio-wrapper:not(.ant-radio-wrapper-disabled):hover {
+    background: var(--surface-card-hover);
+    border-color: var(--text-secondary);
+}
+.screen-home-new .ant-radio-wrapper-checked {
+    border-color: var(--control-selected-fg);
+    background: var(--control-selected-bg);
+}
+.screen-home-new .ant-radio-wrapper:has(:focus-visible) {
+    outline: 2px solid var(--text-primary);
+    outline-offset: 2px;
+}
+.screen-home-new .ant-radio-wrapper > span:last-child {
+    padding: 0;
+    width: 100%;
+}
+.screen-mode-options .ant-radio {
+    position: absolute;
+    right: 12px;
+    top: 144px;
+}
+.screen-mode-art {
+    width: 100%;
+    height: 116px;
+    display: block;
+    object-fit: contain;
+    background: var(--color-neutral-0);
+    border-radius: var(--r-md);
+    color: var(--auth-accent);
+    padding: 5px;
+}
+.screen-mode-options strong {
+    display: block;
+    margin-top: 12px;
+    font-size: 15px;
+    font-weight: 600;
+}
+.screen-home-new :is(small, p) {
+    display: block;
+    margin: 4px 0 0;
+    font-size: 13px;
+    line-height: 1.55;
     color: var(--text-secondary);
-    font-size: 0.8rem;
+}
+.screen-home-new p {
+    margin-top: 8px;
+}
+.screen-start-options .ant-radio-wrapper > span:last-child {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+.screen-start-options img {
+    width: 24px;
+    height: 24px;
+    object-fit: cover;
+    border-radius: var(--r-xs);
+}
+@media (max-width: 520px) {
+    .screen-home-new .ant-radio-group {
+        gap: 8px;
+    }
+    .screen-home-new .ant-radio-wrapper {
+        padding: 8px;
+    }
+    .screen-mode-art {
+        height: 78px;
+    }
+    .screen-mode-options .ant-radio {
+        top: 102px;
+        right: 8px;
+    }
+    .screen-start-options.ant-radio-group {
+        grid-template-columns: 1fr;
+    }
+    .screen-home-new {
+        gap: 14px;
+    }
 }
 .screen-home-error {
     color: var(--ant-color-error);

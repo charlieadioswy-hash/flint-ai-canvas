@@ -1,3 +1,4 @@
+import { canvasImageRequest } from "@/services/canvas-image-request";
 import { irregularScreenContentRect, parseIrregularScreenOutputSize, type IrregularScreenImage } from "@/lib/canvas/irregular-screen-domain";
 import { screenModelDefaults, screenReferenceSizes, screenTextImageLimits } from "@/lib/canvas/irregular-screen-model";
 import { MAX_SCREEN_REFINEMENT_ROUNDS, type ScreenRefinementRun, type ScreenRefinementStructure } from "@/lib/canvas/irregular-screen-workflow";
@@ -102,6 +103,11 @@ function alignedCustomSize(ratio: string, frame: Frame, limits?: ImagePixelLimit
     } catch {
         return [];
     }
+}
+
+export function freeScreenModels(config: AiConfig, frame: Frame, bytes: number) {
+    const settings: AiConfig = { ...config, taskWorkflowProvider: "model" };
+    return readyScreenModels(settings, "image").filter((model) => editSize(settings, model, frame, 1, bytes));
 }
 
 function editSize(config: AiConfig, model: string, frame: Frame, referenceCount: number, largestReferenceBytes: number) {
@@ -453,6 +459,12 @@ export async function editScreenRefinement(config: AiConfig, imageModel: string,
             // AI suggestions use role names because review and edit attachments differ. A human may name the actual edit inputs.
             if (input.referenceMode === "multi" && !input.manual) assertTransferableEditPrompt(edit);
             const editConfig: AiConfig = { ...config, ...defaultImageParamsForModel(config, imageModel), model: imageModel, imageModel, count: "1", transparentBackground: "false", taskWorkflowProvider: "model" };
+            if (input.referenceMode === "free") {
+                const image = screenReference(input.current, "底图");
+                const selection = editSize(editConfig, imageModel, input.current, 1, image.bytes || 0);
+                if (!selection || !readyScreenModels(editConfig, "image").includes(imageModel)) throw new ScreenRefinementModelUnavailableError("image", "所选模型不支持此底图，请切换精修模型");
+                return run({ projectId: input.projectId, clientOperationId: input.operationId, ...canvasImageRequest({ ...editConfig, ...selection }, input.editPrompt, [image]), signal, metadata: { source: "irregular-screen-refinement-edit" } });
+            }
             const guide = input.referenceMode === "multi" ? (input.uv ?? input.mask) : undefined;
             if (input.referenceMode === "multi" && !guide) throw new ScreenRefinementEditError("精修需要原版线稿图或显示范围蒙版");
             const references = guide && orderedRefinementReferences(refinementReferenceRoles(input, false));

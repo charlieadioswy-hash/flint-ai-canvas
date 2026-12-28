@@ -176,7 +176,9 @@ export function ScreenVersionReview({ results, selected, onSelect, onEdit, onDow
         <>
             <div className="screen-proof-grid">
                 <section className="screen-proof-card screen-proof-info">
-                    {refinement && <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} baseLabel={versionLabels.get(baseId)} maskOnly={draft?.maskSource === "standalone"} />}
+                    {refinement && (
+                        <ScreenRefinementReview key={`refinement:${baseId}`} {...refinement} busy={busy} selectedRound={selectedRound} baseLabel={versionLabels.get(refinement.free ? item.id : baseId)} maskOnly={draft?.maskSource === "standalone"} />
+                    )}
                     <h2>
                         {canReviewForDelivery ? "此版交付素材" : "此轮精修素材"} <small>{version(item)}</small>
                     </h2>
@@ -353,7 +355,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
     const rawKey = showRaw ? item.snapshot?.rawImage?.storageKey : undefined;
     const uvKey = mode === "线稿图叠加" ? draft?.uv?.storageKey : undefined;
     const resultKey = mode === "遮挡区域" ? item.storageKey : undefined;
-    const registeredRefinement = item.refinementRound !== undefined && !item.refinementRawOnly;
+    const registeredRefinement = item.refinementReferenceMode !== "free" && item.refinementRound !== undefined && !item.refinementRawOnly;
     const key = uvKey || (resultKey && rawKey);
     const [overlay, setOverlay] = useState<{ key: string; resultKey?: string; url?: string; message?: string }>();
     const [enlarged, setEnlarged] = useState(false);

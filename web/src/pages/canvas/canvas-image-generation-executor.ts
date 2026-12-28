@@ -1,3 +1,4 @@
+import { canvasImageRequest } from "@/services/canvas-image-request";
 import { translate } from "@/i18n";
 import { nanoid } from "nanoid";
 
@@ -260,10 +261,7 @@ export async function executeImageGeneration(
                         projectId,
                         nodeId: targetId,
                         ...retryContext,
-                        mode: "image",
-                        prompt: effectivePrompt,
-                        config: { ...generationConfig, count: "1" },
-                        referenceImages,
+                        ...canvasImageRequest(generationConfig, effectivePrompt, referenceImages),
                         ...structureInputs,
                         signal: controller.signal,
                         metadata: {

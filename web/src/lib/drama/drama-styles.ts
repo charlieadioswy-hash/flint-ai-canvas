@@ -1,3 +1,4 @@
+import { dramaEditions } from "./drama-style-editions";
 import dramaStyleCatalog from "../../../../backend/internal/app/drama_style_catalog.json";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
@@ -17,6 +18,7 @@ export type DramaStyle = {
     category: DramaStyleCategory;
     hot?: boolean;
     addedOn?: string;
+    source?: { artist: string; url: string; library: "seedance" | "youmind"; reference: string; author: string; date: string };
     tags: string[];
     aliases?: string[];
     description: string;
@@ -165,6 +167,7 @@ const winterStyles: Spec[] = [
 ];
 
 const SPECS: Spec[] = [
+    ...dramaEditions.map((style) => ({ ...style, addedOn: "2026-12-26" })),
     ...winterStyles.map((style) => ({ ...style, addedOn: "2026-12-17", sampleImages: Array.from({ length: 5 }, (_, i) => `/short-drama-styles/editions/${style.id}-${i + 1}.webp`) })),
     // ===== 真人短剧 =====
     {
@@ -1299,6 +1302,8 @@ const PRESET_GENRES = [
 export type DramaStyleTag = (typeof PRESET_GENRES)[number]["key"];
 
 const presetIDsByGenre = new Map(PRESET_GENRES.map(({ key, presetIds }) => [key, new Set<string>(presetIds)]));
+
+for (const { id, genres } of dramaEditions) for (const genre of genres) presetIDsByGenre.get(genre)?.add(id);
 
 function presetHasGenre(id: string, tag: DramaStyleTag) {
     return presetIDsByGenre.get(tag)?.has(id) || referencesById.get(id)?.genres.includes(tag);

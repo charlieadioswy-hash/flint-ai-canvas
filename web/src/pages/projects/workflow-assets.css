@@ -658,3 +658,81 @@
         padding-right: 0;
     }
 }
+
+.drama-extraction {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-3);
+    position: relative;
+    overflow: hidden;
+    padding: var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--drama-sunken);
+    border: 1px solid var(--border);
+}
+.drama-extraction-sheet,
+.drama-extraction-items span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    color: var(--control-selected-fg);
+    background: var(--control-selected-bg);
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+}
+.drama-extraction-sheet {
+    padding: var(--space-3);
+    position: relative;
+}
+.drama-extraction-copy {
+    flex: 1 1 220px;
+    font-size: var(--fs-body);
+}
+.drama-extraction-copy p {
+    margin: var(--space-1) 0 0;
+    font-size: var(--fs-tiny);
+    overflow-wrap: anywhere;
+}
+.drama-extraction-items {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    font-size: var(--fs-tiny);
+}
+.drama-extraction-items span[data-active="false"] {
+    color: var(--drama-muted);
+    background: transparent;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .drama-extraction[aria-busy="true"]::after,
+    .drama-extraction[aria-busy="true"] .drama-extraction-sheet::after {
+        content: "";
+        position: absolute;
+        height: 2px;
+        left: 0;
+        bottom: 0;
+        width: 42%;
+        color: var(--control-selected-fg);
+        background: linear-gradient(90deg, transparent, currentColor, transparent);
+        animation: drama-extract-flow 2.3s ease-in-out infinite;
+    }
+    .drama-extraction[aria-busy="true"] .drama-extraction-sheet::after {
+        width: 100%;
+        top: 22%;
+        animation: drama-extract-scan 1.25s ease-in-out infinite alternate;
+    }
+}
+@keyframes drama-extract-flow {
+    from {
+        transform: translateX(-100%);
+    }
+    to {
+        transform: translateX(240%);
+    }
+}
+@keyframes drama-extract-scan {
+    to {
+        top: 76%;
+    }
+}

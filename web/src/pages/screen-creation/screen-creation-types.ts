@@ -46,6 +46,8 @@ export type ScreenAgentGeneration = {
 type RefinementSelection = Pick<ScreenRefinementRun, "imageModel" | "textModel" | "editMode">;
 
 export type ScreenCreationRefinement = {
+    free?: boolean;
+    onFreeChange?: (free: boolean) => void;
     config: AiConfig;
     run?: ScreenRefinementRun;
     models: string[];
@@ -69,26 +71,18 @@ export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
         active: boolean;
         sourceVersionId?: string;
         stage: ScreenAgentStage;
+        skipped?: readonly ScreenAgentOptionalStep[];
         skip: (stage: ScreenAgentOptionalStep) => void;
         thread?: ScreenAgentThread;
         saveThread: (thread: ScreenAgentThread, previous?: ScreenAgentThread) => void;
         recovering: boolean;
         generation?: ScreenAgentGeneration;
         isCurrentDraft: () => boolean;
-        setActive: (active: boolean) => void;
         config: AiConfig;
         model: string;
         setModel: (value: string) => void;
         choices: string[];
-        refiner: {
-            originVersionId?: string;
-            versionId?: string;
-            model: string;
-            choices: string[];
-            setModel: (value: string) => void;
-            unavailable?: string;
-            submit: (thread: ScreenAgentThread) => void;
-        };
+        refiner: { free?: boolean; originVersionId?: string; versionId?: string; model: string; choices: string[]; setModel: (value: string) => void; unavailable?: string; submit: (thread: ScreenAgentThread) => void };
         requirements?: ModelRequirements;
         attachments: string[];
         unavailable?: string;
@@ -112,6 +106,7 @@ export type ScreenStudioProps = ScreenCreationWorkspaceProps & {
     deliveryWidth: number;
     setDeliveryWidth: (value: number) => void;
     openHistory: () => void;
+    openDelivery?: (version: string) => void;
     resumeDraft?: () => void;
     goStep: (step: ScreenProjectStep) => void;
     advance: () => void;

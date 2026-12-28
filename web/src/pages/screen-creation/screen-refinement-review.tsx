@@ -24,7 +24,7 @@ function RefinementRounds({ run, generationLabel, reviewLabel, selectedRound }: 
         >
             {run.rounds.map(({ round, outcome, image, rawImage, summary }) => (
                 <li key={round} aria-current={round === selectedRound ? "true" : undefined}>
-                    <strong>第 {round} 轮</strong> · {outcome === "accepted" ? "通过" : outcome === "rejected" ? "未通过" : image || rawImage ? reviewLabel : generationLabel}
+                    <strong>第 {round} 轮</strong> · {outcome === "accepted" ? (run.referenceMode === "free" ? "已生成" : "通过") : outcome === "rejected" ? "未通过" : image || rawImage ? reviewLabel : generationLabel}
                     {outcome === "accepted" && run.bestRound === round && " · 推荐交付"}
                     {summary && <p>{summary}</p>}
                 </li>
@@ -70,12 +70,21 @@ function preferredModel(choices: string[], model: string, previousModel?: string
 type RefinementInput = Pick<ScreenRefinementRun, "editMode" | "imageModel" | "textModel"> & { prompt: string };
 type ScreenRefinementDraft = RefinementInput & { runId?: string; round?: number; source: string };
 type RefinementDrafts = Record<string, ScreenRefinementDraft>;
-const DraftContext = createContext<{ drafts: RefinementDrafts; save: (key: string, draft: ScreenRefinementDraft) => void } | null>(null);
+function useModes() {
+    return useState<Record<string, boolean>>({});
+}
+const DraftContext = createContext<{ modes: ReturnType<typeof useModes>; drafts: RefinementDrafts; save: (key: string, draft: ScreenRefinementDraft) => void } | null>(null);
+
+export function useRefinementModes() {
+    const local = useModes();
+    return useContext(DraftContext)?.modes ?? local;
+}
 
 export function ScreenRefinementSession({ children }: { children: ReactNode }) {
+    const modes = useModes();
     const [drafts, setDrafts] = useState<RefinementDrafts>({});
     const save = (key: string, draft: ScreenRefinementDraft) => setDrafts((previous) => ({ ...previous, [key]: draft }));
-    return <DraftContext value={{ drafts, save }}>{children}</DraftContext>;
+    return <DraftContext value={{ drafts, save, modes }}>{children}</DraftContext>;
 }
 
 export type ScreenRefinementEditor = ScreenCreationRefinement & { draftKey?: string };
@@ -86,6 +95,8 @@ export function ScreenRefinementReview({
     models,
     textModels,
     unavailableReason,
+    free,
+    onFreeChange,
     onStart,
     onResume,
     onEndRound,
@@ -130,7 +141,7 @@ export function ScreenRefinementReview({
         if (session && draftKey) session.save(draftKey, draft);
         else setLocalDraft(draft);
     };
-    const canSubmit = !busy && !unavailableReason && selectedImageModel && textModels.includes(selectedTextModel);
+    const canSubmit = !busy && !unavailableReason && selectedImageModel && (free || textModels.includes(selectedTextModel));
     const canRetry = retryTextModels?.includes(selectedTextModel);
     return (
         <section className="screen-refinement-review" aria-label="AI 精修">
@@ -139,7 +150,7 @@ export function ScreenRefinementReview({
                 <>
                     <p role="status">
                         {runLabel}
-                        {reviewed ? ` · 已校对 ${reviewed} 轮` : ""}
+                        {run.referenceMode !== "free" && reviewed ? ` · 已校对 ${reviewed} 轮` : ""}
                     </p>
                     {summary && !run.rounds.some((round) => round.summary === summary) && <p>{summary}</p>}
                     {run.rounds.length > 0 && <RefinementRounds key={run.id || "legacy"} run={run} generationLabel={generationLabel} reviewLabel={reviewLabel} selectedRound={selectedRound} />}
@@ -159,12 +170,12 @@ export function ScreenRefinementReview({
                     )}
                 </>
             ) : (
-                <p>首次精修时，留空可让 AI 提供一次建议，也可以直接手写。每次生成一张精修图。</p>
+                !free && <p>首次精修时，留空可让 AI 提供一次建议，也可以直接手写。每次生成一张精修图。</p>
             )}
             {!running && (models.length > 0 || reviewModels.length > 0) && (
                 <fieldset className="screen-review-actions" disabled={busy}>
                     <RefinementModelField config={config} capability="image" label="精修模型" choices={models} value={selectedImageModel} busy={busy} onChange={(imageModel) => edit({ imageModel })} />
-                    <RefinementModelField config={config} capability="text" label="评估文本模型" choices={reviewModels} value={selectedTextModel} busy={busy} onChange={(textModel) => edit({ textModel })} />
+                    {!free && <RefinementModelField config={config} capability="text" label="评估文本模型" choices={reviewModels} value={selectedTextModel} busy={busy} onChange={(textModel) => edit({ textModel })} />}
                 </fieldset>
             )}
             {running && replacement && selectedReplacement && (
@@ -179,30 +190,34 @@ export function ScreenRefinementReview({
                 <div className="screen-creation-field w-full">
                     <Radio.Group
                         aria-label="精修模式"
-                        value={editMode}
+                        value={free ? "free" : editMode}
                         disabled={running || busy}
-                        onChange={(event) => edit({ editMode: event.target.value })}
-                        options={[
-                            { label: "细节精修", value: "detail" },
-                            { label: "画面调整", value: "composition" },
-                        ]}
+                        onChange={({ target: { value } }) => {
+                            onFreeChange?.(value === "free");
+                            if (value !== "free") edit({ editMode: value });
+                        }}
+                        options={[...(onFreeChange ? [{ label: "自由精修", value: "free" }] : []), { label: "细节精修", value: "detail" }, { label: "画面调整", value: "composition" }]}
                     />
-                    <p>
-                        {maskOnly && "蒙版只限定显示范围和开孔，屏内装饰框可以移除。"}
-                        {!maskOnly && editMode === "composition" && "保留屏幕边框、开孔和折缝，"}
-                        {editMode === "composition" ? "允许调整屏内主体位置、大小和地面透视。" : "保留原构图、透视和主体位置，调整材质、光影和细节。"}
-                    </p>
+                    {free ? (
+                        <p>只使用选中图片和你的提示词，保留模型输出的原始分辨率，交付时再适配屏幕。</p>
+                    ) : (
+                        <p>
+                            {maskOnly && "蒙版只限定显示范围和开孔，屏内装饰框可以移除。"}
+                            {!maskOnly && editMode === "composition" && "保留屏幕边框、开孔和折缝，"}
+                            {editMode === "composition" ? "允许调整屏内主体位置、大小和地面透视。" : "保留原构图、透视和主体位置，调整材质、光影和细节。"}
+                        </p>
+                    )}
                     <label htmlFor={promptId}>精修提示词</label>
                     <Input.TextArea
                         id={promptId}
-                        aria-describedby={!run && prompt.trim() ? promptId + "-hint" : undefined}
+                        aria-describedby={!free && !run && prompt.trim() ? promptId + "-hint" : undefined}
                         value={prompt}
                         placeholder={editMode === "composition" ? "例如，将熊猫移到前景，校正地面透视" : maskOnly ? "例如，去掉屏内金属装饰框，保留飞碟的位置" : "例如，减弱边框反光，增强木纹细节"}
                         autoSize={{ minRows: 4, maxRows: 10 }}
                         readOnly={running || busy}
                         onChange={(event) => edit({ prompt: event.target.value })}
                     />
-                    {!run && prompt.trim() && (
+                    {!free && !run && prompt.trim() && (
                         <p id={promptId + "-hint"} className="screen-creation-hint" role="status">
                             已有手写提示词，AI 建议已停用，避免覆盖你的内容。{canSubmit ? "可点击「提交精修」，或清空输入框后获取首次建议。" : "若想获取首次建议，请先清空输入框。"}
                         </p>
@@ -212,7 +227,7 @@ export function ScreenRefinementReview({
             {!run && !busy && !unavailableReason && !canSubmit && <p>请先选择可用的{!selectedImageModel ? "精修模型" : "评估文本模型"}。</p>}
             {!running && (
                 <fieldset className="screen-review-actions" disabled={busy}>
-                    {!run && (
+                    {!free && !run && (
                         <Button disabled={!canSubmit || !!prompt.trim()} onClick={() => onStart(selection)}>
                             生成精修提示词
                         </Button>

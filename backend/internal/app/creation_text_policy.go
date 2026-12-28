@@ -51,6 +51,14 @@ func (s *Service) applyCreationTextPolicy(userID string, input *canvasGeneration
 		return nil
 	}
 	source := metadataString(input.Metadata, "source")
+	if source == screenAgentSource {
+		var turn struct {
+			Message string `json:"message"`
+		}
+		if json.Unmarshal([]byte(input.Prompt), &turn) == nil && screenOffTopic(turn.Message) {
+			return BadAuthRequest("这里只处理异形屏制作。请按当前步骤补充素材或画面要求。")
+		}
+	}
 	home := creationTextConversation(input.Metadata)
 	if home && (input.AgentRequests != nil || metadataString(input.Metadata, "promptTemplateOperation") != "" || isWorkflowProviderInterface(input.Config.InterfaceType)) {
 		return BadAuthRequest("文本创作不支持工具或工作流请求，请使用对应的创作入口")

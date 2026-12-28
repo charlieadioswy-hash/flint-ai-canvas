@@ -823,11 +823,6 @@ function DramaWorkflowSession({
                             ) : null}
                             {active === "assets" ? (
                                 <div className="drama-workflow-assets">
-                                    {!managing && assetsPending ? (
-                                        <p className="drama-workflow-notice" role="status">
-                                            本集角色、场景和道具尚未提取完毕
-                                        </p>
-                                    ) : null}
                                     {textFailed && !(showSmartPlanStatus && initialTextFailed) ? (
                                         <Button loading={retryText.isPending} onClick={() => retryText.mutate(operation.capture())}>
                                             重试失败的文字任务
