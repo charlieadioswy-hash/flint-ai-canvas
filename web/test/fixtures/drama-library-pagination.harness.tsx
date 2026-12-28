@@ -355,15 +355,15 @@ test("画风模板支持分类和收藏，不计作用户作品", async () => {
     const view = await mount();
     try {
         expect(view.host.querySelectorAll(".drama-samples img")).toHaveLength(12);
-        expect(view.host.querySelector(".drama-template-caption strong")?.textContent).toBe("靛金山海");
-        expect(view.host.querySelectorAll(".drama-template-type time")).toHaveLength(8);
+        expect(view.host.querySelector(".drama-template-caption strong")?.textContent).toBe("雨窗心事");
+        expect(view.host.querySelectorAll(".drama-template-type time")).toHaveLength(12);
         expect(view.host.textContent).not.toContain("查看更多画风");
         await act(async () => reachBottom!());
         expect(view.host.querySelectorAll(".drama-template")).toHaveLength(24);
         await act(async () => reachBottom!());
         expect(view.host.querySelectorAll(".drama-template")).toHaveLength(36);
-        for (let i = 0; i < 4; i++) await act(async () => reachBottom!());
-        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(78);
+        for (let i = 0; i < 6; i++) await act(async () => reachBottom!());
+        expect(view.host.querySelectorAll(".drama-template")).toHaveLength(102);
         expect(reachBottom).toBeUndefined();
         const filters = view.host.querySelectorAll<HTMLButtonElement>(".drama-template-filters button");
         await click(filters[2]);
