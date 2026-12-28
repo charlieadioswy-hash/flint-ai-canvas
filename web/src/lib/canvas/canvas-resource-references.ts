@@ -436,15 +436,27 @@ export function buildCanvasResourceReferences(nodes: CanvasNodeData[], connectio
 
 /** Agent 的 @ 菜单覆盖整个画布，而不是只覆盖可作为生成输入的资源节点。 */
 export function buildCanvasAgentMentionReferences(nodes: CanvasNodeData[]): CanvasResourceReference[] {
+    let generated = 0;
+    let uploaded = 0;
     return nodes.map((node, index) => {
         const kind = resourceKind(node) || "text";
         const fallbackTitle = `节点 ${index + 1}`;
+        const title = node.title?.trim();
+        let label = title || fallbackTitle;
+        if (kind === "image") {
+            const output = Boolean(node.metadata?.taskId || node.metadata?.producedModel || nodeGenerationPrompt(node));
+            const prefix = output ? `生成图${++generated}` : `图片${++uploaded}`;
+            const stem = (title || "").replace(/\.(?:png|jpe?g|webp|gif|heic|avif)$/iu, "").replace(/\s+/gu, " ");
+            const useful = stem && !/^(?:(?:图片|生成图|图像|image|img|截图|微信图片|屏幕截图)[ _-]*[\d _-]*|[a-f0-9-]{16,})$/iu.test(stem);
+            label = useful ? prefix + "·" + Array.from(stem).slice(0, 12).join("") : prefix;
+        }
         return {
             id: node.id,
             nodeId: node.id,
             kind,
-            label: node.title?.trim() || fallbackTitle,
-            title: node.title?.trim() || fallbackTitle,
+            label,
+            title: title || label,
+            ...(kind === "image" ? { displayLabel: label } : {}),
             previewUrl:
                 node.metadata?.workflowKind === "character"
                     ? node.metadata.characterCoverUrl

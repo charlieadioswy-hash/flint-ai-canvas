@@ -34,6 +34,7 @@ import { AgentPageTrail, AgentStatusCard, parseAgentStatusCard } from "./agent-p
 import { agentErrorContent } from "@/lib/canvas/agent-error-presentation";
 import { agentCanvasUndoKey, agentCanvasUndoTarget, type AgentCanvasUndoState, type AgentCanvasUndoTarget } from "@/lib/canvas/agent-canvas-undo";
 import type { CloudAgentMediaBatchProgress } from "@/lib/canvas/cloud-agent-media-batch";
+import { useResolvedCanvasResourceReferences } from "./use-resolved-canvas-resource-references";
 import { AgentImagePreview } from "./canvas-cloud-agent-composer";
 
 // 输入区已拆到 canvas-cloud-agent-composer.tsx；附件类型与引用转换在 canvas-cloud-agent-attachments.ts。
@@ -633,7 +634,7 @@ export const AgentChatMessage = memo(function AgentChatMessage({
                     ) : formAnswer ? (
                         <AgentFormAnswerCard answer={formAnswer} theme={theme} />
                     ) : (
-                        <AgentMessageText text={item.text} references={references} />
+                        <AgentMessageText text={item.text} references={references} showImages={isUser && !item.attachments?.length} />
                     )}
                     {item.attachments?.length ? <AgentMessageAttachments attachments={item.attachments} /> : null}
                     {item.meta ? <div className="mt-1 text-[var(--fs-label)] opacity-45">{item.meta}</div> : null}
@@ -808,10 +809,17 @@ function useTypewriterText(targetText: string, shouldAnimate: boolean) {
     return visibleText;
 }
 
-function AgentMessageText({ text, references }: { text: string; references: CanvasResourceReference[] }) {
+function AgentReferencedImages({ images }: { images: CanvasResourceReference[] }) {
+    const resolved = useResolvedCanvasResourceReferences(images);
+    const items = resolved.flatMap((ref) => (ref.previewUrl ? [{ id: ref.nodeId, name: ref.label, url: ref.previewUrl }] : []));
+    return items.length ? <AgentMessageAttachments attachments={items} /> : null;
+}
+function AgentMessageText({ text, references, showImages }: { text: string; references: CanvasResourceReference[]; showImages: boolean }) {
     const parts = splitAgentMessageMentions(text, references);
+    const images = Array.from(new Map(parts.flatMap((part) => (part.reference?.kind === "image" ? [[part.reference.nodeId, part.reference] as const] : []))).values());
     return (
         <div className="whitespace-pre-wrap break-words text-left">
+            {showImages && images.length > 0 && <AgentReferencedImages images={images} />}
             {parts.map((part, index) =>
                 part.reference ? (
                     <span key={`${part.token}-${index}`} className="agent-message-mention" title={part.reference.title || part.reference.label}>
@@ -1688,10 +1696,10 @@ function AgentMessageAttachments({ attachments }: { attachments: CloudAgentChatA
     const [preview, setPreview] = useState<CloudAgentChatAttachment | null>(null);
     return (
         <>
-            <div className="mt-2 grid grid-cols-3 gap-2">
+            <div className="agent-message-pictures">
                 {attachments.map((item) => (
                     <button key={item.id} type="button" className="group relative overflow-hidden rounded-lg" onClick={() => setPreview(item)} onDoubleClick={() => setPreview(item)} aria-label={`查看图片 ${item.name}`}>
-                        <img src={item.url} alt={item.name} className="aspect-square w-full object-cover transition-opacity duration-150 group-hover:opacity-90" />
+                        <img src={item.url} alt={item.name} className="transition-opacity duration-150 group-hover:opacity-90" />
                     </button>
                 ))}
             </div>

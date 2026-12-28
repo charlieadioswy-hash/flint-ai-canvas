@@ -17,6 +17,7 @@ import { CANVAS_IMAGE_ASSET_DND_TYPE } from "@/lib/canvas/canvas-asset-dnd";
 import {
     AGENT_ATTACHMENT_MAX,
     agentAttachmentFileKey,
+    agentPromptImages,
     agentAttachmentStatusKey,
     appendAgentNodeReferences,
     checkAgentAttachmentFiles,
@@ -2519,7 +2520,17 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
         const status = state?.status === "pending" ? (item.failure && !seen ? "error" : seen ? "missing" : "pending") : (state?.status ?? "pending");
         const error = status === "error" ? state?.error || item.failure : undefined;
         const failed = status === "error" || status === "local_only" || status === "missing";
-        return { id: item.nodeId, nodeId: item.nodeId, name: item.name, url: item.url, kind: item.kind, status, progress: state?.progress, error, retryable: failed && Boolean(item.file) };
+        return {
+            id: item.nodeId,
+            nodeId: item.nodeId,
+            name: references.find((ref) => ref.nodeId === item.nodeId && ref.kind === "image")?.label || item.name,
+            url: item.url,
+            kind: item.kind,
+            status,
+            progress: state?.progress,
+            error,
+            retryable: failed && Boolean(item.file),
+        };
     });
     const readyAttachmentIds = composerAttachments.flatMap((item) => (item.status === "ready" && item.nodeId ? [item.nodeId] : []));
     const attachmentBlockReason = composerAttachments.some((item) => item.status === "uploading" || item.status === "pending")
@@ -2527,7 +2538,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
         : composerAttachments.some((item) => item.status === "error" || item.status === "local_only" || item.status === "missing")
           ? "有附件没传到服务器或已从画布删除，Agent 看不到；移除它再发送"
           : null;
-    const currentComposerExtras = (): ComposerExtras => ({ attachmentNodeIds: readyAttachmentIds, excludeSelection: selectionExcluded });
+    const currentComposerExtras = (): ComposerExtras => ({ attachmentNodeIds: agentPromptImages(prompt, references, readyAttachmentIds), excludeSelection: selectionExcluded });
     const notOnCanvasReason = "进入画布后可以添加图片和素材：它们会先放到画布上，再引用给 Agent";
     const appendDraftAttachments = (added: readonly AgentDraftAttachment[]) => {
         if (!added.length) return;

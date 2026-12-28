@@ -223,8 +223,9 @@ export function CreationAgentEntry({ active = true, showSources = false }: { act
                         e.target.value = "";
                     }}
                 />
-                {files.map((pic) => (
-                    <span className="cae-thumb" key={pic.id}>
+                {files.map((pic, index) => (
+                    <span className="cae-thumb" key={pic.id} title={pic.file.name}>
+                        <span className="cae-picture-number">图片{index + 1}</span>
                         <img src={pic.url} alt={pic.file.name} />
                         <button
                             type="button"

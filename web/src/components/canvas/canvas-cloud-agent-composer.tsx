@@ -321,7 +321,8 @@ export function AgentChatComposer({
     // 保留每个 id 第一次出现的引用；用 Set 去重，节点多时不再是平方级。
     const composerReferences = useMemo(() => {
         const seen = new Set<string>();
-        return [...references, ...skillReferences, ...attachmentReferences].filter((reference) => {
+        const images = references.filter((ref) => ref.kind === "image" && (ref.previewUrl || ref.storageKey)).reverse();
+        return [...images.filter((ref) => ref.label.startsWith("生成图")), ...images, ...references, ...skillReferences, ...attachmentReferences].filter((reference) => {
             if (seen.has(reference.id)) return false;
             seen.add(reference.id);
             return true;
@@ -581,7 +582,7 @@ export function AgentChatComposer({
                                     <div key={item.id} role="listitem" className={`agent-attachment${failed ? " is-failed" : ""}`} aria-label={failed || busy ? `${name}：${statusText}` : name}>
                                         <button type="button" className="agent-attachment-thumb" title={item.url ? `${name} · 点击放大预览` : name} aria-label={`预览 ${name}`} onClick={() => (item.url ? setPreviewAttachment(item) : undefined)}>
                                             {item.url ? (
-                                                <img src={item.url} alt="" className="size-full object-cover" />
+                                                <img src={item.url} alt="" className="size-full object-contain" />
                                             ) : (
                                                 <span className="grid size-full place-items-center">
                                                     <FileText className="size-6 opacity-60" aria-hidden="true" />
@@ -713,6 +714,19 @@ export function AgentChatComposer({
                                     </button>
                                 </Dropdown>
                             ) : null}
+                            {references.some((ref) => ref.kind === "image") && (
+                                <button
+                                    type="button"
+                                    className="agent-composer-add"
+                                    disabled={disabled}
+                                    aria-label="引用图片或节点"
+                                    title="引用图片或节点"
+                                    onMouseDown={(event) => event.preventDefault()}
+                                    onClick={() => promptInputRef.current?.openReferencePicker()}
+                                >
+                                    <AtSign className="size-4" />
+                                </button>
+                            )}
                             {left}
                         </div>
                         <div className="agent-composer-submit flex items-center gap-2">

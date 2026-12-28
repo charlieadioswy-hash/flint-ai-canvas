@@ -139,3 +139,9 @@ export function agentCopyText(text: string, references: readonly CanvasResourceR
     }
     return value.replace(/@\[[^\]]+\]/gu, "@引用");
 }
+
+export function agentPromptImages(prompt: string, references: readonly { nodeId: string; kind: string }[], uploaded: readonly string[]) {
+    const images = new Set(references.filter((ref) => ref.kind === "image").map((ref) => ref.nodeId));
+    const mentioned = Array.from(prompt.matchAll(/@\[node:([^\]]+)\]/gu), (match) => match[1]).filter((id) => images.has(id));
+    return [...new Set([...mentioned, ...uploaded])];
+}
