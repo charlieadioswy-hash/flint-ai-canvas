@@ -1487,6 +1487,33 @@ export function useScreenCreation(): ScreenStudioProps {
         const sceneChanged = keys.some((key) => !styles.includes(key) && !["manualPrompt", "promptOverride"].includes(key));
         setCompleted((previous) => previous.filter((s) => s === 1 || (s === 2 && !styleChanged) || (s === 3 && !sceneChanged)));
     };
+    const openVersionInCanvas = async (id?: string) => {
+        const result = id ? results.find((entry) => entry.id === id) : selectedResult;
+        const session = lifetime.current;
+        if (!canvasId || !session?.isActive() || !result?.snapshot?.draft.uv || lock.current || loading || uploading || loadFailed || draftConflict) return;
+        if (result.refinementBaseId && result.refinementOutcome !== "accepted") return;
+        const token = Symbol("open-version");
+        lock.current = token;
+        setOperation({ kind: "canvas" });
+        setError("");
+        setStatusText("正在保存画布…");
+        try {
+            ensureScreenCanvasResult(canvasId, result, versionLabels.get(result.id));
+            await saveRemoteUserDataNow(canvasId);
+            session.assertActive();
+            navigate("/canvas/" + encodeURIComponent(canvasId));
+        } catch (failure) {
+            if (session.isActive()) setError(errorText(failure));
+        } finally {
+            if (lock.current === token) {
+                lock.current = null;
+                if (session.isActive()) {
+                    setOperation(undefined);
+                    setStatusText("");
+                }
+            }
+        }
+    };
     const previewImage = (image: ScreenImage | null) => (image ? { ...image, name: image.name || "图片" } : null);
     return {
         step: reviewOpen ? (agentMode && searchParams.get("delivery") === "1" ? 6 : 5) : step,
@@ -1818,36 +1845,14 @@ export function useScreenCreation(): ScreenStudioProps {
               : `${imageQuoteLabel}${creditsEnabled && optimizeBeforeGeneration ? `，新提交的提示词${translateBeforeGeneration ? "翻译" : "优化"}按文本模型另计` : ""}`,
         canvasId: canvasId || draftId.current,
         sceneName: project?.title,
-        openVersionInCanvas: async (id) => {
-            const result = id ? results.find((entry) => entry.id === id) : selectedResult;
-            const session = lifetime.current;
-            if (!canvasId || !session?.isActive() || !result?.snapshot?.draft.uv || lock.current || loading || uploading || loadFailed || draftConflict) return;
-            if (result.refinementBaseId && result.refinementOutcome !== "accepted") return;
-            const token = Symbol("open-version");
-            lock.current = token;
-            setOperation({ kind: "canvas" });
-            setError("");
-            setStatusText("正在保存画布…");
-            try {
-                ensureScreenCanvasResult(canvasId, result, versionLabels.get(result.id));
-                await saveRemoteUserDataNow(canvasId);
-                session.assertActive();
-                navigate("/canvas/" + encodeURIComponent(canvasId));
-            } catch (failure) {
-                if (session.isActive()) setError(errorText(failure));
-            } finally {
-                if (lock.current === token) {
-                    lock.current = null;
-                    if (session.isActive()) {
-                        setOperation(undefined);
-                        setStatusText("");
-                    }
-                }
-            }
-        },
+        openVersionInCanvas,
         openCanvas: async () => {
             const session = lifetime.current;
             if (!canvasId || !session?.isActive() || lock.current || uploading || loading) return;
+            // 精修图保存在工作流中，进入已有画布前需先将当前版本加入画布并定位。
+            if (refinementSource?.refinementBaseId && refinementSource.refinementOutcome === "accepted") {
+                return openVersionInCanvas(refinementSource.id);
+            }
             const path = "/canvas/" + encodeURIComponent(canvasId);
             const current = useCanvasStore.getState().openProject(canvasId);
             // Saving the first template records its mask mode even if the user later removes every node.

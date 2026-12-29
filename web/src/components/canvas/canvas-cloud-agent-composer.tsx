@@ -239,6 +239,7 @@ export function AgentChatComposer({
     tray,
     onStop,
     stopping,
+    onPickImage,
     references = [],
     slashSkills,
     includeAssetLibrary,
@@ -287,6 +288,7 @@ export function AgentChatComposer({
     /** 发送按钮左侧的附属控件，例如上下文用量环。 */
     submitAccessory?: ReactNode;
     /** 供「@」插入的画布节点/素材/技能引用候选（可选，默认空，缺省时退化为普通输入框） */
+    onPickImage?: (id: string) => boolean;
     references?: CanvasResourceReference[];
     /** 供「/」弹出的技能候选（可选） */
     slashSkills?: Skill[];
@@ -632,6 +634,8 @@ export function AgentChatComposer({
                                 actionsRef={promptInputRef}
                                 value={prompt}
                                 references={composerReferences}
+                                onPickImage={onPickImage}
+                                mentionMenuLabels={onPickImage ? { connected: "本次对话的图片" } : undefined}
                                 includeAssetLibrary={includeAssetLibrary}
                                 sendOnEnter={canSubmit ? "both" : false}
                                 disabled={disabled}

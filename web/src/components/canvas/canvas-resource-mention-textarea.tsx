@@ -68,6 +68,7 @@ type Props = Omit<TextareaHTMLAttributes<HTMLTextAreaElement>, "onChange" | "onS
     references: CanvasResourceReference[];
     /** 页面外部入口（如参考图货架）按当前光标/选区插入文本。 */
     actionsRef?: { current: CanvasResourceMentionTextareaActions | null };
+    onPickImage?: (id: string) => boolean;
     onSelectReference?: (reference: CanvasResourceReference, isCurrent?: () => boolean) => CanvasResourceReference | undefined | Promise<CanvasResourceReference | undefined>;
     onChange: (value: string) => boolean | void;
     /** modifier：本次是 ⌘/Ctrl+Enter 触发（调用方可据此区分主次动作，例如 Agent 运行中的排队与插话）。 */
@@ -98,6 +99,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
     {
         value,
         references,
+        onPickImage,
         onSelectReference,
         onChange,
         onSubmit,
@@ -178,7 +180,7 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         if (!highlightLabels) return [];
         return [...activeCanvasReferences, ...assetReferences.filter((item) => value.includes(canvasResourceMentionToken(item)))];
     }, [activeCanvasReferences, assetReferences, highlightLabels, value]);
-    const useRichEditor = Boolean(activeReferences.length);
+    const useRichEditor = !onPickImage && Boolean(activeReferences.length);
     const showRichPlaceholder = useRichEditor && compositionValue === null && splitMentionText(value, activeReferences).every((part) => part.type === "mention" || !part.text.trim());
     useLayoutEffect(() => {
         const container = containerRef.current;
@@ -420,6 +422,12 @@ export const CanvasResourceMentionTextarea = forwardRef<HTMLTextAreaElement, Pro
         // 关闭、重开或切换引用位置都会结束旧菜单会话，旧请求不能写回或抢回焦点。
         if (!isCurrent()) return;
         if (!selected) return;
+        if (onPickImage && selected.kind === "image") {
+            if (!onPickImage(selected.nodeId)) return;
+            closeMention();
+            updateValue(value.slice(0, mention.start) + value.slice(mention.end), mention.start);
+            return;
+        }
         if (mention.fromShelf) {
             const result = insertPromptReferenceAtSelection(value, mention, canvasResourceMentionToken(selected));
             closeMention();

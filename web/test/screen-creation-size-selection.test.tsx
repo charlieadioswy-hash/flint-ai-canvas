@@ -755,6 +755,14 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 const secondVersion = workflow.screenRefinementRoundId(baseId, 2, "resume-run");
                 expect(screen().results.find(({ id }) => id === firstVersion)?.snapshot).toMatchObject({ modelLabel: oldModel, draft: { sourceVersionId: baseId } });
                 expect(screen().results.find(({ id }) => id === secondVersion)?.snapshot).toMatchObject({ modelLabel: newModel, draft: { sourceVersionId: firstVersion } });
+                expect(screen().selectedResultId).toBe(secondVersion);
+                await act(async () => screen().openCanvas());
+                expect(
+                    useCanvasStore
+                        .getState()
+                        .openProject(id)
+                        ?.nodes.some((node) => node.metadata?.storageKey === second.storageKey),
+                ).toBe(true);
             });
         } finally {
             load.mockRestore();
@@ -1523,6 +1531,10 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 expect(edit.mock.calls[1][2].base.storageKey).toBe(result.storageKey);
                 expect(screen().results.filter((entry) => entry.refinementBaseId)).toHaveLength(2);
                 expect(screen().model).toBe(model);
+                const latest = screen().results.find((item) => item.id === agent().refiner.versionId)!;
+                expect(latest.storageKey).toBe("resource:refined-" + edit.mock.calls[1][2].id);
+                await act(async () => screen().openCanvas());
+                expect(useCanvasStore.getState().openProject(id)?.nodes.filter((node) => node.metadata?.storageKey === latest.storageKey)).toHaveLength(1);
             });
             await withScreen(path, async (screen) => {
                 expect(screen().agent!.refiner.model).toBe(editor);

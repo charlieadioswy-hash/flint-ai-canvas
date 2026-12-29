@@ -1073,3 +1073,19 @@ test("异形屏不发送无关问题，也不允许填入草稿", async () => {
     expect(studio.onFieldsChange).not.toHaveBeenCalled();
     expect(host.querySelector("[role=alert]")?.textContent).toContain("异形屏制作");
 });
+
+test("输入 @ 选中旧版底图后保留修改文字并高亮精修提示", async () => {
+    const { render } = editFixture();
+    await render();
+    expect(host.querySelector(".screen-next-action")?.textContent).toContain("检查成图");
+    field().focus();
+    await enterText("提亮天空 @V01");
+    expect(document.querySelector("[data-canvas-resource-mention-menu]")?.textContent).toContain("V01");
+    await act(async () => {
+        field().dispatchEvent(new dom.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector(".screen-dialog-reference")?.textContent).toContain("V01");
+    expect(field().value.trim()).toBe("提亮天空");
+    await render();
+    expect(host.querySelector(".screen-next-action")?.textContent).toContain("精修图片");
+});

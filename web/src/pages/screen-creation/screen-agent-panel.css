@@ -734,3 +734,31 @@
         content: none;
     }
 }
+
+.screen-next-action > div {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+    margin: 0 0 8px;
+    padding: 9px 12px;
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--workspace-accent) 10%, transparent);
+    color: var(--foreground);
+    font-size: 13px;
+    line-height: 1.55;
+}
+.screen-next-action strong {
+    flex: none;
+    color: var(--workspace-accent);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .screen-next-action > div {
+        animation: screen-next-highlight 1.4s ease-out;
+    }
+}
+@keyframes screen-next-highlight {
+    from {
+        background: color-mix(in srgb, var(--workspace-accent) 26%, transparent);
+        box-shadow: inset 0 0 0 1px var(--workspace-accent);
+    }
+}

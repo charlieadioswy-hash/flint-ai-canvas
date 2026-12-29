@@ -161,6 +161,12 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const disabledReason = !agent.recovering && input.trim() ? "请先发送本轮补充内容，或清空输入后生成。" : undefined;
     const results = screenChatResults(studio.results, studio.activeDraft);
     const origin = studio.results.find((item) => item.id === (agent.sourceVersionId || refiner.originVersionId));
+    const imageOptions = [...new Set([...(origin ? [origin] : []), ...results])]
+        .filter((item) => item.storageKey && item.snapshot && (!item.refinementBaseId || (item.refinementOutcome === "accepted" && !item.refinementRawOnly)))
+        .map((item) => {
+            const label = labelsById.get(item.id) || "历史图片";
+            return { id: item.id, nodeId: item.id, kind: "image" as const, active: true, label, title: label, storageKey: item.storageKey, previewUrl: item.url };
+        });
     const welcome = !origin && !studio.mask && !messages.length && !results.length && !sending && !pending && !agent.generation;
     const [historyIds] = useState(() => new Set(studio.results.map((item) => item.id)));
     const generationIndex = agent.generation && Math.min(agent.generation.messageCount, messages.length);
@@ -177,6 +183,18 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const refining = !!reference || (!!lastResult && stage === "ready" && !suggestedFields);
     const showGenerate = agent.recovering || (!refining && stage === "ready" && !suggestedPatch);
     const phase = refining ? 5 : canUseSuggestion ? 4 : screenAgentStep(stage);
+    const nextAction =
+        reference && refiner.unavailable && !continuing
+            ? ["检查底图", refiner.unavailable]
+            : !reference && (canUseSuggestion || stage === "ready") && studio.generateLabel === "重试费用确认"
+              ? ["确认费用", "点击「重试费用确认」，原方案会保留。"]
+              : reference
+                ? [continuing ? "继续精修" : "精修图片", continuing ? "继续上次任务，或取消引用后重新选择。" : reference.prompt ? "核对修改要求，确认后生成精修图。" : "描述想修改的区域和效果，然后发送。"]
+                : canUseSuggestion
+                  ? ["确认方案", "核对提示词和费用，确认后生成单帧。"]
+                  : lastResult && !suggestion && imageOptions.some((item) => item.nodeId === lastResult.id)
+                    ? ["检查成图", "输入 @ 选择图片精修，满意后点击「前往交付」。"]
+                    : [stages[stage][0], screenAgentQuestions[stage]];
     const outgoing = sending ? input.trim() : pending?.message;
     // 对话里的追问由模型写在回复中。首次进入或手动填写时才补充步骤说明。
     const question = reference || suggestedFields || (lastMessage?.role === "assistant" && (lastMessage.askFor === stage || stage === "ready")) ? undefined : lastMessage?.incomplete ? lastMessage.question : screenAgentQuestions[stage];
@@ -636,7 +654,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                                 {!studio.busy && (stage !== "ready" || showChoice) && guide}
                             </>
                         )}
-                        {lastResult && !reference && !suggestion && !blocked && <p className="screen-agent-next">检查出屏边缘和透视。需要调整就点「引用精修」，满意后点「前往交付」。</p>}
+
                         {studio.mask && !reference && (
                             <section className="screen-dialog-summary">
                                 <div className="screen-review-actions">
@@ -718,7 +736,21 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                         {showGenerate && !sending && !queued && !error && <p>{disabledReason || studio.disabledReason || (studio.quotePending ? "正在确认费用…" : studio.quoteLabel)}</p>}
                     </>
                 )}
+                {!blocked && !pending && !agent.recovering && (
+                    <div className="screen-next-action" role="status" aria-live="polite" aria-atomic="true">
+                        <div key={[stage, nextAction[0], reference?.versionId, lastResult?.id].join(":")}>
+                            <strong>{nextAction[0]}</strong>
+                            <span>{nextAction[1]}</span>
+                        </div>
+                    </div>
+                )}
                 <AgentChatComposer
+                    references={pending || continuing || blocked ? [] : imageOptions}
+                    onPickImage={(id) => {
+                        if (blocked || pending || continuing || !imageOptions.some((item) => item.nodeId === id)) return false;
+                        if (reference?.versionId === id) return true;
+                        return update({ ...agent.thread, messages, refinement: { versionId: id } });
+                    }}
                     prompt={input}
                     focusRequest={focusRequest}
                     onPromptChange={setInput}
