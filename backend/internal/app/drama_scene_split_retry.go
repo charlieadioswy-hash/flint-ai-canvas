@@ -31,7 +31,7 @@ func (s *Service) prepareDramaSceneDurationRetry(task *model.Task, resultJSON []
 		return nil
 	}
 	retry := meta.DurationRetry
-	selected, _, err := dramaRoute(s.repo, "split", retry.Model)
+	selected, _, err := dramaRoute(s.repo, "split", retry.Model, &retry.ThinkingLevel)
 	if err != nil || !dramaSameChoice(selected, retry.Model) {
 		return nil
 	}

@@ -27,6 +27,7 @@ type AgentSettingsProps = {
     theme: CanvasTheme;
     config: AiConfig;
     selectedModel: string;
+    allowedModels?: string[];
     permissionMode: AgentPermissionMode;
     reasoningMode: AgentReasoningMode;
     onReasoningModeChange: (value: AgentReasoningMode) => void;
@@ -137,6 +138,7 @@ function SettingsHome({ props, theme, onOpen }: { props: AgentSettingsProps; the
                     <ModelPicker
                         config={props.config}
                         value={props.selectedModel}
+                        modelFilter={m=>!props.allowedModels || props.allowedModels.includes(m)}
                         capability="text"
                         onChange={props.onModelChange}
                         variant="creation"

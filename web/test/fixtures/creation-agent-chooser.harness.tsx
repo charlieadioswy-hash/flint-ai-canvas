@@ -27,6 +27,9 @@ const installed = (id: string) => ({ skillId: id, skillName: id, isAdded: true, 
 const mine = mock(async () => ({ skills: [installed("zen-drama-storyboard"), ...Array.from({ length: 9 }, (_, n) => installed("personal-" + n))] }));
 const detail = mock(async (id: string) => ({ skill: { ...installed(id), isAdded: false } }));
 const add = mock(async (id: string) => ({ skill: { ...installed(id), isAdded: confirmInstall } }));
+mock.module("@/stores/use-config-store",()=>({useEffectiveConfig:()=>({}),selectableModelsByCapability:()=>["a::first","a::second","hidden::third"]}));
+mock.module("@/services/api/request",()=>({http:{get:async()=>({enabled:true,default:"a::first",allowed:["a::first","a::second"]})}}));
+mock.module("@/components/model-picker",()=>({ModelPicker:({value,onChange,modelFilter}:{value:string;onChange:(key:string)=>void;modelFilter:(key:string)=>boolean})=><button onClick={()=>onChange("a::second")}>{modelFilter("hidden::third")?"过滤错误":value}</button>}));
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (v: string) => v }) }));
 mock.module("antd", () => ({ App: { useApp: () => ({ message: { warning } }) } }));
 mock.module("react-router", () => ({ useNavigate: () => navigate }));
@@ -108,12 +111,14 @@ test("已安装的技能直接选用，新增技能须主动安装，发送只�
     expect(add).toHaveBeenCalledWith("zen-drama-assets");
     await click("高定红幕");
     await click("雨夜电影");
+    await click("a::first");
     await click("发送给 Agent");
     expect(enqueue).toHaveBeenCalledWith("test-canvas", {
         text: [skillGuides[0].example, "", homeStyles[0].title, homeStyles[0].prompt].join("\n"),
         skillIds: ["zen-drama-storyboard", "zen-drama-assets"],
         files: [],
         autoSubmit: true,
+        model:"a::second",
     });
     expect(navigate).toHaveBeenCalledTimes(1);
 });

@@ -13,7 +13,7 @@ import (
 )
 
 func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
-	screenSettings := func(admin bool) gin.HandlerFunc {
+	agentSettings := func(admin, creation bool) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			user, err := currentUser(c, svc)
 			if err != nil {
@@ -33,7 +33,11 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 					return
 				}
 			}
-			result, err := svc.ScreenModelSettings(user, admin, update)
+			settings := svc.ScreenModelSettings
+			if creation {
+				settings = svc.CreationModelSettings
+			}
+			result, err := settings(user, admin, update)
 			if err != nil {
 				failService(c, err)
 				return
@@ -42,9 +46,12 @@ func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
 			ok(c, result)
 		}
 	}
-	r.GET("/screen-agent/models", screenSettings(false))
-	r.GET("/admin/settings/screen-agent", screenSettings(true))
-	r.PUT("/admin/settings/screen-agent", screenSettings(true))
+	r.GET("/creation-agent/models", agentSettings(false, true))
+	r.GET("/admin/settings/creation-agent", agentSettings(true, true))
+	r.PUT("/admin/settings/creation-agent", agentSettings(true, true))
+	r.GET("/screen-agent/models", agentSettings(false, false))
+	r.GET("/admin/settings/screen-agent", agentSettings(true, false))
+	r.PUT("/admin/settings/screen-agent", agentSettings(true, false))
 	for _, method := range []string{"GET", "PUT"} {
 		r.Handle(method, "/admin/settings/drama-text", func(c *gin.Context) {
 			user, err := currentUser(c, svc)

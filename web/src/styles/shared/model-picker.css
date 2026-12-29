@@ -956,3 +956,29 @@ html:not(.dark) .creation-home .creation-chat-composer .creation-model-picker.ca
     flex: 1 1 auto;
     min-width: 0;
 }
+
+.canvas-model-picker-label:has(.picker-selected-tags) .canvas-model-picker-trigger-text {
+    flex: 0 1 auto;
+}
+.picker-selected-tags {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 3px;
+    font-size: 10px;
+    white-space: nowrap;
+}
+.picker-selected-tags .model-tags {
+    margin: 0;
+}
+.picker-selected-tags .model-tag {
+    display: block;
+    overflow: hidden;
+    max-width: 7em;
+    padding: 0 6px;
+    border-radius: 6px;
+    font-size: 11px;
+    line-height: 17px;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}

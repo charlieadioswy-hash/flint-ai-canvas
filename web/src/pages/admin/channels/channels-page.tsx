@@ -442,6 +442,7 @@ export default function ChannelsPage() {
                         { label: "全部模型", value: "models" },
                     ]}
                 />
+                <ScreenModelDialog creation autoOpen={searchParams.get("setup") === "creation-agent"} />
                 <ScreenModelDialog autoOpen={searchParams.get("setup") === "screen-agent"} />
                 <DramaTextDialog autoOpen={searchParams.get("setup") === "drama-text"} />
                 <Button icon={<ListOrdered className="size-4" />} onClick={() => setOrderOpen(true)}>

@@ -767,13 +767,9 @@
     flex: 0 1 auto;
     width: max-content;
     max-width: 272px;
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     gap: 8px;
     margin-inline-start: 4px;
-}
-.screen-dialog-dock .screen-thinking-model > span {
-    padding: 0;
-    font-size: 12px;
 }
 .screen-dialog-dock .screen-thinking-model .canvas-composer-model-picker {
     min-width: 0;
@@ -793,4 +789,10 @@
         padding-inline: 6px;
         gap: 4px;
     }
+}
+.screen-dialog-dock .screen-thinking-model:has(.picker-selected-tags) {
+    max-width: 320px;
+}
+.screen-dialog-dock .screen-thinking-model .canvas-composer-model-picker:has(.picker-selected-tags) {
+    max-width: 255px;
 }

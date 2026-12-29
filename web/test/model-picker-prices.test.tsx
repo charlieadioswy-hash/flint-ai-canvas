@@ -245,3 +245,15 @@ test("text models with no configured tags render no badge even when vision is en
     Object.assign(cost.capabilityConfig.text!.references, { maxImages: 0, maxVideos: 0 });
     expect(render()).not.toContain("model-tags");
 });
+
+test("选中模型只显示首个标签与剩余数量，完整标签保留在提示中", () => {
+    const config = textFixture();
+    const render = () => renderToStaticMarkup(<ModelPicker config={config} value={config.model} capability="text" onChange={() => {}} showSelectedTags />);
+    expect(render()).not.toContain("picker-selected-tags");
+    config.channels[0].modelCosts![0].tags = [{ text: "旗舰模型", color: "purple" }, { text: "高性价比", color: "blue" }];
+    const markup = render();
+    expect(markup).toContain('data-color="purple">旗舰模型');
+    expect(markup).toContain("旗舰模型 · 高性价比");
+    expect(markup).toContain("+1");
+    expect(markup.match(/data-color=/g)).toHaveLength(1);
+});

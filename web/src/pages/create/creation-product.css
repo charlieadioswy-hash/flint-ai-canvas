@@ -1905,3 +1905,27 @@ html:not(.dark) .app-product-overlays .creation-control-popover-surface {
     font-size: 12px;
     pointer-events: none;
 }
+
+.cae-tools .cae-thinking {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+    max-width: min(100%, 270px);
+    gap: 6px;
+    padding-inline: 6px;
+    font-size: 12px;
+}
+.cae-thinking .canvas-composer-model-picker {
+    min-width: 0;
+    max-width: 196px;
+    height: 30px;
+    border-radius: 15px;
+}
+.cae-tools .cae-thinking:has(.picker-selected-tags) {
+    max-width: min(100%, 328px);
+}
+.cae-thinking .canvas-composer-model-picker:has(.picker-selected-tags) {
+    width: max-content;
+    max-width: 254px;
+    gap: 7px;
+}

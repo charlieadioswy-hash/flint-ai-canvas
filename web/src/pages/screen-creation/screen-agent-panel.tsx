@@ -746,8 +746,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                     contextBar={media.tray}
                     left={
                         <div className="screen-dialog-model screen-thinking-model" role="group" aria-label="思考模型">
-                            <span>思考模型</span>
-                            <ModelPicker
+                            <ModelPicker showSelectedTags
                                 config={agent.config}
                                 value={agent.model}
                                 capability="text"
@@ -755,7 +754,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                                 requirements={agent.requirements}
                                 disabled={blocked || !!pending || !agent.choices.length}
                                 onChange={agent.setModel}
-                                placeholder={agent.model ? "思考模型 · " + pickerModelDisplayName(agent.config, agent.model) : "暂无可用模型"}
+                                placeholder={agent.model ? pickerModelDisplayName(agent.config, agent.model) : "暂无可用模型"}
                                 fullWidth
                                 showSelectedPrice={false}
                                 showOptionPrices

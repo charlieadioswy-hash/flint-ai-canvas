@@ -68,7 +68,7 @@ func (s *Service) PreviewDramaAssetBatch(ctx context.Context, userID, projectID 
 	if err != nil {
 		return PreviewDramaAssetBatchResult{}, err
 	}
-	choice, _, err := dramaRoute(s.repo, "batch", settings.Models.textFor(DramaStepBible))
+	choice, _, err := dramaRoute(s.repo, "batch", settings.Models.textFor(DramaStepBible), &settings.TextThinking.Bible)
 	if err != nil {
 		return PreviewDramaAssetBatchResult{}, err
 	}

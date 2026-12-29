@@ -42,6 +42,7 @@ type ModelPickerProps = {
     modelDisabledReason?: (model: string) => string;
     /** 将型号与渠道拆开显示，供调用方按可用空间收纳。 */
     adaptiveTrigger?: boolean;
+    showSelectedTags?: boolean;
     /** 仅视频节点使用：插件声明支持 videoDrafts 时的样片→成片模式。 */
     /** 节点面板内使用：菜单固定向下展开，不翻转/移位，可超出屏幕。 */
     fixedPlacement?: boolean;
@@ -73,6 +74,7 @@ export function ModelPicker({
     catalogSource = "session",
     modelDisabledReason,
     adaptiveTrigger = false,
+    showSelectedTags = false,
     fixedPlacement = false,
     videoDraftMode = false,
     onVideoDraftModeChange,
@@ -128,6 +130,8 @@ export function ModelPicker({
     const [routeQuote, setRouteQuote] = useState<LogicalModelQuote | undefined>();
     const creationVariant = variant === "creation";
     const currentChannel = current ? resolveModelChannel(config, current) : undefined;
+    const selectedTags = showSelectedTags ? currentChannel?.modelCosts?.find((item) => item.model === modelOptionName(current))?.tags : undefined;
+    const selectedTitle = current ? [pickerModelOptionLabel(config, current, showConfiguredModelName), ...(selectedTags?.map(tag => tag.text) ?? [])].join(" · ") : placeholder;
     const isCurrentCustomChannel = Boolean(current && currentChannel && currentChannel.scope !== "system");
     const selectedVideoDraft = Boolean(videoDraftMode && current && videoDraftCapabilityFor(config, current));
     const currentLabelParts = adaptiveTrigger && current ? triggerLabelParts(config, current, creationVariant, showConfiguredModelName) : null;
@@ -351,8 +355,8 @@ export function ModelPicker({
                     className={cn("canvas-composer-model-picker", fullWidth ? "w-full" : "min-w-36 max-w-full", className)}
                     aria-haspopup="listbox"
                     aria-expanded={open}
-                    aria-label={placeholder}
-                    title={current ? pickerModelOptionLabel(config, current, showConfiguredModelName) : placeholder}
+                    aria-label={selectedTags?.length ? selectedTitle : placeholder}
+                    title={selectedTitle}
                     onKeyDown={handleTriggerKeyDown}
                 >
                     <span className="canvas-model-picker-label flex min-w-0 items-center gap-2">
@@ -381,6 +385,12 @@ export function ModelPicker({
                                 placeholder
                             )}
                         </span>
+                        {selectedTags?.length ? (
+                            <span className="picker-selected-tags" aria-hidden="true">
+                                <ModelTags tags={selectedTags.slice(0, 1)} />
+                                {selectedTags.length > 1 && <span>+{selectedTags.length - 1}</span>}
+                            </span>
+                        ) : null}
                         {isCurrentCustomChannel ? <span className="shrink-0 rounded px-2 py-0.5 text-[var(--fs-label)] font-medium leading-none bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/25">个人</span> : null}
                         {showSelectedPrice && creditsEnabled ? <ModelPrice price={currentPrice} quote={routeQuote} compact /> : null}
                     </span>

@@ -2764,7 +2764,9 @@ func (r *dramaRun) createTaskWith(job *model.DramaJob, choice DramaModelChoice, 
 		step, _ := input["dramaTextStep"].(string)
 		delete(input, "dramaTextStep")
 		var routeErr error
-		choice, managed, routeErr = dramaRoute(r.s.repo, step, choice)
+		var level string
+		choice, managed, routeErr = dramaRoute(r.s.repo, step, choice, &level)
+		applyWorkflowLevel(input, level)
 		if routeErr != nil {
 			return nil, routeErr
 		}

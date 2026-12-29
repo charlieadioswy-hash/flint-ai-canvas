@@ -1,3 +1,6 @@
+import { useCreationAgentModels } from "@/hooks/use-creation-agent-models";
+import { useEffectiveConfig } from "@/stores/use-config-store";
+import { ModelPicker } from "@/components/model-picker";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { useTranslation } from "react-i18next";
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
@@ -29,6 +32,12 @@ export function CreationAgentEntry({ active = true, showSources = false }: { act
     const { message } = App.useApp();
     const hydrated = useCanvasStore((s) => s.hydrated);
     const userIdAtRender = useUserStore((s) => s.user?.id);
+    const config = useEffectiveConfig();
+    const {models,preferred,issue} = useCreationAgentModels(config,active,userIdAtRender);
+    const [picked,setPicked]=useState("");
+    const model = picked || preferred;
+    const modelIssue = issue || (picked && !models.includes(picked) ? "原模型已不可用，请重新选择" : "");
+
     const canUseSkills = useSkillLibraryAccess();
     const showSkills = canUseSkills || (!userIdAtRender && !workspaceTeamId);
     const [busy, setBusy] = useState(false);
@@ -145,6 +154,7 @@ export function CreationAgentEntry({ active = true, showSources = false }: { act
             return;
         }
         if (!active || !text.trim() || loadingAsset || userIdAtRender !== useUserStore.getState().user?.id) return;
+        if(modelIssue || !model){message.warning(modelIssue || "请选择思考模型");return;}
         const prompt = style ? `${text.trim()}\n\n${style.title}\n${style.prompt}` : text.trim();
         if (prompt.length > AGENT_PROMPT_MAX_CHARS) {
             message.warning("加入所选画风后超出字数限制，请精简创作需求");
@@ -163,7 +173,7 @@ export function CreationAgentEntry({ active = true, showSources = false }: { act
                 created.current = { id, userId };
             }
             if (useUserStore.getState().user?.id !== userId) return;
-            queueCanvasAgentEntry(created.current.id, { text: prompt, files: files.map(({ id, file }) => ({ id, file })), skillIds: canUseSkills ? selected : [], autoSubmit: true });
+            queueCanvasAgentEntry(created.current.id, { model,text: prompt, files: files.map(({ id, file }) => ({ id, file })), skillIds: canUseSkills ? selected : [], autoSubmit: true });
             navigate(workspacePath(`/canvas/${encodeURIComponent(created.current.id)}?agent=1`), { state: canvasDraftNavigationState(created.current.id) });
             return;
         } catch (cause) {
@@ -341,8 +351,11 @@ export function CreationAgentEntry({ active = true, showSources = false }: { act
                     <FolderOpen />
                     资产
                 </button>
+                {userIdAtRender && <div className="cae-thinking" role="group" aria-label="思考模型">
+                    <ModelPicker showSelectedTags config={config} value={models.includes(model)?model:""} capability="text" modelFilter={m=>models.includes(m)} onChange={setPicked} disabled={busy||!models.length} placeholder={modelIssue||"选择思考模型"} variant="creation" fullWidth showSelectedPrice={false} showOptionPrices />
+                </div>}
                 <span className="cae-hint">Enter 发送 · Shift + Enter 换行</span>
-                <button type="button" className="cae-send" title="发送到新画布" aria-label="发送给 Agent" disabled={!text.trim() || busy || loadingAsset || (!hydrated && !!userIdAtRender)} onClick={() => void start()}>
+                <button type="button" className="cae-send" title="发送到新画布" aria-label="发送给 Agent" disabled={!!modelIssue || !text.trim() || busy || loadingAsset || (!hydrated && !!userIdAtRender)} onClick={() => void start()}>
                     {busy ? <LoaderCircle className="animate-spin" /> : <ArrowUp />}
                 </button>
             </div>

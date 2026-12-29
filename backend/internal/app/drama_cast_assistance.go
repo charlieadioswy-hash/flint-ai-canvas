@@ -157,8 +157,9 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	if req.Purpose == "voice_sample" && (cast.Kind != "character" || cast.ParentID != "") {
 		return blocked("声音只能绑定到角色本体，造型沿用本体声音")
 	}
+	level := ThinkingLevelOff
 	if req.Purpose != "voice_sample" {
-		req.Model, _, err = dramaRoute(repo, req.Purpose, req.Model)
+		req.Model, _, err = dramaRoute(repo, req.Purpose, req.Model, &level)
 		if err != nil {
 			return plan, err
 		}
@@ -216,7 +217,7 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	}
 	input := map[string]any{"mode": mode, "prompt": prompt, "config": config, "metadata": metadata}
 	if mode == "text" {
-		input["textOptions"] = map[string]any{"thinkingLevel": ThinkingLevelOff}
+		input["textOptions"] = map[string]any{"thinkingLevel": level}
 	}
 	if req.Purpose == "image_prompt" {
 		resource, err := repo.ResourceForUser(userID, req.SourceResourceID)

@@ -26,9 +26,9 @@ export function modelSupportsImageInspection(config: AiConfig, model: string) {
 }
 
 /** 图片复现必须在真正支持图片输入的文本模型上运行。 */
-export function selectImageInspectionModel(config: AiConfig, preferredModel: string) {
+export function selectImageInspectionModel(config: AiConfig, preferredModel: string, allowed?: string[]) {
     const textModels = selectableModelsByCapability(config, "text");
-    const canCloudAgentUse = (model: string) => resolveModelChannel(config, model).scope === "system" && modelSupportsImageInspection(config, model);
+    const canCloudAgentUse = (model: string) => (!allowed || allowed.includes(model)) && resolveModelChannel(config, model).scope === "system" && modelSupportsImageInspection(config, model);
     if (preferredModel && canCloudAgentUse(preferredModel)) return preferredModel;
     return textModels.find(canCloudAgentUse) || "";
 }

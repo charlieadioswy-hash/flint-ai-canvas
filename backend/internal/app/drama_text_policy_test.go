@@ -16,12 +16,13 @@ func TestDramaTextRoutingPolicy(t *testing.T) {
 	for _, step := range dramaTextSteps {
 		routes[step.Key] = DramaTextRoute{Enabled: true, ChannelID: "channel", ModelKey: "text-test"}
 	}
+	routes["split"] = DramaTextRoute{Enabled: true, ChannelID: "channel", ModelKey: "text-test", ThinkingLevel: "medium"}
 	routes["plan"] = DramaTextRoute{}
 	if _, err := s.AdminDramaText(admin, &routes); err != nil {
 		t.Fatal(err)
 	}
 	req.Model = DramaModelChoice{ChannelID: "old", ModelKey: "old"}
-	if _, _, err := dramaRoute(s.repo, "plan", req.Model); err == nil {
+	if _, _, err := dramaRoute(s.repo, "plan", req.Model, new(string)); err == nil {
 		t.Fatal("disabled step allowed")
 	}
 	if _, err := s.AdminDramaText(admin, nil); err != nil {
@@ -37,12 +38,16 @@ func TestDramaTextRoutingPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 	var input struct {
-		Config struct {
+		TextOptions map[string]any `json:"textOptions"`
+		Config      struct {
 			ChannelID string `json:"channelId"`
 		} `json:"config"`
 	}
 	if err := json.Unmarshal([]byte(stored.InputJSON), &input); err != nil {
 		t.Fatal(err)
+	}
+	if input.TextOptions["thinkingLevel"] != "medium" {
+		t.Fatalf("wrong thinking: %v", input.TextOptions)
 	}
 	if input.Config.ChannelID != "channel" || stored.Model != "text-test" {
 		t.Fatalf("wrong route: %s (%s)", input.Config.ChannelID, stored.Model)

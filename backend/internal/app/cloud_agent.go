@@ -645,7 +645,11 @@ func (s *Service) CreateCloudAgentRun(userID string, req CloudAgentRequest, pare
 	if err != nil {
 		return nil, err
 	}
-	system, policy, err := compileScopedAgentPolicies(&available, req, appearance.Canvas.AgentName, "", profile, creativeAnchor)
+	policyRequest := req
+	if err := s.applyCanvasAgentModels(&policyRequest); err != nil {
+		return nil, err
+	}
+	system, policy, err := compileScopedAgentPolicies(&available, policyRequest, appearance.Canvas.AgentName, "", profile, creativeAnchor)
 	if err != nil {
 		return nil, err
 	}

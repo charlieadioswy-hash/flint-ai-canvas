@@ -17,7 +17,7 @@ function draft(text = "雨夜的街道，镜头缓慢推进") {
 }
 
 test("同账号同画布一次取走草稿，保留交接身份与File引用并快照数组", () => {
-    const input = draft();
+    const input = { ...draft(), model: "channel::chosen" };
     const file = input.files[0].file;
     queueCanvasAgentEntry("canvas-once", input);
     input.text = "排队后修改的原输入";
@@ -26,6 +26,7 @@ test("同账号同画布一次取走草稿，保留交接身份与File引用并�
 
     const handoff = takeCanvasAgentEntry("canvas-once");
     expect(handoff).toMatchObject({ canvasId: "canvas-once", scope: "scope-a", userId: "user-a", text: "雨夜的街道，镜头缓慢推进", skillIds: ["skill-storyboard"] });
+    expect(handoff?.model).toBe("channel::chosen");
     expect(handoff?.files).toHaveLength(1);
     expect(handoff?.files[0].file).toBe(file);
     expect(takeCanvasAgentEntry("canvas-once")).toBeNull();

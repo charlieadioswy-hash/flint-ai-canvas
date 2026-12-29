@@ -121,7 +121,7 @@ import { canvasCloudAgentConversation, cloudAgentFollowDecision } from "@/lib/ca
 import { resolveCloudAgentModel } from "@/lib/canvas/cloud-agent-model-restore";
 import { modelCapabilityConfigFor } from "@/lib/model-capabilities";
 import { LEGACY_TEXT_THINKING_CONFIG } from "@/lib/text-thinking";
-import { logicalModelIDForConfig, modelDisplayName, modelOptionName, resolveModelRequestConfig, selectableModelsByCapability, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
+import { logicalModelIDForConfig, modelDisplayName, modelOptionName, resolveModelRequestConfig, useConfigStore, useEffectiveConfig } from "@/stores/use-config-store";
 import { modelSupportsImageInspection, selectImageInspectionModel } from "@/lib/canvas/image-to-previs-agent";
 import { useActiveTheme } from "@/stores/canvas/use-canvas-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
@@ -141,7 +141,7 @@ import { CanvasCloudAgentSettings, agentPermissionLabel, type AgentContextKey, t
 import { AgentOutboxTray, type AgentOutboxPrimaryAction } from "./canvas-cloud-agent-outbox";
 import { useAgentPanelLayout } from "./use-agent-panel-layout";
 import { useAgentPanelDock } from "./use-agent-panel-dock";
-import { isDirectSystemModel, modelChannelLabel } from "@/lib/model-picker-groups";
+import { useCreationAgentModels } from "@/hooks/use-creation-agent-models";
 import { useAgentReasoningPreference } from "./use-agent-reasoning-preference";
 import "./canvas-cloud-agent.css";
 import { appendAgentError, appendUniqueMessage, applyAgentEvent, positiveNumber, type ApprovalState } from "./canvas-cloud-agent-events";
@@ -330,7 +330,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     const [skills, setSkills] = useState<Skill[]>([]);
     // 读到技能库后才允许剔除失效技能；读失败保留已选。
     const [skillCatalogReady, setSkillCatalogReady] = useState(false);
-    const entrySend = useRef<{ canvas: string; conversation: string; text: string; ids: string[]; skills: string[]; scope: string } | null>(null);
+    const entrySend = useRef<{ model?: string; canvas: string; conversation: string; text: string; ids: string[]; skills: string[]; scope: string } | null>(null);
     const [selectedSkillIds, setSelectedSkillIds] = useState<string[]>([]);
     const [marketSkills, setMarketSkills] = useState<Skill[]>([]);
     const [skillSearch, setSkillSearch] = useState("");
@@ -549,23 +549,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     cloudLiveState.current = { activeConversationId, run, prompt, messages, busy, running, approvalSubmitting, canvasId, pendingHydrated, outboxCount: outbox.items.length };
     const canvasCloudConversation = useMemo(() => canvasCloudAgentConversation(conversations, canvasId, canvasAgent?.runId), [conversations, canvasId, canvasAgent?.runId]);
     const canvasCloudConversationIsCurrent = Boolean(canvasCloudConversation && (canvasCloudConversation.id === activeConversationId || cloudAgentConversationServerId(canvasCloudConversation) === run?.conversationId));
-    const restoredModelResolution = useMemo(() => (restoredModel ? resolveCloudAgentModel(restoredModel, selectableModelsByCapability(config, "text")) : null), [config, restoredModel]);
-    const modelRestoreError = restoredModelResolution?.problem === "ambiguous" ? "原会话模型对应多个渠道，请先手动选择模型后继续。" : restoredModelResolution?.problem === "unavailable" ? "原会话模型当前不可用，请先手动选择模型后继续。" : "";
-    const wangsuModel = useMemo(
-        () =>
-            selectableModelsByCapability(config, "text").find((model) => {
-                if (!isDirectSystemModel(config, model)) return false;
-                const label = modelChannelLabel(config, model);
-                return /网宿|wangsu/i.test(label) && /gpt[- ]?6\.3(?!\d)/i.test([label, modelDisplayName(config, model), modelOptionName(model)].join(" "));
-            }),
-        [config],
-    );
-    const selectedModel = useMemo(() => {
-        if (restoredModelResolution) return restoredModelResolution.model;
-        const textModels = selectableModelsByCapability(config, "text");
-        const preferred = config.textModel || config.model || "";
-        return textModels.includes(preferred) ? preferred : wangsuModel || textModels[0] || "";
-    }, [config, restoredModelResolution, wangsuModel]);
+    const agentModels = useCreationAgentModels(config, !!canvasId, userId);
+    const restoredModelResolution = useMemo(() => restoredModel ? resolveCloudAgentModel(restoredModel, agentModels.models) : null, [agentModels.models, restoredModel]);
+    const modelRestoreError = agentModels.issue || (restoredModelResolution?.problem ? "原会话模型当前不可用，请先手动选择模型后继续。" : "");
+    const selectedModel = restoredModelResolution ? restoredModelResolution.model : agentModels.preferred;
     const thinking = useMemo(() => modelCapabilityConfigFor(config, selectedModel).text?.thinking || LEGACY_TEXT_THINKING_CONFIG, [config, selectedModel]);
     const [reasoningMode, setReasoningMode] = useAgentReasoningPreference(userId, selectedModel, thinking);
     const browsingSkills = canUseSkills && open && (skillsOpen || view === "settings");
@@ -819,6 +806,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
             const draft = prefillRequest.entryDraft;
             consumeDraftAttachments();
             newConversation();
+            if (draft.model) setRestoredModel(draft.model);
             const skillsForEntry = hasSkillLibraryAccess() ? draft.skillIds : [];
             setSelectedSkillIds(skillsForEntry);
             const inserted = addComposerFiles(draft.files.map((item) => item.file)) || [];
@@ -829,7 +817,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
             });
             setPrompt(text);
             if (draft.autoSubmit && inserted.length === draft.files.length && inserted.every((item) => item.nodeId) && skillsForEntry.length === draft.skillIds.length) {
-                entrySend.current = { canvas: canvasId, conversation: currentScope.current, text, ids: inserted.map((item) => item.nodeId), skills: skillsForEntry, scope: accountScope };
+                entrySend.current = { model: draft.model, canvas: canvasId, conversation: currentScope.current, text, ids: inserted.map((item) => item.nodeId), skills: skillsForEntry, scope: accountScope };
             }
             prefilledSubmissionRef.current = null;
             setView("chat");
@@ -1860,7 +1848,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
         let bubbleId: string | undefined;
         const settings = outboxItem ? outboxItem.settings : currentRunSettings();
         try {
-            const effectiveModel = options?.requiresVision ? selectImageInspectionModel(config, settings.model) : settings.model;
+            const effectiveModel = options?.requiresVision ? selectImageInspectionModel(config, settings.model, agentModels.models) : settings.model;
             if (options?.requiresVision && !effectiveModel) throw new Error("当前没有配置支持图片输入的文本模型，请在模型能力设置中为一个文本模型开启图片输入后重试");
             const pending = pendingSubmission.current;
             // 目录已读到就以技能库为准，防止刷新与发送之间带出失效 ID。
@@ -2310,7 +2298,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
     };
 
     const setModel = (model: string) => {
-        setRestoredModel(null);
+        setRestoredModel(model);
         updateConfig("textModel", model);
         updateConfig("model", model);
     };
@@ -2670,7 +2658,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
         setLongTextOffer(null);
     };
     const visionMissing = composerAttachments.some((item) => item.kind === "image") && Boolean(selectedModel) && !modelSupportsImageInspection(config, selectedModel);
-    const visionCandidate = visionMissing ? selectImageInspectionModel(config, selectedModel) : "";
+    const visionCandidate = visionMissing ? selectImageInspectionModel(config, selectedModel, agentModels.models) : "";
     const contextBar =
         pageContext || visionMissing || longTextVisible || (running && run && !sameAgentRequestTarget({ canvasId, pageContext }, run)) ? (
             <>
@@ -2834,7 +2822,8 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
             entrySend.current = null;
             return;
         }
-        if (pending.conversation !== activeConversationId) return;
+        if (pending.conversation !== activeConversationId || agentModels.loading) return;
+        if(pending.model && pending.model !== selectedModel){entrySend.current=null;return;}
         if (
             prompt !== pending.text ||
             pending.ids.length !== draftAttachments.length ||
@@ -3059,6 +3048,7 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                                         theme={theme}
                                         config={config}
                                         selectedModel={selectedModel}
+                                        allowedModels={agentModels.models}
                                         permissionMode={permissionMode}
                                         contextScope={contextScope}
                                         nodeCount={canvasId ? nodeCount : null}
@@ -3372,9 +3362,10 @@ export const CanvasCloudAgentPanel = memo(function CanvasCloudAgentPanel({ hidde
                                         includeAssetLibrary={false}
                                         submitAccessory={
                                             <>
-                                                <ModelPicker
+                                                <ModelPicker showSelectedTags
                                                     config={config}
                                                     value={selectedModel}
+                                                    modelFilter={m=>agentModels.models.includes(m)}
                                                     capability="text"
                                                     onChange={setModel}
                                                     variant="creation"
