@@ -3,8 +3,7 @@ import { App, Tooltip } from "antd";
 import { ArrowUp, Info, Plus, X, Zap } from "lucide-react";
 import { selectableModelsByCapability, type AiConfig } from "@/stores/use-config-store";
 import { modelCompatibilityError } from "@/lib/model-selection";
-import { LockedThinkingControl } from "@/components/locked-thinking-control";
-import { motionThinkingConfig } from "./motion-defaults";
+import { MotionModelPicker } from "./motion-model-picker";
 import { MotionFormatPicker } from "./motion-format-picker";
 import type { FilmRatio } from "./motion-format";
 import type { MotionProject } from "./motion-project";
@@ -23,10 +22,11 @@ type Props = {
     busy: boolean;
     config: AiConfig;
     choice: string;
+    setChoice: (value: string) => void;
     onSend: (edit: MotionEdit) => void;
 };
 
-export function MotionComposer({ item, busy, config, choice, onSend }: Props) {
+export function MotionComposer({ item, busy, config, choice, setChoice, onSend }: Props) {
     const { message } = App.useApp();
     const input = useRef<HTMLInputElement>(null);
     const [text, setText] = useState("");
@@ -107,12 +107,8 @@ export function MotionComposer({ item, busy, config, choice, onSend }: Props) {
                 placeholder="一句话描述你的需求或创意，让 Agent 帮你调整视频"
             />
             <div className="fm-row">
-                {model ? (
-                    <LockedThinkingControl thinking={motionThinkingConfig(config, model)} open={panel === "effort"} onOpenChange={(open) => setPanel(open ? "effort" : "")} disabled={busy} />
-                ) : (
-                    <small>{files.length ? "无可用模型" : "本机编辑"}</small>
-                )}
                 <MotionFormatPicker open={panel} setOpen={setPanel} {...{ ratio, setRatio, seconds, setSeconds, auto, setAuto, busy }} />
+                {model ? <MotionModelPicker config={config} model={model} referenceCount={files.length} busy={busy} onChange={setChoice} /> : <small>{files.length ? "无可用模型" : "本机编辑"}</small>}
                 <div className="fm-spacer" />
                 <Tooltip title={billing}>
                     <button className="fm-billing" aria-label={billing}>

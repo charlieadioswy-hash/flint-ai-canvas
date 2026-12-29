@@ -767,3 +767,19 @@
         flex-wrap: wrap;
     }
 }
+
+.fm-row .fm-model {
+    min-width: 0;
+    max-width: min(100%, 254px);
+}
+.fm-row .fm-model .canvas-composer-model-picker {
+    width: max-content;
+    max-width: 100%;
+    min-width: 0;
+    height: 32px;
+    gap: 7px;
+    padding-inline: 10px;
+    border-radius: 16px;
+    background: color-mix(in srgb, currentColor 7%, transparent);
+    font-size: 12px;
+}

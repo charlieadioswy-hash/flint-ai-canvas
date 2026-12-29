@@ -114,9 +114,9 @@ export function ScreenRefinementReview({
     const [localDraft, setLocalDraft] = useState<ScreenRefinementDraft>();
     const promptId = useId();
     const running = run?.status === "running";
-    const plan = run?.status === "awaiting-prompt" ? run.plan : undefined;
+    const plan = !free && run?.status === "awaiting-prompt" ? run.plan : undefined;
     const lastRound = run?.rounds.at(-1);
-    const savedPrompt = screenRefinementPrompt(run);
+    const savedPrompt = free ? "" : screenRefinementPrompt(run);
     const pending = session && draftKey ? session.drafts[draftKey] : localDraft;
     const current = pending && pending.runId === run?.id && pending.round === lastRound?.round && pending.source === savedPrompt ? pending : undefined;
     const prompt = current?.prompt ?? savedPrompt;
@@ -199,7 +199,7 @@ export function ScreenRefinementReview({
                         options={[...(onFreeChange ? [{ label: "自由精修", value: "free" }] : []), { label: "细节精修", value: "detail" }, { label: "画面调整", value: "composition" }]}
                     />
                     {free ? (
-                        <p>只使用选中图片和你的提示词，保留模型输出的原始分辨率，交付时再适配屏幕。</p>
+                        <p>自由精修仅使用选中底图和本次提示词，保留模型输出的原始分辨率，交付时再适配屏幕。</p>
                     ) : (
                         <p>
                             {maskOnly && "蒙版只限定显示范围和开孔，屏内装饰框可以移除。"}

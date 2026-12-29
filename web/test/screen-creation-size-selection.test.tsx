@@ -168,7 +168,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
-    test("从制作页切换草稿再返回，同一底图的精修手稿和模式独立保留", async () => {
+    test("从制作页切换草稿再返回，同一底图的自由精修手稿独立保留", async () => {
         const [{ default: ScreenCreationPage }, { createCanvasNode }, { CanvasNodeType }, storage, workflow, { useCanvasStore }, sync, ready, refinementTask] = await Promise.all([
             import("../src/pages/screen-creation/index"),
             import("../src/lib/canvas/canvas-project-domain"),
@@ -238,19 +238,16 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                     </QueryClientProvider>,
                 ),
             );
-            expect(field().value).toBe("柔光");
+            expect(field().value).toBe("");
             await write("暖光只照左边");
-            await act(async () => composition().click());
-            await changeDraft(fork);
-            expect(field().value).toBe("柔光");
             expect(composition().checked).toBe(false);
+            await changeDraft(fork);
+            expect(field().value).toBe("");
             await write("从右侧打冷光");
             await changeDraft("main");
             expect(field().value).toBe("暖光只照左边");
-            expect(composition().checked).toBe(true);
             await changeDraft(fork);
             expect(field().value).toBe("从右侧打冷光");
-            expect(composition().checked).toBe(false);
         } finally {
             await act(async () => root.unmount());
             client.clear();
@@ -380,6 +377,8 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
             });
             useCanvasStore.setState({ projects: [persisted] });
             await withScreen(path, async (screen) => {
+                expect(screen().refinement?.free).toBe(true);
+                await act(async () => screen().refinement!.onFreeChange!(false));
                 expect(screen().refinement?.run).toMatchObject({ status: "awaiting-prompt", plan, rounds: [] });
                 await act(async () => screen().refinement?.onResume());
                 await act(async () => screen().refinement?.onStart(selection));
@@ -1534,7 +1533,12 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
                 const latest = screen().results.find((item) => item.id === agent().refiner.versionId)!;
                 expect(latest.storageKey).toBe("resource:refined-" + edit.mock.calls[1][2].id);
                 await act(async () => screen().openCanvas());
-                expect(useCanvasStore.getState().openProject(id)?.nodes.filter((node) => node.metadata?.storageKey === latest.storageKey)).toHaveLength(1);
+                expect(
+                    useCanvasStore
+                        .getState()
+                        .openProject(id)
+                        ?.nodes.filter((node) => node.metadata?.storageKey === latest.storageKey),
+                ).toHaveLength(1);
             });
             await withScreen(path, async (screen) => {
                 expect(screen().agent!.refiner.model).toBe(editor);

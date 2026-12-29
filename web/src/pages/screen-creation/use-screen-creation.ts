@@ -682,11 +682,9 @@ export function useScreenCreation(): ScreenStudioProps {
         const candidates = screenPromptOptimizationChoices(baseConfig);
         if (!agentMode) return candidates;
         if (!policy?.enabled) return [];
-        return candidates.filter(model => policy.allowed.includes(model));
+        return candidates.filter((model) => policy.allowed.includes(model));
     }, [baseConfig, isGenerationStep, agentMode, policy]);
-    const promptTextModel = agentMode
-        ? [savedTextModel, policy?.default, baseConfig.textModel].find(model => model && textChoices.includes(model)) || textChoices[0] || ""
-        : savedTextModel;
+    const promptTextModel = agentMode ? [savedTextModel, policy?.default, baseConfig.textModel].find((model) => model && textChoices.includes(model)) || textChoices[0] || "" : savedTextModel;
     const policyIssue = !agentMode ? undefined : policyQuery.isError ? "模型列表读取失败，请刷新重试" : !policy ? "正在读取可用模型…" : !policy.enabled ? "管理员已关闭异形屏 Agent 对话" : !textChoices.length ? "暂无已开放的文本模型" : undefined;
     const textRequirements = creativeReferences.length ? screenPromptOptimizationRequirements(creativeReferences.length) : undefined;
     // Once the editor has applied an optimization, later edits are the user's final copy.
@@ -1185,8 +1183,8 @@ export function useScreenCreation(): ScreenStudioProps {
     const baseModel = refinementDraft?.model;
     const runningRefinement = refinementRun?.status === "running";
     const retryRun = screenRefinementRegistrationRetry(refinementRun);
-    const modeKey = JSON.stringify([canvasId, draftKey.current, refinementBase?.id]);
-    const freeRefinement = runningRefinement ? refinementRun.referenceMode === "free" : chatting ? !retryRun : (freeModes[modeKey] ?? (!retryRun && refinementRun?.status !== "awaiting-prompt"));
+    const modeKey = JSON.stringify([canvasId, draftKey.current, refinementSource?.id]);
+    const freeRefinement = runningRefinement ? refinementRun.referenceMode === "free" : chatting ? !retryRun : (freeModes[modeKey] ?? !retryRun);
     const freeInput = runningRefinement ? refinementRun.base : refinementSource;
     const freeModels = useMemo(
         () => (freeRefinement && freeInput && refinementFrame ? freeScreenModels(baseConfig, { width: freeInput.width || refinementFrame.width, height: freeInput.height || refinementFrame.height }, freeInput.bytes || 0) : []),
@@ -1304,7 +1302,7 @@ export function useScreenCreation(): ScreenStudioProps {
         const startedAt = new Date().toISOString();
         setOperation(conversation ? { kind: "prepare", startedAt, size: refinementSize } : { kind: "refine" });
         setError("");
-        setStatusText(ending ? "正在保存精修进度…" : selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、屏幕结构与创作要求…");
+        setStatusText(ending ? "正在保存精修进度…" : freeRefinement && selection?.action === "submit" ? "正在提交选中底图和本次精修提示词…" : selection?.action === "start" ? "正在生成精修提示词…" : "正在检查底图、屏幕结构与创作要求…");
         let activeRun: ScreenRefinementRun | undefined;
         const saveCheckpoint = async (previous: ScreenRefinementRun | undefined, next: ScreenRefinementRun) => {
             session.assertActive();
@@ -1405,10 +1403,11 @@ export function useScreenCreation(): ScreenStudioProps {
                     activeRun = current;
                 }
             }
-            const authored = screenWizardStructuredPrompt(savedDraft.fields);
+            const freeEdit = activeRun!.referenceMode === "free";
+            const authored = freeEdit ? "" : screenWizardStructuredPrompt(savedDraft.fields);
             // Legacy review operations can already be submitted with the authored draft in their request body.
-            const edited = activeRun!.manual ? savedSnapshot.prompt.trim() || screenWizardPrompt(savedDraft.fields) : screenWizardPrompt(savedDraft.fields);
-            const negative = activeRun!.manual ? savedSnapshot.negativePrompt?.trim() : undefined;
+            const edited = freeEdit ? "" : activeRun!.manual ? savedSnapshot.prompt.trim() || screenWizardPrompt(savedDraft.fields) : screenWizardPrompt(savedDraft.fields);
+            const negative = !freeEdit && activeRun!.manual ? savedSnapshot.negativePrompt?.trim() : undefined;
             const brief = [authored, edited !== authored && `Final creative prompt:\n${edited}`, negative && `Negative prompt used for the base image:\n${negative}`].filter(Boolean).join("\n\n");
             const completed = await runScreenRefinement(
                 baseConfig,
@@ -1417,7 +1416,7 @@ export function useScreenCreation(): ScreenStudioProps {
                     baseVersionId: baseId,
                     brief,
                     ...savedStructure,
-                    subject: screenRefinementSubject(savedDraft, !activeRun!.referenceMode),
+                    subject: freeEdit ? undefined : screenRefinementSubject(savedDraft, !activeRun!.referenceMode),
                     frame: refinementFrame,
                 },
                 activeRun!,

@@ -41,10 +41,10 @@ export function motionFrameSize(profile: ImageCapabilityConfig, ratio = "16:9"):
               });
 }
 
-export function motionDefaults(config: AiConfig, referenceCount: number, ratio = "16:9") {
+export function motionDefaults(config: AiConfig, referenceCount: number, ratio = "16:9", choice = "") {
     const input = { imageCount: referenceCount, textCount: 1, characterCount: 0, audioCount: 0, videoCount: 0 };
     const texts = selectableModelsByCapability(config, "text").filter((m) => !modelCompatibilityError(config, m, { capability: "text", input }));
-    const model = texts.includes(config.textModel) ? config.textModel : texts[0];
+    const model = texts.includes(choice) ? choice : texts.includes(config.textModel) ? config.textModel : texts[0];
     const images = selectableModelsByCapability(config, "image").filter((m) => {
         const profile = modelCapabilityConfigFor(config, m).image;
         const size = profile && motionFrameSize(profile, ratio);

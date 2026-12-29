@@ -45,7 +45,7 @@ export function ScreenCreationWorkspace(props: ScreenStudioProps) {
     }, [step]);
     const disabled = busy || uploading || loading || loadFailed;
     const item = props.results.find((r) => r.id === props.selectedResultId);
-    const refinement = step === 5 && props.refinement ? { ...props.refinement, draftKey: JSON.stringify([props.activeDraft, item?.refinementBaseId || item?.id]) } : undefined;
+    const refinement = step === 5 && props.refinement ? { ...props.refinement, draftKey: JSON.stringify([props.activeDraft, item?.id]) } : undefined;
     const baseVersionCount = props.results.filter((result) => !result.refinementBaseId).length;
     const isRefinement = item?.refinementRound !== undefined;
     const canPackage = !!item?.snapshot?.draft.uv && (!isRefinement || item.refinementOutcome === "accepted");

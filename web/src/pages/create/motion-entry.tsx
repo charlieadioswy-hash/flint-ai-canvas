@@ -3,8 +3,8 @@ import { useLocation, useNavigate } from "react-router";
 import { App, Popover } from "antd";
 import { ArrowUp, Plus, X, LoaderCircle, Megaphone, BookOpen, Zap, Info } from "lucide-react";
 import type { AiConfig } from "@/stores/use-config-store";
-import { motionDefaults, motionThinkingConfig } from "./motion-defaults";
-import { LockedThinkingControl } from "@/components/locked-thinking-control";
+import { motionDefaults } from "./motion-defaults";
+import { MotionModelPicker } from "./motion-model-picker";
 import { motionScope, saveProject, beginMotion } from "./motion-project";
 import { motionLabels, type MotionKind } from "./motion-plan";
 import { formatPlan, type FilmRatio } from "./motion-format";
@@ -21,8 +21,7 @@ export function MotionEntry({ active, onLogin, config }: { active: boolean; onLo
     const [urls, setUrls] = useState<string[]>([]);
     const [busy, setBusy] = useState(false);
     const [panel, setPanel] = useState("");
-    const open = panel === "effort";
-    const setOpen = (v: boolean) => setPanel(v ? "effort" : "");
+    const [choice, setChoice] = useState("");
     const [ratio, setRatio] = useState<FilmRatio>("16:9");
     const [auto, setAuto] = useState(true);
     const [seconds, setSeconds] = useState(15);
@@ -33,11 +32,11 @@ export function MotionEntry({ active, onLogin, config }: { active: boolean; onLo
     const area = useRef<HTMLTextAreaElement>(null);
     const lock = useRef(false);
     const live = useRef(false);
-    const { model, imageModel, review } = active ? motionDefaults(config, files.length, ratio) : {};
+    const { model, imageModel, review } = active ? motionDefaults(config, files.length, ratio, choice) : {};
     const cost = `素材将上传，按渠道计费：1 次策划、3 张独立分镜${review ? "、1 次视觉检查" : ""}。不调用视频模型。`;
     useEffect(() => {
         live.current = active;
-        if (!active) setOpen(false);
+        if (!active) setPanel("");
         if (active) area.current?.focus({ preventScroll: true });
         return () => {
             live.current = false;
@@ -69,7 +68,7 @@ export function MotionEntry({ active, onLogin, config }: { active: boolean; onLo
         }
         lock.current = true;
         setBusy(true);
-        setOpen(false);
+        setPanel("");
         try {
             const { localMotionPlan, localSciencePlan } = await import("./motion-plan");
             const id = crypto.randomUUID();
@@ -190,8 +189,8 @@ export function MotionEntry({ active, onLogin, config }: { active: boolean; onLo
                 }}
             />
             <div className="fm-row">
-                {model && <LockedThinkingControl thinking={motionThinkingConfig(config, model)} open={open} onOpenChange={setOpen} disabled={busy} />}
                 <MotionFormatPicker open={panel} setOpen={setPanel} {...{ ratio, setRatio, auto, setAuto, seconds, setSeconds, busy }} />
+                {active && <MotionModelPicker config={config} model={model || ""} referenceCount={files.length} busy={busy} onChange={setChoice} />}
                 <Popover trigger={["click", "hover", "focus"]} content={<div className="fm-cost-copy">{cost}</div>}>
                     <button type="button" className="fm-cost" aria-label={cost}>
                         <Zap size={14} />

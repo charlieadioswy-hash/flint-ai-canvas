@@ -211,6 +211,34 @@ test.each([false, true])("首次可手写精修提示词并切换画面调整，
     expect(submissions.slice(1)).toEqual([textModels[1]]);
 });
 
+test("自由精修不带入旧提示词，按图片版本隔离草稿", async () => {
+    const run: ScreenRefinementRun = {
+        id: "plan",
+        base: { storageKey: "resource:base", width: 1280, height: 720 },
+        imageModel: "image",
+        textModel: "vision",
+        rounds: [],
+        status: "awaiting-prompt",
+        plan: { summary: "背景可加入暖光", editPrompt: "Increase warmth in the background." },
+    };
+    const renderEdit = (draftKey: string) =>
+        act(async () =>
+            root.render(
+                <ScreenRefinementSession>
+                    <ScreenRefinementReview config={defaultConfig} free draftKey={draftKey} models={["image"]} textModels={[]} run={run} busy={false} onStart={() => {}} onResume={() => {}} onSubmitPrompt={() => {}} />
+                </ScreenRefinementSession>,
+            ),
+        );
+    const editor = () => host.querySelector("textarea")!;
+    await renderEdit("v1");
+    expect(editor().value).toBe("");
+    await enterPrompt(editor(), "新的指令");
+    await renderEdit("v2");
+    expect(editor().value).toBe("");
+    await renderEdit("v1");
+    expect(editor().value).toBe("新的指令");
+});
+
 test("同一底图只生成一次精修提示词，每次提交后继续编辑上次提示词", async () => {
     const starts: { imageModel: string; textModel: string }[] = [];
     const submissions: { prompt: string; imageModel: string; textModel: string }[] = [];

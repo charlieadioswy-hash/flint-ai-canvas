@@ -79,7 +79,21 @@ export async function runScreenRefinement(config: AiConfig, input: ScreenRefinem
         if (!rawImage) {
             const operationId = operationID("edit", pending.round);
             rawImage = run.manual
-                ? await dependencies.edit(config, run.imageModel, { ...input, manual: run.manual, editMode: run.editMode, referenceMode: run.referenceMode, operationId, current: previous, editPrompt: pending.editPrompt }, signal)
+                ? await dependencies.edit(
+                      config,
+                      run.imageModel,
+                      {
+                          projectId: input.projectId,
+                          operationId,
+                          manual: run.manual,
+                          referenceMode: run.referenceMode,
+                          current: previous,
+                          editPrompt: pending.editPrompt,
+                          frame: input.frame,
+                          ...(run.referenceMode !== "free" && { uv: input.uv, mask: input.mask, subject: input.subject, editMode: run.editMode }),
+                      },
+                      signal,
+                  )
                 : await dependencies.recoverEdit({ projectId: input.projectId, operationId }, signal);
             if (!rawImage) {
                 // The automatic workflow saved a pending round before submitting the image request.

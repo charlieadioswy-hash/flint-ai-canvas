@@ -27,8 +27,8 @@ function Project({ id }: { id: string }) {
     const { modal, message } = App.useApp();
     const config = useEffectiveConfig();
     const models = selectableModelsByCapability(config, "text");
-    const model = models.includes(config.textModel) ? config.textModel : models[0];
     const [choice, setChoice] = useState(config.textModel);
+    const model = models.includes(choice) ? choice : models[0];
     const [item, setItem] = useState<MotionProject | null>(null);
     const [recent, setRecent] = useState<Awaited<ReturnType<typeof recentProjects>>>([]);
     useEffect(() => {
@@ -520,7 +520,7 @@ function Project({ id }: { id: string }) {
                             </button>
                         </div>
                     )}
-                    <MotionComposer key={item.updated} item={item} config={config} choice={choice} busy={busy} onSend={(edit) => void revise(item, edit.text, edit.model, { edit })} />
+                    <MotionComposer key={item.updated} item={item} config={config} choice={choice} setChoice={setChoice} busy={busy} onSend={(edit) => void revise(item, edit.text, edit.model, { edit })} />
                 </section>
             </div>
         </div>

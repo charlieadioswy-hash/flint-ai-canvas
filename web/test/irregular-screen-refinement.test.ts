@@ -260,7 +260,11 @@ test("首次手写的画面调整只出一张图，对位失败后复用原图�
 test("自由精修按原始分辨率保存，不对位和校对", async () => {
     const original = { ...asset("untouched"), width: 3072, height: 1728 };
     const result = await runScreenRefinement(config, input, { ...initial, manual: true, referenceMode: "free", textModel: "", rounds: [{ round: 1, editPrompt: "加强光影" }] }, signal, async () => {}, {
-        edit: async () => original,
+        edit: async (_config, _model, request) => {
+            expect(request.editPrompt).toBe("加强光影");
+            for (const key of ["brief", "mask", "uv", "subject", "editMode"]) expect(request).not.toHaveProperty(key);
+            return original;
+        },
         register: unexpected,
         assess: unexpected,
         recoverEdit: unexpected,
