@@ -681,27 +681,6 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                         )}
                     </div>
                 )}
-                {(agent.unavailable || reviewReplacement || retryRegistration) && (
-                    <div className="screen-agent-choice">
-                        <div className="screen-dialog-model" role="group" aria-label="文本模型">
-                            <span>文本模型</span>
-                            <ModelPicker
-                                config={agent.config}
-                                value={agent.model}
-                                capability="text"
-                                modelFilter={(entry) => agent.choices.includes(entry)}
-                                requirements={agent.requirements}
-                                disabled={blocked}
-                                onChange={agent.setModel}
-                                placeholder="文本模型"
-                                fullWidth
-                                showSelectedPrice={false}
-                                showOptionPrices
-                                variant="creation"
-                            />
-                        </div>
-                    </div>
-                )}
             </div>
             <div className="screen-dialog-dock">
                 {(error || studio.error) && <p role="alert">{error || studio.error}</p>}
@@ -765,6 +744,25 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                     onAddFiles={media.choose}
                     addMenu={media.addMenu}
                     contextBar={media.tray}
+                    left={
+                        <div className="screen-dialog-model screen-thinking-model" role="group" aria-label="思考模型">
+                            <span>思考模型</span>
+                            <ModelPicker
+                                config={agent.config}
+                                value={agent.model}
+                                capability="text"
+                                modelFilter={(entry) => agent.choices.includes(entry)}
+                                requirements={agent.requirements}
+                                disabled={blocked || !!pending || !agent.choices.length}
+                                onChange={agent.setModel}
+                                placeholder={agent.model ? "思考模型 · " + pickerModelDisplayName(agent.config, agent.model) : "暂无可用模型"}
+                                fullWidth
+                                showSelectedPrice={false}
+                                showOptionPrices
+                                variant="creation"
+                            />
+                        </div>
+                    }
                     submitAccessory={
                         showGenerate ? (
                             generateButton("生成图片")

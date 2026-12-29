@@ -173,6 +173,10 @@ func (s *Service) prepareDramaSceneSplit(repo *repository.Repository, userID, pr
 		return blocked("有文字或媒体任务正在排队、生成，请完成后重拆")
 	}
 	settings, _ := dramaEpisodeStyleSettings(parseDramaSettings(p.SettingsJSON), dramaBibleMeta{}, *episode)
+	req.Model, _, err = dramaRoute(repo, "split", req.Model)
+	if err != nil {
+		return plan, err
+	}
 	if req.Model.Empty() {
 		req.Model = settings.Models.textFor(DramaStepScript)
 	}

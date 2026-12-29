@@ -1,3 +1,5 @@
+import { useQuery } from "@tanstack/react-query";
+import { getScreenAgentModels } from "@/services/api/screen-agent-models";
 import { useRefinementModes } from "./screen-refinement-review";
 import { canonicalize } from "json-canonicalize";
 import { sha256 } from "@noble/hashes/sha256";
@@ -182,7 +184,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const draftId = useRef(canvasId);
     const project = projects.find((item) => item.id === (canvasId || draftId.current));
     const [model, setModelValue] = useState("");
-    const [promptTextModel, setPromptTextModel] = useState("");
+    const [savedTextModel, setPromptTextModel] = useState("");
     const [freeModes, setFreeModes] = useRefinementModes();
     const [refinementModel, setRefinementModel] = useState("");
     const [agentSkipped, setAgentSkipped] = useState<ScreenAgentOptionalStep[]>([]);
@@ -667,21 +669,39 @@ export function useScreenCreation(): ScreenStudioProps {
     // 对话版本要能追溯实际读过的附件。旧手稿没有来源记录时，首次使用对话生图也要读图。
     const refreshReferences = optimizedReferences ? optimizedReferences.fingerprint !== referenceFingerprint : agentMode && creativeReferences.length > 0;
     const generatedFromFields = !!optimizedReferences?.generatedPositiveHash && optimizedReferences.generatedPositiveHash === bytesToHex(sha256(prompt));
-    const textChoices = useMemo(() => (isGenerationStep || agentMode ? screenPromptOptimizationChoices(baseConfig) : []), [baseConfig, isGenerationStep, agentMode]);
+    const policyQuery = useQuery({
+        queryKey: ["screen-agent-models"],
+        queryFn: getScreenAgentModels,
+        enabled: agentMode,
+        refetchOnMount: "always",
+        retry: 1,
+    });
+    const policy = policyQuery.data;
+    const textChoices = useMemo(() => {
+        if (!isGenerationStep && !agentMode) return [];
+        const candidates = screenPromptOptimizationChoices(baseConfig);
+        if (!agentMode) return candidates;
+        if (!policy?.enabled) return [];
+        return candidates.filter(model => policy.allowed.includes(model));
+    }, [baseConfig, isGenerationStep, agentMode, policy]);
+    const promptTextModel = agentMode
+        ? [savedTextModel, policy?.default, baseConfig.textModel].find(model => model && textChoices.includes(model)) || textChoices[0] || ""
+        : savedTextModel;
+    const policyIssue = !agentMode ? undefined : policyQuery.isError ? "模型列表读取失败，请刷新重试" : !policy ? "正在读取可用模型…" : !policy.enabled ? "管理员已关闭异形屏 Agent 对话" : !textChoices.length ? "暂无已开放的文本模型" : undefined;
     const textRequirements = creativeReferences.length ? screenPromptOptimizationRequirements(creativeReferences.length) : undefined;
     // Once the editor has applied an optimization, later edits are the user's final copy.
     const editedResult = Boolean(!refreshReferences && optimizedPromptFingerprint && (fields.manualPrompt || fields.promptOverride));
     const allowTextOnlyTranslation = protocol === "liblib-image" && editedResult;
     const optimizationModel = useMemo(
         () =>
-            isGenerationStep
+            isGenerationStep && (!agentMode || !!promptTextModel)
                 ? screenPromptOptimizationModel(
                       baseConfig,
                       optimizationReferences.map(({ role }) => role),
                       promptTextModel,
                   )
                 : undefined,
-        [baseConfig, optimizationReferences, isGenerationStep, promptTextModel],
+        [baseConfig, optimizationReferences, isGenerationStep, promptTextModel, agentMode],
     );
     // Translation uses the edited text alone. Re-optimizing still requires all creative references.
     const promptModel = optimizationModel ?? (isGenerationStep && allowTextOnlyTranslation ? screenPromptOptimizationModel(baseConfig, [], promptTextModel) : undefined);
@@ -699,7 +719,7 @@ export function useScreenCreation(): ScreenStudioProps {
               : `暂无可读取${names}的文本模型。`;
     }
     const attachedOptimizationReferences = optimizationReferences.filter(({ role }) => optimizationModel?.referenceRoles.includes(role));
-    const chatModel = agentMode ? optimizationModel : undefined;
+    const chatModel = agentMode && !policyIssue ? optimizationModel : undefined;
     const submissionPrompt = (positive: string, geometry: ScreenUVGeometry | undefined = workingStructure?.geometry) => {
         if (!mask) return positive;
         // Put the concrete brief immediately after the boundary instruction in Liblib's limited prompt budget.
@@ -879,7 +899,7 @@ export function useScreenCreation(): ScreenStudioProps {
     const storedImage = (file: ScreenImage | null) => (file?.storageKey ? screenDraftImage(file) : undefined);
     const currentDraft: ScreenProjectDraft = {
         step,
-        ...(promptTextModel && (agentMode || workflow?.drafts[draftKey.current]?.textModel) ? { textModel: promptTextModel } : {}),
+        ...(savedTextModel && (agentMode || workflow?.drafts[draftKey.current]?.textModel) ? { textModel: savedTextModel } : {}),
         ...(refinementModel && { refinementModel }),
         ...(agentSkipped.length ? { agentSkipped } : {}),
         fields,
@@ -1555,7 +1575,7 @@ export function useScreenCreation(): ScreenStudioProps {
             choices: textChoices,
             requirements: textRequirements,
             attachments: attachmentNames,
-            unavailable: draftConflict ? "请先处理草稿的同步冲突" : optimizingPrompt ? "请等待提示词优化完成" : !chatModel ? (creativeReferences.length ? "请选择可读取当前参考图的文本模型。" : "请选择可用的文本模型。") : undefined,
+            unavailable: policyIssue || (draftConflict ? "请先处理草稿的同步冲突" : optimizingPrompt ? "请等待提示词优化完成" : !chatModel ? (creativeReferences.length ? "请选择可读取当前参考图的文本模型。" : "请选择可用的文本模型。") : undefined),
             send: async (message, history, signal, retry, onReceipt, context) => {
                 const session = lifetime.current;
                 if (!session?.isActive() || lock.current || !chatModel || reviewOpen || draftConflict) throw new Error("请确认当前草稿和文本模型可用。");

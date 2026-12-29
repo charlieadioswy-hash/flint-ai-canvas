@@ -762,3 +762,35 @@
         box-shadow: inset 0 0 0 1px var(--workspace-accent);
     }
 }
+
+.screen-dialog-dock .screen-thinking-model {
+    flex: 0 1 auto;
+    width: max-content;
+    max-width: 272px;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 8px;
+    margin-inline-start: 4px;
+}
+.screen-dialog-dock .screen-thinking-model > span {
+    padding: 0;
+    font-size: 12px;
+}
+.screen-dialog-dock .screen-thinking-model .canvas-composer-model-picker {
+    min-width: 0;
+    max-width: 206px;
+    height: 30px;
+    padding-inline: 10px 8px;
+    gap: 8px;
+    border-radius: 15px;
+    font-size: 12px;
+}
+@container (max-width: 310px) {
+    .screen-dialog-dock .screen-thinking-model {
+        gap: 4px;
+        margin-inline-start: 0;
+    }
+    .screen-dialog-dock .screen-thinking-model .canvas-composer-model-picker {
+        padding-inline: 6px;
+        gap: 4px;
+    }
+}

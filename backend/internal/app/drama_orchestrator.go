@@ -1832,7 +1832,7 @@ func (r *dramaRun) retryScriptShots(job *model.DramaJob, sourceTaskID string, pa
 	payload.ShotRetrySourceTaskID = sourceTaskID
 	encoded, _ := json.Marshal(payload)
 	job.PayloadJSON = string(encoded)
-	input := r.textInputWithSettings(job, "你负责重拆超时分镜。只返回指定格式的 JSON。", DramaStepScript, settings)
+	input := r.textInputWithSettings(job, "你负责重拆超时分镜。只返回指定格式的 JSON。", "duration", settings)
 	choice := settings.Models.textFor(DramaStepScript)
 	if payload.Rewrite != nil {
 		choice = payload.Rewrite.Script.Model
@@ -2739,7 +2739,7 @@ func (r *dramaRun) condenseSegmentPrompt(job *model.DramaJob, payload dramaRevis
 	if payload.Rewrite != nil {
 		modelChoice = payload.Rewrite.Prompt.Model
 	}
-	task, err := r.createTaskWith(job, modelChoice, "text", "text", production.SegmentCondensePrompt(prompt, payload.MaxChars), r.textInputWithSettings(job, production.SegmentCondenseSystemPrompt(), DramaStepPrompt, settings))
+	task, err := r.createTaskWith(job, modelChoice, "text", "text", production.SegmentCondensePrompt(prompt, payload.MaxChars), r.textInputWithSettings(job, production.SegmentCondenseSystemPrompt(), "condense", settings))
 	if err != nil {
 		job.PayloadJSON = previousPayload
 		if errors.Is(err, repository.ErrDramaBudgetInsufficient) {
@@ -2759,6 +2759,16 @@ func (r *dramaRun) metadata(job *model.DramaJob) map[string]any {
 }
 
 func (r *dramaRun) createTaskWith(job *model.DramaJob, choice DramaModelChoice, capability string, operation string, prompt string, input map[string]any) (*model.Task, error) {
+	managed := false
+	if capability == "text" {
+		step, _ := input["dramaTextStep"].(string)
+		delete(input, "dramaTextStep")
+		var routeErr error
+		choice, managed, routeErr = dramaRoute(r.s.repo, step, choice)
+		if routeErr != nil {
+			return nil, routeErr
+		}
+	}
 	if choice.Empty() {
 		return nil, fmt.Errorf("没有可用的%s模型", map[string]string{"text": "文本", "image": "图片", "video": "视频"}[capability])
 	}
@@ -2778,7 +2788,7 @@ func (r *dramaRun) createTaskWith(job *model.DramaJob, choice DramaModelChoice, 
 	}
 	task, err := submit(choice)
 	// 原模型下线或失去全部启用线路时，准入尚未创建任务或冻结积分，可改用默认文本模型。
-	if capability == "text" && errors.Is(err, errTaskModelUnavailable) {
+	if !managed && capability == "text" && errors.Is(err, errTaskModelUnavailable) {
 		options, _, lookupErr := r.s.dramaModelOptions(r.project.UserID, capability)
 		if lookupErr != nil {
 			return nil, WrapAppError(500, "读取默认文本模型失败，请稍后重试", errors.Join(err, lookupErr))
@@ -2842,9 +2852,16 @@ func (r *dramaRun) textInput(job *model.DramaJob, systemPrompt string, step stri
 }
 
 func (r *dramaRun) textInputWithSettings(job *model.DramaJob, systemPrompt string, step string, settings DramaSettings) map[string]any {
+	thinkingStep := step
+	switch step {
+	case "duration", "group":
+		thinkingStep = DramaStepScript
+	case "condense":
+		thinkingStep = DramaStepPrompt
+	}
 	return map[string]any{
-		"config":      map[string]any{"systemPrompt": systemPrompt},
-		"textOptions": map[string]any{"stream": true, "thinkingLevel": settings.TextThinking.levelFor(step)},
+		"dramaTextStep": step, "config": map[string]any{"systemPrompt": systemPrompt},
+		"textOptions": map[string]any{"stream": true, "thinkingLevel": settings.TextThinking.levelFor(thinkingStep)},
 		"metadata":    r.metadata(job),
 	}
 }
@@ -3063,7 +3080,7 @@ func (r *dramaRun) submitScript(job *model.DramaJob, reading *dramaSkillReading)
 		}
 		if scripted != nil {
 			prompt := production.StoryGroupingPrompt(scripted, dramaStoryboardDurations(settings.Storyboard, scripted, true))
-			task, err := r.createTaskWith(job, modelChoice, "text", "text", prompt, r.textInputWithSettings(job, "你按剧情给已定稿分镜分组。只返回符合指定结构的 JSON。", DramaStepScript, settings))
+			task, err := r.createTaskWith(job, modelChoice, "text", "text", prompt, r.textInputWithSettings(job, "你按剧情给已定稿分镜分组。只返回符合指定结构的 JSON。", "group", settings))
 			return task, false, err
 		}
 	} else {

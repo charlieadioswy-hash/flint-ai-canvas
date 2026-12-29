@@ -13,6 +13,67 @@ import (
 )
 
 func registerAdminSettingRoutes(r *gin.RouterGroup, svc *service.Service) {
+	screenSettings := func(admin bool) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			user, err := currentUser(c, svc)
+			if err != nil {
+				failService(c, err)
+				return
+			}
+			var update *service.ScreenModels
+			if c.Request.Method == "PUT" {
+				if err = svc.RequireAdmin(user); err != nil {
+					failService(c, err)
+					return
+				}
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10)
+				update = new(service.ScreenModels)
+				if err = c.ShouldBindJSON(update); err != nil {
+					fail(c, http.StatusBadRequest, err)
+					return
+				}
+			}
+			result, err := svc.ScreenModelSettings(user, admin, update)
+			if err != nil {
+				failService(c, err)
+				return
+			}
+			c.Header("Cache-Control", "private, no-store")
+			ok(c, result)
+		}
+	}
+	r.GET("/screen-agent/models", screenSettings(false))
+	r.GET("/admin/settings/screen-agent", screenSettings(true))
+	r.PUT("/admin/settings/screen-agent", screenSettings(true))
+	for _, method := range []string{"GET", "PUT"} {
+		r.Handle(method, "/admin/settings/drama-text", func(c *gin.Context) {
+			user, err := currentUser(c, svc)
+			if err != nil {
+				failService(c, err)
+				return
+			}
+			if err = svc.RequireAdmin(user); err != nil {
+				failService(c, err)
+				return
+			}
+			var input *service.DramaTextRoutes
+			if c.Request.Method == "PUT" {
+				c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10)
+				input = new(service.DramaTextRoutes)
+				if err = c.ShouldBindJSON(input); err != nil {
+					fail(c, http.StatusBadRequest, err)
+					return
+				}
+			}
+			result, err := svc.AdminDramaText(user, input)
+			if err != nil {
+				failService(c, err)
+				return
+			}
+			c.Header("Cache-Control", "private, no-store")
+			ok(c, result)
+		})
+	}
 	r.GET("/admin/settings/oss", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {

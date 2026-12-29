@@ -12,10 +12,12 @@ const (
 )
 
 type (
+	ScreenModels                           = app.ScreenModels
 	SaveEcommerceProjectRequest            = app.SaveEcommerceProjectRequest
 	EcommerceCreativeDirectionsRequest     = app.EcommerceCreativeDirectionsRequest
 	EcommerceStyleChoice                   = app.EcommerceStyleChoice
 	EcommerceAgentSetting                  = app.EcommerceAgentSetting
+	DramaTextRoutes                        = app.DramaTextRoutes
 	EcommerceOrchestrationSetting          = app.EcommerceOrchestrationSetting
 	EcommerceCreativeDirection             = app.EcommerceCreativeDirection
 	EcommerceCreativeDirectionsResponse    = app.EcommerceCreativeDirectionsResponse

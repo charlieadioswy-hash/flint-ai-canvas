@@ -435,6 +435,9 @@ func (s *Service) requireTaskGenerationFeatures(userID, projectID, taskType, ope
 // 显式系统渠道和用户自定义渠道请求不能被全局前台模型开关误判；
 // 它们仍分别进入系统目录校验或自定义渠道的功能、能力与安全校验。
 func (s *Service) resolveTaskModelSelection(userID string, input map[string]any, logicalModelID string, taskType string, operation string, frontendEnabled bool) (*RoutedModel, map[string]any, error) {
+	if err := s.checkScreenModel(input, logicalModelID); err != nil {
+		return nil, input, err
+	}
 	customChannelTask := taskInputUsesCustomChannel(input)
 	if frontendEnabled && !taskInputUsesSystemChannel(input) && !customChannelTask {
 		if logicalModelID == "" {

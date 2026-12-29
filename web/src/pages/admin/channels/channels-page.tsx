@@ -1,3 +1,5 @@
+import { ScreenModelDialog } from "./screen-model-dialog";
+import { DramaTextDialog } from "./drama-text-dialog";
 import { App, Button, Form, Input, InputNumber, Segmented, Spin, Switch } from "antd";
 import { AdminModal } from "@/pages/admin/ui/overlays";
 import { ChevronRight, Copy, Download, GripVertical, ListOrdered, Pencil, Plus, Power, Search, Trash2, Upload } from "lucide-react";
@@ -440,6 +442,8 @@ export default function ChannelsPage() {
                         { label: "全部模型", value: "models" },
                     ]}
                 />
+                <ScreenModelDialog autoOpen={searchParams.get("setup") === "screen-agent"} />
+                <DramaTextDialog autoOpen={searchParams.get("setup") === "drama-text"} />
                 <Button icon={<ListOrdered className="size-4" />} onClick={() => setOrderOpen(true)}>
                     前台模型排序
                 </Button>

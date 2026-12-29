@@ -146,10 +146,10 @@ function editFixture() {
     return fixture;
 }
 
-test("优化上图只触发一次精修，输入栏不常驻模型，精修不写基础草稿", async () => {
+test("优化上图只触发一次精修，输入栏常驻思考模型，精修不写基础草稿", async () => {
     const { studio, agent, render } = editFixture();
     await render();
-    expect(host.querySelector(".screen-dialog-dock .screen-dialog-model")).toBeNull();
+    expect(host.querySelectorAll('.screen-dialog-dock .screen-dialog-model[aria-label="思考模型"]')).toHaveLength(1);
     expect(host.querySelector(".screen-agent-choice strong")?.textContent).toBe("选择精修模型");
     await ask("对上面的图片优化");
     expect(agent.refiner.submit).toHaveBeenCalledTimes(1);

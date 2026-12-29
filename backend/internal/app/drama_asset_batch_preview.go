@@ -68,7 +68,10 @@ func (s *Service) PreviewDramaAssetBatch(ctx context.Context, userID, projectID 
 	if err != nil {
 		return PreviewDramaAssetBatchResult{}, err
 	}
-	choice := settings.Models.textFor(DramaStepBible)
+	choice, _, err := dramaRoute(s.repo, "batch", settings.Models.textFor(DramaStepBible))
+	if err != nil {
+		return PreviewDramaAssetBatchResult{}, err
+	}
 
 	ctx, cancel := context.WithTimeout(ctx, dramaAssetBatchTimeout)
 	defer cancel()

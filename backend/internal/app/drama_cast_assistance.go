@@ -157,6 +157,12 @@ func (s *Service) prepareDramaCastAssistance(repo *repository.Repository, userID
 	if req.Purpose == "voice_sample" && (cast.Kind != "character" || cast.ParentID != "") {
 		return blocked("声音只能绑定到角色本体，造型沿用本体声音")
 	}
+	if req.Purpose != "voice_sample" {
+		req.Model, _, err = dramaRoute(repo, req.Purpose, req.Model)
+		if err != nil {
+			return plan, err
+		}
+	}
 	if req.Model.Empty() {
 		return blocked("请先选择可用模型")
 	}
