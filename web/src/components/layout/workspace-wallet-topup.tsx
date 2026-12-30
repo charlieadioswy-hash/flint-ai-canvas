@@ -1,3 +1,4 @@
+import { packageRate } from "@/lib/credit-package";
 import { Button, Skeleton } from "antd";
 import { Check, CircleAlert, Coins, Crown, FolderOpen, Gift, HardDrive, ShieldCheck } from "lucide-react";
 import { MembershipSchedule } from "@/components/payment/membership";
@@ -70,6 +71,9 @@ function ProductCard({ product, selected, onSelect }: { product: TopupProduct; s
             <span className="wallet-topup-card-value">{topupProductValue(product)}</span>
             <span className="wallet-topup-card-foot">
                 <span className="wallet-topup-card-meta">
+                    {product.kind === "credits" && product.currency === "CNY" && product.amountFen > 0 && (
+                        <span className="wallet-topup-chip">¥1 ≈ {packageRate(product.amountFen, product.creditsMicrocredits)?.toLocaleString("zh-CN", { maximumFractionDigits: 6 })} 积分</span>
+                    )}
                     {product.kind === "storage" ? <span className="wallet-topup-chip">{formatStorageDuration(product.storageDurationDays)}</span> : null}
                     {availability ? <span className={cn("wallet-topup-chip", !product.canPurchase && "is-muted")}>{availability}</span> : null}
                 </span>

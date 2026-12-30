@@ -84,6 +84,7 @@ type ProviderCatalogInstallModel struct {
 type ProviderCatalogInstallRequest struct {
 	Name          string                        `json:"name"`
 	APIKey        string                        `json:"apiKey"`
+	DeferBilling  bool                          `json:"deferBilling"`
 	MarkupPercent float64                       `json:"markupPercent"`
 	Models        []ProviderCatalogInstallModel `json:"models"`
 	Enabled       *bool                         `json:"enabled"`
@@ -293,6 +294,14 @@ func (s *Service) InstallProviderCatalog(ctx context.Context, actor *model.User,
 		item, tiers, buildErr := s.buildCatalogChannelModel(&channel, entry, markup, len(channelModels))
 		if buildErr != nil {
 			return nil, prefixAppError(entry.DisplayName, buildErr)
+		}
+		if req.DeferBilling {
+			item.Enabled = false
+			for i := range tiers {
+				tiers[i].Enabled = false
+				tiers[i].PriceConfigured = false
+			}
+			s.applyChannelModelPriceTierSummary(&item, tiers)
 		}
 		channelModels = append(channelModels, item)
 		priceTiers = append(priceTiers, tiers...)

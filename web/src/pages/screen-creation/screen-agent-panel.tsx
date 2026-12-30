@@ -1,8 +1,8 @@
-import { Button } from "antd";
+import { Button, Popover } from "antd";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { canonicalize } from "json-canonicalize";
-import { Box, Check, SlidersHorizontal, WandSparkles } from "lucide-react";
+import { Box, Check, CircleHelp, SlidersHorizontal, WandSparkles } from "lucide-react";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { AgentChatComposer } from "@/components/canvas/canvas-cloud-agent-composer";
 import { ModelPicker, pickerModelDisplayName } from "@/components/model-picker";
@@ -21,7 +21,7 @@ import { ScreenAgentImageProgress, ScreenAgentResult, ScreenAgentWelcome, useScr
 import type { ScreenStudioProps } from "./screen-creation-types";
 import { ScreenProductionStyles } from "./screen-style-fields";
 import { screenVersionLabels } from "./screen-version-label";
-import { lightingPresets, ScreenWizard, screenWizardProps, WizardPanel } from "./screen-wizard";
+import { lightingPresets, screenSceneHint, ScreenWizard, screenWizardProps, WizardPanel } from "./screen-wizard";
 import "@/components/canvas/canvas-cloud-agent.css";
 import "./screen-agent-panel.css";
 
@@ -114,6 +114,8 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
     const [queued, setQueued] = useState<{ target: string; imageModel: string; size?: string; waitingSource?: string }>();
     const [focusRequest, setFocusRequest] = useState(0);
     const [settings, setSettings] = useState<1 | 2 | 3 | 4>();
+    const [settingsError, setSettingsError] = useState<string>();
+    const settingsDraft = useRef<ScreenWizardFields | undefined>(undefined);
     const request = useRef<AbortController | null>(null);
     const scroll = useRef<HTMLDivElement>(null);
     const manual = !!(fields.manualPrompt || fields.promptOverride);
@@ -379,7 +381,28 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
         if (blocked) return;
         if (update({ messages: [...messages, userMessage(text)], suggestion: manual ? { source, patch } : undefined }, manual ? undefined : patch) && fromInput) setInput("");
     };
-    const openSettings = (step: 1 | 2 | 3 | 4) => setSettings(step);
+    const openSettings = (step: 1 | 2 | 3 | 4) => {
+        settingsDraft.current = fields;
+        setSettingsError(undefined);
+        setSettings(step);
+    };
+    useEffect(() => setSettingsError(undefined), [settings, fields.scene]);
+    const cancelSettings = () => {
+        if (settingsDraft.current) studio.onFieldsChange(settingsDraft.current);
+        settingsDraft.current = undefined;
+        setSettingsError(undefined);
+        setSettings(undefined);
+    };
+    const completeSettings = () => {
+        if (settings === 3 && !fields.scene.trim() && !fields.legacyPrompt.trim()) {
+            setSettingsError("请填写画面主题后再完成");
+            document.querySelector<HTMLElement>(".screen-agent-scene [aria-required='true']")?.focus();
+            return;
+        }
+        settingsDraft.current = undefined;
+        setSettingsError(undefined);
+        setSettings(undefined);
+    };
     const generateButton = (label: string) => (
         <Button type="primary" icon={<WandSparkles size={15} />} disabled={blocked || !!disabledReason || !studio.canGenerate} onClick={() => void studio.generate()}>
             {agent.generation ? "生成中" : agent.recovering || studio.generateLabel === "重试费用确认" ? studio.generateLabel : label}
@@ -746,7 +769,8 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                     contextBar={media.tray}
                     left={
                         <div className="screen-dialog-model screen-thinking-model" role="group" aria-label="思考模型">
-                            <ModelPicker showSelectedTags
+                            <ModelPicker
+                                showSelectedTags
                                 config={agent.config}
                                 value={agent.model}
                                 capability="text"
@@ -775,14 +799,40 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
             </div>
             {media.dialogs}
             {settings && (
-                <AppModal open title={["屏幕结构", "制作风格", "画面描述", "生成参数"][settings - 1]} width={settings === 1 ? 980 : 640} footer={null} onCancel={() => setSettings(undefined)}>
-                    {settings === 1 ? <ScreenWizard {...screenWizardProps(studio, settings)} /> : <WizardPanel {...screenWizardProps(studio, settings)} />}
-                    {studio.error && <p role="alert">{studio.error}</p>}
-                    <div className="screen-review-actions mt-3">
-                        <Button type="primary" onClick={() => setSettings(undefined)}>
+                <AppModal
+                    open
+                    centered
+                    wrapClassName="screen-agent-wrap"
+                    className={"screen-agent-modal screen-agent-settings" + (settings === 3 ? " screen-agent-scene" : "")}
+                    title={
+                        settings === 3 ? (
+                            <>
+                                画面描述
+                                <Popover trigger="click" placement="bottomRight" content={<div className="screen-agent-scene-hint">{screenSceneHint}</div>}>
+                                    <button type="button" className="screen-agent-scene-help" aria-label="查看画面描述说明">
+                                        <CircleHelp size={14} aria-hidden />
+                                    </button>
+                                </Popover>
+                            </>
+                        ) : (
+                            ["屏幕结构", "制作风格", "画面描述", "生成参数"][settings - 1]
+                        )
+                    }
+                    width={settings === 1 ? 980 : settings === 3 ? 1240 : 800}
+                    footer={
+                        <Button type="primary" onClick={completeSettings}>
                             完成
                         </Button>
-                    </div>
+                    }
+                    onCancel={cancelSettings}
+                >
+                    {settingsError && (
+                        <p role="alert" className="screen-agent-settings-error">
+                            {settingsError}
+                        </p>
+                    )}
+                    {settings === 1 ? <ScreenWizard {...screenWizardProps(studio, settings)} /> : <WizardPanel {...screenWizardProps(studio, settings)} sceneRequiredInvalid={!!settingsError} />}
+                    {studio.error && <p role="alert">{studio.error}</p>}
                 </AppModal>
             )}
         </section>

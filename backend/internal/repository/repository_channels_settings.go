@@ -246,3 +246,18 @@ func (r *Repository) FinishArkPrivateAssetAudit(binding *model.ArkPrivateAssetBi
 func (r *Repository) DeleteSystemSetting(key string) error {
 	return r.db.Delete(&model.SystemSetting{}, "key = ?", key).Error
 }
+
+// SaveSettingWithAudit publishes an admin change and its audit trail atomically.
+func (r *Repository) SaveSettingWithAudit(setting, previous *model.SystemSetting, event *model.AdminAuditEvent) (bool, error) {
+	var saved bool
+	err := r.db.Transaction(func(tx *gorm.DB) error {
+		repo := &Repository{db: tx}
+		var err error
+		saved, err = repo.SaveSystemSettingIfCurrent(setting, previous)
+		if err != nil || !saved {
+			return err
+		}
+		return repo.AppendAdminAudit(event)
+	})
+	return saved && err == nil, err
+}

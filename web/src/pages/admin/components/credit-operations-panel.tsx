@@ -180,6 +180,7 @@ export default function CreditOperationsPanel({ users, activeOperation, onOperat
         setSavingPolicy(true);
         try {
             const result = await updateAdminCreditPolicy({
+                revision: policy?.revision,
                 signupBonusMicrocredits: toMicrocredits(values.signupBonus),
                 checkinBonusMicrocredits: toMicrocredits(values.checkinBonus),
                 defaultMultiplierBasisPoints: Math.round(values.defaultMultiplier * 10_000),

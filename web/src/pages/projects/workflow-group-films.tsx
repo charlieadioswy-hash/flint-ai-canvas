@@ -1,4 +1,5 @@
-import { Button, Empty, Segmented, message } from "antd";
+import { EmptyState } from "@/components/ui/product/empty-state";
+import { Button, Segmented, message } from "antd";
 import { Download, Film } from "lucide-react";
 import { useState } from "react";
 import { AppDrawer } from "@/components/ui/product/app-drawer";
@@ -110,7 +111,7 @@ export default function GroupFilms({ library, shots, onEdit }: { library: Return
                         </div>
                     </section>
                 ) : (
-                    history.isSuccess && <Empty description={history.hasNextPage ? "正在读取更早的多镜头记录…" : "暂无匹配的多镜头视频"} />
+                    history.isSuccess && <EmptyState title={history.hasNextPage ? "正在读取更早的多镜头记录…" : "暂无匹配的多镜头视频"} />
                 )}
                 {list.length > 0 && (
                     <div className="grid min-w-0 gap-2">

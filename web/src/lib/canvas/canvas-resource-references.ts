@@ -469,7 +469,7 @@ export function buildCanvasAgentMentionReferences(nodes: CanvasNodeData[]): Canv
             previewStorageKey: node.type === CanvasNodeType.Video ? node.metadata?.videoPreview?.storageKey : undefined,
             drawingId: node.type === CanvasNodeType.Drawing ? node.metadata?.drawingId : undefined,
             drawingRevision: node.type === CanvasNodeType.Drawing ? node.metadata?.drawingRevision : undefined,
-            text: node.metadata?.content || nodeGenerationPrompt(node) || node.title,
+            text: kind === "image" ? undefined : node.metadata?.content || nodeGenerationPrompt(node) || node.title,
             active: true,
             sourceType: node.type,
             mentionToken: canvasNodeMentionToken(node.id),

@@ -89,7 +89,7 @@ export function useScreenAttachments(studio: ScreenStudioProps, blocked: boolean
                 }}
             />
             {!reference && !!queue.length && (
-                <AppModal title="选择图片用途" open footer={null} onCancel={() => setQueue([])}>
+                <AppModal title="选择图片用途" wrapClassName="screen-agent-wrap" className="screen-agent-modal" centered open footer={null} onCancel={() => setQueue([])}>
                     <p className="break-all">
                         {queue[0].name} {queue.length > 1 && "（还有 " + (queue.length - 1) + " 张）"}
                     </p>

@@ -66,7 +66,10 @@ func (s *Service) groupLogicalModel(policy CreditPolicy, access *userGroupAccess
 			continue
 		}
 		if cached.Model.PricePolicy == "channel" {
-			channelModel := route.ChannelModel
+			channelModel, pricingErr := policy.sellingModel(route.ChannelModel, access)
+			if pricingErr != nil {
+				continue
+			}
 			tiers := make([]model.ChannelModelPriceTier, len(channelModel.PriceTiers))
 			copy(tiers, channelModel.PriceTiers)
 			skip := false

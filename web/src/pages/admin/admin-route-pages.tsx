@@ -81,9 +81,10 @@ export function CreditOperationsPage() {
     return (
         <AdminPageFrame
             title="积分运营"
-            description="异常计费核对、注册与签到赠送管理及人工调账"
+            description="积分赠送、异常订单核对与人工调账"
             actions={
                 <>
+                    <Button href="/admin/billing-settings">计费设置</Button>
                     <BillingAutoRefundToggle />
                     <Button icon={<Settings2 className="size-4" />} onClick={() => setActiveOperation("policy")}>
                         注册与签到赠送

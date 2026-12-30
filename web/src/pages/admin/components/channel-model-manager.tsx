@@ -27,9 +27,9 @@ import type { ModelChannel } from "@/stores/use-config-store";
 import { ChannelModelEditor } from "./channel-model-editor";
 import { AdminBatchBar, AdminDataTable, AdminFilterChip, AdminRowActions, AdminStatusBadge, AdminTableEmpty } from "./admin-ui";
 import { ChannelOrderDialog } from "./channel-order-dialog";
-import { ChannelModelCostSummary } from "./channel-model-cost-summary";
+
 import { ChannelModelDetailsCell } from "./channel-model-details-cell";
-import { ChannelModelRepriceDialog } from "./channel-model-reprice-dialog";
+
 import { ChannelModelBatchEditDialog } from "./channel-model-batch-edit-dialog";
 import { deselectVisibleModels, filterImportModels, normalizeFetchModelKey, selectExistingImportModels, selectVisibleModels } from "./channel-model-import-selection";
 import { duplicateChannelModelValues, opensModelParameters, type ChannelModelFormValues } from "./channel-model-editor-form";
@@ -70,7 +70,7 @@ export function ChannelModelManager({
     const [items, setItems] = useState<ChannelModel[]>([]);
     const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
     const [deletingSelected, setDeletingSelected] = useState(false);
-    const [repriceItems, setRepriceItems] = useState<ChannelModel[]>([]);
+
     const [batchEditItems, setBatchEditItems] = useState<ChannelModel[]>([]);
     const [editing, setEditing] = useState<ChannelModel | null>(null);
     const [copyDraft, setCopyDraft] = useState<ChannelModelFormValues | null>(null);
@@ -137,7 +137,7 @@ export function ChannelModelManager({
         setCopyDraft(null);
         setEditorOpen(false);
         setSelectedModelIds([]);
-        setRepriceItems([]);
+
         resetFetchPreview();
         setKeyword("");
         setCapability("all");
@@ -231,7 +231,7 @@ export function ChannelModelManager({
             await reload();
             await onChanged();
             resetFetchPreview();
-            if (result.added > 0) message.success(`已导入 ${result.added} 个模型，新增模型仍需配置价格后启用`);
+            if (result.added > 0) message.success(`已导入 ${result.added} 个模型，请到「计费设置」配置价格后启用`);
             else message.info("所选模型均已存在，没有新增模型");
         } catch (error) {
             message.error(error instanceof Error ? error.message : "导入模型失败");
@@ -338,8 +338,7 @@ export function ChannelModelManager({
                 value ? <AdminRecordCell primary={modelProtocolLabel(value, availableProtocols)} secondary={modelProtocolDefinition(value, availableProtocols)?.create} /> : <AdminStatusBadge label="待配置" tone="warning" />,
         },
         { title: "稳定性（24h）", key: "health", width: 140, render: (_, item) => <ChannelModelHealthCell health={health?.get(channelModelHealthKey(channel.id, item.modelKey))} loading={healthLoading} /> },
-        { title: "规格成本价 / 销售价 / 加价", width: 310, render: (_, item) => <ChannelModelCostSummary item={item} /> },
-        { title: "价格版本", dataIndex: "priceVersion", width: 80, render: (value) => `v${value}` },
+
         { title: "状态", dataIndex: "enabled", width: 80, render: (enabled) => <AdminStatusBadge label={enabled ? "启用" : "停用"} tone={enabled ? "success" : "neutral"} /> },
         {
             title: "操作",
@@ -545,9 +544,7 @@ export function ChannelModelManager({
                         <Button size="small" disabled={deletingSelected || loading || Boolean(loadError)} onClick={() => setBatchEditItems(items.filter((item) => selectedModelIds.includes(item.id)))}>
                             批量修改
                         </Button>
-                        <Button size="small" disabled={deletingSelected || loading || Boolean(loadError)} onClick={() => setRepriceItems(items.filter((item) => selectedModelIds.includes(item.id)))}>
-                            统一调价
-                        </Button>
+
                         <Button danger size="small" icon={<Trash2 className="size-3.5" />} loading={deletingSelected} onClick={confirmBatchRemove}>
                             批量删除
                         </Button>
@@ -589,6 +586,7 @@ export function ChannelModelManager({
             />
             {batchEditItems.length > 0 && (
                 <ChannelModelBatchEditDialog
+                    scopeMode="channel"
                     channelId={channel.id}
                     items={batchEditItems}
                     currentItems={items}
@@ -604,19 +602,7 @@ export function ChannelModelManager({
                     }}
                 />
             )}
-            {repriceItems.length > 0 && (
-                <ChannelModelRepriceDialog
-                    channelId={channel.id}
-                    channelName={channel.name}
-                    items={repriceItems}
-                    onClose={() => setRepriceItems([])}
-                    onSaved={async () => {
-                        setSelectedModelIds([]);
-                        await reload();
-                        await onChanged();
-                    }}
-                />
-            )}
+
             <AdminModal
                 title="选择要导入的模型"
                 open={fetchPreviewOpen}
@@ -647,7 +633,7 @@ export function ChannelModelManager({
                             {!!catalogDiff.missing?.length && <p className="break-words">本次未返回：{catalogDiff.missing.join("、")}</p>}
                             {!!catalogDiff.unavailable?.length && <p className="break-words">已配置但上游未返回：{catalogDiff.unavailable.join("、")}</p>}
                             {!!catalogDiff.disabled?.length && <p className="break-words">已自动停用：{catalogDiff.disabled.join("、")}</p>}
-                            <p className="text-xs text-foreground/50">目录可见不代表能够生成；协议、能力参数及价格仍按本组单独配置。</p>
+                            <p className="text-xs text-foreground/50">目录可见不代表能够生成；协议与能力按本组配置，价格请到「计费设置」维护。</p>
                         </div>
                     )}
                     <p className="m-0 text-sm text-foreground/65">上游共返回 {fetchPreviewModels.length} 个模型。默认勾选已存在的模型，新模型默认不勾选；可批量全选或取消全选，已存在的模型不会重复导入。</p>
@@ -697,6 +683,7 @@ export function ChannelModelManager({
             </AdminModal>
             {editorOpen && (
                 <ChannelModelEditor
+                    scope="channel"
                     channel={channel}
                     editing={editing}
                     draftValues={copyDraft ?? undefined}

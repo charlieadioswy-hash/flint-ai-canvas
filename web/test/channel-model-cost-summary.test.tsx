@@ -108,10 +108,11 @@ test("disabled tiers are excluded and empty costs are explicit", () => {
     expect(render([])).toContain("无已启用规格");
 });
 
-test("model list uses the cost component without gating it on user prices", async () => {
+test("billing page owns cost details", async () => {
     const source = await Bun.file(new URL("../src/pages/admin/components/channel-model-manager.tsx", import.meta.url)).text();
-    expect(source).toContain('title: "规格成本价 / 销售价 / 加价"');
-    expect(source).toContain("<ChannelModelCostSummary item={item} />");
+    expect(source).not.toContain("ChannelModelCostSummary");
+    const billing = await Bun.file(new URL("../src/pages/admin/billing-settings-page.tsx", import.meta.url)).text();
+    expect(billing).toContain("<ChannelModelCostSummary item={m} />");
     expect(source).not.toContain("billingSummary(item)");
 });
 

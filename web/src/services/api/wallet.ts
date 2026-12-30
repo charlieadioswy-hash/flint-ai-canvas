@@ -78,7 +78,38 @@ export type WalletSummary = {
     };
 };
 
+export type PricingOverride = { marginBps?: number; fixed?: Record<string, Record<string, number>> };
+export type PurchasePrices = {
+    specs?: { selectors: Record<string, string>[]; billingMode: string; capabilityVersion: number };
+    revision?: string;
+    models: ChannelModelRepriceInput[];
+    currency: "USD" | "CNY";
+    fx: number;
+    rule: PricingOverride;
+    previewKey?: string;
+};
+export function purchasePrices(input: PurchasePrices) {
+    return http.post<MarginPreview>("/admin/channel-models/purchase-prices", input);
+}
+export type MarginPolicy = {
+    overrides?: Record<string, PricingOverride>;
+    pointsPerYuan: number;
+    marginBps: number;
+    bonusBps: number;
+    vipPayBps: number;
+    vipGroup: string;
+    protectVip: boolean;
+    modelCostRates: Record<string, number>;
+};
+export type MarginPreview = { key: string; regular: Record<string, ChannelModelPriceTier[]>; vip: Record<string, ChannelModelPriceTier[]> };
+export function previewMarginPolicy(policy: MarginPolicy) {
+    return http.post<MarginPreview>("/admin/settings/credits/preview", policy);
+}
+
 export type CreditPolicy = {
+    revision?: string;
+    margin?: MarginPolicy;
+    previewKey?: string;
     signupBonusMicrocredits: number;
     checkinBonusMicrocredits: number;
     defaultMultiplierBasisPoints: number;
@@ -555,6 +586,9 @@ export function repriceAdminChannelModels(channelId: string, models: ChannelMode
 }
 
 /** 跨渠道统一调价：所选模型可来自不同系统渠道，结构同单渠道调价。 */
+export function updateAdminModelCosts(models: ChannelModelRepriceInput[]) {
+    return http.post<{ updated: number }>("/admin/channel-models/batch-costs", { models });
+}
 export function repriceAdminAllChannelModels(models: ChannelModelRepriceInput[]) {
     return http.post<{ updated: number }>("/admin/channel-models/batch-reprice", { models });
 }

@@ -104,7 +104,7 @@ func DefaultFeatureAvailability() FeatureAvailability {
 		TaskCenterEnabled:            true,
 		CreditsEnabled:               true,
 		TeamsEnabled:                 false,
-		CustomChannelsEnabled:        true,
+		CustomChannelsEnabled:        false,
 		FrontendModelsEnabled:        false,
 		PluginCenterEnabled:          true,
 		SystemPluginsVisibleToUsers:  true,
@@ -138,6 +138,7 @@ func (s *Service) UpdateFeatureAvailability(actor *model.User, value FeatureAvai
 	if err := s.requireAdmin(actor); err != nil {
 		return nil, err
 	}
+	value.CustomChannelsEnabled = false
 	current, before, err := s.readFeatureAvailability()
 	if err != nil {
 		return nil, err
@@ -283,6 +284,8 @@ func (s *Service) readFeatureAvailability() (*model.SystemSetting, FeatureAvaila
 	if !IsValidHomeHallMode(value.HomeHallMode) {
 		value.HomeHallMode = HomeHallModeInspirations
 	}
+	// Ignore personal channels enabled by an older deployment.
+	value.CustomChannelsEnabled = false
 	return setting, value, nil
 }
 

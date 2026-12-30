@@ -28,7 +28,7 @@ func TestQueuedCustomChannelRecheck(t *testing.T) {
 		dispatch                          string
 	}{
 		{name: "new"}, {name: "retry", retry: true},
-		{name: "enabled", enabled: true}, {name: "system", system: true},
+		{name: "legacy_enabled", enabled: true}, {name: "system", system: true},
 		{name: "accepted", dispatch: "accepted", uncertain: true},
 		{name: "submission_unknown", dispatch: "submission_unknown", uncertain: true},
 		{name: "billing_review", uncertain: true},
@@ -44,7 +44,7 @@ func TestQueuedCustomChannelRecheck(t *testing.T) {
 			if tc.system {
 				input["config"].(map[string]any)["channelId"] = "system-channel"
 			}
-			if err := s.requireCustomChannelsForTaskInput(input); err != nil {
+			if err := s.requireCustomChannelsForTaskInput(input); (err == nil) != tc.system {
 				t.Fatal(err)
 			}
 			if err := s.protectTaskSecrets(input); err != nil {
@@ -100,7 +100,7 @@ func TestQueuedCustomChannelRecheck(t *testing.T) {
 				t.Fatal(readErr)
 			}
 			wantCalls, wantError := 0, "自定义渠道"
-			if tc.enabled || tc.system {
+			if tc.system {
 				wantCalls, wantError = 1, "execution probe reached"
 			}
 			if err == nil || !strings.Contains(stored.Error, wantError) || stored.Status != model.TaskStatusFailed || probe.calls != wantCalls || stored.CompletedAt == nil || stored.LeaseOwner != "" {

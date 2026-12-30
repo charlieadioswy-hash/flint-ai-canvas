@@ -1,0 +1,56 @@
+.margin-settings {
+    display: grid;
+    gap: 14px;
+}
+.margin-settings h3 {
+    margin: 0;
+    font-size: 15px;
+}
+.margin-settings p {
+    margin: 0;
+    opacity: 0.78;
+    font-size: 13px;
+    line-height: 1.7;
+}
+.margin-settings .ms-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(185px, 100%), 1fr));
+    gap: 12px;
+}
+.margin-settings .ms-grid label {
+    display: grid;
+    gap: 6px;
+}
+.margin-settings .ms-grid .ant-input-number {
+    width: 100%;
+}
+.margin-settings .ms-line {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+}
+.margin-settings .ms-line strong {
+    flex: 1;
+    overflow-wrap: anywhere;
+}
+.margin-settings .ms-model {
+    border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+    border-radius: 12px;
+    padding: 14px;
+    overflow: auto;
+}
+.margin-settings table {
+    border-collapse: collapse;
+    width: 100%;
+    margin-top: 10px;
+    font-variant-numeric: tabular-nums;
+}
+.margin-settings :is(td, th) {
+    padding: 8px;
+    text-align: right;
+    border-top: 1px solid color-mix(in srgb, currentColor 12%, transparent);
+}
+.margin-settings :is(td, th):nth-child(-n + 2) {
+    text-align: left;
+}

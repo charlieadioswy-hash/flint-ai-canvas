@@ -316,6 +316,15 @@ func (s *Service) SaveAdminChannelModel(actor *model.User, channelID string, id 
 		if currentChannel.WebsiteID != channel.WebsiteID {
 			return BadAuthRequest("Key 分组归属已变化，请刷新后重试")
 		}
+		policy, err := (&Service{repo: repo}).creditPolicy()
+		if err != nil {
+			return err
+		}
+		candidate := *item
+		candidate.PriceTiers = tiers
+		if err := policy.Margin.checkChange(candidate); err != nil {
+			return err
+		}
 		if err := repo.SaveChannelModelWithPriceTiers(item, tiers); err != nil {
 			return err
 		}

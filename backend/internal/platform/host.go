@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"time"
 
 	"yingce/backend/internal/kernel"
@@ -14,7 +15,7 @@ const TaskWorkerConcurrency = 8
 type Host interface {
 	RequireAdmin(user *model.User) error
 	AppendAudit(actor *model.User, action, targetType, targetID, summary string, metadata any) error
-	ChannelConcurrencyLimit(channelID string) (int, error)
+	ChannelConcurrencyLimit(ctx context.Context, channelID string) (int, error)
 }
 
 type nopHost struct{}
@@ -23,7 +24,7 @@ func (nopHost) RequireAdmin(*model.User) error { return nil }
 func (nopHost) AppendAudit(*model.User, string, string, string, string, any) error {
 	return nil
 }
-func (nopHost) ChannelConcurrencyLimit(string) (int, error) {
+func (nopHost) ChannelConcurrencyLimit(context.Context, string) (int, error) {
 	return 0, nil
 }
 

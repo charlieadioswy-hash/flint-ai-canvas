@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"strings"
 	"time"
 
@@ -15,6 +16,9 @@ import (
 const creditPolicySettingKey = "credit_policy"
 
 type CreditPolicy struct {
+	PreviewKey               string           `json:"previewKey,omitempty"`
+	Revision                 string           `json:"revision,omitempty"`
+	Margin                   *MarginPolicy    `json:"margin,omitempty"`
 	SignupBonusMicrocredits  int64            `json:"signupBonusMicrocredits"`
 	CheckinBonusMicrocredits int64            `json:"checkinBonusMicrocredits"`
 	DefaultMultiplierBPS     int64            `json:"defaultMultiplierBasisPoints"`
@@ -32,6 +36,9 @@ func defaultCreditPolicy() CreditPolicy {
 }
 
 func validateCreditPolicy(policy CreditPolicy) error {
+	if err := policy.Margin.validate(); err != nil {
+		return err
+	}
 	if policy.SignupBonusMicrocredits < 0 || policy.CheckinBonusMicrocredits < 0 {
 		return BadAuthRequest("注册和签到奖励不能小于 0")
 	}
@@ -88,22 +95,49 @@ func (s *Service) UpdateCreditPolicy(actor *model.User, policy CreditPolicy) (Cr
 	if err := validateCreditPolicy(policy); err != nil {
 		return CreditPolicy{}, err
 	}
+	current, err := s.repo.SystemSetting(creditPolicySettingKey)
+	var previous CreditPolicy
+	if err == nil {
+		if err = json.Unmarshal([]byte(current.ValueJSON), &previous); err != nil {
+			return CreditPolicy{}, err
+		}
+	} else if errors.Is(err, gorm.ErrRecordNotFound) {
+		current = nil
+	} else {
+		return CreditPolicy{}, err
+	}
+	if (previous.Margin != nil || policy.Margin != nil || policy.Revision != "") && policy.Revision != previous.Revision {
+		return CreditPolicy{}, BadAuthRequest("积分策略已被修改，请刷新后重新确认")
+	}
+	if policy.Margin == nil {
+		policy.Margin = previous.Margin
+	}
+	if !reflect.DeepEqual(previous.Margin, policy.Margin) {
+		preview, err := s.PreviewMarginPolicy(actor, policy.Margin)
+		if err != nil {
+			return CreditPolicy{}, err
+		}
+		if preview.Key != policy.PreviewKey {
+			return CreditPolicy{}, BadAuthRequest("定价预览已失效，请重新试算并确认")
+		}
+	}
+	policy.PreviewKey = ""
+	policy.Revision = newID()
 	encoded, err := json.Marshal(policy)
 	if err != nil {
 		return CreditPolicy{}, err
 	}
 	setting := model.SystemSetting{Key: creditPolicySettingKey, ValueJSON: string(encoded), UpdatedBy: actor.ID}
-	current, err := s.repo.SystemSetting(creditPolicySettingKey)
-	if err == nil {
-		setting.CreatedAt = current.CreatedAt
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+	event, err := newAdminAuditEvent(actor, "credit_policy.update", "system_setting", creditPolicySettingKey, "更新积分策略", policy)
+	if err != nil {
 		return CreditPolicy{}, err
 	}
-	if err := s.repo.SaveSystemSetting(&setting); err != nil {
+	saved, err := s.repo.SaveSettingWithAudit(&setting, current, event)
+	if err != nil {
 		return CreditPolicy{}, err
 	}
-	if err := s.appendAdminAudit(actor, "credit_policy.update", "system_setting", creditPolicySettingKey, "更新积分策略", policy); err != nil {
-		return CreditPolicy{}, err
+	if !saved {
+		return CreditPolicy{}, BadAuthRequest("积分策略已被修改，请刷新后重新确认")
 	}
 	return policy, nil
 }

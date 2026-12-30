@@ -865,6 +865,10 @@ func cloudAgentCanvasCatalog(canvas *model.CanvasProject, req CloudAgentRequest)
 	return buildCloudAgentCanvasCatalog(nil, canvas, req, false)
 }
 
+func canvasImageMention(prompt, id string) bool {
+	return id != "" && strings.Contains(prompt, "@[node:"+id+"]")
+}
+
 func buildCloudAgentCanvasCatalog(repo *repository.Repository, canvas *model.CanvasProject, req CloudAgentRequest, refreshing bool) (string, error) {
 	var payload struct {
 		Nodes       []cloudAgentCatalogNode `json:"nodes"`
@@ -877,6 +881,13 @@ func buildCloudAgentCanvasCatalog(repo *repository.Repository, canvas *model.Can
 		return "", BadAuthRequest("服务端画布内容无法解析，请先重新同步")
 	}
 	focusNodeIDs := req.FocusNodeIDs
+	imageReference := false
+	for _, node := range payload.Nodes {
+		if node.Type == "image" && canvasImageMention(req.Prompt, node.ID) {
+			imageReference = true
+			break
+		}
+	}
 	focused := len(focusNodeIDs) > 0
 	known := make(map[string]bool, len(payload.Nodes))
 	for _, node := range payload.Nodes {
@@ -943,6 +954,9 @@ func buildCloudAgentCanvasCatalog(repo *repository.Repository, canvas *model.Can
 		}
 		if selectedFocus[node.ID] {
 			preview := node.Metadata.Prompt
+			if node.Type == "image" && canvasImageMention(req.Prompt, node.ID) {
+				preview = ""
+			}
 			if node.Type == "text" && assets.ResourceID(node.Metadata.Content) == "" {
 				preview = firstNonEmpty(node.Metadata.Content, preview)
 			}
@@ -977,6 +991,9 @@ func buildCloudAgentCanvasCatalog(repo *repository.Repository, canvas *model.Can
 	doc, err := creationDocument(canvas.PayloadJSON)
 	if err != nil {
 		return "", err
+	}
+	if imageReference {
+		summary["imageReferenceRule"] = "本轮 @ 引用的图片只提供视觉参考。生成时通过 referenceNodeIds 传图，仅按本轮用户指令修改，不沿用历史生图提示词或上一轮创作要求。"
 	}
 	summary["canvasSnapshotHash"] = cloudAgentCanvasHash(doc)
 	summaryByType := make(map[string]int)

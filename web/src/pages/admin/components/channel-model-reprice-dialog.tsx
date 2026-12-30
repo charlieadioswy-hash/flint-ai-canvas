@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Alert, App, Button, InputNumber, Table } from "antd";
+import { Alert, App, Button, Checkbox, InputNumber, Table } from "antd";
 import { AdminModal } from "@/pages/admin/ui/overlays";
 import { repriceAdminAllChannelModels, repriceAdminChannelModels, type ChannelModel } from "@/services/api/wallet";
 import { specificationLabel } from "./channel-model-cost-summary";
@@ -16,6 +16,8 @@ export function ChannelModelRepriceDialog({ channelId, channelName, items, onClo
     const [rows, setRows] = useState(() => modelRepriceRows(items));
     const [calculationError, setCalculationError] = useState("");
     const [saving, setSaving] = useState(false);
+    const [riskAccepted, acceptRisk] = useState(false);
+    const manualCount = rows.filter((r) => r.manual).length;
     let validationError = "";
     try {
         modelRepricePayload(items, rows);
@@ -30,7 +32,18 @@ export function ChannelModelRepriceDialog({ channelId, channelName, items, onClo
             return false;
         }
     }).length;
-    const recalculate = (nextMargin: number | null, places: number) => {
+    const risk = rows.filter((row) => {
+        try {
+            const price = parseSaleInput(row.sale);
+            const cost = row.tier.costPricing?.[row.field.key];
+            return price !== parseSaleInput(original.get(row.key) ?? null) && (price === 0 || ((row.model.priceCurrency ?? "credits") === "credits" && cost !== undefined && price < cost));
+        } catch {
+            return false;
+        }
+    });
+    const needsReview = risk.length > 0 && !riskAccepted;
+    const recalculate = (nextMargin: number | null, places: number, discard = false) => {
+        acceptRisk(false);
         setMargin(nextMargin);
         setDecimalPlaces(places);
         if (nextMargin === null) {
@@ -38,14 +51,16 @@ export function ChannelModelRepriceDialog({ channelId, channelName, items, onClo
             return;
         }
         try {
-            setRows(modelRepriceRows(previewModelRepricing(items, nextMargin, places)));
+            const calculated = modelRepriceRows(previewModelRepricing(items, nextMargin, places));
+            const kept = new Map(rows.filter((r) => r.manual && !discard).map((r) => [r.key, r]));
+            setRows(calculated.map((r) => kept.get(r.key) ?? r));
             setCalculationError("");
         } catch (cause) {
             setCalculationError(cause instanceof Error ? cause.message : "无法计算销售价");
         }
     };
     const save = async () => {
-        if (validationError || calculationError || !changed || saving) return;
+        if (validationError || calculationError || !changed || needsReview || saving) return;
         setSaving(true);
         try {
             const payload = modelRepricePayload(items, rows);
@@ -78,7 +93,7 @@ export function ChannelModelRepriceDialog({ channelId, channelName, items, onClo
             keyboard={!saving}
             confirmLoading={saving}
             cancelButtonProps={{ disabled: saving }}
-            okButtonProps={{ disabled: Boolean(validationError || calculationError) || !changed }}
+            okButtonProps={{ disabled: Boolean(validationError || calculationError) || needsReview || !changed }}
             okText={`保存销售价${changed ? `（${changed} 项）` : ""}`}
             onOk={() => void save()}
         >
@@ -108,7 +123,14 @@ export function ChannelModelRepriceDialog({ channelId, channelName, items, onClo
                         <span>新售价 = 成本价 ×（1 + 加价率）</span>
                     </div>
                 </div>
-                <p className="admin-model-reprice-note">修改加价率、小数位或点击「重新计算」会按成本重算全部规格售价，覆盖手动修改。计算后可继续单独编辑，保存以输入框的最终值为准。</p>
+                <p className="admin-model-reprice-note">
+                    按成本加价和目标毛利率不同。重算保留手工修改，自动毛利定价请前往「积分运营 → 收费规则」。
+                    {manualCount > 0 && (
+                        <Button type="link" disabled={saving || margin === null} onClick={() => recalculate(margin, decimalPlaces, true)}>
+                            重算全部并清除 {manualCount} 项手改
+                        </Button>
+                    )}
+                </p>
                 <div className="admin-model-reprice-list-heading">
                     <strong>模型价格</strong>
                     <span>
@@ -121,8 +143,22 @@ export function ChannelModelRepriceDialog({ channelId, channelName, items, onClo
                     channelName={channelName}
                     decimalPlaces={decimalPlaces}
                     disabled={saving}
-                    onSaleChange={(key, value) => setRows((current) => current.map((entry) => (entry.key === key ? { ...entry, sale: value, manual: true } : entry)))}
+                    onSaleChange={(key, value) => {
+                        acceptRisk(false);
+                        setRows((current) => current.map((entry) => (entry.key === key ? { ...entry, sale: value, manual: true } : entry)));
+                    }}
                 />
+                {risk.length > 0 && (
+                    <Alert
+                        type="warning"
+                        showIcon
+                        title={
+                            <Checkbox checked={riskAccepted} onChange={(e) => acceptRisk(e.target.checked)}>
+                                确认 {risk.length} 项改为零价或低于积分成本（{[...new Set(risk.map((r) => r.model.displayName || r.model.modelKey))].join("、")}）
+                            </Checkbox>
+                        }
+                    />
+                )}
                 {calculationError || validationError ? <Alert type="warning" showIcon title={calculationError || validationError} /> : null}
                 <p className="admin-model-reprice-note">仅修改已启用规格的售价，不改变成本或启停状态。四舍五入及手动修改可能使实际加价率偏离目标；价格配置发生变化时整批拒绝保存，请刷新后重试。</p>
             </div>

@@ -13,13 +13,13 @@ import { useAdminContext } from "../admin-context";
 import type { ModelChannel } from "@/stores/use-config-store";
 import { AdminBatchBar, AdminDataTable, AdminStatusBadge, AdminTableEmpty, PaginationBar } from "../components/admin-ui";
 import { AdminSearchInput } from "../components/admin-search-input";
-import { ChannelModelCostSummary } from "../components/channel-model-cost-summary";
+
 import { ChannelModelDetailsCell } from "../components/channel-model-details-cell";
 import { ChannelModelIdentity } from "./channel-model-identity";
 import { ChannelModelEditor } from "../components/channel-model-editor";
 import { opensModelParameters } from "../components/channel-model-editor-form";
 import { ChannelModelHealthCell, channelModelHealthKey } from "../components/channel-model-health";
-import { ChannelModelRepriceDialog } from "../components/channel-model-reprice-dialog";
+
 import { ChannelModelBatchEditDialog } from "../components/channel-model-batch-edit-dialog";
 import { GroupModelOrderDialog } from "./group-model-order-dialog";
 import { useConfigStore } from "@/stores/use-config-store";
@@ -69,7 +69,7 @@ export function AllChannelModelsPanel({
     const [togglingId, setTogglingId] = useState<string | null>(null);
     const [editing, setEditing] = useState<AdminChannelModelListItem | null>(null);
     const [selectedIds, setSelectedIds] = useState<string[]>([]);
-    const [repriceItems, setRepriceItems] = useState<AdminChannelModelListItem[]>([]);
+
     const [batchEditItems, setBatchEditItems] = useState<AdminChannelModelListItem[]>([]);
     const [protocols, setProtocols] = useState<ModelProtocolDefinition[]>([]);
     const [protocolLoading, setProtocolLoading] = useState(true);
@@ -303,7 +303,7 @@ export function AllChannelModelsPanel({
             render: (_, item) => (item.enabled ? item.channelEnabled ? <AdminStatusBadge label="启用" tone="success" /> : <AdminStatusBadge label="渠道停用" tone="warning" /> : <AdminStatusBadge label="停用" tone="neutral" />),
         },
         { title: "稳定性（24h）", key: "health", width: 140, render: (_, item) => <ChannelModelHealthCell health={health.get(channelModelHealthKey(item.channelId, item.modelKey))} loading={healthLoading} /> },
-        { title: "规格成本价 / 销售价 / 加价", width: 285, render: (_, item) => <ChannelModelCostSummary item={item} /> },
+
         {
             title: "操作",
             width: 160,
@@ -421,9 +421,6 @@ export function AllChannelModelsPanel({
                         <Button size="small" disabled={loading || Boolean(loadError)} onClick={() => setBatchEditItems(items.filter((item) => selectedIds.includes(item.id)))}>
                             批量修改
                         </Button>
-                        <Button size="small" disabled={loading || Boolean(loadError)} onClick={() => setRepriceItems(items.filter((item) => selectedIds.includes(item.id)))}>
-                            统一调价
-                        </Button>
                     </AdminBatchBar>
                 }
                 table={{
@@ -509,6 +506,7 @@ export function AllChannelModelsPanel({
             {sortingGroup && <GroupModelOrderDialog group={sortingGroup} onClose={() => setSortingGroup("")} onSaved={refreshSavedModels} />}
             {batchEditItems.length > 0 && (
                 <ChannelModelBatchEditDialog
+                    scopeMode="channel"
                     items={batchEditItems}
                     currentItems={items}
                     contextKey={JSON.stringify([keyword, capability, status, channelFilter, retry])}
@@ -519,19 +517,10 @@ export function AllChannelModelsPanel({
                     onSaved={refreshSavedModels}
                 />
             )}
-            {repriceItems.length > 0 && (
-                <ChannelModelRepriceDialog
-                    items={repriceItems}
-                    onClose={() => setRepriceItems([])}
-                    onSaved={async () => {
-                        setSelectedIds([]);
-                        setRetry((value) => value + 1);
-                        await onChanged();
-                    }}
-                />
-            )}
+
             {editing && editingChannel ? (
                 <ChannelModelEditor
+                    scope="channel"
                     channel={editingChannel}
                     editing={editing}
                     protocols={protocols}

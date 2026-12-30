@@ -429,7 +429,7 @@ function Projection({ item, mode, opacity, label }: { item: ScreenCreationResult
                 </Button>
             </div>
             {enlarged && (
-                <AppModal open centered width="min(1200px, 96vw)" title={title} onCancel={() => setEnlarged(false)} footer={null}>
+                <AppModal open centered wrapClassName="screen-agent-wrap" width="min(1200px, 96vw)" className="screen-agent-modal" title={title} onCancel={() => setEnlarged(false)} footer={null}>
                     <div className="screen-review-enlarged" style={{ "--screen-review-zoom": zoom } as CSSProperties}>
                         {composition}
                     </div>

@@ -145,6 +145,9 @@ test("manager preserves cross-page selection and API uses one atomic request", a
     const api = await Bun.file(new URL("../src/services/api/wallet.ts", import.meta.url)).text();
     expect(source).toContain("preserveSelectedRowKeys: true");
     expect(source).toContain("items.filter((item) => selectedModelIds.includes(item.id))");
-    expect(source).toContain("统一调价");
+    expect(source).not.toContain("统一调价");
+    const billing = await Bun.file(new URL("../src/pages/admin/billing-settings-page.tsx", import.meta.url)).text();
+    expect(billing).toContain("<ChannelModelRepriceDialog");
+    expect(billing).toContain('scope="billing"');
     expect(api).toContain("/models/batch-reprice");
 });

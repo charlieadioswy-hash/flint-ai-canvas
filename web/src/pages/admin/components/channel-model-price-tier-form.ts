@@ -189,7 +189,7 @@ export function priceTierToForm(tier: ChannelModelPriceTier, image?: ImageCapabi
         delete selector.quality;
         delete selector.resolution;
     }
-    const candidates = image?.parameters ? Object.values(selector) : [selector.operation, selector.imageResolution, selector.quality, selector.resolution, selector.size, selector.fpsBand];
+    const candidates = image?.parameters ? Object.values(selector) : [selector.operation, selector.imageResolution, selector.quality, selector.resolution, selector.size, selector.fpsBand, selector.videoGenerateAudio];
     const hasSpecificMatch = candidates.some((value) => value && value !== "*") || (tier.resolution && tier.resolution !== "*");
     return {
         imagePricing: imagePricingToForm(tier.imagePricing),
@@ -250,6 +250,7 @@ export function skuSelectorFromForm(capability: ModelCapabilityChoice, tier: Pri
     const selector: Record<string, string> = {};
     if (tier.operation && tier.operation !== "*") selector.operation = tier.operation;
     if (capability === "video") {
+        if (["true", "false"].includes(tier.videoGenerateAudio)) selector.videoGenerateAudio = tier.videoGenerateAudio;
         if (tier.resolution && tier.resolution !== "*") selector.vquality = tier.resolution;
         if (capabilityConfig?.video?.processing && tier.fpsBand && tier.fpsBand !== "*") selector.fpsBand = tier.fpsBand;
     }

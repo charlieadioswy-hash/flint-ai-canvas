@@ -588,3 +588,165 @@ body:has(.canvas-agent-launcher:not([aria-hidden="true"])) .screen-step-footer {
 .screen-studio .screen-step-nav[data-review-only] {
     grid-template-columns: repeat(2, minmax(0, 1fr));
 }
+
+/* Keep the dialog controls in view, even with a short browser viewport. */
+.ant-modal-wrap.screen-agent-wrap {
+    display: flex;
+    padding: 16px;
+}
+.ant-modal-wrap.screen-agent-wrap::before {
+    display: none;
+}
+.ant-modal.screen-agent-modal {
+    top: 0;
+    max-width: calc(100vw - 32px);
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding-bottom: 0;
+}
+.screen-agent-modal .ant-modal-container {
+    display: flex;
+    flex-direction: column;
+    max-height: calc(100dvh - 32px);
+    overflow: hidden;
+}
+.screen-agent-modal :is(.ant-modal-header, .ant-modal-footer) {
+    flex: none;
+}
+.screen-agent-modal .ant-modal-body {
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+    scroll-padding-block: 12px;
+    overflow-wrap: anywhere;
+}
+.screen-agent-settings .ant-modal-header {
+    padding-block: 12px;
+}
+.screen-agent-settings .ant-modal-body {
+    padding: 12px 24px 16px;
+}
+.screen-agent-settings .ant-modal-footer {
+    border-top: 1px solid var(--border);
+    padding: 10px 16px;
+}
+.screen-agent-settings .ant-modal-footer button {
+    min-width: 96px;
+}
+.screen-agent-settings .ant-modal-body > .screen-wizard-side > .screen-wizard-panel {
+    padding: 0;
+    border: none;
+    background: transparent;
+}
+.screen-agent-settings .ant-modal-body > .screen-wizard-side .screen-wizard-panel-head h2 {
+    display: none;
+}
+.screen-agent-settings .screen-wizard-panel-head p {
+    margin: 0 0 16px;
+}
+.screen-agent-settings .screen-wizard-fields {
+    gap: 14px;
+}
+.screen-wizard-column {
+    display: grid;
+    gap: 18px;
+    align-content: start;
+    min-width: 0;
+}
+.screen-agent-settings .screen-field-group {
+    padding-top: 12px;
+    font-size: var(--fs-caption);
+}
+.screen-agent-settings .screen-wizard-lights img {
+    height: clamp(44px, 6dvh, 60px);
+    object-fit: cover;
+}
+.screen-agent-settings .screen-creation-upload-trigger {
+    padding: 10px 12px;
+}
+.screen-agent-scene .ant-modal-header {
+    padding: 14px 28px 4px;
+    margin-bottom: 0;
+    border-bottom: none;
+}
+.screen-agent-scene .ant-modal-body {
+    padding: 0 28px 16px;
+}
+.screen-agent-scene .ant-modal-footer {
+    padding: 12px 28px 16px;
+}
+.screen-agent-scene .ant-modal-footer button {
+    min-width: 120px;
+}
+.screen-agent-scene .screen-wizard-panel-head p {
+    display: none;
+}
+.screen-agent-scene-help {
+    display: inline-grid;
+    place-items: center;
+    width: 18px;
+    height: 18px;
+    margin-left: 4px;
+    padding: 0;
+    border: none;
+    border-radius: var(--r-sm);
+    vertical-align: top;
+    transform: translateY(-2px);
+    background: transparent;
+    color: var(--muted-foreground);
+    cursor: pointer;
+}
+.screen-agent-scene-help:hover,
+.screen-agent-scene-help:focus-visible {
+    color: var(--foreground);
+    background: var(--surface-hover);
+}
+.screen-agent-scene-hint {
+    max-width: 280px;
+    font-size: var(--fs-caption);
+    line-height: 1.6;
+}
+.screen-agent-settings-error {
+    margin: 0 0 12px;
+    padding: 8px 14px;
+    border-radius: var(--r-lg);
+    color: var(--destructive);
+    background: color-mix(in srgb, var(--destructive) 10%, var(--surface-card));
+    font-size: var(--fs-caption);
+}
+.screen-agent-scene .screen-field-group {
+    padding-top: 14px;
+    font-size: var(--fs-body);
+    font-weight: 650;
+}
+.screen-agent-scene .screen-wizard-lights img {
+    height: clamp(64px, 8dvh, 84px);
+}
+.screen-agent-scene .screen-creation-upload-trigger {
+    padding: 14px 16px;
+}
+.screen-agent-scene .screen-wizard-duo--stack {
+    grid-template-columns: minmax(0, 1fr);
+}
+@media (min-width: 1080px) {
+    .screen-agent-scene .screen-wizard-fields--scene {
+        grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr);
+        gap: 24px;
+        align-items: start;
+    }
+    .screen-agent-scene .screen-wizard-column {
+        gap: 16px;
+    }
+    .screen-agent-settings .screen-wizard-fields .screen-wizard-choices[aria-label="制作风格"] {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .screen-agent-settings .screen-style-swatch {
+        height: clamp(90px, 13dvh, 128px);
+    }
+}
+@media (max-width: 800px) {
+    .screen-agent-settings .screen-wizard-layout {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}

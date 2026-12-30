@@ -38,6 +38,7 @@ import {
 } from "./channel-model-editor-form";
 
 export function ChannelModelEditor({
+    scope,
     channel,
     editing,
     draftValues,
@@ -48,7 +49,8 @@ export function ChannelModelEditor({
     onClose,
     onSaved,
 }: {
-    channel: ModelChannel;
+    scope?: "channel" | "billing";
+    channel: ModelChannel | Pick<ModelChannel, "id" | "name" | "mediaTransport">;
     editing: ChannelModel | null;
     draftValues?: FormValues;
     protocols: ModelProtocolDefinition[];
@@ -58,6 +60,8 @@ export function ChannelModelEditor({
     onClose: () => void;
     onSaved: () => Promise<void>;
 }) {
+    const billingOnly = scope === "billing";
+    const channelOnly = scope === "channel";
     const { message, modal } = App.useApp();
     const [form] = Form.useForm<FormValues>();
     const account = useUserStore((state) => state.user?.id);
@@ -69,7 +73,7 @@ export function ChannelModelEditor({
     const [initialValues] = useState(() => draftValues ?? initialChannelModelValues(editing, protocols));
     const [editVersion] = useState(() => (editing ? { expectedUpdatedAt: editing.updatedAt, expectedPriceVersion: editing.priceVersion } : {}));
     const previousUpstream = useRef(normalizeUpstreamModelKey(initialValues.providerModelKey || initialValues.modelKey));
-    const [activeSection, setActiveSection] = useState<EditorSection>(opensModelParameters(editing) ? "capabilities" : "identity");
+    const [activeSection, setActiveSection] = useState<EditorSection>(billingOnly ? "pricing" : opensModelParameters(editing) ? "capabilities" : "identity");
     const [saving, setSaving] = useState(false);
     const [testing, setTesting] = useState(false);
     const [configurationChanged, setConfigurationChanged] = useState(false);
@@ -80,11 +84,11 @@ export function ChannelModelEditor({
     const useModelDefaults = useRef(!editing?.capabilityConfig && !draftValues?.capabilityConfig);
     const [protocolSuggestion, setProtocolSuggestion] = useState<ChannelProtocolSuggestion>();
     const [suggestionError, setSuggestionError] = useState("");
-    const modelCapability = Form.useWatch("capability", form);
-    const modelProtocol = Form.useWatch("protocol", form);
-    const protocolRelease = Form.useWatch("protocolRelease", form);
-    const modelKey = Form.useWatch("modelKey", form) || "";
-    const providerModelKey = Form.useWatch("providerModelKey", form) || "";
+    const modelCapability = Form.useWatch("capability", { form, preserve: true });
+    const modelProtocol = Form.useWatch("protocol", { form, preserve: true });
+    const protocolRelease = Form.useWatch("protocolRelease", { form, preserve: true });
+    const modelKey = Form.useWatch("modelKey", { form, preserve: true }) || "";
+    const providerModelKey = Form.useWatch("providerModelKey", { form, preserve: true }) || "";
     const capabilityConfig = Form.useWatch("capabilityConfig", form);
     const modelEnabled = Form.useWatch("enabled", form) !== false;
     const referenceVideoBilling = Form.useWatch("referenceVideoBilling", form) === true;
@@ -119,7 +123,7 @@ export function ChannelModelEditor({
     useEffect(() => {
         // 复制草稿保留预填协议，但预填本身不构成新的明确选择事件。
         const copiedProtocol = draftValues?.protocol && draftValues.capability === modelCapability;
-        if (editing?.protocol || copiedProtocol || explicitProtocol.current || !modelUpstream || !modelCapability || protocolLoading || protocolError) return;
+        if (billingOnly || editing?.protocol || copiedProtocol || explicitProtocol.current || !modelUpstream || !modelCapability || protocolLoading || protocolError) return;
         let cancelled = false;
         setProtocolSuggestion(undefined);
         setSuggestionError("");
@@ -149,7 +153,7 @@ export function ChannelModelEditor({
         return () => {
             cancelled = true;
         };
-    }, [channel.id, editing?.protocol, draftValues?.protocol, draftValues?.capability, form, modelUpstream, modelCapability, protocolLoading, protocolError, protocols]);
+    }, [billingOnly, channel.id, editing?.protocol, draftValues?.protocol, draftValues?.capability, form, modelUpstream, modelCapability, protocolLoading, protocolError, protocols]);
 
     const requestClose = () => {
         if (busyRef.current) return;
@@ -204,7 +208,7 @@ export function ChannelModelEditor({
         } catch (error) {
             const fields = (error as { errorFields?: { name: (string | number)[] }[] }).errorFields;
             if (fields?.length) {
-                setActiveSection(editorSectionForField(fields[0].name));
+                setActiveSection(billingOnly ? "pricing" : editorSectionForField(fields[0].name));
                 if (fields[0].name.length === 1 && fields[0].name[0] === "priceTiers" && invalidPrice.current !== null) pages.reveal(invalidPrice.current);
                 else requestAnimationFrame(() => form.scrollToField(fields[0].name, { block: "center", focus: true }));
                 message.warning("请检查标记的配置项后重试");
@@ -238,10 +242,12 @@ export function ChannelModelEditor({
                 protocol: values.protocol,
                 protocolRelease: values.protocolRelease,
                 protocolSelectionExplicit: explicitProtocol.current && (!editing || editing.protocol !== values.protocol),
-                priceTiers: values.priceTiers.map((tier) => priceTierPayloadFromForm(values.capability, tier, upstreamModel, capabilityConfig)),
-                priceCurrency: values.priceCurrency || "credits",
-                referenceVideoBilling: values.capability === "video" && values.referenceVideoBilling === true,
-                enabled: values.enabled !== false,
+                priceTiers: (channelOnly ? (editing ? initialValues.priceTiers : [{ ...defaultPriceTier(), enabled: false, priceConfigured: false }]) : values.priceTiers).map((tier) =>
+                    priceTierPayloadFromForm(values.capability, tier, upstreamModel, capabilityConfig),
+                ),
+                priceCurrency: (channelOnly && !editing ? "credits" : values.priceCurrency) || "credits",
+                referenceVideoBilling: (!channelOnly || !!editing) && values.capability === "video" && values.referenceVideoBilling === true,
+                enabled: (!channelOnly || !!editing) && values.enabled !== false,
                 capabilityConfig,
                 providerDefaults: values.providerDefaults,
             };
@@ -296,9 +302,9 @@ export function ChannelModelEditor({
             open
             title={
                 <div className="admin-model-editor-title">
-                    <span>{draftValues ? "复制模型" : editing ? "编辑模型" : "新增模型"}</span>
+                    <span>{billingOnly ? "规格与计费" : draftValues ? "复制模型" : editing ? "编辑模型" : "新增模型"}</span>
                     <p>
-                        {channel.name} · {editing?.displayName || editing?.modelKey || draftValues?.displayName || "配置调用方式与用户积分价格"}
+                        {channel.name} · {editing?.displayName || editing?.modelKey || draftValues?.displayName || "配置调用方式，保存后到「计费设置」定价"}
                     </p>
                 </div>
             }
@@ -314,34 +320,41 @@ export function ChannelModelEditor({
             styles={{ body: { minHeight: 0, flex: 1 }, header: { margin: 0 }, footer: { margin: 0 } }}
             footer={
                 <>
-                    <label className="admin-model-editor-footer-status">
-                        <Switch
-                            aria-label="启用模型"
-                            aria-describedby={enabledHintId}
-                            checked={modelEnabled}
-                            disabled={busy}
-                            onChange={(checked) => {
-                                dirtyRef.current = true;
-                                form.setFieldValue("enabled", checked);
-                            }}
-                        />
-                        <span>启用模型</span>
-                        <small id={enabledHintId}>保存后生效</small>
-                    </label>
+                    {!billingOnly &&
+                        (editing || !channelOnly ? (
+                            <label className="admin-model-editor-footer-status">
+                                <Switch
+                                    aria-label="启用模型"
+                                    aria-describedby={enabledHintId}
+                                    checked={modelEnabled}
+                                    disabled={busy}
+                                    onChange={(checked) => {
+                                        dirtyRef.current = true;
+                                        form.setFieldValue("enabled", checked);
+                                    }}
+                                />
+                                <span>启用模型</span>
+                                <small id={enabledHintId}>保存后生效</small>
+                            </label>
+                        ) : (
+                            <span>新模型默认停用，请在「计费设置」完成定价。</span>
+                        ))}
                     <div className="admin-model-editor-footer-primary">
-                        <Button
-                            type="text"
-                            icon={<FlaskConical className="size-4" />}
-                            loading={testing}
-                            disabled={saving || protocolLoading || Boolean(protocolError)}
-                            onClick={() => modal.confirm({ title: "测试模型连接？", content: "测试会向上游发送真实请求，可能产生供应商费用；不会保存当前修改。", okText: "开始测试", cancelText: "取消", onOk: testModel })}
-                        >
-                            测试模型
-                        </Button>
+                        {!billingOnly && (
+                            <Button
+                                type="text"
+                                icon={<FlaskConical className="size-4" />}
+                                loading={testing}
+                                disabled={saving || protocolLoading || Boolean(protocolError)}
+                                onClick={() => modal.confirm({ title: "测试模型连接？", content: "测试会向上游发送真实请求，可能产生供应商费用；不会保存当前修改。", okText: "开始测试", cancelText: "取消", onOk: testModel })}
+                            >
+                                测试模型
+                            </Button>
+                        )}
                         <Button type="text" disabled={busy} onClick={requestClose}>
                             取消
                         </Button>
-                        <Button type="primary" loading={saving} disabled={testing || protocolLoading || Boolean(protocolError) || selectorIssues.length > 0} onClick={() => void save()}>
+                        <Button type="primary" loading={saving} disabled={testing || protocolLoading || Boolean(protocolError) || (!channelOnly && selectorIssues.length > 0)} onClick={() => void save()}>
                             {editing ? "保存修改" : "添加模型"}
                         </Button>
                     </div>
@@ -508,7 +521,7 @@ export function ChannelModelEditor({
                             forceRender: true,
                             children: (
                                 <div className="admin-model-editor-tab-content">
-                                    {configurationChanged && <Alert type="warning" showIcon title="能力或协议已变更" description="引用与参数已恢复为新协议默认值，旧规格条件已在切换能力时清除。价格与计费方式保留，请在保存前核对。" />}
+                                    {configurationChanged && <Alert type="warning" showIcon title="能力或协议已变更" description="引用与参数已恢复为新协议默认值，旧规格条件已在切换能力时清除。价格请在「计费设置」核对。" />}
                                     <CapabilitySections
                                         key={modelCapability}
                                         capability={modelCapability}
@@ -553,7 +566,7 @@ export function ChannelModelEditor({
                                             ))
                                         }
                                     />
-                                    {modelCapability === "audio" && <Alert type="info" title="音频模型无需额外配置引用与参数" description="调用协议和积分定价仍需在对应分组中配置。" />}
+                                    {modelCapability === "audio" && <Alert type="info" title="音频模型无需额外配置引用与参数" description="价格统一在「计费设置」维护。" />}
                                     {providerParameters.length > 0 && (
                                         <section className="admin-model-editor-section admin-model-editor-section-stacked">
                                             <SectionHeading title="生成默认参数" description="按当前协议配置默认值；任务创建时采用所选渠道模型的默认值，用户在高级设置中填写的值优先。" />
@@ -716,7 +729,7 @@ export function ChannelModelEditor({
                                 </div>
                             ),
                         },
-                    ]}
+                    ].filter((tab) => (billingOnly ? tab.key === "pricing" : !channelOnly || tab.key !== "pricing"))}
                 />
             </Form>
         </AdminModal>

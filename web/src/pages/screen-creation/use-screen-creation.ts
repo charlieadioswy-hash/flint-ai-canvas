@@ -264,8 +264,10 @@ export function useScreenCreation(): ScreenStudioProps {
     }
     const size = screenWorkingSize(modelSize);
 
+    const pendingModelDraft = useRef<ScreenProjectDraft | undefined>(undefined);
     const restoreDraft = (draft: ScreenProjectDraft) => {
         const image = (value: ScreenProjectDraft["uv"]): ScreenImage | null => (value ? { ...value, url: "" } : null);
+        pendingModelDraft.current = draft;
         const selected = draft.model || defaultModel;
         setModelValue(selected);
         setPromptTextModel(draft.textModel || "");
@@ -313,6 +315,7 @@ export function useScreenCreation(): ScreenStudioProps {
         draftId.current = canvasId;
         lastDraft.current = null;
         lastStoredDraft.current = undefined;
+        pendingModelDraft.current = undefined;
         setDraftConflict(false);
         draftKey.current = "main";
         lock.current = null;
@@ -440,6 +443,22 @@ export function useScreenCreation(): ScreenStudioProps {
         }
     }, [canvasId, model, defaultModel, baseConfig, loading, loadFailed]);
 
+    // Project and model catalog load independently. Reconcile once per restored Agent draft.
+    useLayoutEffect(() => {
+        const draft = pendingModelDraft.current;
+        if (!draft || loading || loadFailed || !agentMode || !model || !config.models.includes(model)) return;
+        if (draft.model && draft.model !== model) return;
+        pendingModelDraft.current = undefined;
+        if (!draft.imageResolution) setImageResolution(modelCapabilityConfigFor(baseConfig, model).image?.resolution.default || "auto");
+        const defaults = screenDefaultSettings(baseConfig, model);
+        if (!draft.advanced) {
+            setAdvancedValue(defaults);
+        } else if ("error" in screenStructureControls(baseConfig, model, settings, Boolean(outputMask))) {
+            const fallback = screenStructureControls(baseConfig, model, defaults, Boolean(outputMask));
+            if (!("error" in fallback) && fallback.primary) setAdvancedValue(screenSettingsFromControl(settings, fallback.primary));
+        }
+    }, [agentMode, baseConfig, config.models, loading, loadFailed, model, outputMask, settings]);
+
     const recover = useCallback(
         async (id: string, session: ScreenCreationSession, signal: AbortSignal) => {
             await recoverScreenGeneration(id, signal, (task) => {
@@ -499,6 +518,7 @@ export function useScreenCreation(): ScreenStudioProps {
     }, [canvasId, loading, loadFailed, userId, recover]);
 
     const setModel: ScreenStudioProps["setModel"] = (value, overrides) => {
+        pendingModelDraft.current = undefined;
         setModelValue(value);
         setSizeSelection(null);
         setImageResolution(modelCapabilityConfigFor(baseConfig, value).image?.resolution.default || "auto");

@@ -49,10 +49,26 @@
     font-weight: 550;
 }
 .screen-wizard-required {
-    margin-left: 8px;
+    margin-left: 24px;
+    padding-left: 8px;
+    border-left: 1px solid var(--border);
     color: var(--muted-foreground);
     font-size: var(--fs-label);
     font-weight: 400;
+}
+.screen-wizard-fields .screen-wizard-required-input.ant-input {
+    border-color: var(--ring);
+    background: color-mix(in srgb, var(--ring) 8%, var(--surface-card));
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--ring) 45%, transparent);
+}
+.screen-wizard-fields .screen-wizard-required-input.ant-input:focus,
+.screen-wizard-fields .screen-wizard-required-input.ant-input-focused {
+    border-color: var(--ring);
+    box-shadow: var(--focus-ring-soft);
+}
+.screen-wizard-fields .screen-wizard-invalid-input.ant-input {
+    border-color: var(--destructive);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--destructive) 18%, transparent);
 }
 .screen-wizard-duo,
 .screen-wizard-summary {

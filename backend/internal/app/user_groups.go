@@ -522,6 +522,13 @@ func (s *Service) DeleteUserGroup(actor *model.User, id string) error {
 	if group.Code == model.DefaultUserGroupCode {
 		return BadAuthRequest("默认分组不能删除")
 	}
+	policy, err := s.creditPolicy()
+	if err != nil {
+		return err
+	}
+	if policy.Margin != nil && policy.Margin.VIPGroup == group.Code {
+		return BadAuthRequest("收费规则仍绑定该会员分组，请先在积分运营中解除绑定")
+	}
 	if err := s.repo.DeleteUserGroup(group.ID, group.Code); err != nil {
 		if errors.Is(err, repository.ErrUserGroupInUse) {
 			return BadAuthRequest("该分组仍有关联用户、会员卡或待履约的会员订单")

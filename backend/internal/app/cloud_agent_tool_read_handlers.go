@@ -133,13 +133,29 @@ func cloudAgentHandleCanvasGetState(repo *repository.Repository, userID string, 
 	if err != nil {
 		return nil, err
 	}
+	var view any
 	if len(args.FocusNodeIDs) > 0 {
 		if includeRelated {
-			return cloudAgentCanvasStateWithRelated(repo, userID, state.Request.CanvasID, doc, args.Offset, args.FocusNodeIDs, args.StoryboardOffset, args.ConnectionOffset)
+			view, err = cloudAgentCanvasStateWithRelated(repo, userID, state.Request.CanvasID, doc, args.Offset, args.FocusNodeIDs, args.StoryboardOffset, args.ConnectionOffset)
+		} else {
+			view, err = cloudAgentCanvasStateWithFocus(repo, userID, state.Request.CanvasID, doc, args.Offset, args.FocusNodeIDs, depth, args.StoryboardOffset, args.ConnectionOffset)
 		}
-		return cloudAgentCanvasStateWithFocus(repo, userID, state.Request.CanvasID, doc, args.Offset, args.FocusNodeIDs, depth, args.StoryboardOffset, args.ConnectionOffset)
+	} else {
+		view, err = cloudAgentCanvasState(repo, userID, state.Request.CanvasID, doc, args.Offset, args.NodeIDs, args.StoryboardOffset, args.ConnectionOffset)
 	}
-	return cloudAgentCanvasState(repo, userID, state.Request.CanvasID, doc, args.Offset, args.NodeIDs, args.StoryboardOffset, args.ConnectionOffset)
+	hideMentionedImagePrompts(view, state.Request.Prompt)
+	return view, err
+}
+
+// Filter only the read projection. Keep the original document and snapshot hashes intact.
+func hideMentionedImagePrompts(view any, prompt string) {
+	result, _ := view.(map[string]any)
+	for _, node := range creationMaps(result["nodes"]) {
+		if node["type"] == "image" && canvasImageMention(prompt, stringValue(node["id"])) {
+			delete(node, "prompt")
+			delete(node, "promptTruncated")
+		}
+	}
 }
 
 func cloudAgentHandleCanvasReadText(repo *repository.Repository, userID string, state *cloudAgentRuntime, call cloudAgentCall, services ...*Service) (any, error) {

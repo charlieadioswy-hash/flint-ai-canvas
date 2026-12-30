@@ -82,3 +82,29 @@ func (r *Repository) UpdateChannelModelProtocols(items []model.ChannelModel) err
 		return nil
 	})
 }
+
+func (r *Repository) UpdateModelCosts(items []model.ChannelModel, event *model.AdminAuditEvent) error {
+	return r.db.Transaction(func(tx *gorm.DB) error {
+		for _, m := range items {
+			result := tx.Model(&model.ChannelModel{}).Where("id=? AND channel_id=? AND price_version=? AND updated_at=?", m.ID, m.ChannelID, m.PriceVersion, m.UpdatedAt).Update("price_version", m.PriceVersion+1)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return ErrChannelModelPriceConflict
+			}
+			for _, tier := range m.PriceTiers {
+				c := tier.CostPricing
+				result = tx.Model(&model.ChannelModelPriceTier{}).Where("id=? AND channel_model_id=? AND price_version=? AND enabled=?", tier.ID, m.ID, tier.PriceVersion, true).Updates(map[string]any{
+					"cost_configured": true, "cost_unit_price_microcredits": c.UnitPriceMicrocredits, "cost_input_token_price_microcredits": c.InputTokenPriceMicrocredits, "cost_output_token_price_microcredits": c.OutputTokenPriceMicrocredits, "cost_cached_token_price_microcredits": c.CachedTokenPriceMicrocredits, "cost_cache_write_token_price_microcredits": c.CacheWriteTokenPriceMicrocredits, "cost_reference_video_unit_price_microcredits": c.ReferenceVideoUnitPriceMicrocredits, "cost_reference_video_output_token_price_microcredits": c.ReferenceVideoOutputTokenPriceMicrocredits, "price_version": tier.PriceVersion + 1})
+				if result.Error != nil {
+					return result.Error
+				}
+				if result.RowsAffected != 1 {
+					return ErrChannelModelPriceConflict
+				}
+			}
+		}
+		return tx.Create(event).Error
+	})
+}

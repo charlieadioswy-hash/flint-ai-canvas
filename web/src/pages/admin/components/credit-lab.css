@@ -1,0 +1,108 @@
+.credit-lab {
+    --line: color-mix(in srgb, currentColor 14%, transparent);
+    --tint: color-mix(in srgb, currentColor 4%, transparent);
+    font-size: 14px;
+    line-height: 1.6;
+    font-variant-numeric: tabular-nums;
+}
+.credit-lab header,
+.credit-lab .cl-modes {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.credit-lab header {
+    justify-content: space-between;
+}
+.credit-lab h2 {
+    font-size: 21px;
+    margin: 0;
+}
+.credit-lab p {
+    margin: 5px 0 10px;
+}
+.credit-lab button,
+.credit-lab label span {
+    color: inherit;
+    border: 1px solid var(--line);
+    background: transparent;
+    border-radius: 9px;
+    padding: 7px 13px;
+    font: inherit;
+}
+.credit-lab button {
+    cursor: pointer;
+}
+.credit-lab button:hover,
+.credit-lab button[aria-pressed="true"] {
+    background: var(--tint);
+    border-color: #818cf8;
+}
+.credit-lab .cl-fields,
+.credit-lab .cl-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+    gap: 16px;
+    margin: 16px 0 24px;
+}
+.credit-lab label span {
+    display: flex;
+    align-items: center;
+    margin-top: 6px;
+    white-space: nowrap;
+}
+.credit-lab input {
+    min-width: 0;
+    width: 100%;
+    padding: 0;
+    background: transparent;
+    border: none;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+}
+.credit-lab .cl-metrics {
+    padding: 16px;
+    background: var(--tint);
+    border-radius: 12px;
+}
+.credit-lab strong {
+    display: block;
+    font-size: 22px;
+}
+.credit-lab .cl-table {
+    overflow: auto;
+    margin-bottom: 16px;
+}
+.credit-lab table {
+    width: 100%;
+    border-collapse: collapse;
+    white-space: nowrap;
+}
+.credit-lab :is(td, th) {
+    padding: 10px;
+    border-bottom: 1px solid var(--line);
+    text-align: right;
+}
+.credit-lab th:first-child {
+    text-align: left;
+}
+.credit-lab [data-state] {
+    border-radius: 6px;
+    padding: 4px 8px;
+    background: #12b98122;
+}
+.credit-lab [data-state="low"] {
+    background: #f59e0b33;
+}
+.credit-lab [data-state="loss"],
+.credit-lab [role="alert"] {
+    background: #ef444437;
+}
+.credit-lab footer {
+    font-size: 13px;
+    opacity: 0.75;
+    border-top: 1px solid var(--line);
+    padding-top: 12px;
+}

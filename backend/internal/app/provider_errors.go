@@ -165,6 +165,9 @@ func withProviderRequestKind(ctx context.Context, requestKind string) context.Co
 }
 
 func (e providerHTTPError) Error() string {
+	if message := e.arkAccessMessage(); message != "" {
+		return message
+	}
 	if e.StatusCode == http.StatusForbidden && strings.HasPrefix(e.ProtocolID, "wangsu-") {
 		var payload struct {
 			Error struct {
@@ -183,6 +186,35 @@ func (e providerHTTPError) Error() string {
 		return message
 	}
 	return appendProviderErrorDetail(e.summary(), e.Body)
+}
+
+// 方舟欠费与权限不足都可能返回 403。只读取结构化错误码，避免回显凭据或请求编号。
+func (e providerHTTPError) arkAccessMessage() string {
+	if !strings.HasPrefix(e.ProtocolID, "volcengine-ark-") {
+		return ""
+	}
+	switch e.StatusCode {
+	case http.StatusUnauthorized, http.StatusForbidden, http.StatusPaymentRequired:
+	default:
+		return ""
+	}
+	var payload struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	if json.Unmarshal([]byte(e.Body), &payload) != nil {
+		return ""
+	}
+	switch strings.TrimSpace(payload.Error.Code) {
+	case "AccountOverdueError":
+		return "火山引擎账户欠费，请为该 API Key 所属账户充值并结清欠费后重试"
+	case "InvalidApiKey", "InvalidAPIKey", "AuthenticationError":
+		return "火山引擎身份验证失败，请检查渠道 API Key 是否正确、有效"
+	case "AccessDenied", "PermissionDenied", "ModelNotOpen":
+		return "火山引擎拒绝访问，请检查模型是否已开通，以及该 API Key 是否有调用权限"
+	}
+	return ""
 }
 
 const volcengineSpeechResourceDeniedMessage = "语音合成服务未开通，或音色与模型版本不匹配。请在火山引擎控制台开通语音合成 1.0，并确认当前音色属于这一版本"

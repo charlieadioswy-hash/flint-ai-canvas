@@ -14,6 +14,8 @@ import (
 	"yingce/backend/internal/model"
 )
 
+type adminModelTestChannelKey struct{}
+
 func (s *Service) TestAdminChannelModel(ctx context.Context, actor *model.User, channelID string, req ChannelModelRequest) (*AdminChannelModelTestResult, error) {
 	if err := s.RequireAdmin(actor); err != nil {
 		return nil, err
@@ -112,6 +114,7 @@ func (s *Service) TestAdminChannelModel(ctx context.Context, actor *model.User, 
 	// 测试复用真实生成协议、运行时并发和熔断策略，但不创建用户任务或计费订单。
 	testCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	testCtx = context.WithValue(testCtx, adminModelTestChannelKey{}, channel.ID)
 	testCtx = context.WithValue(testCtx, providerAnalyticsKey{}, providerAnalyticsContext{
 		Service: s, Billing: s.taskBilling(), UserID: actor.ID, ChannelID: channel.ID, Capability: capability,
 		Operation: "admin_model_test", Model: modelKey, VideoSeconds: videoSeconds, ProxyURL: channel.ProxyURL,

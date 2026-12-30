@@ -1074,6 +1074,41 @@ test("异形屏不发送无关问题，也不允许填入草稿", async () => {
     expect(host.querySelector("[role=alert]")?.textContent).toContain("异形屏制作");
 });
 
+test("画面描述弹窗关闭 X 回滚草稿，完成按钮校验必填并保留修改", async () => {
+    const { render, studio } = setup();
+    await render();
+    const dialog = () => document.querySelector(".screen-agent-scene");
+    const setScene = async (value: string) => {
+        const input = dialog()!.querySelector<HTMLInputElement>('[aria-required="true"]')!;
+        await act(async () => {
+            Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+            input.dispatchEvent(new dom.Event("input", { bubbles: true }));
+        });
+        await render();
+    };
+    const complete = async () => {
+        const found = [...dialog()!.querySelectorAll("button")].find((item) => item.textContent?.replace(/\s/g, "") === "完成")!;
+        await act(async () => found.click());
+    };
+
+    await click("编辑画面描述");
+    expect(dialog()).not.toBeNull();
+    await setScene("临时主题");
+    expect(studio.fields.scene).toBe("临时主题");
+    await act(async () => dialog()!.querySelector<HTMLButtonElement>(".ant-modal-close")!.click());
+    expect(dialog()).toBeNull();
+    expect(studio.fields.scene).toBe("海底世界");
+
+    await click("编辑画面描述");
+    await setScene("");
+    await complete();
+    expect(dialog()?.textContent).toContain("请填写画面主题后再完成");
+    await setScene("确认后的主题");
+    await complete();
+    expect(dialog()).toBeNull();
+    expect(studio.fields.scene).toBe("确认后的主题");
+});
+
 test("输入 @ 选中旧版底图后保留修改文字并高亮精修提示", async () => {
     const { render } = editFixture();
     await render();

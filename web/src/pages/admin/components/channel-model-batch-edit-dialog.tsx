@@ -14,6 +14,7 @@ import { ModelDisplayNameInput } from "./model-display-name-input";
 
 type Field = "displayName" | "description" | "enabled" | "pricingEnabled";
 type Props = {
+    scopeMode?: "channel" | "billing";
     channelId?: string;
     items: ChannelModel[];
     currentItems: ChannelModel[];
@@ -33,7 +34,8 @@ function loadTemplates<T>(read: () => T[]) {
     }
 }
 
-export function ChannelModelBatchEditDialog({ channelId, items, currentItems, contextKey, protocols, protocolLoading, protocolError, onClose, onSaved }: Props) {
+export function ChannelModelBatchEditDialog({ scopeMode, channelId, items, currentItems, contextKey, protocols, protocolLoading, protocolError, onClose, onSaved }: Props) {
+    const billingOnly = scopeMode === "billing";
     const { message } = App.useApp();
     const userId = useUserStore((state) => state.user?.id);
     const [scope] = useState(getActiveUserScope);
@@ -166,7 +168,7 @@ export function ChannelModelBatchEditDialog({ channelId, items, currentItems, co
     );
     return (
         <AdminModal
-            title={`批量修改 · ${items.length} 个模型`}
+            title={`${billingOnly ? "批量计费" : "批量修改"} · ${items.length} 个模型`}
             open
             centered
             width={760}
@@ -186,6 +188,7 @@ export function ChannelModelBatchEditDialog({ channelId, items, currentItems, co
         >
             <div className="space-y-4">
                 <ChannelModelBatchConfig
+                    scopeMode={scopeMode}
                     items={items}
                     selection={groupSelections}
                     protocols={protocols}
@@ -204,75 +207,80 @@ export function ChannelModelBatchEditDialog({ channelId, items, currentItems, co
                 {capabilityLibrary.error || pricingLibrary.error ? <Alert type="warning" title={capabilityLibrary.error || pricingLibrary.error} /> : null}
                 {protocolError && !validationError ? <Alert type="warning" title={protocolError} /> : null}
                 <p className="border-t border-foreground/10 pt-3 text-xs text-foreground/50">以下项目仅修改勾选项</p>
-                {row(
-                    "displayName",
-                    "模型展示名",
-                    <ModelDisplayNameInput
-                        aria-label="批量模型展示名"
-                        className="w-full"
-                        placeholder={selected.displayName ? "留空归入未分类" : "不修改"}
-                        disabled={saving || !selected.displayName}
-                        value={displayName}
-                        onChange={(value) => {
-                            setDisplayName(value);
-                            setSubmitError("");
-                        }}
-                    />,
+                {!billingOnly && (
+                    <>
+                        {row(
+                            "displayName",
+                            "模型展示名",
+                            <ModelDisplayNameInput
+                                aria-label="批量模型展示名"
+                                className="w-full"
+                                placeholder={selected.displayName ? "留空归入未分类" : "不修改"}
+                                disabled={saving || !selected.displayName}
+                                value={displayName}
+                                onChange={(value) => {
+                                    setDisplayName(value);
+                                    setSubmitError("");
+                                }}
+                            />,
+                        )}
+                        {row(
+                            "description",
+                            "备注",
+                            <Input.TextArea
+                                aria-label="批量备注"
+                                placeholder={selected.description ? "留空清除备注" : "不修改"}
+                                autoSize={{ minRows: 2, maxRows: 4 }}
+                                maxLength={500}
+                                disabled={saving || !selected.description}
+                                value={description}
+                                onChange={(event) => {
+                                    setDescription(event.target.value);
+                                    setSubmitError("");
+                                }}
+                            />,
+                        )}
+                        {row(
+                            "enabled",
+                            "模型启用",
+                            <Select
+                                ariaLabel="批量模型启用"
+                                className="w-full"
+                                disabled={saving || !selected.enabled}
+                                value={selected.enabled ? String(enabled) : undefined}
+                                placeholder="不修改"
+                                options={[
+                                    { label: "启用", value: "true" },
+                                    { label: "停用", value: "false" },
+                                ]}
+                                onChange={(value) => {
+                                    setEnabled(value === "true");
+                                    setSubmitError("");
+                                }}
+                            />,
+                        )}
+                    </>
                 )}
-                {row(
-                    "description",
-                    "备注",
-                    <Input.TextArea
-                        aria-label="批量备注"
-                        placeholder={selected.description ? "留空清除备注" : "不修改"}
-                        autoSize={{ minRows: 2, maxRows: 4 }}
-                        maxLength={500}
-                        disabled={saving || !selected.description}
-                        value={description}
-                        onChange={(event) => {
-                            setDescription(event.target.value);
-                            setSubmitError("");
-                        }}
-                    />,
-                )}
-                {row(
-                    "enabled",
-                    "模型启用",
-                    <Select
-                        ariaLabel="批量模型启用"
-                        className="w-full"
-                        disabled={saving || !selected.enabled}
-                        value={selected.enabled ? String(enabled) : undefined}
-                        placeholder="不修改"
-                        options={[
-                            { label: "启用", value: "true" },
-                            { label: "停用", value: "false" },
-                        ]}
-                        onChange={(value) => {
-                            setEnabled(value === "true");
-                            setSubmitError("");
-                        }}
-                    />,
-                )}
-                {row(
-                    "pricingEnabled",
-                    "可供用户使用",
-                    <Select
-                        ariaLabel="批量可供用户使用"
-                        className="w-full"
-                        disabled={saving || !selected.pricingEnabled}
-                        value={selected.pricingEnabled ? String(pricingEnabled) : undefined}
-                        placeholder="不修改"
-                        options={[
-                            { label: "开启全部价格档", value: "true" },
-                            { label: "关闭全部价格档", value: "false" },
-                        ]}
-                        onChange={(value) => {
-                            setPricingEnabled(value === "true");
-                            setSubmitError("");
-                        }}
-                    />,
-                )}
+                {scopeMode !== "channel" &&
+                    row(
+                        "pricingEnabled",
+                        "可供用户使用",
+                        <Select
+                            ariaLabel="批量可供用户使用"
+                            className="w-full"
+                            disabled={saving || !selected.pricingEnabled}
+                            value={selected.pricingEnabled ? String(pricingEnabled) : undefined}
+                            placeholder="不修改"
+                            options={[
+                                { label: "开启全部价格档", value: "true" },
+                                { label: "关闭全部价格档", value: "false" },
+                            ]}
+                            onChange={(value) => {
+                                setPricingEnabled(value === "true");
+                                setSubmitError("");
+                            }}
+                        />,
+                    )}
                 {validationError || submitError ? <Alert type="error" showIcon title={validationError || submitError} /> : null}
             </div>
         </AdminModal>

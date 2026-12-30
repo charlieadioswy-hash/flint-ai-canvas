@@ -297,13 +297,13 @@ test("网站共享筛选重置各组分页和选择，排序仍使用对应 Key"
         await act(async () => (a.querySelector('[aria-label="下一页"]') as HTMLButtonElement).click());
         expect(a.textContent).toContain("a-name-20");
         await act(async () => (a.querySelector('tbody input[type="checkbox"]') as HTMLInputElement).click());
-        expect(a.textContent).toContain("统一调价");
+        expect(a.textContent).toContain("已选择 1 项");
         await act(async () => root.render(render("model-0")));
         expect(a.textContent).toContain("a-name-0");
         expect(a.textContent).not.toContain("a-name-20");
         expect(b.textContent).toContain("b-name-0");
         expect(a.querySelector(".admin-table-pagination")).toBeNull();
-        expect(a.textContent).not.toContain("统一调价");
+        expect(a.textContent).not.toContain("已选择 1 项");
         const sort = Array.from(b.querySelectorAll("button")).find((button) => button.textContent === "排序 b")!;
         await act(async () => sort.click());
         expect(orders).toEqual(["/admin/channels/key-b/models/order"]);

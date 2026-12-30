@@ -296,3 +296,15 @@ describe("canvas node generation video text references", () => {
         expect(buildNodeGenerationContext(target.id, nodes, connections, "跳舞", [], false).prompt).toBe("跳舞\n\n角色设定：禾禾");
     });
 });
+
+test("引用上张生成图仅携带图像和本次指令", () => {
+    const source = node("result", CanvasNodeType.Image, "data:image/png;base64,AAAA");
+    source.metadata = { ...source.metadata, prompt: "旧提示词", composerContent: "旧草稿" };
+    const target = { ...targetNode(), type: CanvasNodeType.Image };
+    const ctx = buildNodeGenerationContext(target.id, [source, target], [connection(source.id)], "@[node:result] 改成夜景", []);
+    expect(ctx.prompt).toBe("@图片1 改成夜景");
+    expect(ctx.referenceImages).toHaveLength(1);
+    expect(ctx.textCount).toBe(0);
+    source.metadata.content = "";
+    expect(() => buildNodeGenerationContext(target.id, [source, target], [connection(source.id)], "@[node:result] 改成夜景", [])).toThrow();
+});

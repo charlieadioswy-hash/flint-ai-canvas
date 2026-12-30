@@ -231,3 +231,21 @@ func TestInstallProviderCatalogRejectsInvalidSelections(t *testing.T) {
 		t.Fatalf("failed installs must not create channels: %d, %v", len(channels), err)
 	}
 }
+
+func TestInstallProviderCatalogDeferredBilling(t *testing.T) {
+	svc, cleanup := newProviderCatalogTestService(t)
+	defer cleanup()
+	channel, err := svc.InstallProviderCatalog(context.Background(), &model.User{ID: "admin", Role: model.UserRoleAdmin}, "acme", ProviderCatalogInstallRequest{APIKey: "sk-test", DeferBilling: true, Models: []ProviderCatalogInstallModel{{ModelKey: "chat-a"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := svc.repo.ChannelModels(channel.ID, true)
+	if err != nil || len(items) != 1 || len(items[0].PriceTiers) != 1 {
+		t.Fatalf("missing model or tier: %v", err)
+	}
+	m := items[0]
+	tier := m.PriceTiers[0]
+	if m.Enabled || m.PriceConfigured || tier.Enabled || tier.PriceConfigured || tier.CostPricing.InputTokenPriceMicrocredits != 2000000 {
+		t.Fatal("expected disabled draft with supplier cost only")
+	}
+}

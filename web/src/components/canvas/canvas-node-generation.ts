@@ -694,6 +694,8 @@ export async function hydrateNodeGenerationContext(
 }
 
 function readNodeTextInput(node: CanvasNodeData) {
+    // An image that isn't ready must never turn into a text reference.
+    if (node.type === CanvasNodeType.Image) return "";
     if (node.type === CanvasNodeType.Text) return node.metadata?.content || node.metadata?.prompt || "";
     if (node.type === CanvasNodeType.Skill) return readSkillInput(node);
     if (getNodeResourceKind(node) === "text") return node.metadata?.content || node.metadata?.prompt || "";

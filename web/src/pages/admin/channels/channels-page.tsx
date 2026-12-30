@@ -430,7 +430,7 @@ export default function ChannelsPage() {
     );
 
     return (
-        <AdminPageFrame title="渠道与模型" description="按 API 网站管理多个 Key 分组；每个 Key 的模型、协议、能力和价格独立。">
+        <AdminPageFrame title="渠道与模型" description="按 API 网站管理多个 Key 分组；模型价格统一在「计费设置」维护。">
             <div className="flex flex-wrap items-start gap-3">
                 <Segmented
                     className="admin-channel-view-switch"

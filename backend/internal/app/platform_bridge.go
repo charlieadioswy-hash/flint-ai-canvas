@@ -57,11 +57,16 @@ func (h platformHost) AppendAudit(actor *model.User, action, targetType, targetI
 	return h.svc.appendAdminAudit(actor, action, targetType, targetID, summary, metadata)
 }
 
-func (h platformHost) ChannelConcurrencyLimit(channelID string) (int, error) {
+func (h platformHost) ChannelConcurrencyLimit(ctx context.Context, channelID string) (int, error) {
 	if h.svc == nil {
 		return 0, nil
 	}
-	channel, err := h.svc.repo.SystemChannel(channelID)
+	lookup := h.svc.repo.SystemChannel
+	// 管理员上线前测试仍使用此渠道的并发限额，仅允许读取本次已授权测试的渠道。
+	if id, ok := ctx.Value(adminModelTestChannelKey{}).(string); ok && id == channelID {
+		lookup = h.svc.repo.AdminSystemChannel
+	}
+	channel, err := lookup(channelID)
 	if err != nil {
 		return 0, err
 	}

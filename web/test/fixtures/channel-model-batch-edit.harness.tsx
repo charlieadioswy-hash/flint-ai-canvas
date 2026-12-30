@@ -544,3 +544,16 @@ for (const unavailable of [
         }
     });
 }
+
+test("渠道和计费批量操作相互独立", async () => {
+    for (const scopeMode of ["channel", "billing"] as const) {
+        const fixture = await mount({ scopeMode });
+        try {
+            expect(document.body.textContent?.includes("积分模板")).toBe(scopeMode === "billing");
+            expect(document.body.textContent?.includes("能力模板")).toBe(scopeMode === "channel");
+            expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(scopeMode === "billing" ? 1 : 3);
+        } finally {
+            await fixture.dispose();
+        }
+    }
+});

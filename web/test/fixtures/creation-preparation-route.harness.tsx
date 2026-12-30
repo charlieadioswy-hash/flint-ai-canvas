@@ -125,7 +125,7 @@ const { createRoot } = await import("react-dom/client");
 const { createMemoryRouter, RouterProvider } = await import("react-router");
 const { QueryClient, QueryClientProvider } = await import("@tanstack/react-query");
 const { default: CreatePage } = await import("../../src/pages/create");
-const { defaultConfig, useConfigStore } = await import("../../src/stores/use-config-store");
+const { createModelChannel, defaultConfig, normalizeConfigSnapshot, useConfigStore } = await import("../../src/stores/use-config-store");
 const { useCreationPreferencesStore } = await import("../../src/stores/use-creation-preferences-store");
 const { useUserStore } = await import("../../src/stores/use-user-store");
 const { setActiveUserScope } = await import("../../src/lib/user-scope");
@@ -134,7 +134,8 @@ const { WorkspaceBrandHomeLink } = await import("../../src/components/layout/wor
 test("准备提交时保留当前会话，绑定任务后恢复品牌导航", async () => {
     setActiveUserScope("test-user");
     useUserStore.setState({ hydrated: true, user: { id: "test-user", username: "tester", displayName: "测试用户", role: "user", status: "active" } });
-    useConfigStore.setState({ config: { ...defaultConfig, textModel: "gpt-4o", model: "gpt-4o", models: ["gpt-4o"] } });
+    const channels = [createModelChannel({ id: "test", scope: "system", models: ["gpt-4o"], modelCosts: [{ model: "gpt-4o", channelModelId: "test-gpt", capability: "text", billingMode: "fixed_request", unitPriceMicrocredits: 0 }] })];
+    useConfigStore.setState({ config: normalizeConfigSnapshot({ config: { ...defaultConfig, channels, textModel: "test::gpt-4o", model: "test::gpt-4o" } }).config });
     useCreationPreferencesStore.setState({ hydrated: true, preferences: { mode: "text" } });
     const savedRoute = "?conversation=saved";
     const router = createMemoryRouter(

@@ -230,7 +230,7 @@ test("task-first settings reveal dependent configuration only after the primary 
     expect(featureSource).toContain('title: "创作功能"');
     expect(featureSource).toContain('title: "插件与记录"');
     expect(featureSource).toContain('title: "模型与计费"');
-    expect(featureSource).toContain('disabled={savingKey !== null || state === "blocked"}');
+    expect(featureSource).toContain('disabled={row.key === "customChannelsEnabled" || savingKey !== null || state === "blocked"}');
     expect(featureSource).toContain('requires: [{ key: "imageWorkbenchEnabled"');
     expect(appearanceSource).toContain("<WelcomeSetting />");
     expect(welcomeSource).toContain("<strong>启用欢迎页</strong>");

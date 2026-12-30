@@ -79,6 +79,8 @@ export function specificationLabel(tier: ChannelModelPriceTier) {
     return (
         [
             operation ? operations[operation] || operation : "",
+            imageQualityLabel(specific(selector.imageResolution)),
+            specific(selector.fpsBand),
             imageQualityLabel(specific(selector.quality)),
             imageQualityLabel(specific(selector.resolution)),
             specific(selector.size),

@@ -1,3 +1,5 @@
+import { getAdminCreditPolicy, type MarginPolicy } from "@/services/api/wallet";
+import { packageCredits, packageRate } from "@/lib/credit-package";
 import { PaymentBrandIcon } from "@/components/payment-brand-icons";
 import { Callout } from "@/pages/admin/ui/controls";
 import { App, Button, DatePicker, Form, Input, InputNumber, Tabs, Typography } from "antd";
@@ -128,6 +130,25 @@ export default function AdminPaymentsPage() {
     const [productDrawer, setProductDrawer] = useState<TopupProduct | null | undefined>();
     const [productSaving, setProductSaving] = useState(false);
     const [productForm] = Form.useForm<ProductFormValues>();
+    const [marginRule, setMarginRule] = useState<MarginPolicy>();
+    const packageFen = Math.round(Number(Form.useWatch("amountYuan", productForm)) * 100);
+    const actualCredits = Math.round(Number(Form.useWatch("credits", productForm)) * 1e6);
+    const actualRate = packageRate(packageFen, actualCredits);
+    const recommended = marginRule ? packageCredits(packageFen, marginRule.pointsPerYuan, marginRule.bonusBps) : null;
+    useEffect(() => {
+        if (productDrawer === undefined) return;
+        let live = true;
+        void getAdminCreditPolicy()
+            .then(({ policy }) => {
+                if (live) setMarginRule(policy.margin);
+            })
+            .catch(() => {
+                if (live) setMarginRule(undefined);
+            });
+        return () => {
+            live = false;
+        };
+    }, [productDrawer]);
     const selectedProductStrategy = Form.useWatch("saleStrategy", productForm) || "unlimited";
     const selectedProductKind = Form.useWatch("kind", productForm) || "credits";
     const selectedStorageDurationMode = Form.useWatch("storageDurationMode", productForm) || "permanent";
@@ -298,6 +319,7 @@ export default function AdminPaymentsPage() {
     };
 
     const openProduct = (product?: TopupProduct) => {
+        setMarginRule(undefined);
         productForm.resetFields();
         productForm.setFieldsValue(
             product
@@ -320,7 +342,18 @@ export default function AdminPaymentsPage() {
                       saleStartAt: product.saleStartAt ? dayjs(product.saleStartAt) : undefined,
                       saleEndAt: product.saleEndAt ? dayjs(product.saleEndAt) : undefined,
                   }
-                : { kind: "credits", currency: defaultCurrency, enabled: true, sortOrder: products.length * 10, amountYuan: 10, credits: 10, storageGB: 10, storageDurationMode: "days", storageDurationDays: 30, saleStrategy: "unlimited" },
+                : {
+                      kind: "credits",
+                      currency: defaultCurrency,
+                      enabled: true,
+                      sortOrder: products.length * 10,
+                      amountYuan: 10,
+                      credits: defaultCurrency === "CNY" ? undefined : 10,
+                      storageGB: 10,
+                      storageDurationMode: "days",
+                      storageDurationDays: 30,
+                      saleStrategy: "unlimited",
+                  },
         );
         setProductDrawer(product || null);
     };
@@ -1121,6 +1154,21 @@ export default function AdminPaymentsPage() {
                             <Form.Item
                                 name="credits"
                                 label="到账积分"
+                                extra={
+                                    selectedProductCurrency === "CNY" && selectedProductKind === "credits" ? (
+                                        <div>
+                                            {actualRate != null && <span>每元到账 {actualRate.toLocaleString("zh-CN", { maximumFractionDigits: 6 })} 积分。 </span>}
+                                            {recommended != null && (
+                                                <>
+                                                    <Button type="link" size="small" onClick={() => productForm.setFieldValue("credits", recommended / 1e6)}>
+                                                        按收费规则填入 {formatCredits(recommended)} 积分
+                                                    </Button>
+                                                    {actualCredits > recommended && <strong>当前发放高于规则，实际毛利可能低于目标。</strong>}
+                                                </>
+                                            )}
+                                        </div>
+                                    ) : undefined
+                                }
                                 rules={[
                                     { required: true },
                                     {

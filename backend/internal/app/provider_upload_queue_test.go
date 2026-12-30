@@ -29,7 +29,6 @@ func TestArkUploadQueueDefersPreSubmissionAndResumesAfterRestart(t *testing.T) {
 			s.activeCancels = make(map[string]context.CancelFunc)
 			allowLoopbackProviderTest(t)
 			features := defaultFeatureAvailability()
-			features.CustomChannelsEnabled = true
 			saveAdmissionFeatures(t, s, features)
 
 			const taskID = "ark-video-task"
@@ -48,9 +47,15 @@ func TestArkUploadQueueDefersPreSubmissionAndResumesAfterRestart(t *testing.T) {
 				_, _ = w.Write([]byte(`{"error":{"message":"fixture rejection"}}`))
 			}))
 			defer server.Close()
+			if err := db.Create(&model.ModelChannel{ID: "system-channel", Scope: model.ChannelScopeSystem, Enabled: true, BaseURL: server.URL + "/api/v3", APIKey: "test-key"}).Error; err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Create(&model.ChannelModel{ID: "upload-model", ChannelID: "system-channel", ModelKey: "doubao-seedance-test", Capability: "video", Protocol: model.ChannelInterfaceVolcengineArkVideo, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "doubao-seedance-test")), Enabled: true}).Error; err != nil {
+				t.Fatal(err)
+			}
 			input, err := json.Marshal(canvasGenerationInput{
 				Mode: "video", Prompt: "主角回头",
-				Config:          providerConfig{BaseURL: server.URL + "/api/v3", APIKey: "test-key", Model: "doubao-seedance-test", InterfaceType: string(model.ChannelInterfaceVolcengineArkVideo)},
+				Config:          providerConfig{ChannelID: "system-channel", BaseURL: server.URL + "/api/v3", APIKey: "test-key", Model: "doubao-seedance-test", VideoSeconds: "5", Size: "16:9", VQuality: "720p", InterfaceType: string(model.ChannelInterfaceVolcengineArkVideo)},
 				ReferenceImages: []providerMedia{{ID: "ref", StorageKey: "resource:portrait-res"}},
 			})
 			if err != nil {
@@ -208,7 +213,6 @@ func TestArkVideoUploadStopsAtExhaustedReference(t *testing.T) {
 	s.activeCancels = make(map[string]context.CancelFunc)
 	allowLoopbackProviderTest(t)
 	features := defaultFeatureAvailability()
-	features.CustomChannelsEnabled = true
 	saveAdmissionFeatures(t, s, features)
 	firstResource, err := s.Resource("user", firstResourceID)
 	if err != nil {
@@ -231,9 +235,15 @@ func TestArkVideoUploadStopsAtExhaustedReference(t *testing.T) {
 		w.WriteHeader(http.StatusForbidden)
 	}))
 	defer server.Close()
+	if err := db.Create(&model.ModelChannel{ID: "system-channel", Scope: model.ChannelScopeSystem, Enabled: true, BaseURL: server.URL + "/api/v3", APIKey: "test-key"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ChannelModel{ID: "upload-model", ChannelID: "system-channel", ModelKey: "doubao-seedance-test", Capability: "video", Protocol: model.ChannelInterfaceVolcengineArkVideo, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, DefaultModelCapabilityConfigForModel(string(model.ChannelInterfaceVolcengineArkVideo), "doubao-seedance-test")), Enabled: true}).Error; err != nil {
+		t.Fatal(err)
+	}
 	input, err := json.Marshal(canvasGenerationInput{
 		Mode: "video", Prompt: "主角回头",
-		Config:          providerConfig{BaseURL: server.URL + "/api/v3", APIKey: "test-key", Model: "doubao-seedance-test", InterfaceType: string(model.ChannelInterfaceVolcengineArkVideo)},
+		Config:          providerConfig{ChannelID: "system-channel", BaseURL: server.URL + "/api/v3", APIKey: "test-key", Model: "doubao-seedance-test", VideoSeconds: "5", Size: "16:9", VQuality: "720p", InterfaceType: string(model.ChannelInterfaceVolcengineArkVideo)},
 		ReferenceImages: references,
 	})
 	if err != nil {
@@ -452,7 +462,6 @@ func TestDeclarativeTextUploadYieldsBeforeDispatchAndResumesStreaming(t *testing
 	s.coordinator = platform.NewCoordinatorWithRedis(nil, "text-upload")
 	s.platform = platform.New(s.repo, s.coordinator, platformHost{svc: s})
 	features := defaultFeatureAvailability()
-	features.CustomChannelsEnabled = true
 	saveAdmissionFeatures(t, s, features)
 	const providerID = "text-upload-fixture"
 	manifest := []byte(`{
@@ -495,8 +504,14 @@ func TestDeclarativeTextUploadYieldsBeforeDispatchAndResumesStreaming(t *testing
 		}
 	}))
 	defer server.Close()
+	if err := db.Create(&model.ModelChannel{ID: "system-channel", Scope: model.ChannelScopeSystem, Enabled: true, BaseURL: server.URL, APIKey: "test-key"}).Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Create(&model.ChannelModel{ID: "upload-model", ChannelID: "system-channel", ModelKey: "test-model", Capability: "text", Protocol: providerID, CapabilityConfigJSON: mustEncodeModelCapabilityConfig(t, DefaultModelCapabilityConfig("chat-completion")), Enabled: true}).Error; err != nil {
+		t.Fatal(err)
+	}
 	raw, err := json.Marshal(canvasGenerationInput{Mode: "text", Prompt: "test",
-		Config:          providerConfig{BaseURL: server.URL, APIKey: "test-key", Model: "test-model", InterfaceType: providerID},
+		Config:          providerConfig{ChannelID: "system-channel", BaseURL: server.URL, APIKey: "test-key", Model: "test-model", InterfaceType: providerID},
 		ReferenceImages: []providerMedia{{URL: "https://example.test/ref.png"}},
 	})
 	if err != nil {

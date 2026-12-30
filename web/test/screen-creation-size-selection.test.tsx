@@ -75,7 +75,7 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         ],
     });
     const config = { ...configModule.defaultConfig, channels: [channel], model, imageModel: model };
-    spyOn(configModule, "useEffectiveConfig").mockReturnValue(config);
+    const catalog = spyOn(configModule, "useEffectiveConfig").mockReturnValue(config);
     spyOn(quote, "useCanvasModelQuote").mockReturnValue({ quote: null, error: "", pending: false, retry: () => {} });
     const prepareUV = spyOn(wizardMedia, "prepareScreenUV").mockImplementation(async (file) => {
         const [width, height] = file.name.split(".")[0].split("x").map(Number);
@@ -147,6 +147,32 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         expect(automatic).toBe([boundary, folds].join("\n\n"));
         expect(actual).toBe([boundary, positive, folds].join("\n\n"));
     }
+
+    test("Agent 模型目录晚于草稿加载时无需重选生图模型", async () => {
+        const { createScreenProject } = await import("../src/pages/screen-creation/screen-project-storage");
+        const { emptyScreenWorkflow } = await import("../src/lib/canvas/irregular-screen-workflow");
+        const draft = emptyScreenWorkflow().drafts.main;
+        const uv = { storageKey: "resource:screen-structure", width: 1280, height: 720 };
+        const id = createScreenProject("模型恢复", { ...draft, model, fields: { ...draft.fields, legacyPrompt: "a music box" }, uv, originalUV: uv, mask: { ...uv, storageKey: "resource:matte" }, maskSource: "alpha" }, true);
+        const sync = await import("../src/services/user-data-sync");
+        const { useCanvasStore } = await import("../src/stores/canvas/use-canvas-store");
+        const load = spyOn(sync, "loadCanvasProjectForEditing").mockImplementation(async () => useCanvasStore.getState().openProject(id)!);
+        catalog.mockReturnValue({ ...config, channels: [] });
+        try {
+            await withScreen(`/screen-creation/${id}`, async (screen) => {
+                catalog.mockReturnValue(config);
+                await act(async () => {
+                    useCanvasStore.setState((state) => ({ projects: [...state.projects] }));
+                });
+                expect(screen().model).toBe(model);
+                expect(screen().disabledReason).toBeFalsy();
+                expect(screen().canGenerate).toBe(true);
+            });
+        } finally {
+            catalog.mockReturnValue(config);
+            load.mockRestore();
+        }
+    });
 
     test("底图与精修版来回切换时交付素材跟随选中版本", async () => {
         const [{ ScreenVersionReview }, { emptyScreenWorkflow, screenRefinementRoundId }] = await Promise.all([import("../src/pages/screen-creation/screen-version-review"), import("../src/lib/canvas/irregular-screen-workflow")]);
@@ -1278,7 +1304,13 @@ if (process.env.SCREEN_CREATION_SIZE_TEST_CHILD !== "1") {
         }
     });
 
+    const policyApi = await import("../src/services/api/screen-agent-models");
+    const modelPolicy = spyOn(policyApi, "getScreenAgentModels");
+    afterAll(() => modelPolicy.mockRestore());
+
     function promptTextChannel(textModels: string[]) {
+        const allowed = textModels.map((name) => configModule.encodeChannelModel("prompt-text-channel", name));
+        modelPolicy.mockResolvedValue({ enabled: true, allowed, default: allowed[allowed.length - 1] });
         return configModule.createModelChannel({
             id: "prompt-text-channel",
             scope: "system",

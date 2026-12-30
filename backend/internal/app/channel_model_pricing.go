@@ -51,13 +51,20 @@ func (s *Service) RepriceAdminAllChannelModels(actor *model.User, requests []Cha
 	if err != nil {
 		return 0, err
 	}
+	items, err := s.systemPricingModels(selected)
+	if err != nil {
+		return 0, err
+	}
+	return s.applyChannelModelReprice(items, selected)
+}
+func (s *Service) systemPricingModels(selected map[string]ChannelModelRepriceRequest) ([]model.ChannelModel, error) {
 	ids := make([]string, 0, len(selected))
 	for id := range selected {
 		ids = append(ids, id)
 	}
 	items, err := s.repo.ChannelModelsByIDs(ids)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	channelIDs := make([]string, 0, len(items))
 	for _, item := range items {
@@ -65,7 +72,7 @@ func (s *Service) RepriceAdminAllChannelModels(actor *model.User, requests []Cha
 	}
 	channels, err := s.repo.SystemChannelsByIDs(channelIDs, true)
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
 	system := make(map[string]bool, len(channels))
 	for _, channel := range channels {
@@ -77,7 +84,7 @@ func (s *Service) RepriceAdminAllChannelModels(actor *model.User, requests []Cha
 			scoped = append(scoped, item)
 		}
 	}
-	return s.applyChannelModelReprice(scoped, selected)
+	return scoped, nil
 }
 
 func normalizeChannelModelRepriceRequests(requests []ChannelModelRepriceRequest) (map[string]ChannelModelRepriceRequest, error) {
@@ -97,6 +104,15 @@ func normalizeChannelModelRepriceRequests(requests []ChannelModelRepriceRequest)
 
 // applyChannelModelReprice 只处理 items 中的模型；调用方负责把 items 限定在允许修改的系统渠道内。
 func (s *Service) applyChannelModelReprice(items []model.ChannelModel, selected map[string]ChannelModelRepriceRequest) (int, error) {
+	policy, err := s.creditPolicy()
+	if err != nil {
+		return 0, err
+	}
+	for id := range selected {
+		if policy.Margin.active(id) {
+			return 0, BadAuthRequest("所选模型正在按毛利定价，请先在积分运营的收费规则里移除该模型")
+		}
+	}
 	updates := make([]model.ChannelModel, 0, len(selected))
 	for _, item := range items {
 		request, exists := selected[item.ID]
@@ -162,23 +178,7 @@ func applyChannelModelTierPrices(tier *model.ChannelModelPriceTier, capability s
 	if err := validateCreditCostPricing(capability, tier.BillingMode, tier.CostPricing); err != nil {
 		return err
 	}
-	fields := map[string]*int64{"unitPriceMicrocredits": &tier.UnitPriceMicrocredits}
-	if tier.BillingMode == "token" {
-		fields = map[string]*int64{"outputTokenPriceMicrocredits": &tier.OutputTokenPriceMicrocredits}
-		if capability != "video" {
-			fields["inputTokenPriceMicrocredits"] = &tier.InputTokenPriceMicrocredits
-			fields["cachedTokenPriceMicrocredits"] = &tier.CachedTokenPriceMicrocredits
-			fields["cacheWriteTokenPriceMicrocredits"] = &tier.CacheWriteTokenPriceMicrocredits
-		}
-	}
-	if capability == "video" && referenceVideoBilling {
-		switch tier.BillingMode {
-		case "per_second":
-			fields["referenceVideoUnitPriceMicrocredits"] = &tier.ReferenceVideoUnitPriceMicrocredits
-		case "token":
-			fields["referenceVideoOutputTokenPriceMicrocredits"] = &tier.ReferenceVideoOutputTokenPriceMicrocredits
-		}
-	}
+	fields := tierAmountFields(tier, capability, referenceVideoBilling)
 	if len(prices) != len(fields) {
 		return BadAuthRequest("必须提交当前计费方式的全部销售价，且不能包含其他字段")
 	}
@@ -196,4 +196,25 @@ func applyChannelModelTierPrices(tier *model.ChannelModelPriceTier, capability s
 		ReferenceVideoUnitPriceMicrocredits:        tier.ReferenceVideoUnitPriceMicrocredits,
 		ReferenceVideoOutputTokenPriceMicrocredits: tier.ReferenceVideoOutputTokenPriceMicrocredits,
 	})
+}
+
+func tierAmountFields(tier *model.ChannelModelPriceTier, capability string, referenceVideoBilling bool) map[string]*int64 {
+	fields := map[string]*int64{"unitPriceMicrocredits": &tier.UnitPriceMicrocredits}
+	if tier.BillingMode == "token" {
+		fields = map[string]*int64{"outputTokenPriceMicrocredits": &tier.OutputTokenPriceMicrocredits}
+		if capability != "video" {
+			fields["inputTokenPriceMicrocredits"] = &tier.InputTokenPriceMicrocredits
+			fields["cachedTokenPriceMicrocredits"] = &tier.CachedTokenPriceMicrocredits
+			fields["cacheWriteTokenPriceMicrocredits"] = &tier.CacheWriteTokenPriceMicrocredits
+		}
+	}
+	if capability == "video" && referenceVideoBilling {
+		switch tier.BillingMode {
+		case "per_second":
+			fields["referenceVideoUnitPriceMicrocredits"] = &tier.ReferenceVideoUnitPriceMicrocredits
+		case "token":
+			fields["referenceVideoOutputTokenPriceMicrocredits"] = &tier.ReferenceVideoOutputTokenPriceMicrocredits
+		}
+	}
+	return fields
 }

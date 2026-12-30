@@ -59,7 +59,8 @@ export type ProviderCatalogVerifyResult = {
 export type ProviderCatalogInstallInput = {
     name: string;
     apiKey: string;
-    markupPercent: number;
+    deferBilling?: boolean;
+    markupPercent?: number;
     models: Array<{ modelKey: string; markupPercent: number | null }>;
     enabled: boolean;
 };

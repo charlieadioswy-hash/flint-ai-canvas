@@ -569,7 +569,7 @@ async function tab(name: string) {
     expect(found).toBeTruthy();
     await act(async () => (found as HTMLElement).click());
 }
-async function mountEditor(editing: ChannelModel | null, catalog = protocols, draftValues?: ChannelModelFormValues, initialProtocolLoading = false) {
+async function mountEditor(editing: ChannelModel | null, catalog = protocols, draftValues?: ChannelModelFormValues, initialProtocolLoading = false, scope?: "channel" | "billing") {
     const originalRequest = apiClient.request;
     const saves: any[] = [];
     const suggestions: Array<{ config: any; resolve(value: any): void }> = [];
@@ -590,6 +590,7 @@ async function mountEditor(editing: ChannelModel | null, catalog = protocols, dr
                 <App>
                     <AdminProvider>
                         <ChannelModelEditor
+                            scope={scope}
                             channel={{ id: "test-channel", name: "测试 Key", baseUrl: "https://example.com/v1", apiKey: "", enabled: true, models: [] }}
                             editing={editing}
                             draftValues={draftValues}
@@ -660,8 +661,9 @@ test("完整模型编辑器：模板实际金额与币种保存，能力及模�
     const editing = savedModel();
     editing.updatedAt = "2026-11-10T01:00:00.000001Z";
     editing.priceVersion = 4;
-    const fixture = await mountEditor(editing);
+    const fixture = await mountEditor(editing, protocols, undefined, false, "billing");
     try {
+        expect(document.querySelectorAll('[role="tab"]')).toHaveLength(1);
         await fixture.refreshEditing({ ...editing, updatedAt: "2026-11-10T02:00:00.000001Z", priceVersion: 5 });
         await tab("积分定价");
         await choose("选择定价模板", "人民币价格");
@@ -1166,6 +1168,18 @@ test("完整模型编辑器：keep_source 三档帧率保存为模板后复用�
         expect(fixture.saves).toHaveLength(1);
         expect(fixture.saves[0].priceTiers.map((tier: any) => tier.selector)).toEqual([{ fpsBand: "le30" }, { fpsBand: "le60" }, { fpsBand: "le120" }]);
         expect(fixture.saves[0].priceTiers.map((tier: any) => tier.unitPriceMicrocredits)).toEqual([1_000_000, 2_000_000, 3_000_000]);
+    } finally {
+        await fixture.close();
+    }
+});
+
+test("渠道编辑不展示价格，保存时保留原价", async () => {
+    const model = savedModel();
+    const fixture = await mountEditor(model, protocols, undefined, false, "channel");
+    try {
+        expect(document.body.textContent).not.toContain("积分定价");
+        await click("保存修改");
+        expect(fixture.saves[0].priceTiers[0].unitPriceMicrocredits).toBe(model.priceTiers[0].unitPriceMicrocredits);
     } finally {
         await fixture.close();
     }

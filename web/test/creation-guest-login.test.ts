@@ -63,6 +63,8 @@ test("首页 Agent 空内容不跳转，发送携带技能与文件并阻止重�
         userIdAtRender: "owner",
         hydrated: true,
         hasRemoteUserDataSyncSession: () => true,
+        model: "platform::text",
+        modelIssue: "",
         canUseSkills: true,
         selected: ["board"],
         files: [{ file, id: "ref", url: "blob:preview" }],
@@ -87,5 +89,5 @@ test("首页 Agent 空内容不跳转，发送携带技能与文件并阻止重�
     const go = callback("creation-agent-entry.tsx", "start", { ...scope, text: "  设计分镜  " });
     await go();
     await go();
-    expect(env.events).toEqual(["draft", ["one", { text: "设计分镜\n\n已选画风\n来自画风库的描述", skillIds: ["board"], files: [{ file, id: "ref" }], autoSubmit: true }], "/canvas/one?agent=1"]);
+    expect(env.events).toEqual(["draft", ["one", { model: "platform::text", text: "设计分镜\n\n已选画风\n来自画风库的描述", skillIds: ["board"], files: [{ file, id: "ref" }], autoSubmit: true }], "/canvas/one?agent=1"]);
 });

@@ -19,6 +19,7 @@ type Props = {
     selection: Partial<Record<BatchModelGroupKey, BatchGroupSelection>>;
     protocols: ModelProtocolDefinition[];
     capabilityTemplates: SavedCapabilityTemplate[];
+    scopeMode?: "channel" | "billing";
     pricingTemplates: SavedPricingTemplate[];
     capabilityError: string;
     pricingError: string;
@@ -28,7 +29,8 @@ type Props = {
     onChange: (key: BatchModelGroupKey, value: BatchGroupSelection) => void;
 };
 
-export function ChannelModelBatchConfig({ items, selection, protocols, capabilityTemplates: savedCapabilities, pricingTemplates, capabilityError, pricingError, saving, protocolLoading, protocolError, onChange }: Props) {
+export function ChannelModelBatchConfig({ scopeMode, items, selection, protocols, capabilityTemplates: savedCapabilities, pricingTemplates, capabilityError, pricingError, saving, protocolLoading, protocolError, onChange }: Props) {
+    const billingOnly = scopeMode === "billing";
     return (
         <div className="space-y-4">
             {batchModelGroups(items).map((group) => {
@@ -52,7 +54,7 @@ export function ChannelModelBatchConfig({ items, selection, protocols, capabilit
                                 {group.label}
                                 <span className="ml-2 text-xs font-normal text-foreground/50">{group.items.length} 个</span>
                             </span>
-                            {group.key === "unset" ? (
+                            {!billingOnly && group.key === "unset" ? (
                                 <Select
                                     ariaLabel="未设置类型的模型类型"
                                     className="w-36"
@@ -66,49 +68,58 @@ export function ChannelModelBatchConfig({ items, selection, protocols, capabilit
                                 />
                             ) : null}
                         </div>
-                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                            <label className="min-w-0 space-y-1 text-xs text-foreground/60">
-                                <span>调用协议</span>
-                                <Select
-                                    ariaLabel={`${group.label}调用协议`}
-                                    className="w-full"
-                                    placeholder="不修改"
-                                    value={value.protocol}
-                                    allowClear
-                                    showSearch={{ optionFilterProp: "label" }}
-                                    disabled={saving || !capability || protocolLoading || Boolean(protocolError)}
-                                    options={availableProtocols.map((item) => ({ value: item.value, label: availableProtocols.some((other) => other.value !== item.value && other.label === item.label) ? `${item.label} · ${item.value}` : item.label }))}
-                                    onChange={(protocol: string | undefined) => onChange(group.key, { ...value, protocol })}
-                                />
-                            </label>
-                            <label className="min-w-0 space-y-1 text-xs text-foreground/60">
-                                <span>能力模板</span>
-                                <Select
-                                    ariaLabel={`${group.label}能力模板`}
-                                    className="w-full"
-                                    placeholder={capability === "audio" ? "暂无模板" : "不修改"}
-                                    value={value.capabilityId}
-                                    allowClear
-                                    showSearch={{ optionFilterProp: "label" }}
-                                    disabled={saving || !capability || capability === "audio" || Boolean(capabilityError)}
-                                    options={options}
-                                    onChange={(capabilityId: string | undefined) => onChange(group.key, { ...value, capabilityId })}
-                                />
-                            </label>
-                            <label className="min-w-0 space-y-1 text-xs text-foreground/60">
-                                <span>积分模板</span>
-                                <Select
-                                    ariaLabel={`${group.label}积分模板`}
-                                    className="w-full"
-                                    placeholder="不修改"
-                                    value={value.pricingId}
-                                    allowClear
-                                    showSearch={{ optionFilterProp: "label" }}
-                                    disabled={saving || !capability || Boolean(pricingError)}
-                                    options={pricingTemplates.filter((item) => item.capability === capability).map((item) => ({ value: item.id, label: item.name }))}
-                                    onChange={(pricingId: string | undefined) => onChange(group.key, { ...value, pricingId })}
-                                />
-                            </label>
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            {!billingOnly && (
+                                <>
+                                    <label className="min-w-0 space-y-1 text-xs text-foreground/60">
+                                        <span>调用协议</span>
+                                        <Select
+                                            ariaLabel={`${group.label}调用协议`}
+                                            className="w-full"
+                                            placeholder="不修改"
+                                            value={value.protocol}
+                                            allowClear
+                                            showSearch={{ optionFilterProp: "label" }}
+                                            disabled={saving || !capability || protocolLoading || Boolean(protocolError)}
+                                            options={availableProtocols.map((item) => ({
+                                                value: item.value,
+                                                label: availableProtocols.some((other) => other.value !== item.value && other.label === item.label) ? `${item.label} · ${item.value}` : item.label,
+                                            }))}
+                                            onChange={(protocol: string | undefined) => onChange(group.key, { ...value, protocol })}
+                                        />
+                                    </label>
+                                    <label className="min-w-0 space-y-1 text-xs text-foreground/60">
+                                        <span>能力模板</span>
+                                        <Select
+                                            ariaLabel={`${group.label}能力模板`}
+                                            className="w-full"
+                                            placeholder={capability === "audio" ? "暂无模板" : "不修改"}
+                                            value={value.capabilityId}
+                                            allowClear
+                                            showSearch={{ optionFilterProp: "label" }}
+                                            disabled={saving || !capability || capability === "audio" || Boolean(capabilityError)}
+                                            options={options}
+                                            onChange={(capabilityId: string | undefined) => onChange(group.key, { ...value, capabilityId })}
+                                        />
+                                    </label>
+                                </>
+                            )}
+                            {scopeMode !== "channel" && (
+                                <label className="min-w-0 space-y-1 text-xs text-foreground/60">
+                                    <span>积分模板</span>
+                                    <Select
+                                        ariaLabel={`${group.label}积分模板`}
+                                        className="w-full"
+                                        placeholder="不修改"
+                                        value={value.pricingId}
+                                        allowClear
+                                        showSearch={{ optionFilterProp: "label" }}
+                                        disabled={saving || !capability || Boolean(pricingError)}
+                                        options={pricingTemplates.filter((item) => item.capability === capability).map((item) => ({ value: item.id, label: item.name }))}
+                                        onChange={(pricingId: string | undefined) => onChange(group.key, { ...value, pricingId })}
+                                    />
+                                </label>
+                            )}
                         </div>
                     </section>
                 );

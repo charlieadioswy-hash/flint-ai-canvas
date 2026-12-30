@@ -61,10 +61,16 @@ func (s *Service) enrichAPICallLogFailureSummary(log *model.ApiCallLog, response
 	if log.Status != model.ApiCallStatusFailed || log.StatusCode < 400 {
 		return
 	}
-	userMessage := providerUserFacingErrorMessage(providerHTTPError{
+	upstream := providerHTTPError{
 		StatusCode: log.StatusCode,
 		Body:       string(responseBody),
-	})
+		ProtocolID: log.ProtocolProviderID,
+	}
+	if message := upstream.arkAccessMessage(); message != "" {
+		log.Error = message
+		return
+	}
+	userMessage := providerUserFacingErrorMessage(upstream)
 	detail := strings.TrimSpace(log.Error)
 	if detail == "" || detail == userMessage || strings.Contains(userMessage, "；上游："+detail) {
 		log.Error = userMessage

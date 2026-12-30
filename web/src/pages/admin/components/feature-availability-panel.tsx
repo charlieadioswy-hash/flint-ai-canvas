@@ -168,7 +168,7 @@ const featureGroups: FeatureGroup[] = [
                 key: "customChannelsEnabled",
                 title: "自定义渠道",
                 location: "设置 · 渠道",
-                description: "允许用户添加自己的模型渠道和 API Key。",
+                description: "个人渠道已停用，用户仅可使用平台配置的模型。",
                 icon: <RadioTower className="size-4" aria-hidden="true" />,
             },
             {
@@ -506,7 +506,7 @@ function FeatureRowView({ row, draft, savingKey, onChange, nested = false }: { r
                     // 上级关闭时子开关不生效，按关闭显示；保存的值不变，上级重新开启后恢复。
                     checked={state !== "blocked" && draft[row.key]}
                     loading={savingKey === row.key}
-                    disabled={savingKey !== null || state === "blocked"}
+                    disabled={row.key === "customChannelsEnabled" || savingKey !== null || state === "blocked"}
                     onChange={(checked) => onChange(row.key, checked)}
                     aria-label={`${row.title}，切换后立即保存`}
                 />

@@ -179,6 +179,24 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		}
 		ok(c, gin.H{"policy": policy})
 	})
+	r.POST("/admin/settings/credits/preview", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		var req service.MarginPolicy
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		preview, err := svc.PreviewMarginPolicy(user, &req)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, preview)
+	})
 	r.PATCH("/admin/settings/credits", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {
@@ -442,6 +460,46 @@ func RegisterFinanceRoutes(r *gin.RouterGroup, svc *service.Service) {
 		handleChannelModelBatchProtocol(c, svc)
 	})
 	// 跨渠道统一调价：所选模型可来自不同系统渠道，整批提交。
+	r.POST("/admin/channel-models/purchase-prices", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+		var req service.PurchaseRequest
+		if err = c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		result, err := svc.PurchasePrices(user, req)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, result)
+	})
+	r.POST("/admin/channel-models/batch-costs", func(c *gin.Context) {
+		user, err := currentUser(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 2<<20)
+		var req struct {
+			Models []service.ChannelModelRepriceRequest `json:"models" binding:"required"`
+		}
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		updated, err := svc.UpdateModelCosts(user, req.Models)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"updated": updated})
+	})
 	r.POST("/admin/channel-models/batch-reprice", func(c *gin.Context) {
 		user, err := currentUser(c, svc)
 		if err != nil {

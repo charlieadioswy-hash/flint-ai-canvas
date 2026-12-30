@@ -406,7 +406,7 @@ func (s *Service) AcquireChannelSlot(ctx context.Context, channelID string, fall
 	limit = setting.ChannelConcurrency
 	scope := strings.TrimSpace(channelID)
 	if scope != "" {
-		channelLimit, err := s.host.ChannelConcurrencyLimit(scope)
+		channelLimit, err := s.host.ChannelConcurrencyLimit(ctx, scope)
 		if err != nil {
 			return nil, limit, channelSlotError{scope: scope, limit: limit, err: fmt.Errorf("读取渠道并发配置失败：%w", err)}
 		}

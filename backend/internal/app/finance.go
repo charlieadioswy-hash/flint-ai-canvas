@@ -725,6 +725,23 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 	if err != nil {
 		return nil, err
 	}
+	// 分组是账单的强校验边界：目录隐藏的渠道即使被客户端直接提交，也不能预留积分。
+	access, err := s.userGroupAccess(userID)
+	if err != nil {
+		return nil, err
+	}
+	if err := access.requireChannel(channelID); err != nil {
+		return nil, err
+	}
+	policy, err := s.creditPolicy()
+	if err != nil {
+		return nil, err
+	}
+	projected, err := policy.sellingModel(*item, access)
+	if err != nil {
+		return nil, err
+	}
+	item = &projected
 	tier, err := s.channelModelPriceTierForBilling(*item, priceTierID, capability, intents...)
 	if err != nil {
 		return nil, err
@@ -793,14 +810,6 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 	default:
 		return nil, BadAuthRequest("当前模型计费方式暂不支持")
 	}
-	// 分组是账单的强校验边界：目录隐藏的渠道即使被客户端直接提交，也不能预留积分。
-	access, err := s.userGroupAccess(userID)
-	if err != nil {
-		return nil, err
-	}
-	if err := access.requireChannel(channelID); err != nil {
-		return nil, err
-	}
 	pricedTier := tier
 	if referenceBilled {
 		if pricedTier, err = referenceVideoPricedTier(tier); err != nil {
@@ -811,7 +820,7 @@ func (s *Service) newBillingOrderWithPriceTierAt(pricedAt time.Time, userID stri
 			referenceMillis = int64(math.Round(tokenEstimate.Video.ReferenceSeconds * 1000))
 		}
 	}
-	pricing, prices, err := s.groupTierPrices(access, item, pricedTier, modelKey)
+	pricing, prices, err := groupTierPricesWithPolicy(policy, access, item, pricedTier, modelKey)
 	if err != nil {
 		return nil, err
 	}
@@ -917,16 +926,7 @@ type tierCreditPrices struct {
 	Unit, Input, Output, Cached, CacheWrite int64
 }
 
-// groupTierPrices 把价格档按模型计价货币和用户分组换算成微积分，并合成全局积分策略倍率与分组倍率。
-// 目录展示和账单共用这一函数，保证用户看到的单价与实际预留一致。
-func (s *Service) groupTierPrices(access *userGroupAccess, item *model.ChannelModel, tier *model.ChannelModelPriceTier, modelKey string) (groupPricing, tierCreditPrices, error) {
-	policy, err := s.creditPolicy()
-	if err != nil {
-		return groupPricing{}, tierCreditPrices{}, err
-	}
-	return groupTierPricesWithPolicy(policy, access, item, tier, modelKey)
-}
-
+// Catalog and reservation both consume the same projected price and policy snapshot.
 func groupTierPricesWithPolicy(policy CreditPolicy, access *userGroupAccess, item *model.ChannelModel, tier *model.ChannelModelPriceTier, modelKey string) (groupPricing, tierCreditPrices, error) {
 	pricing, err := access.pricing(item.PriceCurrency, modelKey)
 	if err != nil {
@@ -937,6 +937,9 @@ func groupTierPricesWithPolicy(policy CreditPolicy, access *userGroupAccess, ite
 		policyBPS = configured
 	}
 	pricing.MultiplierBPS = combineMultiplierBPS(policyBPS, pricing.MultiplierBPS)
+	if policy.Margin.active(item.ID) {
+		pricing.MultiplierBPS = 10000
+	}
 	var prices tierCreditPrices
 	for _, pair := range []struct {
 		source int64

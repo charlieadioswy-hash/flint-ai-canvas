@@ -86,6 +86,14 @@ let questionUI: Record<string, any> | undefined;
 let addedSkills: Skill[] = [];
 let modelPicker: { value: string; onChange: (model: string) => void };
 const silent = () => {};
+// Provide the platform model directory without a network request in this isolated panel test.
+const { selectableModelsByCapability } = await import("@/stores/use-config-store");
+mock.module("@/hooks/use-creation-agent-models", () => ({
+    useCreationAgentModels(config: typeof defaultConfig) {
+        const models = selectableModelsByCapability(config, "text");
+        return { models, preferred: models.includes(config.textModel) ? config.textModel : models[0] || "", issue: "", loading: false };
+    },
+}));
 mock.module("file-saver", () => ({ saveAs: silent }));
 const MotionBox = ({ children, className, style }: any) => (
     <div className={className} style={style}>

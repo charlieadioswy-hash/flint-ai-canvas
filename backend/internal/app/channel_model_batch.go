@@ -118,7 +118,14 @@ func (s *Service) batchUpdateAdminChannelModels(actor *model.User, channelID str
 			}
 			prepared = append(prepared, update)
 		}
+		policy, err := (&Service{repo: repo}).creditPolicy()
+		if err != nil {
+			return err
+		}
 		for _, update := range prepared {
+			if err := policy.Margin.checkChange(update.after); err != nil {
+				return err
+			}
 			if err := repo.UpdateChannelModelBatch(&update.before, &update.after, update.columns, update.replaceTiers, update.changes.PricingEnabled != nil); err != nil {
 				return err
 			}

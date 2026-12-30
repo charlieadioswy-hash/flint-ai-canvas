@@ -36,6 +36,12 @@ func TestAdminChannelModelSendsDeclaredVideoDefaults(t *testing.T) {
 	if err := db.Create(&channel).Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := db.Model(&channel).Update("enabled", false).Error; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := (platformHost{svc: service}).ChannelConcurrencyLimit(t.Context(), channel.ID); err == nil {
+		t.Fatal("ordinary request accessed disabled channel")
+	}
 	admin := &model.User{ID: "admin", Role: model.UserRoleAdmin}
 	req := ChannelModelRequest{ModelKey: "doubao-seedance-2-0-mini-260615", Capability: "video", Protocol: "volcengine-ark-video"}
 	if _, err := service.TestAdminChannelModel(t.Context(), admin, channel.ID, req); err == nil {

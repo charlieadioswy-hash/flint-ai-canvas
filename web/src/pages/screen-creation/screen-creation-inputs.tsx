@@ -53,6 +53,7 @@ export function WizardText({
     help,
     multi = false,
     required = false,
+    invalid = false,
 }: {
     label: string;
     value: string;
@@ -62,13 +63,24 @@ export function WizardText({
     help?: FieldHelp;
     multi?: boolean;
     required?: boolean;
+    invalid?: boolean;
 }) {
     const id = useId();
     const hintId = hint ? `${id}-hint` : undefined;
-    const props = { id, value, placeholder, onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setValue(e.target.value), "aria-required": required, "aria-describedby": hintId };
+    const inputClass = cn(required && "screen-wizard-required-input", invalid && "screen-wizard-invalid-input");
+    const props = {
+        id,
+        value,
+        placeholder,
+        onChange: (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setValue(e.target.value),
+        "aria-required": required,
+        "aria-invalid": invalid || undefined,
+        "aria-describedby": hintId,
+        className: inputClass,
+    };
     return (
         <div className="screen-creation-field">
-            <div className="screen-creation-setting-label">
+            <div className={cn("screen-creation-setting-label", hint && "screen-creation-setting-label--hint")}>
                 <label htmlFor={id}>
                     {label}
                     {required && (
@@ -77,14 +89,14 @@ export function WizardText({
                         </small>
                     )}
                 </label>
+                {hint && (
+                    <span id={hintId} className="screen-wizard-label-hint">
+                        {hint}
+                    </span>
+                )}
                 {help && <WizardFieldHelp label={label} {...help} />}
             </div>
             {multi ? <Input.TextArea {...props} autoSize={{ minRows: 2, maxRows: 7 }} /> : <Input {...props} />}
-            {hint && (
-                <p id={hintId} className="text-muted-foreground leading-relaxed">
-                    {hint}
-                </p>
-            )}
         </div>
     );
 }

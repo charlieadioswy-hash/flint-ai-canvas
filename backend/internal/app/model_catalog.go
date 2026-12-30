@@ -217,6 +217,13 @@ func (s *Service) publicSystemChannelCatalog(access *userGroupAccess, intent *Mo
 				}
 			}
 
+			cm, pricingErr := policy.sellingModel(cm, access)
+			if pricingErr != nil {
+				if logging.Every("catalog-margin:"+cm.ID, 10*time.Minute) {
+					slog.Warn("invalid model margin pricing", "id", cm.ID, "error", pricingErr)
+				}
+				continue
+			}
 			publicModel, sanitizeErr := s.sanitizeChannelModel(&cm, transport)
 			if sanitizeErr == nil {
 				sanitizeErr = s.applyGroupCatalogPricing(policy, access, &cm, &publicModel)
