@@ -652,12 +652,8 @@ function labelResourceNodes(nodes: CanvasNodeData[], active: boolean) {
                 kind,
                 label,
                 title: node.title || label,
-                // Keep the stable numbered label for serialization (for example
-                // @图片1), while showing the canvas node's own name in the
-                // inline mention chip and mention picker.  The generated prompt
-                // must continue to use `label` so existing references and
-                // connection rewrites remain backwards compatible.
-                displayLabel: node.title?.trim() || label,
+                // 图片沿用引用编号，避免把节点标题里的历史提示词铺满输入框。
+                displayLabel: kind === "image" && node.type !== CanvasNodeType.Drawing ? label : node.title?.trim() || label,
                 previewUrl:
                     node.metadata?.workflowKind === "character"
                         ? node.metadata.characterCoverUrl

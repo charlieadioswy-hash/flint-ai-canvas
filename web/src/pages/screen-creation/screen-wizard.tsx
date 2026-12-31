@@ -1,5 +1,5 @@
 import { Button } from "antd";
-import { Expand, Frame, Layers3, Palette, ScanLine, UserRound } from "lucide-react";
+import { Check, ChevronDown, Sun, Images, Expand, Frame, Layers3, Palette, ScanLine, UserRound } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { screenSceneDescription, type ScreenWizardFields } from "@/lib/canvas/irregular-screen-fields";
 import { Checkbox } from "@/components/ui/base/checkbox";
@@ -31,6 +31,7 @@ export type ScreenWizardProps = {
     onClearSubject: () => void;
     deliveryWidth?: number;
     onDeliveryWidthChange: (width: number) => void;
+    agentScene?: boolean;
     sceneRequiredInvalid?: boolean;
 };
 
@@ -218,7 +219,7 @@ function WizardPreview({ step, fields, controls, subject, originalUV, styleRefer
 }
 
 export function WizardPanel(props: ScreenWizardProps) {
-    const { step, fields, controls, subject, originalUV, onChange, sceneRequiredInvalid } = props;
+    const { step, fields, controls, subject, originalUV, onChange, sceneRequiredInvalid, agentScene } = props;
     const maskUploadTrigger = useRef<HTMLButtonElement>(null);
     const disabled = controls.loading || controls.uploading || controls.busy;
     const standalone = props.maskSource === "standalone";
@@ -230,6 +231,34 @@ export function WizardPanel(props: ScreenWizardProps) {
     const info = stepContent[step - 1];
     const StepIcon = info.icon;
     const subjectChange = (patch: Partial<ScreenWizardFields>) => onChange({ ...patch, useSubject: true });
+    const composition = step === 3 && (
+        <details className="screen-wizard-details">
+            <summary>
+                {agentScene ? (
+                    <>
+                        <Layers3 size={17} aria-hidden />
+                        空间构图<small>主体位置、景深与探出效果</small>
+                        <ChevronDown size={16} aria-hidden />
+                    </>
+                ) : (
+                    "主体位置、前中远景与探出效果"
+                )}
+            </summary>
+            <div className="screen-wizard-duo">
+                <WizardText label="主体位置" value={fields.position} setValue={(position) => subjectChange({ position })} placeholder="例如，转角前方" help={subjectHelp.position} />
+                <WizardText label="主体尺度" value={fields.scale} setValue={(scale) => subjectChange({ scale })} placeholder="例如，占屏高一半" help={subjectHelp.scale} />
+            </div>
+            <WizardText label="前景" value={fields.foreground} setValue={(foreground) => subjectChange({ foreground })} help={subjectHelp.foreground} />
+            <WizardText label="中景" value={fields.midground} setValue={(midground) => subjectChange({ midground })} help={subjectHelp.midground} />
+            <WizardText label="远景" value={fields.background} setValue={(background) => subjectChange({ background })} help={subjectHelp.background} />
+            <div className="screen-creation-setting-label">
+                <Checkbox checked={fields.pop} onChange={(event) => subjectChange({ pop: event.target.checked })}>
+                    主体探出内框平面
+                </Checkbox>
+                <WizardFieldHelp label="主体探出内框平面" {...subjectHelp.pop} />
+            </div>
+        </details>
+    );
     return (
         <div className="screen-wizard-side">
             <section className="screen-wizard-panel" aria-label={info.title}>
@@ -290,9 +319,10 @@ export function WizardPanel(props: ScreenWizardProps) {
                     {step === 3 && (
                         <>
                             <div className="screen-wizard-column screen-wizard-column--primary">
-                                <h3 className="screen-field-group">画面内容</h3>
+                                <h3 className="screen-field-group">{agentScene && <Frame size={17} aria-hidden />}画面内容</h3>
                                 <WizardText
                                     label="主题"
+                                    multi={agentScene}
                                     required={!fields.legacyPrompt.trim()}
                                     invalid={!!sceneRequiredInvalid && !fields.legacyPrompt.trim()}
                                     value={fields.scene}
@@ -318,12 +348,13 @@ export function WizardPanel(props: ScreenWizardProps) {
                                     value={screenSceneDescription(fields)}
                                     setValue={(space) => onChange({ space, finish: undefined })}
                                     placeholder="例如，圆台后方是逐层延伸的拱门，地面铺着哑光深灰石材"
-                                    hint="可在这里补充屏内墙面、地面或主体的质感和反光。外框用料填在「边框材质」。"
+                                    hint={agentScene ? undefined : "可在这里补充屏内墙面、地面或主体的质感和反光。外框用料填在「边框材质」。"}
                                 />
                                 <WizardText label="动作" value={fields.action || ""} setValue={(action) => subjectChange({ action })} placeholder="例如，舞者踮脚旋转，右手向观众伸出" />
+                                {agentScene && composition}
                             </div>
                             <div className="screen-wizard-column screen-wizard-column--secondary">
-                                <h3 className="screen-field-group">光影与氛围</h3>
+                                <h3 className="screen-field-group">{agentScene && <Sun size={17} aria-hidden />}光影与氛围</h3>
                                 <div className="screen-wizard-duo screen-wizard-duo--stack">
                                     <WizardText label="光影" value={fields.lighting} setValue={(lighting) => onChange({ lighting })} placeholder="例如，左侧暖光，柔和投影" />
                                     <WizardText label="氛围" value={fields.atmosphere || ""} setValue={(atmosphere) => onChange({ atmosphere })} placeholder="例如，温馨梦幻" />
@@ -342,56 +373,62 @@ export function WizardPanel(props: ScreenWizardProps) {
                                             >
                                                 <img src={"/lighting-presets/" + light.file + ".png"} alt="" loading="lazy" />
                                                 <span>{light.name}</span>
+                                                {agentScene && fields.lighting === light.text && <Check size={15} aria-hidden />}
                                             </button>
                                         ))}
                                     </div>
                                 </div>
-                                <h3 className="screen-field-group">参考素材</h3>
+                                <h3 className="screen-field-group">{agentScene && <Images size={17} aria-hidden />}参考素材</h3>
                                 <div className="screen-wizard-duo">
                                     <ImageUpload
                                         label="风格参考图"
                                         optional
-                                        hint="AI 优化提示词时提取配色、质感和光影。屏幕结构仍由第 1 步控制。"
+                                        hint={agentScene ? "参考配色、质感和光影" : "AI 优化提示词时提取配色、质感和光影。屏幕结构仍由第 1 步控制。"}
                                         value={props.styleReference || null}
                                         disabled={disabled}
                                         onUpload={props.onUploadStyleReference}
                                         onClear={props.onClearStyleReference}
                                     />
-                                    <ImageUpload label="主体参考图" optional hint="PNG 或 JPEG，可与线稿图使用不同画幅" value={subject || null} disabled={disabled} onUpload={props.onUploadSubject} onClear={props.onClearSubject} />
+                                    <ImageUpload
+                                        label="主体参考图"
+                                        optional
+                                        hint={agentScene ? "PNG 或 JPEG" : "PNG 或 JPEG，可与线稿图使用不同画幅"}
+                                        value={subject || null}
+                                        disabled={disabled}
+                                        onUpload={props.onUploadSubject}
+                                        onClear={props.onClearSubject}
+                                    />
                                 </div>
                                 {subject && (
                                     <div className="screen-creation-field">
-                                        <span>希望参考哪些特征</span>
+                                        {agentScene ? (
+                                            <span className="scene-trait-label">
+                                                主体参考特征<small>{fields.traits.length ? "已选 " + fields.traits.length + " 项" : "可多选"}</small>
+                                            </span>
+                                        ) : (
+                                            <span>希望参考哪些特征</span>
+                                        )}
                                         <div className="screen-wizard-choices" role="group" aria-label="参考特征">
-                                            {["造型", "姿态", "材质"].map((trait) => (
-                                                <Button
-                                                    key={trait}
-                                                    size="small"
-                                                    aria-pressed={fields.traits.includes(trait)}
-                                                    onClick={() => subjectChange({ traits: fields.traits.includes(trait) ? fields.traits.filter((t) => t !== trait) : [...fields.traits, trait] })}
-                                                >
-                                                    {trait}
-                                                </Button>
-                                            ))}
+                                            {["造型", "姿态", "材质"].map((trait) => {
+                                                const selected = fields.traits.includes(trait);
+                                                const toggle = () => subjectChange({ traits: selected ? fields.traits.filter((t) => t !== trait) : [...fields.traits, trait] });
+                                                return agentScene ? (
+                                                    <button key={trait} type="button" className="scene-trait" aria-pressed={selected} onClick={toggle}>
+                                                        <span className="scene-trait-check" aria-hidden>
+                                                            {selected && <Check size={12} strokeWidth={3} />}
+                                                        </span>
+                                                        {trait}
+                                                    </button>
+                                                ) : (
+                                                    <Button key={trait} size="small" aria-pressed={selected} onClick={toggle}>
+                                                        {trait}
+                                                    </Button>
+                                                );
+                                            })}
                                         </div>
                                     </div>
                                 )}
-                                <details className="screen-wizard-details">
-                                    <summary>主体位置、前中远景与探出效果</summary>
-                                    <div className="screen-wizard-duo">
-                                        <WizardText label="主体位置" value={fields.position} setValue={(position) => subjectChange({ position })} placeholder="例如，转角前方" help={subjectHelp.position} />
-                                        <WizardText label="主体尺度" value={fields.scale} setValue={(scale) => subjectChange({ scale })} placeholder="例如，占屏高一半" help={subjectHelp.scale} />
-                                    </div>
-                                    <WizardText label="前景" value={fields.foreground} setValue={(foreground) => subjectChange({ foreground })} help={subjectHelp.foreground} />
-                                    <WizardText label="中景" value={fields.midground} setValue={(midground) => subjectChange({ midground })} help={subjectHelp.midground} />
-                                    <WizardText label="远景" value={fields.background} setValue={(background) => subjectChange({ background })} help={subjectHelp.background} />
-                                    <div className="screen-creation-setting-label">
-                                        <Checkbox checked={fields.pop} onChange={(event) => subjectChange({ pop: event.target.checked })}>
-                                            主体探出内框平面
-                                        </Checkbox>
-                                        <WizardFieldHelp label="主体探出内框平面" {...subjectHelp.pop} />
-                                    </div>
-                                </details>
+                                {!agentScene && composition}
                                 {fields.legacyPrompt && (
                                     <details>
                                         <summary>原场景画面描述</summary>

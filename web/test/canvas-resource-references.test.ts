@@ -272,7 +272,8 @@ describe("canvas resource mention slots", () => {
         const [reference] = buildNodeMentionReferences(target, [image, target], [connection(image.id, target.id)]);
 
         expect(reference.label).toBe("图片1");
-        expect(reference.displayLabel).toBe("image-a");
+        expect(reference.displayLabel).toBe("图片1");
+        expect(reference.title).toBe("image-a");
         expect(canvasResourceMentionToken(reference)).toBe("@图片1");
         expect(canvasResourceMentionToken(reference)).not.toContain(image.id);
     });
@@ -283,6 +284,24 @@ describe("canvas resource mention slots", () => {
         const connections = nodes.slice(0, -1).map((node) => connection(node.id, target.id));
 
         expect(buildNodeMentionReferences(target, nodes, connections).map((reference) => reference.label)).toEqual(["图片1", "音频1", "图片2", "文本1"]);
+    });
+
+    test("图片引用按连接顺序显示短编号，重排和移除后保留原始标题", () => {
+        const target = videoNode("target");
+        const a = imageNode("a");
+        const b = imageNode("b");
+        a.title = b.title = "严格依据参考图中的屏幕轮廓、画面比例和边框形状_copy1";
+        const labels = (ids: string[]) =>
+            buildNodeMentionReferences(
+                target,
+                [a, b, target],
+                ids.map((id) => connection(id, target.id)),
+            ).map((ref) => [ref.nodeId, ref.displayLabel, ref.title]);
+        expect(labels(["b", "a"])).toEqual([
+            ["b", "图片1", b.title],
+            ["a", "图片2", a.title],
+        ]);
+        expect(labels(["a"])).toEqual([["a", "图片1", a.title]]);
     });
 
     test("批量索引保持直接引用和配置节点引用语义", () => {

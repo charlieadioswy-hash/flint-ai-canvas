@@ -1079,9 +1079,9 @@ test("画面描述弹窗关闭 X 回滚草稿，完成按钮校验必填并保�
     await render();
     const dialog = () => document.querySelector(".screen-agent-scene");
     const setScene = async (value: string) => {
-        const input = dialog()!.querySelector<HTMLInputElement>('[aria-required="true"]')!;
+        const input = dialog()!.querySelector<HTMLTextAreaElement>('[aria-required="true"]')!;
         await act(async () => {
-            Object.getOwnPropertyDescriptor(dom.HTMLInputElement.prototype, "value")!.set!.call(input, value);
+            Object.getOwnPropertyDescriptor(dom.HTMLTextAreaElement.prototype, "value")!.set!.call(input, value);
             input.dispatchEvent(new dom.Event("input", { bubbles: true }));
         });
         await render();

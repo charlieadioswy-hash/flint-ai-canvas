@@ -818,7 +818,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                             ["屏幕结构", "制作风格", "画面描述", "生成参数"][settings - 1]
                         )
                     }
-                    width={settings === 1 ? 980 : settings === 3 ? 1240 : 800}
+                    width={settings === 1 ? 980 : settings === 3 ? 1120 : 800}
                     footer={
                         <Button type="primary" onClick={completeSettings}>
                             完成
@@ -831,7 +831,7 @@ export function ScreenAgentPanel({ studio, agent }: Props) {
                             {settingsError}
                         </p>
                     )}
-                    {settings === 1 ? <ScreenWizard {...screenWizardProps(studio, settings)} /> : <WizardPanel {...screenWizardProps(studio, settings)} sceneRequiredInvalid={!!settingsError} />}
+                    {settings === 1 ? <ScreenWizard {...screenWizardProps(studio, settings)} /> : <WizardPanel {...screenWizardProps(studio, settings)} agentScene={settings === 3} sceneRequiredInvalid={!!settingsError} />}
                     {studio.error && <p role="alert">{studio.error}</p>}
                 </AppModal>
             )}
