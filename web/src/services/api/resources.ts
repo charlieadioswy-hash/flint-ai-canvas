@@ -1,3 +1,4 @@
+import { imageUploadKey } from "@/lib/image-upload-key";
 import { getActiveUserScope } from "@/lib/user-scope";
 import { workspaceApiPath } from "@/lib/workspace-routes";
 import { localForageStorageForScope } from "@/lib/localforage-storage";
@@ -281,13 +282,58 @@ export function isResourceUrl(url?: string) {
 const CHUNK_UPLOAD_THRESHOLD = 50 << 20;
 const CHUNK_UPLOAD_RETRIES = 2;
 
+const imageUploads = new Map<string, Promise<RemoteResource>>();
+
 export async function uploadResourceFile(file: Blob, kind: "image" | "video" | "audio" | "file", meta?: ResourceUploadMeta, onProgress?: (uploadedBytes: number, totalBytes: number) => void): Promise<RemoteResource> {
+    const scope = getActiveUserScope();
+    const generation = accessGeneration;
+    if (kind !== "image" || !file.size) return sendResourceFile(file, kind, meta, onProgress);
+    const key = await imageUploadKey(file, meta?.signal);
+    const identity = JSON.stringify([scope, generation, key]);
+    const scoped = { ...meta, idempotencyKey: key, expectedUserId: meta?.expectedUserId || scope };
+    // 仅合并正在上传的请求，不长期缓存已删除或已失效的服务端资源。
+    const check = () => {
+        if (generation !== accessGeneration || scope !== getActiveUserScope()) throw new DOMException("账号已切换", "AbortError");
+        scopedUploadConfig(scoped);
+    };
+    check();
+    while (imageUploads.has(identity)) {
+        const existing = await imageUploads.get(identity)!.catch(() => undefined);
+        check();
+        if (existing) return existing;
+    }
+    const request = sendResourceFile(file, kind, scoped, onProgress);
+    imageUploads.set(identity, request);
+    try {
+        const resource = await request;
+        check();
+        return resource;
+    } finally {
+        imageUploads.delete(identity);
+    }
+}
+
+async function sendResourceFile(file: Blob, kind: "image" | "video" | "audio" | "file", meta?: ResourceUploadMeta, onProgress?: (uploadedBytes: number, totalBytes: number) => void): Promise<RemoteResource> {
     const scope = getActiveUserScope();
     const generation = accessGeneration;
     const name = meta?.fileName || (file instanceof File ? file.name : `${kind}.${extensionFromMime(file.type, kind)}`);
     // 分片与 multipart 两条路径的失败都要归一成 ResourceUploadError，
     // 否则调用方只能靠文案猜测该重试还是该报错。
     try {
+        if (kind === "image" && meta?.idempotencyKey?.startsWith("image-sha256:")) {
+            const digest = meta.idempotencyKey.slice("image-sha256:".length);
+            const match = await http.post<{ resource: RemoteResource | null }>("/resources/image-match", { digest, size: file.size }, scopedUploadConfig(meta)).catch((error) => {
+                // 旧版服务端未提供查询接口时，上传仍由相同的幂等键保护。
+                if (error instanceof ApiError && error.status === 404) return null;
+                throw error;
+            });
+            scopedUploadConfig(meta);
+            if (match?.resource?.status === "ready" && match.resource.kind === "image" && match.resource.size === file.size) {
+                onProgress?.(file.size, file.size);
+                if (generation === accessGeneration && scope === getActiveUserScope()) resourceCache.set(resourceCacheKey(match.resource.id), match.resource);
+                return match.resource;
+            }
+        }
         if (file.size > CHUNK_UPLOAD_THRESHOLD) {
             const resource = await uploadFileInChunks(file, name, kind, meta, onProgress);
             if (generation === accessGeneration && scope === getActiveUserScope()) resourceCache.set(resourceCacheKey(resource.id), resource);
@@ -332,7 +378,7 @@ async function uploadFileInChunks(file: Blob, name: string, kind: "image" | "vid
 async function runChunkedUpload(file: Blob, name: string, kind: "image" | "video" | "audio" | "file", meta: ResourceUploadMeta | undefined, onProgress?: (uploadedBytes: number, totalBytes: number) => void) {
     const session = await http.post<{ uploadId: string; chunkSize: number; chunkCount: number }>(
         "/resources/uploads",
-        { fileName: name, kind, size: file.size, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs },
+        { fileName: name, kind, size: file.size, idempotencyKey: meta?.idempotencyKey, width: meta?.width, height: meta?.height, durationMs: meta?.durationMs },
         scopedUploadConfig(meta, uploadRequestConfig(meta?.idempotencyKey)),
     );
     for (let index = 0; index < session.chunkCount; index++) {

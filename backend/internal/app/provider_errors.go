@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/modelnotice"
 	"yingce/backend/internal/protocol"
 )
 
@@ -168,6 +169,9 @@ func (e providerHTTPError) Error() string {
 	if message := e.arkAccessMessage(); message != "" {
 		return message
 	}
+	if msg := modelnotice.Billing(e.Body, ""); msg != "" {
+		return msg
+	}
 	if e.StatusCode == http.StatusForbidden && strings.HasPrefix(e.ProtocolID, "wangsu-") {
 		var payload struct {
 			Error struct {
@@ -241,7 +245,7 @@ func (e providerHTTPError) summary() string {
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return "模型服务响应超时，请稍后重试"
 	case http.StatusTooManyRequests:
-		return "模型服务请求过于频繁或额度不足，请稍后重试"
+		return modelnotice.RateLimit("HTTP 429 "+e.Body, "")
 	}
 	if e.StatusCode >= http.StatusInternalServerError {
 		return fmt.Sprintf("模型服务暂时不可用（HTTP %d）", e.StatusCode)
@@ -275,6 +279,9 @@ func providerUserFacingErrorMessage(err error) string {
 // 不要因为归类失败就把正文本身当作错误信息。
 // 正文可能包含密钥或内部诊断信息，只能参与归类，不得回传用户或写入日志。
 func providerPayloadErrorCategory(raw string) (string, bool) {
+	if msg := modelnotice.Billing(raw, ""); msg != "" {
+		return msg, true
+	}
 	normalized := strings.ToLower(strings.TrimSpace(raw))
 	if normalized == "" {
 		return "", false
@@ -302,7 +309,7 @@ func providerPayloadErrorCategory(raw string) (string, bool) {
 	case strings.Contains(normalized, "must be followed by tool messages"),
 		strings.Contains(normalized, "insufficient tool messages following"):
 		return "会话里的工具调用与结果不匹配，本轮已停止；这不是额度或提示词问题，如反复出现请反馈", true
-	case strings.Contains(normalized, "quota"), strings.Contains(normalized, "insufficient"), strings.Contains(normalized, "balance"), strings.Contains(normalized, "billing"):
+	case strings.Contains(normalized, "quota exceeded") && !strings.Contains(normalized, "rate limit"):
 		return "模型服务额度不足，请检查渠道余额或配额", true
 	case strings.Contains(normalized, "model") && (strings.Contains(normalized, "not found") || strings.Contains(normalized, "permission") || strings.Contains(normalized, "access")):
 		return "模型不存在或当前渠道未获得模型权限", true

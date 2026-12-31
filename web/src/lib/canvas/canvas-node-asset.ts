@@ -26,6 +26,7 @@ export function canvasNodeToAsset(node: CanvasNodeData, options: CanvasNodeAsset
     const title = (preferNodeTitle ? node.title || node.metadata?.originalFileName : node.metadata?.prompt?.slice(0, 24)) || node.title || canvasAssetFallbackTitle(node.type);
     const metadata = {
         source: options.source,
+        ...(options.source === "canvas-upload" && (node.metadata?.screenInputRole === "line" || node.metadata?.screenInputRole === "mask") ? { libraryVisibility: "screen-process" } : {}),
         canvasId: options.canvasId,
         nodeId: node.id,
         taskId: options.taskId || node.metadata?.taskId,

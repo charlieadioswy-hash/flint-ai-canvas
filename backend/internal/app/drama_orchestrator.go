@@ -452,7 +452,7 @@ func (r *dramaRun) syncRunningJob(job *model.DramaJob) error {
 		if retried, err := r.scheduleMediaRetry(job, task); err != nil || retried {
 			return err
 		}
-		return r.failJob(job, firstNonEmpty(task.Error, "生成失败"))
+		return r.failJob(job, firstNonEmpty(publicTaskMessage(task.Error, task.Model), "生成失败"))
 	}
 	return nil
 }

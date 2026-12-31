@@ -171,7 +171,7 @@ func (s *Service) DramaSceneSplits(userID, projectID, episodeID string) ([]Drama
 			return nil, BadAuthRequest("重拆任务来源不一致")
 		}
 		_, scopeErr := dramaSceneRange(shots, meta.ShotIDs)
-		row := DramaSceneSplitResult{TakeID: take.ID, TaskID: task.ID, ShotIDs: meta.ShotIDs, Status: task.Status, Progress: task.Progress, Error: task.Error, Stale: scopeErr != nil || meta.SourceHash != dramaSceneSourceHash(*p, *episode, shots, segments)}
+		row := DramaSceneSplitResult{TakeID: take.ID, TaskID: task.ID, ShotIDs: meta.ShotIDs, Status: task.Status, Progress: task.Progress, Error: publicTaskMessage(task.Error, task.Model), Stale: scopeErr != nil || meta.SourceHash != dramaSceneSourceHash(*p, *episode, shots, segments)}
 		snapshot, err := s.repo.DramaSceneRevision(projectID, task.ID)
 		if err == nil {
 			row.Applied, row.Snapshot = true, snapshot

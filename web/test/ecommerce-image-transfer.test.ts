@@ -126,10 +126,12 @@ test("same-app resource URL reuses the ownership-checked resource; external URL 
 test("successful files survive a later failure and the remaining capacity stops further uploads", async () => {
     let calls = 0;
     apiClient.defaults.adapter = async (config) => {
+        if (config.url === "/resources/image-match") return { data: { code: 0, data: { resource: null } }, status: 200, statusText: "OK", headers: {}, config };
+        expect(config.url).toBe("/resources");
         calls++;
         return { data: { code: 0, data: { resource: resource(`res-${calls}`) } }, status: 200, statusText: "OK", headers: {}, config };
     };
-    const result = await importCommerceImageTransfer({ files: [new File(["image"], "one.png"), new File(["text"], "note.txt"), new File(["image"], "two.png"), new File(["image"], "three.png")] }, "detail", { maxReferences: 2 });
+    const result = await importCommerceImageTransfer({ files: [new File(["image"], "one.png"), new File(["text"], "note.txt"), new File(["image2"], "two.png"), new File(["image"], "three.png")] }, "detail", { maxReferences: 2 });
     expect(result.references.map((entry) => entry.resourceId)).toEqual(["res-1", "res-2"]);
     expect(result.errors).toHaveLength(2);
     expect(calls).toBe(2);
@@ -155,6 +157,6 @@ test("account switch during upload discards the result and stops the batch", asy
         setActiveUserScope("after");
         return { data: { code: 0, data: { resource: resource() } }, status: 200, statusText: "OK", headers: {}, config };
     };
-    await expect(importCommerceImageTransfer({ files: [new File(["image"], "one.png"), new File(["image"], "two.png")] })).rejects.toThrow("账号切换");
+    await expect(importCommerceImageTransfer({ files: [new File(["image"], "one.png"), new File(["image2"], "two.png")] })).rejects.toThrow("账号切换");
     expect(calls).toBe(1);
 });

@@ -1,3 +1,4 @@
+import { addLibraryImage } from "@/services/library-image-upload";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { App, Button, Modal, Progress } from "antd";
 import { useTranslation } from "react-i18next";
@@ -7,7 +8,7 @@ import { FileImage, UploadCloud, X } from "lucide-react";
 import { ASSET_ASSIGNABLE_CATEGORY_OPTIONS, type AssetCategory } from "@/lib/asset-category";
 import { uploadImage } from "@/services/image-storage";
 import { localSavedRemotePendingMessage, saveRemoteUserDataNow } from "@/services/user-data-sync";
-import { flushAssetStorePersistence, useAssetStore } from "@/stores/use-asset-store";
+import { flushAssetStorePersistence } from "@/stores/use-asset-store";
 import type { AssetFolder } from "@/services/api/user-data";
 import { Select } from "@/components/ui/base/select";
 
@@ -16,7 +17,7 @@ type BatchItem = { id: string; file: File; status: "queued" | "uploading" | "don
 export function AssetBatchUploadModal({ open, defaultFolderId, folders, onClose, onComplete }: { open: boolean; defaultFolderId: string; folders: AssetFolder[]; onClose: () => void; onComplete: () => Promise<void> }) {
     const { message } = App.useApp();
     const { t } = useTranslation();
-    const addAsset = useAssetStore((state) => state.addAsset);
+
     const [items, setItems] = useState<BatchItem[]>([]);
     const [category, setCategory] = useState<AssetCategory>("material");
     const [folderId, setFolderId] = useState(defaultFolderId);
@@ -76,7 +77,7 @@ export function AssetBatchUploadModal({ open, defaultFolderId, folders, onClose,
                         const percent = total > 0 ? Math.min(95, Math.max(10, Math.round((loaded / total) * 95))) : 10;
                         setItems((current) => current.map((entry) => (entry.id === item.id && entry.status === "uploading" ? { ...entry, percent } : entry)));
                     });
-                    addAsset({
+                    const added = await addLibraryImage({
                         kind: "image",
                         title: item.file.name.replace(/\.[^.]+$/, ""),
                         category,
@@ -88,13 +89,15 @@ export function AssetBatchUploadModal({ open, defaultFolderId, folders, onClose,
                         data: { dataUrl: uploaded.url, storageKey: uploaded.storageKey, width: uploaded.width, height: uploaded.height, bytes: uploaded.bytes, mimeType: uploaded.mimeType },
                     });
                     setItems((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status: "done", percent: 100 } : entry)));
-                    succeeded++;
+                    if (added) succeeded++;
+                    else skipped++;
                 } catch (error) {
                     failed++;
                     setItems((current) => current.map((entry) => (entry.id === item.id ? { ...entry, status: "error", error: error instanceof Error ? error.message : t("library.assets.batch.uploadFailed") } : entry)));
                 }
             }
         };
+        let skipped = 0;
         let succeeded = 0;
         let failed = 0;
         let syncError: unknown = null;
@@ -109,6 +112,7 @@ export function AssetBatchUploadModal({ open, defaultFolderId, folders, onClose,
                     syncError ??= error;
                 });
             }
+            if (skipped) message.info(`已跳过 ${skipped} 张重复图片`);
             if (syncError) message.warning(localSavedRemotePendingMessage(t("library.assets.batch.partialLocal"), syncError));
             // 有失败项时保留队列；成功的新批次不携带旧文件和目录选择。
             if (!failed) {

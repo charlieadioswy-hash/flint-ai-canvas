@@ -214,7 +214,7 @@ func (s *Service) DramaStoryboard(userID, projectID, boardID string) (DramaStory
 			view.DramaStoryboardBoard = *board
 		}
 		if task.Status != model.TaskStatusSucceeded {
-			view.Status, view.Error = string(task.Status), task.Error
+			view.Status, view.Error = string(task.Status), publicTaskMessage(task.Error, task.Model)
 		}
 	}
 	if _, hash, scriptErr := dramaStoryboardShotSnapshot(s.repo, projectID, ids); scriptErr != nil || hash != board.ScriptHash {

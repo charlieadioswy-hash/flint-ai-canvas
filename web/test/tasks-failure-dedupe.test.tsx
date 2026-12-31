@@ -50,13 +50,13 @@ describe("任务列表与网格显示失败原因", () => {
 
     test("有具体失败原因或媒体交付阶段异常时，仍保留可读的错误说明", () => {
         const detailedFailed = makeTask({ status: "failed", error: "余额不足，请充值" });
-        expect(taskDistinctFailureDetail(detailedFailed)).toBe("余额不足，请充值");
+        expect(taskDistinctFailureDetail(detailedFailed)).toBe("当前模型的平台余额不足，请联系管理员为对应平台充值后再使用。");
 
         const rowHtml = renderToStaticMarkup(
             <TaskListRow task={detailedFailed} canvasById={new Map()} projectNameById={new Map()} effectiveConfig={defaultConfig} creditsEnabled={false} actingId="" onOpen={() => {}} onRetry={() => {}} onPreview={() => {}} />,
         );
         expect(rowHtml).toContain("task-center-row-error");
-        expect(rowHtml).toContain("余额不足，请充值");
+        expect(rowHtml).toContain("当前模型的平台余额不足，请联系管理员为对应平台充值后再使用。");
 
         const mediaFailed = makeTask({ status: "failed", mediaStage: "local_save" });
         expect(taskDistinctFailureDetail(mediaFailed)).toContain("保存文件失败");

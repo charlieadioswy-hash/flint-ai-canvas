@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/modelnotice"
 	"yingce/backend/internal/repository"
 )
 
@@ -21,6 +23,7 @@ type taskTerminalCoordinator struct {
 	logger            taskLifecycleLogger
 	outputs           taskOutputLifecycle
 	userFacingMessage func(error) string
+	billingModelName  func(*model.Task) string
 	logFailedAttempt  func(model.Task, error)
 }
 
@@ -72,8 +75,34 @@ func newTaskTerminalCoordinator(s *Service) *taskTerminalCoordinator {
 		logger:            s,
 		outputs:           s,
 		userFacingMessage: s.UserFacingErrorMessage,
+		billingModelName:  s.billingModelDisplayName,
 		logFailedAttempt:  s.ensureFailedProviderAttemptLogged,
 	}
+}
+
+// 只在上游费用异常或触发限流时查询展示名，避免任务列表逐行查询模型目录。
+func (s *Service) billingModelDisplayName(task *model.Task) string {
+	if task.LogicalModelID != "" {
+		if item, err := s.repo.LogicalModel(task.LogicalModelID); err == nil && item != nil && strings.TrimSpace(item.Name) != "" {
+			return item.Name
+		}
+	} else if channel, key, ok := strings.Cut(task.Model, "::"); ok {
+		if item, err := s.repo.ChannelModelByKeyIncludingDisabled(channel, key); err == nil && item != nil && strings.TrimSpace(item.DisplayName) != "" {
+			return item.DisplayName
+		}
+	}
+	return task.Model
+}
+
+func (c *taskTerminalCoordinator) failureMessage(task *model.Task, err error) string {
+	raw := c.userFacingMessage(err)
+	if c.billingModelName != nil && modelnotice.Billing(raw, "") != "" {
+		return modelnotice.Billing(raw, c.billingModelName(task))
+	}
+	if c.billingModelName != nil && modelnotice.RateLimit(raw, "") != "" {
+		return modelnotice.RateLimit(raw, c.billingModelName(task))
+	}
+	return raw
 }
 
 func (s *Service) terminalCoordinator() *taskTerminalCoordinator {
@@ -88,7 +117,7 @@ func (c *taskTerminalCoordinator) markPreparationFailure(task *model.Task, stage
 	c.ensureFailedAttemptLogged(task, err)
 	task.Status = model.TaskStatusFailed
 	task.Stage = stage
-	task.Error = c.userFacingMessage(err)
+	task.Error = c.failureMessage(task, err)
 	outcome, retryClass := "not_submitted", "correct_input"
 	if billingUncertain {
 		outcome, retryClass = "unknown", "reconcile_submission"
@@ -145,7 +174,7 @@ func (c *taskTerminalCoordinator) handleExecutionFailure(task *model.Task, err e
 	task.Status = model.TaskStatusFailed
 	c.ensureFailedAttemptLogged(task, err)
 	task.Stage = "任务失败"
-	task.Error = c.userFacingMessage(err)
+	task.Error = c.failureMessage(task, err)
 	phase, code := "execution", "provider_execution_failed"
 	outcome := taskSubmissionOutcome(task, notSubmitted)
 	var preparationErr providerPreparationError

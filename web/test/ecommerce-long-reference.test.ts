@@ -271,7 +271,7 @@ describe("ecommerce long reference media", () => {
                         },
                         toBlob(callback) {
                             if (switchAt === "encode") setActiveUserScope("another-account");
-                            callback(failEncoding ? null : new Blob(["cropped-pixels"], { type: "image/png" }));
+                            callback(failEncoding ? null : new Blob([JSON.stringify(canvas.drawCalls[0].slice(1))], { type: "image/png" }));
                         },
                     };
                     canvases.push(canvas);
@@ -314,6 +314,7 @@ describe("ecommerce long reference media", () => {
                     })),
                 });
             }
+            if (config.method === "post" && url === "/resources/image-match") return respond({ resource: null });
             if (config.method === "post" && url === "/resources") {
                 const key = String(config.headers.get("X-Idempotency-Key"));
                 uploadKeys.push(key);
@@ -396,8 +397,8 @@ describe("ecommerce long reference media", () => {
             [0, 0, 800, 3600],
             [0, 0, 400, 1600],
         ]);
-        expect(uploadKeys[0]).toContain(":long-reference:");
-        expect(uploadKeys[1]).toContain(":second-reference:");
+        expect(new Set(uploadKeys).size).toBe(2);
+        for (const key of uploadKeys) expect(key).toMatch(/^image-sha256:[a-f0-9]{64}$/);
         expect(bitmaps.every((bitmap) => bitmap.closed)).toBe(true);
     });
 

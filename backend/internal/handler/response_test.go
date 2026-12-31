@@ -153,3 +153,14 @@ func decodeFailureEnvelope(t *testing.T, recorder *httptest.ResponseRecorder) fa
 	}
 	return response
 }
+
+func TestFailServiceModelNotice(t *testing.T) {
+	recorder, ctx := responseTestContext()
+	err := service.NewAppError(400, `{"error":{"code":"insufficient_balance","message":"sk-private123"}}`)
+	err.Details = map[string]any{"body": "private-response"}
+	writeAppError(ctx, err)
+	body := recorder.Body.String()
+	if !strings.Contains(body, "联系管理员") || strings.Contains(body, "private") || strings.Contains(body, "insufficient_balance") {
+		t.Fatal(body)
+	}
+}

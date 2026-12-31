@@ -64,7 +64,7 @@ func (s *Service) dramaShotMediaTakeViewsFor(userID string, row *model.DramaShot
 			if err != nil {
 				return nil, err
 			}
-			view.Status, view.Error, view.Model = string(task.Status), task.Error, task.Model
+			view.Status, view.Error, view.Model = string(task.Status), publicTaskMessage(task.Error, task.Model), task.Model
 			// 旧回写可能已保存视频，但因解绑角色使媒体版本递增，未能清除待处理状态。
 			pendingVideo := row.Kind == "video" && row.GroupShotIDsJSON == "" && row.PendingTakeID == take.ID && row.TaskID == task.ID
 			// 已回写的首版可能先于采用操作结束。仅重试仍绑定原任务的空槽，沿用完整的脚本、配置和参考素材校验。

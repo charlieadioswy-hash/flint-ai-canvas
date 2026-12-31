@@ -501,7 +501,7 @@ export function isGenerationTaskTerminalError(error: unknown): error is Generati
 }
 
 function terminalTaskError(task: GenerationTask) {
-    return new GenerationTaskTerminalError(task.error ? generationErrorMessage(task.error) : `任务${task.status === "cancelled" ? "已取消" : "失败"}`, task);
+    return new GenerationTaskTerminalError(task.error ? generationErrorMessage(task.error, task.model) : `任务${task.status === "cancelled" ? "已取消" : "失败"}`, task);
 }
 
 export type WaitForGenerationTaskOptions = {

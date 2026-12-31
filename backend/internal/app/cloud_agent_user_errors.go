@@ -10,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/modelnotice"
 )
 
 // 这组函数与前端 web/src/lib/generation-error.ts 的 generationErrorMessage 保持同一套分类，
@@ -35,12 +36,51 @@ var (
 )
 
 // userFacingTaskError 把任务里保存的原始错误转换成用户能看懂的中文原因。
+func publicModelTaskError(task *model.Task) string {
+	if strings.TrimSpace(task.Error) == "" {
+		return taskErrorDefaultMessage
+	}
+	return publicTaskMessage(task.Error, task.Model)
+}
+
+func publicTaskMessage(raw, name string) string {
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	if msg := modelnotice.Billing(raw, name); msg != "" {
+		return msg
+	}
+	if taskErrorIsModeration(raw) {
+		return taskErrorModerationMessage
+	}
+	if hint := actionableUpstreamReason(raw); hint != "" && (modelnotice.Technical(raw) || strings.Contains(raw, "接口请求失败")) {
+		return hint
+	}
+	if msg := modelnotice.Public(raw, name); msg != "" {
+		return msg
+	}
+	msg := userFacingTaskError(raw)
+	if msg == "生成服务鉴权失败，请检查渠道配置。" {
+		return modelnotice.Auth
+	}
+	if strings.Contains(msg, "当前模型为思考/推理模式，不支持强制工具调用") {
+		return "当前模型不支持本次工具调用，请更换模型或联系管理员。"
+	}
+	if modelnotice.Technical(msg) || !strings.ContainsFunc(msg, func(r rune) bool { return unicode.Is(unicode.Han, r) }) {
+		return modelnotice.Unavailable
+	}
+	return msg
+}
+
 func userFacingTaskError(raw string) string {
 	return sanitizeUserVisibleError(classifyUserFacingTaskError(raw))
 }
 
 func classifyUserFacingTaskError(raw string) string {
 	raw = strings.TrimSpace(raw)
+	if msg := modelnotice.Billing(raw, ""); msg != "" {
+		return msg
+	}
 	if raw == "" {
 		return taskErrorDefaultMessage
 	}
@@ -87,7 +127,7 @@ func classifyUserFacingTaskError(raw string) string {
 		if !strings.Contains(display, "；上游：") {
 			switch {
 			case taskErrorHasStatus(raw, "429"):
-				return "服务当前繁忙，请稍后重试。"
+				return "当前模型" + modelnotice.Frequency
 			case taskErrorHasStatus(raw, "401", "403"):
 				return "生成服务鉴权失败，请检查渠道配置。"
 			case taskErrorHasStatus(raw, "404"):
@@ -108,7 +148,7 @@ func userFacingTaskFailure(task *model.Task) string {
 	if task == nil {
 		return "任务失败：" + taskErrorDefaultMessage
 	}
-	reason := userFacingTaskError(task.Error)
+	reason := publicModelTaskError(task)
 	if task.Status == model.TaskStatusCancelled && strings.TrimSpace(task.Error) == "" {
 		reason = "任务已取消"
 	}
@@ -137,6 +177,12 @@ func userFacingTaskKind(task *model.Task) string {
 func cloudAgentUserFailureMessage(runID string, cause error) string {
 	if cause == nil {
 		return "Agent 执行中断，请重新发送消息"
+	}
+	if msg := modelnotice.Public(cause.Error(), ""); msg != "" {
+		return msg
+	}
+	if modelnotice.Technical(cause.Error()) {
+		return modelnotice.Unavailable
 	}
 	var appErr *AppError
 	if errors.As(cause, &appErr) && appErr != nil && cloudAgentReadableMessage(appErr.Message) {

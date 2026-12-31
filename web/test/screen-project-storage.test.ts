@@ -14,6 +14,10 @@ test("the music box example registers three resources and hashes as a cloud-sync
     const adapter = apiClient.defaults.adapter;
     let uploads = 0;
     apiClient.defaults.adapter = async (config) => {
+        if (config.url === "/resources/image-match") {
+            expect(JSON.parse(config.data).digest).toMatch(/^[a-f0-9]{64}$/);
+            return { config, status: 200, statusText: "OK", headers: {}, data: { code: 0, data: { resource: null } } };
+        }
         expect(config.url).toBe("/resources");
         const file = (config.data as FormData).get("file") as File;
         expect(file.size).toBeGreaterThan(0);

@@ -78,7 +78,7 @@ func (s *Service) dramaShotQueueJobDetail(project model.Project, production mode
 		return DramaJobDetail{}, dramaLookupError(err)
 	}
 	job := dramaShotQueueJobView(*row)
-	job.Status, job.Error, job.StartedAt, job.FinishedAt, job.UpdatedAt = dramaQueueStatus(string(task.Status)), task.Error, task.StartedAt, task.CompletedAt, task.UpdatedAt
+	job.Status, job.Error, job.StartedAt, job.FinishedAt, job.UpdatedAt = dramaQueueStatus(string(task.Status)), publicTaskMessage(task.Error, task.Model), task.StartedAt, task.CompletedAt, task.UpdatedAt
 	view := dramaJobView(job)
 	if job.Status == model.DramaJobRunning && (task.ProviderRequestID != "" || task.Stage == model.TaskStageWaitingProviderUpload) {
 		view.ProviderStage = task.Stage

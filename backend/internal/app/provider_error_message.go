@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"yingce/backend/internal/modelnotice"
 )
 
 var providerErrorURL = regexp.MustCompile(`(?i)https?://[^\s<>"'，。；）]+`)
@@ -48,6 +50,9 @@ func providerErrorWithDetail(fallback, raw string) string {
 }
 
 func appendProviderErrorDetail(fallback, raw string) string {
+	if msg := modelnotice.Billing(fallback, ""); msg != "" {
+		return msg
+	}
 	if detail := providerErrorDetail(raw); detail != "" && detail != fallback {
 		return fallback + "；上游：" + detail
 	}

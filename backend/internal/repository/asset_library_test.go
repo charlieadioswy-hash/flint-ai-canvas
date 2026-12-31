@@ -125,3 +125,28 @@ func TestMoveUserAssetsToFolderRollsBackWhenAnyAssetIsForeign(t *testing.T) {
 		t.Fatalf("foreign asset caused partial move: %#v", unchanged)
 	}
 }
+
+func TestScreenProcessImagesKeepReferencesButSkipLibraryPages(t *testing.T) {
+	repo, db := newAssetLibraryTestRepository(t)
+	for _, a := range []model.Asset{
+		{ID: "mask", UserID: "u", Kind: "image", PayloadJSON: `{"metadata":{"libraryVisibility":"screen-process"}}`},
+		{ID: "line", UserID: "u", Kind: "image", PayloadJSON: `{"metadata":{"libraryVisibility": "screen-process"}}`},
+		{ID: "subject", UserID: "u", Kind: "image", Title: "屏幕线稿", PayloadJSON: `{"metadata":{"source":"canvas-upload"}}`},
+	} {
+		if err := db.Create(&a).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	page, total, err := repo.UserAssetsPage("u", 1, 1, UserAssetPageFilter{Status: "active"})
+	if err != nil || total != 1 || len(page) != 1 || page[0].ID != "subject" {
+		t.Fatalf("page=%v total=%d err=%v", page, total, err)
+	}
+	kinds, _, _, err := repo.UserAssetFacets("u", "active")
+	if err != nil || len(kinds) != 1 || kinds[0].Count != 1 {
+		t.Fatalf("facets=%v err=%v", kinds, err)
+	}
+	var row model.Asset
+	if err := db.First(&row, "id = ?", "mask").Error; err != nil {
+		t.Fatal(err)
+	}
+}

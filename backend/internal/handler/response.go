@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"yingce/backend/internal/modelnotice"
 	"yingce/backend/internal/service"
 
 	"github.com/gin-gonic/gin"
@@ -67,11 +68,20 @@ func writeAppError(c *gin.Context, appErr *service.AppError) {
 		}
 		logHandlerError(c, appErr.Status, diagnosticErr)
 	}
+	// 管理端保留渠道诊断，用户接口只返回可操作的提示。
+	providerFailure := !strings.Contains(c.FullPath(), "/admin/") && (string(reason) == "provider_request_failed" || modelnotice.Technical(message) || strings.Contains(message, "模型服务") || strings.Contains(message, "账户欠费") || strings.Contains(message, "渠道余额不足") || strings.Contains(message, "模型平台余额不足"))
+	if providerFailure {
+		if msg := modelnotice.Public(message, ""); msg != "" {
+			message = msg
+		} else if modelnotice.Technical(message) || string(reason) == "provider_request_failed" {
+			message = modelnotice.Unavailable
+		}
+	}
 	body := gin.H{"code": code, "data": nil, "msg": message}
 	if reason != "" {
 		body["reason"] = reason
 	}
-	if len(appErr.Details) > 0 {
+	if len(appErr.Details) > 0 && !providerFailure {
 		body["details"] = appErr.Details
 	}
 	c.JSON(appErr.Status, body)

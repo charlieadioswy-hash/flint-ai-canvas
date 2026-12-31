@@ -507,3 +507,21 @@ func validateResourceUploadIdentity(resource *model.Resource, kind, mimeType str
 	}
 	return nil
 }
+
+// MatchUploadedImage 仅查询当前工作区下已完成的图片，不暴露其他用户的命中情况。
+func (s *Service) MatchUploadedImage(owner, digest string, size int64) (*model.Resource, error) {
+	if len(digest) != sha256.Size*2 || size <= 0 {
+		return nil, BadAuthRequest("图片指纹或大小无效")
+	}
+	if _, err := hex.DecodeString(digest); err != nil {
+		return nil, BadAuthRequest("图片指纹无效")
+	}
+	item, err := s.resourceForUploadKey(owner, normalizedResourceUploadKey([]string{"image-sha256:" + strings.ToLower(digest)}))
+	if err != nil {
+		return nil, err
+	}
+	if item == nil || item.Status != model.ResourceStatusReady || item.Kind != "image" || item.Size != size {
+		return nil, nil
+	}
+	return item, nil
+}

@@ -11,10 +11,16 @@ import (
 	"unicode/utf8"
 
 	"yingce/backend/internal/model"
+	"yingce/backend/internal/modelnotice"
 )
 
 // Only expose known failure categories; raw provider errors can contain URLs and credentials.
 func cloudAgentModelFailure(task *model.Task) (string, string) {
+	if task != nil && agentModelTaskReason(task) != agentModelFailureSubmission {
+		if msg := modelnotice.Public(task.Error, task.Model); msg != "" {
+			return msg, "model_task_failed"
+		}
+	}
 	detail, reason := "模型任务未成功", "model_task_failed"
 	switch agentModelTaskReason(task) {
 	case agentModelFailureSubmission:
@@ -47,6 +53,12 @@ func cloudAgentSafeToolError(err error) string {
 	var appErr *AppError
 	if errors.As(err, &appErr) && appErr != nil {
 		message := strings.TrimSpace(appErr.Message)
+		if msg := modelnotice.Public(message, ""); msg != "" {
+			return msg
+		}
+		if modelnotice.Technical(message) {
+			return modelnotice.Unavailable
+		}
 		if cloudAgentSafeUserMessage(message) {
 			return message
 		}
@@ -78,5 +90,5 @@ func cloudAgentSafeMediaTaskError(task *model.Task) string {
 		return "媒体任务未成功"
 	}
 	// 与画布节点展示同一套分类：网络/审核/存储/HTTP 状态归类，可读的供应商原因原样保留。
-	return userFacingTaskError(task.Error)
+	return publicModelTaskError(task)
 }

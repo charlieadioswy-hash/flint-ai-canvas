@@ -54,6 +54,8 @@ describe("creation remote library", () => {
         const originalAdapter = apiClient.defaults.adapter;
         const previousUser = captureUserSession().userId;
         const uploadKeys: string[] = [];
+        const digest = "9514df11c4eeede6c0cdda29e0b28f97ba94474b27a7a8864cc5f1c0ee0c470e";
+        let lookups = 0;
         try {
             setActiveUserScope("viewer");
             apiClient.defaults.adapter = async (config) => {
@@ -61,6 +63,11 @@ describe("creation remote library", () => {
                 if (config.url === "/resources/access") {
                     expect(JSON.parse(config.data)[0].resourceId).toBe(official.resourceId);
                     data = { items: [{ resourceId: official.resourceId, access: { url: "data:image/webp;base64,V0VCUA==", delivery: "platform-local" } }] };
+                } else if (config.url === "/resources/image-match") {
+                    expect(config.headers.get("X-Canvas-Expected-User")).toBe("viewer");
+                    expect(JSON.parse(config.data)).toMatchObject({ digest, size: 4 });
+                    lookups++;
+                    data = { resource: uploadKeys.includes("image-sha256:" + digest) ? { id: "user-copy", kind: "image", status: "ready", size: 4 } : null };
                 } else {
                     expect(config.url).toBe("/resources");
                     expect(config.headers.get("X-Canvas-Expected-User")).toBe("viewer");
@@ -95,7 +102,8 @@ describe("creation remote library", () => {
             });
             expect(task.input).toMatchObject({ referenceImages: [{ storageKey: "resource:user-copy" }], config: { videoArkPrivateAssetUpload: "true" } });
             expect(await savedDramaPickerImage(item)).toBe("user-copy");
-            expect(uploadKeys).toEqual(["official-image:official-original", "official-image:official-original"]);
+            expect(lookups).toBe(2);
+            expect(uploadKeys).toEqual(["image-sha256:" + digest]);
         } finally {
             apiClient.defaults.adapter = originalAdapter;
             setActiveUserScope(previousUser);

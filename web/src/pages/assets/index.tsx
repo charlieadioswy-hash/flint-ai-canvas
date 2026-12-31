@@ -1,3 +1,4 @@
+import { addLibraryImage } from "@/services/library-image-upload";
 import { workspacePath, workspaceTeamId } from "@/lib/workspace-routes";
 import { assertCurrentUserSession, captureUserSession } from "@/lib/user-scope";
 import { uploadImage } from "@/services/image-storage";
@@ -211,7 +212,7 @@ export default function AssetsPage() {
     const folders = foldersQuery.data?.folders || [];
 
     const allLibraryAssets = useMemo(() => assets, [assets]);
-    const activeAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.status !== "archived"), [allLibraryAssets]);
+    const activeAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.status !== "archived" && asset.metadata?.libraryVisibility !== "screen-process"), [allLibraryAssets]);
     const trashAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.status === "archived"), [allLibraryAssets]);
     const validAssets = viewMode === "trash" ? trashAssets : activeAssets;
     const isFilteredTrash = viewMode === "trash" && (Boolean(keyword.trim()) || folderFilter !== "all");
@@ -466,7 +467,19 @@ export default function AssetsPage() {
                 return;
             }
             const asset = { ...base, kind: "image" as const, data: imageData };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
+            if (editingAsset) updateAsset(editingAsset.id, asset);
+            else {
+                try {
+                    if (!(await addLibraryImage(asset))) {
+                        message.info("当前目录和分类中已有这张图片，已跳过重复添加");
+                        setIsAssetOpen(false);
+                        return;
+                    }
+                } catch (error) {
+                    message.error(error instanceof Error ? error.message : t("library.assets.imageUploadFailed"));
+                    return;
+                }
+            }
         }
 
         await flushAssetStorePersistence();

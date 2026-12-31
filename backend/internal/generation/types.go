@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"time"
 
+	"yingce/backend/internal/modelnotice"
 	"yingce/backend/internal/outbound"
 )
 
@@ -284,6 +285,9 @@ type HTTPError struct {
 }
 
 func (e HTTPError) Error() string {
+	if msg := modelnotice.Billing(e.Body, ""); msg != "" {
+		return msg
+	}
 	switch e.StatusCode {
 	case 524:
 		return "上游网关超时（524）：模型请求可能仍在服务端执行并产生费用，请勿立即重试，请先到供应商后台核对任务或账单"
@@ -298,7 +302,7 @@ func (e HTTPError) Error() string {
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return "模型服务响应超时，请稍后重试"
 	case http.StatusTooManyRequests:
-		return "模型服务请求过于频繁或额度不足，请稍后重试"
+		return modelnotice.RateLimit("HTTP 429 "+e.Body, "")
 	}
 	if e.StatusCode >= http.StatusInternalServerError {
 		return fmt.Sprintf("模型服务暂时不可用（HTTP %d）", e.StatusCode)

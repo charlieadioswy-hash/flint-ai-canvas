@@ -1202,3 +1202,23 @@ func TestPersistGeneratedMediaAppliesStoredFileQuota(t *testing.T) {
 		t.Fatalf("persistGeneratedMediaResult() error = %v", err)
 	}
 }
+
+func TestMatchUploadedImageIsolation(t *testing.T) {
+	svc := newResourceTestService(t)
+	digest := "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	key := normalizedResourceUploadKey([]string{"image-sha256:" + digest})
+	image, _, err := svc.storeResource("user-1", "image", "original.png", "image/png", 3, 1, 1, 0, bytes.NewReader([]byte("abc")), key, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found, err := svc.MatchUploadedImage("user-1", digest, 3)
+	if err != nil || found == nil || found.ID != image.ID {
+		t.Fatalf("match=%v err=%v", found, err)
+	}
+	if other, err := svc.MatchUploadedImage("user-2", digest, 3); err != nil || other != nil {
+		t.Fatalf("cross owner match=%v err=%v", other, err)
+	}
+	if other, err := svc.MatchUploadedImage("user-1", digest, 4); err != nil || other != nil {
+		t.Fatalf("wrong size match=%v err=%v", other, err)
+	}
+}

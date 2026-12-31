@@ -251,6 +251,28 @@ func registerAccountResourceExtras(r *gin.RouterGroup, svc *service.Service) {
 }
 
 func registerWorkspaceResourceFiles(r *gin.RouterGroup, svc *service.Service) {
+	r.POST("/resources/image-match", func(c *gin.Context) {
+		ownerKey, err := currentContentKey(c, svc)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		var req struct {
+			Digest string `json:"digest"`
+			Size   int64  `json:"size"`
+		}
+		c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, 1024)
+		if err := c.ShouldBindJSON(&req); err != nil {
+			fail(c, http.StatusBadRequest, err)
+			return
+		}
+		resource, err := svc.MatchUploadedImage(ownerKey, req.Digest, req.Size)
+		if err != nil {
+			failService(c, err)
+			return
+		}
+		ok(c, gin.H{"resource": resource})
+	})
 	r.POST("/resources", func(c *gin.Context) {
 		ownerKey, err := currentContentKey(c, svc)
 		if err != nil {

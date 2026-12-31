@@ -170,7 +170,10 @@ export async function saveScreenCanvas(id: string, input: ScreenCanvasInput, sig
     // 素材先完成服务端登记，再把引用写入画布；避免仅有 resource 的节点保存失败。
     for (const nodeId of sources) {
         const node = template.nodes.find((item) => item.id === nodeId)!;
-        const asset = await ensureCanvasNodeAsset({ canvasId: id, node, source: "canvas-upload", signal });
+        // 工作图也要登记素材供画布引用，仅在素材库列表中隐藏。
+        const role = nodeId === template.creationScene.nodeIds.controlImage ? "line" : nodeId === template.creationScene.nodeIds.outputMask ? "mask" : undefined;
+        const registrationNode: typeof node = role ? { ...node, metadata: { ...node.metadata, screenInputRole: role } } : node;
+        const asset = await ensureCanvasNodeAsset({ canvasId: id, node: registrationNode, source: "canvas-upload", signal });
         assertScope(scope, signal);
         node.metadata = { ...node.metadata, assetId: asset.assetId };
     }

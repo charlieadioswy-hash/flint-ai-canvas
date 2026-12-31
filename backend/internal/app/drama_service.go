@@ -820,7 +820,7 @@ func (s *Service) DramaJobDetail(userID string, projectID string, jobID string) 
 				}
 				view.Status = string(task.Status)
 				if view.Error == "" {
-					view.Error = task.Error
+					view.Error = publicTaskMessage(task.Error, task.Model)
 				}
 			}
 		}
@@ -881,7 +881,7 @@ func dramaJobTaskView(task *model.Task, labels map[string]string) *DramaJobTaskV
 	view := &DramaJobTaskView{
 		ID: task.ID, Status: string(task.Status), Stage: task.Stage, Operation: task.Operation, Model: task.Model,
 		ModelLabel: firstNonEmpty(labels["l:"+task.LogicalModelID], labels["m:"+task.Model], task.Model),
-		Prompt:     truncateRunes(task.Prompt, 6000), Params: map[string]string{}, Error: task.Error, MediaStage: task.MediaStage,
+		Prompt:     truncateRunes(task.Prompt, 6000), Params: map[string]string{}, Error: publicTaskMessage(task.Error, task.Model), MediaStage: task.MediaStage,
 		CreatedAt: task.CreatedAt.Format(time.RFC3339),
 	}
 	if task.StartedAt != nil {

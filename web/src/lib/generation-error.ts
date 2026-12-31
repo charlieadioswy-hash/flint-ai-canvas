@@ -26,7 +26,7 @@ const REASON_MESSAGES: Record<string, string> = {
     storage_capacity_exceeded: "账号存储空间不足，请清理素材或购买存储空间后再试。",
     storage_read_only: "账号已超出存储容量且宽限期已结束，当前为只读状态。请删除素材或购买存储空间。",
     drama_budget_exhausted: "这部短剧已达到预算上限（含画布精修花费），请在短剧设置里提高预算后再生成。",
-    rate_limited: "请求过于频繁，请稍后再试。",
+    rate_limited: "生成请求频率已达上限，请稍后重试。",
     timeout: "模型服务响应超时，请稍后再试。",
     bad_gateway: "模型服务暂时不可用，请稍后再试。",
     unavailable: "模型服务暂时不可用，请稍后再试。",
@@ -67,8 +67,42 @@ export function generationFailureMetadata(error: unknown, prompt: string): Gener
     };
 }
 
-export function generationErrorMessage(error: unknown) {
+// 兼容已保存的旧任务和 Agent 流式事件。标准提示优先于通用的 provider_request_failed。
+export function modelFailureNotice(raw: string, model?: string) {
+    if (/积分余额不足|用户余额不足|钱包余额不足|积分不足|存储空间不足|项目预算不足/.test(raw)) return "";
+    const named = raw.match(/「([\p{L}0-9 ._+()-]{1,64})」模型的(?:平台余额不足|平台调用额度不足|(?:请求频率|并发请求数|每分钟请求数|每分钟文本处理量)已达上限)/u)?.[1];
+    const name = named || model?.split("::").at(-1)?.trim();
+    const subject = name && /^[\p{L}0-9][\p{L}0-9 ._+()-]{0,63}$/u.test(name) && !/^(?:[a-f0-9-]{24,}|sk-|channel_|lm_|model_[a-f0-9]{8})/i.test(name) ? "「" + name + "」模型" : "当前模型";
+    if (
+        /余额不足|余额已用尽|账户欠费|账号欠费|平台欠费|AccountOverdueError|insufficient[ _-]?(?:account[ _-]?)?(?:balance|funds|credits?)|(?:balance|credits?)[ _-]?(?:is[ _-]?)?(?:insufficient|too low|not enough|exhausted)|not enough (?:balance|credits?|funds)|payment_required|billing_hard_limit_reached|\bHTTP[ /:]?402\b/i.test(
+            raw,
+        )
+    ) {
+        return subject + "的平台余额不足，请联系管理员为对应平台充值后再使用。";
+    }
+    if (/insufficient[ _-]quota|exceeded your current quota|quota[_ ]exhausted|模型服务额度不足|渠道额度不足|平台调用额度不足|账户额度不足|配额已用尽/i.test(raw)) return subject + "的平台调用额度不足，请联系管理员检查配额或更换模型。";
+    if (/invalid_api_key|invalidapikey|incorrect api key|模型服务鉴权失败|模型服务授权异常|身份验证失败，请检查渠道/i.test(raw)) return "模型服务授权异常，请联系管理员检查模型权限或更换模型。";
+    if (/concurren(?:cy|t)[ _-]?(?:requests?[ _-]?)?limit|too many concurrent|并发(?:请求数|数|任务数)?(?:已达上限|超限|过多|达到上限)/i.test(raw)) return subject + "的并发请求数已达上限，请等待正在执行的任务完成后再试。";
+    if (/\btpm\b|tokens? per min|每分钟文本处理量已达上限/i.test(raw)) return subject + "的每分钟文本处理量已达上限，请缩短输入内容或稍后重试。";
+    if (/\brpm\b|requests? per min|每分钟请求数已达上限/i.test(raw)) return subject + "的每分钟请求数已达上限，请稍后重试或更换模型。";
+    if (hasHttpStatus(raw, 429) || /rate[ _-]?limit|too many requests|模型服务请求过于频繁|服务当前繁忙|请求频率已达上限|请求限流|请求频率过高/i.test(raw)) return subject + "的请求频率已达上限，请稍后重试或更换模型。";
+    if (/context_length_exceeded|maximum context length/i.test(raw)) return "输入内容超出模型长度限制，请精简内容或开启新对话。";
+    if (/model_not_found|model not found/i.test(raw)) return "当前模型暂无可用渠道，请更换模型或联系管理员。";
+    if (/insufficient tool messages following|tool_call_id/i.test(raw)) return "模型未能完成本轮工具调用，请重新发送消息或开启新对话。";
+    return "";
+}
+
+export function hasModelDiagnostics(raw: string) {
+    return /(?:request|trace)[ _-]?id\s*[:=]|\bsk-[a-z0-9_-]{6,}|authorization[:=]|bearer\s+|\bapi[_-]?key\s*[:=]|<!doctype|<html|\{\s*"(?:error|message|code|detail|msg)"\s*:/i.test(raw);
+}
+
+export function generationErrorMessage(error: unknown, model?: string) {
     const original = rawGenerationError(error);
+    const record = error && typeof error === "object" ? (error as Record<string, unknown>) : undefined;
+    const provider = record?.error && typeof record.error === "object" ? (record.error as Record<string, unknown>) : record;
+    const providerCode = typeof provider?.code === "string" ? provider.code : "";
+    const notice = modelFailureNotice(providerCode ? providerCode + " " + original : original, model);
+    if (notice) return notice;
     const upstreamIndex = original.indexOf("；上游：");
     if (upstreamIndex >= 0) {
         const prefix = original.slice(0, upstreamIndex).trim();
@@ -92,7 +126,6 @@ export function generationErrorMessage(error: unknown) {
     if (resourceStorageMessage) return resourceStorageMessage;
     if (isNetworkFailure(displayMessage)) return NETWORK_ERROR_MESSAGE;
     if (!providerMessage && !keepsProviderDetail(displayMessage)) {
-        if (hasHttpStatus(raw, 429)) return "服务当前繁忙，请稍后重试。";
         if (hasHttpStatus(raw, 401, 403)) return "生成服务鉴权失败，请检查渠道配置。";
         if (hasHttpStatus(raw, 404)) return "生成服务地址不可用，请检查渠道配置。";
         if (hasHttpStatus(raw, 500, 502, 503, 504)) return REASON_MESSAGES.unavailable;
@@ -100,6 +133,7 @@ export function generationErrorMessage(error: unknown) {
     }
     if (isModelCapabilityFailure(displayMessage)) return MODEL_CAPABILITY_ERROR_MESSAGE;
     if (isModelParameterFailure(displayMessage)) return MODEL_PARAMETER_ERROR_MESSAGE;
+    if (hasModelDiagnostics(displayMessage) || (providerMessage && !/[\u3400-\u9fff]/.test(displayMessage))) return MODEL_SERVICE_ERROR_MESSAGE;
     if (keepsProviderDetail(displayMessage)) return displayMessage;
     if (isTechnicalProviderMessage(displayMessage)) return MODEL_SERVICE_ERROR_MESSAGE;
     return displayMessage || DEFAULT_GENERATION_ERROR_MESSAGE;

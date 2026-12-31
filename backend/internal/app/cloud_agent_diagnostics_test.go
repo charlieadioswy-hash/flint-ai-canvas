@@ -92,7 +92,7 @@ func TestCloudAgentGenerationDiagnosticsSeparateOutputAndTask(t *testing.T) {
 				if generation["taskId"] != task.ID || generation["taskStatus"] != string(tc.status) || generation["error"] == nil {
 					t.Fatalf("lost task failure: %+v", generation)
 				}
-				if tc.name == "failed" && generation["error"] != tc.detail {
+				if tc.name == "failed" && generation["error"] != "素材宽高需在 256 到 5760 像素之间，请调整尺寸后重试。" {
 					t.Fatalf("lost useful diagnostic: %+v", generation)
 				}
 			} else if generation["taskStatus"] != "unavailable" || generation["taskId"] != nil || generation["error"] != nil {

@@ -1,8 +1,11 @@
+import { generationErrorMessage, hasModelDiagnostics, modelFailureNotice } from "@/lib/generation-error";
 import { ApiError } from "@/services/api/request";
 import { AgentStreamError } from "@/services/api/agent";
 
 export function agentErrorPresentation(cause: unknown, fallback = "Agent 执行失败") {
     const text = typeof cause === "string" ? cause.trim() : cause instanceof Error ? cause.message : fallback;
+    const notice = modelFailureNotice(text);
+    if (notice || hasModelDiagnostics(text) || text.includes("；上游：")) return { title: fallback, text: notice || generationErrorMessage(text) };
     if ((cause instanceof ApiError || cause instanceof AgentStreamError) && cause.status === 404) {
         return {
             title: "Agent 接口或资源不存在",
@@ -23,7 +26,8 @@ export function agentErrorPresentation(cause: unknown, fallback = "Agent 执行�
 export function agentErrorContent(text: string, title: string) {
     // 只拆分服务端公开提示中的诊断尾注，不据此推断错误类型或改变业务语义。
     const diagnostic = text.trim().match(/^([\s\S]*?)；如反复出现，请把诊断号\s+([a-zA-Z0-9:_-]+)\s+反馈给管理员[。.]?$/);
-    const description = (diagnostic?.[1] ?? text).trim();
+    const raw = (diagnostic?.[1] ?? text).trim();
+    const description = (/^余额不足(?:\s|$)/.test(raw) ? "" : modelFailureNotice(raw)) || (hasModelDiagnostics(raw) || raw.includes("；上游：") ? generationErrorMessage(raw) : raw);
     return { description: description === title.trim() ? "" : description, diagnosticId: diagnostic?.[2] };
 }
 

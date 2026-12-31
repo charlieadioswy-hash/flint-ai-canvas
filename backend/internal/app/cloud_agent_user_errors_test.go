@@ -18,7 +18,7 @@ func TestUserFacingTaskErrorMatchesCanvasNodeClassification(t *testing.T) {
 		{"dial", `dial tcp 10.0.0.1:443: connect: connection refused`, "网络异常。"},
 		{"upstream 500 with reason", "模型服务暂时不可用（HTTP 500）；上游：Upstream gateway error", "模型服务暂时不可用（HTTP 500）"},
 		{"bare 502", "HTTP 502 Bad Gateway", taskErrorUnavailableMessage},
-		{"rate limit", "HTTP 429", "服务当前繁忙，请稍后重试。"},
+		{"rate limit", "HTTP 429", "当前模型的请求频率已达上限，请稍后重试或更换模型。"},
 		{"auth", "status 401", "生成服务鉴权失败，请检查渠道配置。"},
 		{"provider json", `接口请求失败：{"error":{"message":"图片尺寸不支持"}}`, "图片尺寸不支持"},
 		{"model unavailable hint", `模型服务暂时不可用（HTTP 503）；上游：{"error":{"code":"model_not_found","message":"request id abc"}}`, "模型服务暂时不可用（HTTP 503）；当前模型暂无可用渠道，请更换模型或联系管理员。"},

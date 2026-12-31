@@ -57,6 +57,10 @@ func (r *Repository) UserAssetFacets(userID string, status string) ([]UserAssetF
 }
 
 func userAssetFilteredQuery(query *gorm.DB, filter UserAssetPageFilter, includeSearch bool) *gorm.DB {
+	// 画布仍然按 ID 加载过程素材。列表和分类统计须在分页前使用同一过滤条件。
+	if strings.TrimSpace(filter.Status) != "archived" {
+		query = query.Where("kind <> ? OR payload_json IS NULL OR (payload_json NOT LIKE ? AND payload_json NOT LIKE ?)", "image", `%"libraryVisibility":"screen-process"%`, `%"libraryVisibility": "screen-process"%`)
+	}
 	if value := strings.TrimSpace(filter.Kind); value != "" {
 		query = query.Where("kind = ?", value)
 	}

@@ -129,7 +129,7 @@ func taskBillingTaskIDs(tasks []model.Task) []string {
 func taskSummaryForOutput(task model.Task) TaskSummary {
 	errorText := ""
 	if task.Status == model.TaskStatusFailed && strings.TrimSpace(task.Error) != "" {
-		errorText = userFacingTaskError(task.Error)
+		errorText = publicModelTaskError(&task)
 	}
 	errorCode := ""
 	if isContentModerationFailure(task.Error) {
@@ -355,7 +355,7 @@ func taskForOutput(task model.Task) *model.Task {
 	// Task.Error 可能来自历史记录中的“前置原因；上游：原文”。
 	// 普通用户任务接口只返回可行动提示，完整上游诊断留在后台请求日志。
 	if strings.TrimSpace(task.Error) != "" {
-		task.Error = userFacingTaskError(task.Error)
+		task.Error = publicModelTaskError(&task)
 	}
 	task.ProviderCancelError = sanitizeUserVisibleError(task.ProviderCancelError)
 	// 普通任务接口只暴露前台模型身份；渠道模型和供应线路属于管理员内部信息。

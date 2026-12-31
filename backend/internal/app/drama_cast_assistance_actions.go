@@ -163,7 +163,7 @@ func (s *Service) DramaCastAssistance(userID, projectID, castID string) ([]Drama
 			if err != nil || metadata.CastID != castID || metadata.Purpose != purpose || task.ProjectID != projectID {
 				return nil, BadAuthRequest("辅助任务来源与资产不一致")
 			}
-			result := DramaCastAssistanceResult{ID: take.ID, TaskID: task.ID, Purpose: purpose, Version: take.Version, Status: task.Status, Progress: task.Progress, Error: task.Error, SourceRevision: metadata.SourceRevision, Sources: metadata.Sources, EpisodeID: metadata.EpisodeID, EpisodeNumber: metadata.EpisodeNumber, Stale: cast.Revision != metadata.SourceRevision, CreatedAt: take.CreatedAt.Format(time.RFC3339)}
+			result := DramaCastAssistanceResult{ID: take.ID, TaskID: task.ID, Purpose: purpose, Version: take.Version, Status: task.Status, Progress: task.Progress, Error: publicTaskMessage(task.Error, task.Model), SourceRevision: metadata.SourceRevision, Sources: metadata.Sources, EpisodeID: metadata.EpisodeID, EpisodeNumber: metadata.EpisodeNumber, Stale: cast.Revision != metadata.SourceRevision, CreatedAt: take.CreatedAt.Format(time.RFC3339)}
 			if task.Status == model.TaskStatusSucceeded {
 				if !result.Stale && metadata.ContextHash != "" {
 					current, checked := contextHashes[metadata.EpisodeID]

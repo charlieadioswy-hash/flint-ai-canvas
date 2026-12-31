@@ -43,8 +43,9 @@ const sync = mock(async () => {});
 const addAsset = mock((_value: { title: string; folderId?: string }) => "fixture-asset");
 
 mock.module("../../src/services/image-storage", () => ({ uploadImage }));
-mock.module("../../src/services/user-data-sync", () => ({ saveRemoteUserDataNow: sync, localSavedRemotePendingMessage: (text: string) => text }));
-mock.module("../../src/stores/use-asset-store", () => ({ useAssetStore: (selector: (store: { addAsset: typeof addAsset }) => unknown) => selector({ addAsset }), flushAssetStorePersistence: flush }));
+mock.module("../../src/services/user-data-sync", () => ({ hasRemoteUserDataSyncSession: () => false, saveRemoteUserDataNow: sync, localSavedRemotePendingMessage: (text: string) => text }));
+mock.module("../../src/stores/use-asset-store", () => ({ useAssetStore: { getState: () => ({ assets: [], addAsset }) }, flushAssetStorePersistence: flush }));
+mock.module("../../src/services/api/user-data", () => ({ listRemoteAssetsPage: mock() }));
 mock.module("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 
 const { act } = await import("react");

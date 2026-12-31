@@ -260,7 +260,7 @@ func (s *Service) DramaCastView(userID, projectID, castID, viewID string) (Drama
 			if err != nil {
 				return DramaCastViewResult{}, err
 			}
-			result.Status, result.Error = string(task.Status), task.Error
+			result.Status, result.Error = string(task.Status), publicTaskMessage(task.Error, task.Model)
 			if task.ID == row.TaskID {
 				var input struct {
 					Metadata struct {

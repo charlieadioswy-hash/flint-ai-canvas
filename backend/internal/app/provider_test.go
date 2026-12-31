@@ -1137,7 +1137,7 @@ func TestProviderUserFacingErrorMessageClassifiesRejectedRequestBodies(t *testin
 			name:       "unprocessable entity is classified too",
 			statusCode: http.StatusUnprocessableEntity,
 			body:       `{"error":{"message":"insufficient balance, secret-trace"}}`,
-			want:       "额度不足",
+			want:       "余额不足",
 		},
 		{
 			name:       "unclassified body keeps the generic parameter hint",
