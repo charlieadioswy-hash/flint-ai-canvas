@@ -316,6 +316,10 @@ func (s *Service) runCloudAgentPiSession(ctx context.Context, userID, runID stri
 		return nil
 	}
 
+	if runtimeState.Step == 0 && runtimeState.ActiveTaskID == "" && runtimeState.Approval == nil && asksAgentPrivateInfo(runtimeState.Request.Prompt) {
+		return s.declinePrivateAgentQuestion(run, &runtimeState)
+	}
+
 	// 2. 解析输入
 	input := map[string]any{}
 	if err := json.Unmarshal([]byte(task.InputJSON), &input); err != nil {

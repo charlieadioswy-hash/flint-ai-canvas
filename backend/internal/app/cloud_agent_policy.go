@@ -174,6 +174,7 @@ func compileScopedAgentPolicies(a *agentAvailability, req CloudAgentRequest, age
 	if err != nil {
 		return "", cloudAgentPolicySnapshot{}, fmt.Errorf("encode Agent execution context: %w", err)
 	}
+	b.WriteString("\n\n" + agentPrivacyPolicy)
 	b.WriteString("\n\n本轮执行上下文：\n")
 	b.Write(encoded)
 	text := strings.TrimSpace(b.String())
