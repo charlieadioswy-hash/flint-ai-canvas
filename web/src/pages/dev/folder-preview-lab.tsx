@@ -1,9 +1,8 @@
 import { useMemo, useState } from "react";
-import { ChevronLeft, FolderOpen, ImagePlus, Moon, MousePointer2, Sun } from "lucide-react";
+import { ChevronLeft, FolderOpen, ImagePlus, MousePointer2 } from "lucide-react";
 
 import { CanvasFolderPreview } from "@/components/canvas/canvas-folder-preview";
 import { CANVAS_FOLDER_THEME_OPTIONS } from "@/lib/canvas/canvas-folder-theme";
-import { useThemeStore } from "@/stores/use-theme-store";
 import type { CanvasFolderStyle, CanvasFolderTheme, CanvasNodeData } from "@/types/canvas";
 import { CanvasNodeType } from "@/types/canvas";
 
@@ -74,8 +73,6 @@ const INITIAL_CHILDREN = Object.fromEntries(
 ) as Record<string, CanvasNodeData[]>;
 
 export default function FolderPreviewLab() {
-    const theme = useThemeStore((state) => state.theme);
-    const setTheme = useThemeStore((state) => state.setTheme);
     const [folders, setFolders] = useState(INITIAL_FOLDERS);
     const [childrenByFolder, setChildrenByFolder] = useState(INITIAL_CHILDREN);
     const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -106,14 +103,6 @@ export default function FolderPreviewLab() {
                     <p>文件夹外形与主题皮肤独立：四套主题都不是内部素材。打开后，真实内容以独立卡片展示；悬停、单击、双击与菜单均可交互。</p>
                 </div>
                 <div className="folder-preview-lab-controls">
-                    <div className="folder-preview-lab-theme" aria-label="预览主题">
-                        <button type="button" aria-pressed={theme === "light"} onClick={() => setTheme("light")}>
-                            <Sun aria-hidden /> 浅色
-                        </button>
-                        <button type="button" aria-pressed={theme === "dark"} onClick={() => setTheme("dark")}>
-                            <Moon aria-hidden /> 深色
-                        </button>
-                    </div>
                     <div className="folder-preview-lab-guide">
                         <MousePointer2 aria-hidden />
                         <span>试试 hover、双击、样式与主题切换</span>

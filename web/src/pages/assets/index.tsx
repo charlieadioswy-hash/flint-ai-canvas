@@ -9,9 +9,10 @@ import { exportAssets, readAssetPackage } from "./asset-transfer";
 import { WorkspacePage, CollectionGrid, PaginationBar } from "@/components/layout/workspace-page";
 import { Trash2, RotateCcw, Plus, Images, FolderOpen, FileUp, Upload, Download, MoreHorizontal, LayoutGrid, FolderPlus, PencilLine, AlertTriangle, ShieldCheck } from "lucide-react";
 import { ListSearchInput } from "@/components/ui/base/list-search-input";
-import { CollectionToolbar } from "@/components/layout/collection-toolbar";
+import { Star, Search, ListChecks, ChevronDown } from "lucide-react";
+import "./gallery.css";
 import { Select } from "@/components/ui/base/select";
-import { AssetFilterGroup, AssetsBatchBar, AssetsEmptyState, AssetDrawer } from "./asset-library-panels";
+import { AssetsBatchBar, AssetDrawer } from "./asset-library-panels";
 import { DeleteButton } from "@/components/ui/base/buttons/delete-button";
 import { cn } from "@/lib/utils";
 import { WorkspaceNoResultsState, WorkspaceState } from "@/components/layout/workspace-state";
@@ -49,24 +50,18 @@ import {
 } from "@/services/user-data-sync";
 import { useUserStore } from "@/stores/use-user-store";
 import { createAssetFolder, deleteAssetFolder, listAssetFolders, listRemoteAssetsPage, updateAssetFolder, type AssetFolder, moveRemoteAssetsToFolder } from "@/services/api/user-data";
-import { assetCountMap, assetSearchText, readAssetGridDensity, assetKindIcons, assetCategoryIcons } from "./asset-library-format";
-import { ASSET_GRID_DENSITY_KEY, type LibraryAsset } from "./asset-library-format";
+import { assetCountMap, assetSearchText, assetKindIcons, type LibraryAsset } from "./asset-library-format";
 import { selectAssetIds } from "./asset-library-selection";
 import { TeamAssetShareModal } from "@/components/assets/team-asset-share-modal";
 
 export { ASSET_GRID_DENSITY_KEY, type LibraryAsset, assetKindIcons } from "./asset-library-format";
 
 type AssetFormValues = {
-    kind: AssetKind;
     category: AssetCategory;
     folderId?: string;
     title: string;
     coverUrl: string;
     tags: string[];
-    source?: string;
-    note?: string;
-    content?: string;
-    arkAssetId?: string;
 };
 
 type ImageDraft = ImageAsset["data"] | null;
@@ -77,12 +72,6 @@ const kindOptions = [
             return translate("library.assets.kind.all");
         },
         value: "all",
-    },
-    {
-        get label() {
-            return translate("library.assets.kind.text");
-        },
-        value: "text",
     },
     {
         get label() {
@@ -168,7 +157,7 @@ export default function AssetsPage() {
     const [folderFilter, setFolderFilter] = useState<AssetFolderFilter>("all");
     const [page, setPage] = useState(1);
     const [pageSize, setPageSize] = useState(40);
-    const [gridDensity, setGridDensity] = useState<AssetGridDensity>(readAssetGridDensity);
+    const [gridDensity, setGridDensity] = useState<AssetGridDensity>(8);
     const [editingAsset, setEditingAsset] = useState<LibraryAsset | null>(null);
     const [renamingAsset, setRenamingAsset] = useState<LibraryAsset | null>(null);
     const [isAssetOpen, setIsAssetOpen] = useState(false);
@@ -193,15 +182,11 @@ export default function AssetsPage() {
     const [recommendNote, setRecommendNote] = useState("");
     const [recommendSaving, setRecommendSaving] = useState(false);
 
-    const [formKind, setFormKind] = useState<AssetKind>("text");
     const [imageDraft, setImageDraft] = useState<ImageDraft>(null);
     const [imageFile, setImageFile] = useState<File | null>(null);
     const [imageUploading, setImageUploading] = useState(false);
     const [imageUploadProgress, setImageUploadProgress] = useState<{ phase: "uploading" | "confirming"; percent?: number } | null>(null);
     const coverUrl = Form.useWatch("coverUrl", form) || "";
-    const title = Form.useWatch("title", form) || "";
-    const tags = Form.useWatch("tags", form) || [];
-    const content = Form.useWatch("content", form) || "";
     const debouncedKeyword = useDebouncedValue(keyword.trim(), 250);
 
     const foldersQuery = useQuery({
@@ -209,16 +194,45 @@ export default function AssetsPage() {
         queryFn: () => listAssetFolders(),
         enabled: Boolean(userId),
     });
+    const [searching, setSearching] = useState(false);
+    const [onlyStars, setOnlyStars] = useState(false);
+    const starKey = `flint:asset-stars:${userId}`;
+    const [revision, refreshStars] = useState(0);
+    const stars = useMemo(() => {
+        try {
+            return new Set<string>(JSON.parse(localStorage.getItem(starKey) || "[]"));
+        } catch {
+            return new Set<string>();
+        }
+    }, [starKey, revision]);
+    function toggleStar(id: string) {
+        const next = new Set(stars);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        try {
+            localStorage.setItem(starKey, JSON.stringify([...next]));
+            refreshStars((n) => n + 1);
+        } catch {
+            message.error("无法保存收藏，请检查浏览器存储权限");
+        }
+    }
+    useEffect(() => {
+        if (!onlyStars || !userId) return;
+        const known = new Set(useAssetStore.getState().assets.map((asset) => asset.id));
+        const missing = [...stars].filter((id) => !known.has(id));
+        if (missing.length) void loadAssetsForUse(missing).catch(() => message.error("部分收藏加载失败，请稍后重试"));
+    }, [onlyStars, stars, userId]);
     const folders = foldersQuery.data?.folders || [];
 
     const allLibraryAssets = useMemo(() => assets, [assets]);
-    const activeAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.status !== "archived" && asset.metadata?.libraryVisibility !== "screen-process"), [allLibraryAssets]);
+    const activeAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.kind !== "text" && asset.status !== "archived" && asset.metadata?.libraryVisibility !== "screen-process"), [allLibraryAssets]);
     const trashAssets = useMemo(() => allLibraryAssets.filter((asset) => asset.status === "archived"), [allLibraryAssets]);
     const validAssets = viewMode === "trash" ? trashAssets : activeAssets;
     const isFilteredTrash = viewMode === "trash" && (Boolean(keyword.trim()) || folderFilter !== "all");
     const filteredAssets = useMemo(() => {
         const query = keyword.trim().toLowerCase();
         return validAssets.filter((asset) => {
+            if (onlyStars && !stars.has(asset.id)) return false;
             if (kindFilter !== "all" && asset.kind !== kindFilter) return false;
             if (categoryFilter !== "all" && (asset.category || "other") !== categoryFilter) return false;
             if (folderFilter === "uncategorized" && asset.folderId) return false;
@@ -226,7 +240,7 @@ export default function AssetsPage() {
             if (!query) return true;
             return assetSearchText(asset).includes(query);
         });
-    }, [validAssets, keyword, kindFilter, categoryFilter, folderFilter]);
+    }, [validAssets, keyword, kindFilter, categoryFilter, folderFilter, onlyStars, stars]);
 
     const archivedTotalQuery = useQuery({
         queryKey: [...ASSET_LIBRARY_QUERY_KEY, userId, "archived-total"],
@@ -237,8 +251,8 @@ export default function AssetsPage() {
 
     const assetPageQuery = useQuery({
         queryKey: [...ASSET_LIBRARY_QUERY_KEY, userId, page, pageSize, viewMode, kindFilter, categoryFilter, folderFilter, debouncedKeyword],
-        queryFn: ({ signal }) =>
-            loadAssetLibraryPage({
+        queryFn: async ({ signal }) => {
+            const options = {
                 page,
                 pageSize,
                 status: viewMode === "trash" ? "archived" : "active",
@@ -248,7 +262,23 @@ export default function AssetsPage() {
                 uncategorized: folderFilter === "uncategorized",
                 query: debouncedKeyword || undefined,
                 signal,
-            }),
+            };
+            if (viewMode === "trash" || kindFilter !== "all") return loadAssetLibraryPage(options);
+            // The API supports one kind at a time. Preserve server order and page boundaries for legacy libraries.
+            const current = await loadAssetLibraryPage(options);
+            if (current.kindCounts && !current.kindCounts.text && !current.assets.some((a) => a.kind === "text")) return current;
+            const textCount = await loadAssetLibraryPage({ ...options, page: 1, pageSize: 1, kind: "text" });
+            if (!textCount.total) return current;
+            const total = Math.max(0, current.total - textCount.total);
+            const first = page === 1 ? current : await loadAssetLibraryPage({ ...options, page: 1 });
+            const media = first.assets.filter((a) => a.kind !== "text");
+            const end = Math.min(page * pageSize, total);
+            for (let next = 2; media.length < end && (next - 1) * pageSize < first.total; next++) {
+                const chunk = await loadAssetLibraryPage({ ...options, page: next });
+                media.push(...chunk.assets.filter((a) => a.kind !== "text"));
+            }
+            return { ...first, total, assets: media.slice((page - 1) * pageSize, end) };
+        },
         enabled: Boolean(userId),
         placeholderData: (previous, previousQuery) => (previousQuery?.queryKey[1] === userId && previousQuery.queryKey[4] === viewMode ? previous : undefined),
     });
@@ -264,7 +294,7 @@ export default function AssetsPage() {
     const remoteReady = assetPageQuery.isSuccess && assetPageQuery.data !== undefined;
     const preferLocalUnsynced = remoteReady && remoteTotal === 0 && localVisibleAssets.length > 0;
     const remoteEntityOnlyPage = remoteReady && remotePageAssets.length === 0 && remoteTotal > 0;
-    const useRemotePage = remoteReady && !preferLocalUnsynced && !remoteEntityOnlyPage && (remotePageAssets.length > 0 || remoteTotal === 0);
+    const useRemotePage = !onlyStars && remoteReady && !preferLocalUnsynced && !remoteEntityOnlyPage && (remotePageAssets.length > 0 || remoteTotal === 0);
     const visibleAssets = useMemo(() => (useRemotePage ? remotePageAssets : localVisibleAssets), [useRemotePage, remotePageAssets, localVisibleAssets]);
     const visibleAssetIds = useMemo(() => visibleAssets.map((asset) => asset.id), [visibleAssets]);
     const allFilteredSelected = visibleAssetIds.length > 0 && visibleAssetIds.every((id) => selectedIds.includes(id));
@@ -282,14 +312,10 @@ export default function AssetsPage() {
     }, [pageSize, totalAssets]);
 
     useEffect(() => {
-        window.localStorage.setItem(ASSET_GRID_DENSITY_KEY, String(gridDensity));
-    }, [gridDensity]);
-
-    useEffect(() => {
         setSelectedIds([]);
         setSelecting(false);
         selectionAnchor.current = undefined;
-    }, [userId, viewMode, keyword, kindFilter, categoryFilter, folderFilter]);
+    }, [userId, viewMode, keyword, kindFilter, categoryFilter, folderFilter, onlyStars]);
 
     useEffect(() => {
         setModelDownload(null);
@@ -366,8 +392,7 @@ export default function AssetsPage() {
         setImageFile(null);
         setImageUploading(false);
         setImageUploadProgress(null);
-        setFormKind("text");
-        form.setFieldsValue({ kind: "text", category: "other", folderId: folderFilter !== "all" && folderFilter !== "uncategorized" ? folderFilter : "", title: "", coverUrl: "", tags: [], source: "手动添加", note: "", content: "", arkAssetId: "" });
+        form.setFieldsValue({ category: "other", folderId: folderFilter !== "all" && folderFilter !== "uncategorized" ? folderFilter : "", title: "", coverUrl: "", tags: [] });
         setIsAssetOpen(true);
     };
 
@@ -389,23 +414,18 @@ export default function AssetsPage() {
             message.error(t("library.assets.detailFailed"));
             return;
         }
+        if (editableAsset.kind !== "image") return;
         setEditingAsset(editableAsset);
         setImageFile(null);
         setImageUploading(false);
         setImageUploadProgress(null);
-        setFormKind(editableAsset.kind);
         setImageDraft(editableAsset.kind === "image" ? editableAsset.data : null);
         form.setFieldsValue({
-            kind: editableAsset.kind,
             category: editableAsset.category || "other",
             folderId: editableAsset.folderId || "",
             title: editableAsset.title,
             coverUrl: editableAsset.coverUrl,
             tags: editableAsset.tags || [],
-            source: editableAsset.source,
-            note: editableAsset.note,
-            content: editableAsset.kind === "text" ? editableAsset.data.content : "",
-            arkAssetId: editableAsset.arkAssetId || "",
         });
         setIsAssetOpen(true);
     };
@@ -418,7 +438,7 @@ export default function AssetsPage() {
     const saveAsset = async () => {
         const values = await form.validateFields();
         let imageData = imageDraft;
-        if (values.kind === "image" && imageFile) {
+        if (imageFile) {
             setImageUploading(true);
             setImageUploadProgress({ phase: "uploading", percent: 0 });
             try {
@@ -440,45 +460,40 @@ export default function AssetsPage() {
         // 方舟认证绑定认证时的图片文件：换图后认证失效，恢复认证前的分类，之后可以重新提交认证。
         const certification = editingAsset?.arkCertification;
         const previousStorageKey = editingAsset?.kind === "image" ? editingAsset.data.storageKey : undefined;
-        const certificationLost = Boolean(certification && values.kind === "image" && imageData && imageData.storageKey !== previousStorageKey);
+        const certificationLost = Boolean(certification && imageData && imageData.storageKey !== previousStorageKey);
         const keptCertification = certification && !certificationLost ? certification : undefined;
-        const restoredCategory = normalizeAssetCategory(certification?.previousCategory, defaultAssetCategoryForKind(values.kind));
+        const restoredCategory = normalizeAssetCategory(certification?.previousCategory, defaultAssetCategoryForKind("image"));
         const base = {
             title: values.title.trim(),
-            category: certificationLost ? (restoredCategory === ARK_ASSET_CATEGORY ? defaultAssetCategoryForKind(values.kind) : restoredCategory) : keptCertification ? ARK_ASSET_CATEGORY : values.category,
+            category: certificationLost ? (restoredCategory === ARK_ASSET_CATEGORY ? defaultAssetCategoryForKind("image") : restoredCategory) : keptCertification ? ARK_ASSET_CATEGORY : values.category,
             folderId: values.folderId || undefined,
             status: editingAsset?.status || ("confirmed" as const),
             primaryVersionId: editingAsset?.primaryVersionId,
-            coverUrl: values.coverUrl?.trim() || (values.kind === "image" && imageData ? imageData.dataUrl : ""),
+            coverUrl: values.coverUrl?.trim() || (imageData ? imageData.dataUrl : ""),
             tags: values.tags || [],
-            source: values.source?.trim(),
-            note: values.note?.trim(),
-            arkAssetId: keptCertification ? editingAsset?.arkAssetId : certificationLost ? undefined : values.arkAssetId?.trim() || undefined,
+            source: editingAsset ? editingAsset.source : "手动添加",
+            note: editingAsset?.note,
+            arkAssetId: certificationLost ? undefined : editingAsset?.arkAssetId,
             arkCertification: keptCertification,
             metadata: editingAsset?.metadata || { source: "manual" },
         };
 
-        if (values.kind === "text") {
-            const asset = { ...base, kind: "text" as const, data: { content: (values.content || "").trim() } };
-            editingAsset ? updateAsset(editingAsset.id, asset) : addAsset(asset);
-        } else {
-            if (!imageData) {
-                message.error(t("library.assets.batch.chooseImages"));
-                return;
-            }
-            const asset = { ...base, kind: "image" as const, data: imageData };
-            if (editingAsset) updateAsset(editingAsset.id, asset);
-            else {
-                try {
-                    if (!(await addLibraryImage(asset))) {
-                        message.info("当前目录和分类中已有这张图片，已跳过重复添加");
-                        setIsAssetOpen(false);
-                        return;
-                    }
-                } catch (error) {
-                    message.error(error instanceof Error ? error.message : t("library.assets.imageUploadFailed"));
+        if (!imageData) {
+            message.error(t("library.assets.batch.chooseImages"));
+            return;
+        }
+        const asset = { ...base, kind: "image" as const, data: imageData };
+        if (editingAsset) updateAsset(editingAsset.id, asset);
+        else {
+            try {
+                if (!(await addLibraryImage(asset))) {
+                    message.info("当前目录和分类中已有这张图片，已跳过重复添加");
+                    setIsAssetOpen(false);
                     return;
                 }
+            } catch (error) {
+                message.error(error instanceof Error ? error.message : t("library.assets.imageUploadFailed"));
+                return;
             }
         }
 
@@ -623,7 +638,10 @@ export default function AssetsPage() {
     const importAssetZip = async (file?: File) => {
         if (!file) return;
         try {
-            const importedAssets = await readAssetPackage(file);
+            const entries = await readAssetPackage(file);
+            const importedAssets = entries.filter((asset) => asset.kind !== "text");
+            if (entries.length !== importedAssets.length) message.info("已跳过素材包中的文本素材");
+            if (!importedAssets.length) return;
             importedAssets.forEach((asset) => {
                 const payload = { ...asset } as Record<string, unknown>;
                 delete payload.id;
@@ -730,348 +748,433 @@ export default function AssetsPage() {
 
     return (
         <>
-            <WorkspacePage grid className="library-page assets-library-page canvas-library-page">
-                <div className="studio-band assets-library-header">
-                    <div className="assets-header-main">
-                        <div className="assets-header-identity">
-                            <div className="assets-header-title-row">
-                                <h1>{viewMode === "trash" ? t("library.assets.page.trashTitle") : t("library.assets.page.title")}</h1>
-                                <span>{t("library.assets.page.count", { count: totalAssets })}</span>
-                            </div>
-                            <AssetStorageUsage />
-                            {viewMode === "trash" ? <p>{t("library.assets.page.trashDescription")}</p> : null}
-                        </div>
-                        <div className="assets-header-action-buttons">
-                            {viewMode === "trash" ? (
-                                <>
-                                    {trashCount > 0 ? (
-                                        <Popconfirm
-                                            title={t("library.assets.trash.confirmTitle")}
-                                            description={t("library.assets.trash.confirmDescription")}
-                                            onConfirm={() => void emptyTrash()}
-                                            disabled={batchWorking}
-                                            okText={t("library.assets.trash.confirmOk")}
-                                            okButtonProps={{ danger: true }}
-                                            cancelText={t("common.cancel")}
-                                        >
-                                            <Button danger loading={batchWorking} icon={<Trash2 className="size-3.5" />}>
-                                                {t("library.assets.trash.empty")}
-                                            </Button>
-                                        </Popconfirm>
-                                    ) : null}
-                                    <Button
-                                        icon={<RotateCcw className="size-3.5" />}
+            <WorkspacePage className="flint-gallery dark">
+                <header className="fg-row fg-title">
+                    <div className="fg-identity">
+                        <h1>资产库</h1>
+                        <AssetStorageUsage />
+                    </div>
+                    <div className="fg-row fg-actions">
+                        {arkEnabled ? (
+                            <Button icon={<ShieldCheck />} onClick={() => navigate("/settings?section=ark-assets")}>
+                                {t("library.assets.page.ark")}
+                            </Button>
+                        ) : null}
+                        {viewMode === "trash" ? (
+                            <>
+                                {trashCount > 0 ? (
+                                    <Popconfirm
+                                        title={t("library.assets.trash.confirmTitle")}
+                                        description={t("library.assets.trash.confirmDescription")}
+                                        onConfirm={() => void emptyTrash()}
+                                        disabled={batchWorking}
+                                        okText={t("library.assets.trash.confirmOk")}
+                                        okButtonProps={{ danger: true }}
+                                        cancelText={t("common.cancel")}
+                                    >
+                                        <Button danger loading={batchWorking} icon={<Trash2 className="size-3.5" />}>
+                                            {t("library.assets.trash.empty")}
+                                        </Button>
+                                    </Popconfirm>
+                                ) : null}
+                                <Button
+                                    icon={<RotateCcw className="size-3.5" />}
+                                    onClick={() => {
+                                        setViewMode("library");
+                                        setPage(1);
+                                        setSelectedIds([]);
+                                    }}
+                                >
+                                    {t("library.assets.page.backToLibrary")}
+                                </Button>
+                            </>
+                        ) : (
+                            <>
+                                <Button type="primary" icon={<Plus />} onClick={openCreate}>
+                                    {t("library.assets.page.create")}
+                                </Button>
+                                <Button icon={<Images />} onClick={() => setBatchUploadOpen(true)}>
+                                    {t("library.assets.page.uploadImages")}
+                                </Button>
+                                <Dropdown
+                                    trigger={["click"]}
+                                    menu={{
+                                        items: [
+                                            { key: "eagle", icon: <FolderOpen />, label: t("library.assets.page.eagle"), onClick: () => navigate("/plugins/eagle") },
+                                            { key: "package", icon: <FileUp />, label: t("library.assets.page.importPackage"), onClick: () => assetInputRef.current?.click() },
+                                            { key: "model", icon: <Upload />, label: t("library.assets.page.uploadModel"), onClick: () => modelInputRef.current?.click() },
+                                            { key: "export", icon: <Download />, label: t("library.assets.page.exportAll"), onClick: () => void exportAllAssets() },
+                                        ],
+                                    }}
+                                >
+                                    <Button type="text" aria-label={t("library.assets.page.moreActions")} icon={<MoreHorizontal />} />
+                                </Dropdown>
+                            </>
+                        )}
+                    </div>
+                </header>
+                <nav className="fg-navigation" aria-label="资产筛选">
+                    <div className="fg-strip fg-tabs" role="group" aria-label={t("library.assets.page.kindFilter")}>
+                        {kindOptions.map(({ value, label }) => (
+                            <button
+                                type="button"
+                                key={value}
+                                title={`${label} (${kindCounts.get(value) || 0})`}
+                                aria-pressed={viewMode === "library" && kindFilter === value}
+                                onClick={() => {
+                                    setViewMode("library");
+                                    setKindFilter(value as AssetKind | "all");
+                                    setPage(1);
+                                }}
+                            >
+                                <span>{value === "all" ? "我的资产" : label}</span>
+                            </button>
+                        ))}
+                        <button
+                            type="button"
+                            aria-pressed={viewMode === "trash"}
+                            title={`${t("library.picker.recycleBin")} (${trashCount})`}
+                            onClick={() => {
+                                setViewMode(viewMode === "trash" ? "library" : "trash");
+                                setOnlyStars(false);
+                                setKindFilter("all");
+                                setCategoryFilter("all");
+                                setPage(1);
+                                setSelectedIds([]);
+                            }}
+                        >
+                            <span>{t("library.picker.recycleBin")}</span>
+                        </button>
+                    </div>
+                    <div className="fg-secondary">
+                        {viewMode === "library" && (
+                            <div className="fg-strip fg-categories" role="group" aria-label={t("library.assets.batch.category")}>
+                                {categoryOptions.map(({ value, label }) => (
+                                    <button
+                                        key={value}
+                                        type="button"
+                                        aria-pressed={categoryFilter === value}
+                                        title={`${label} (${categoryCounts.get(value) || 0})`}
                                         onClick={() => {
-                                            setViewMode("library");
+                                            setCategoryFilter(value as AssetCategory | "all");
                                             setPage(1);
-                                            setSelectedIds([]);
                                         }}
                                     >
-                                        {t("library.assets.page.backToLibrary")}
-                                    </Button>
-                                </>
-                            ) : (
-                                <>
-                                    <Button type="primary" icon={<Plus />} onClick={openCreate}>
-                                        {t("library.assets.page.create")}
-                                    </Button>
-                                    <Button icon={<Images />} onClick={() => setBatchUploadOpen(true)}>
-                                        {t("library.assets.page.uploadImages")}
-                                    </Button>
-                                    {arkEnabled ? (
-                                        <Button icon={<ShieldCheck />} onClick={() => navigate("/settings?section=ark-assets")}>
-                                            {t("library.assets.page.ark")}
-                                        </Button>
-                                    ) : null}
+                                        <span>{label}</span>
+                                    </button>
+                                ))}
+                            </div>
+                        )}
+                        <div className="fg-row fg-tools">
+                            <button
+                                type="button"
+                                aria-pressed={selectionMode}
+                                disabled={batchWorking}
+                                onClick={() => {
+                                    setSelecting(!selectionMode);
+                                    setSelectedIds([]);
+                                    selectionAnchor.current = undefined;
+                                }}
+                            >
+                                <ListChecks size={16} />
+                                <span>{selectionMode ? t("library.assets.page.exitSelection") : t("library.assets.page.batchSelect")}</span>
+                            </button>
+                            <Dropdown
+                                trigger={["click"]}
+                                placement="bottomRight"
+                                menu={{
+                                    selectable: true,
+                                    selectedKeys: [String(gridDensity)],
+                                    onClick: ({ key }) => setGridDensity(parseAssetGridDensity(key)),
+                                    items: assetGridDensityOptions.map(({ value, label }) => ({
+                                        key: String(value),
+                                        label: (
+                                            <span className="fg-density-option">
+                                                <span>{label}</span>
+                                                <small>{value === 6 ? "大图" : value === 8 ? "中图" : "小图"}</small>
+                                            </span>
+                                        ),
+                                    })),
+                                }}
+                            >
+                                <button type="button" className="fg-density" title="调整缩略图大小和每行显示数量" aria-haspopup="menu">
+                                    <LayoutGrid size={15} aria-hidden />
+                                    <span className="fg-density-label">展示密度</span>
+                                    <span>{assetGridDensityOptions.find((item) => item.value === gridDensity)?.label}</span>
+                                    <ChevronDown size={14} aria-hidden />
+                                </button>
+                            </Dropdown>
+                            {viewMode === "library" && (
+                                <button
+                                    aria-label="仅看本机收藏"
+                                    title="仅看本机收藏"
+                                    aria-pressed={onlyStars}
+                                    onClick={() => {
+                                        setOnlyStars(!onlyStars);
+                                        setPage(1);
+                                    }}
+                                >
+                                    <Star size={16} fill={onlyStars ? "currentColor" : "none"} />
+                                </button>
+                            )}
+                            <button
+                                aria-label="搜索资产"
+                                aria-expanded={searching}
+                                aria-pressed={searching || !!keyword}
+                                onClick={() => {
+                                    if (searching) {
+                                        setKeyword("");
+                                        setPage(1);
+                                    }
+                                    setSearching(!searching);
+                                }}
+                            >
+                                <Search size={16} />
+                            </button>
+                        </div>
+                    </div>
+                    <section className="fg-folders" aria-label={t("library.assets.page.myFolders")}>
+                        <div className="fg-folder-list">
+                            <button
+                                type="button"
+                                aria-pressed={folderFilter === "all"}
+                                className="fg-folder-link"
+                                onClick={() => {
+                                    setFolderFilter("all");
+                                    setPage(1);
+                                }}
+                            >
+                                <span className="fg-folder-name">全部文件夹</span>
+                                <span className="fg-count">{folderTotal}</span>
+                            </button>
+                            <button
+                                type="button"
+                                aria-pressed={folderFilter === "uncategorized"}
+                                className="fg-folder-link"
+                                onClick={() => {
+                                    setFolderFilter("uncategorized");
+                                    setPage(1);
+                                }}
+                            >
+                                <span className="fg-folder-name">{t("library.assets.uncategorized")}</span>
+                                <span className="fg-count">{folderCounts ? folderCounts[""] || 0 : validAssets.filter((asset) => !asset.folderId).length}</span>
+                            </button>
+                            {folders.map((folder) => (
+                                <div key={folder.id} className="fg-folder">
+                                    <button
+                                        type="button"
+                                        aria-pressed={folderFilter === folder.id}
+                                        className="fg-folder-link"
+                                        title={folder.name}
+                                        onClick={() => {
+                                            setFolderFilter(folder.id);
+                                            setPage(1);
+                                        }}
+                                    >
+                                        <span className="fg-folder-name min-w-0 truncate">{folder.name}</span>
+                                        <span className="fg-count">{folderCounts ? folderCounts[folder.id] || 0 : validAssets.filter((asset) => asset.folderId === folder.id).length}</span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        className="product-icon-button"
+                                        aria-label={t("library.assets.folder.renameLabel", { name: folder.name })}
+                                        onClick={() => {
+                                            setFolderName(folder.name);
+                                            setFolderEditor(folder);
+                                        }}
+                                    >
+                                        <PencilLine size={14} />
+                                    </button>
+                                    <DeleteButton label={t("library.assets.folder.deleteLabel", { name: folder.name })} description={t("library.assets.folder.deleteDescription")} onConfirm={() => removeFolder(folder)} />
+                                </div>
+                            ))}
+                        </div>
+                        <button
+                            type="button"
+                            className="fg-add-folder"
+                            title={t("library.assets.folder.create")}
+                            aria-label={t("library.assets.folder.create")}
+                            onClick={() => {
+                                setFolderName("");
+                                setFolderEditor("new");
+                            }}
+                        >
+                            <FolderPlus className="size-3.5" />
+                        </button>
+                        {(onlyStars || keyword || kindFilter !== "all" || categoryFilter !== "all" || folderFilter !== "all") && (
+                            <button
+                                type="button"
+                                className="fg-reset"
+                                onClick={() => {
+                                    setOnlyStars(false);
+                                    setKeyword("");
+                                    setSearching(false);
+                                    setKindFilter("all");
+                                    setCategoryFilter("all");
+                                    setFolderFilter("all");
+                                    setPage(1);
+                                }}
+                            >
+                                <RotateCcw size={13} />
+                                <span>重置筛选</span>
+                            </button>
+                        )}
+                    </section>
+                    {searching && (
+                        <div
+                            className="fg-search"
+                            onKeyDown={(e) => {
+                                if (e.key === "Escape") {
+                                    setSearching(false);
+                                    setKeyword("");
+                                    setPage(1);
+                                }
+                            }}
+                        >
+                            <ListSearchInput
+                                autoFocus
+                                aria-label={t("library.assets.page.searchPlaceholder")}
+                                value={keyword}
+                                placeholder={t("library.assets.page.searchPlaceholder")}
+                                onValueChange={(value) => {
+                                    setPage(1);
+                                    setKeyword(value);
+                                }}
+                            />
+                        </div>
+                    )}
+                </nav>
+                <section className={cn("fg-content", selectionMode && "fg-selecting")}>
+                    {viewMode === "trash" ? (
+                        <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-600 dark:text-amber-300">
+                            <div className="flex items-center gap-2">
+                                <AlertTriangle className="size-4 shrink-0 text-amber-500" />
+                                <span>{retentionDays > 0 ? t("library.assets.trash.retention", { days: retentionDays }) : t("library.assets.trash.retentionForever")}</span>
+                            </div>
+                        </div>
+                    ) : null}
+                    {selectionMode ? (
+                        <AssetsBatchBar
+                            count={selectedIds.length}
+                            isTrash={viewMode === "trash"}
+                            allSelected={allFilteredSelected}
+                            busy={batchWorking}
+                            pageLoading={assetPageQuery.isFetching}
+                            onSelectAll={() => setSelectedIds((current) => Array.from(new Set([...current, ...visibleAssetIds])))}
+                            onClear={() => {
+                                setSelectedIds([]);
+                                selectionAnchor.current = undefined;
+                            }}
+                            onExport={() => void exportSelectedAssets()}
+                            onShareTeam={userId && teamsEnabled ? () => setTeamShareIds([...selectedIds]) : undefined}
+                            onRestore={() => void changeAssetStatus(selectedIds, "confirmed")}
+                            onArchive={() => setBatchArchiveOpen(true)}
+                            onDelete={() => setBatchDeleteOpen(true)}
+                        />
+                    ) : null}
+                    {!isFilteredTrash && !onlyStars && !keyword && folderFilter === "all" && totalAssets === 0 && !assetPageQuery.isFetching ? (
+                        viewMode === "trash" ? (
+                            <WorkspaceState icon="assets" compact title={t("library.picker.recycleBinEmpty")} description={t("library.assets.trash.emptyDescription")} />
+                        ) : (
+                            <div className="fg-empty">
+                                <div>
+                                    <h2>创建你的专属资产</h2>
+                                    <p>保存角色、场景和道具，随时在画布中复用。</p>
                                     <Dropdown
                                         trigger={["click"]}
                                         menu={{
                                             items: [
-                                                { key: "eagle", icon: <FolderOpen />, label: t("library.assets.page.eagle"), onClick: () => navigate("/plugins/eagle") },
-                                                { key: "package", icon: <FileUp />, label: t("library.assets.page.importPackage"), onClick: () => assetInputRef.current?.click() },
-                                                { key: "model", icon: <Upload />, label: t("library.assets.page.uploadModel"), onClick: () => modelInputRef.current?.click() },
-                                                { key: "export", icon: <Download />, label: t("library.assets.page.exportAll"), onClick: () => void exportAllAssets() },
+                                                { key: "new", label: t("library.assets.page.create"), onClick: openCreate },
+                                                { key: "upload", label: t("library.assets.page.uploadImages"), onClick: () => setBatchUploadOpen(true) },
+                                                { key: "import", label: t("library.assets.page.importPackage"), onClick: () => assetInputRef.current?.click() },
+                                                { key: "canvas", label: "前往画布", onClick: () => navigate(workspacePath("/canvas")) },
                                             ],
                                         }}
                                     >
-                                        <Button type="text" aria-label={t("library.assets.page.moreActions")} icon={<MoreHorizontal />} />
+                                        <button>
+                                            <span>开始创建</span>
+                                            <ChevronDown size={16} />
+                                        </button>
                                     </Dropdown>
-                                </>
-                            )}
-                        </div>
-                    </div>
-                    <CollectionToolbar
-                        active={Boolean(keyword || kindFilter !== "all" || categoryFilter !== "all" || folderFilter !== "all")}
-                        onReset={() => {
-                            setKeyword("");
-                            setKindFilter("all");
-                            setCategoryFilter("all");
-                            setFolderFilter("all");
-                            setPage(1);
-                        }}
-                        trailing={
-                            <>
-                                <Select
-                                    aria-label={t("library.assets.page.density")}
-                                    value={gridDensity}
-                                    className="assets-density-select"
-                                    prefix={<LayoutGrid aria-hidden className="size-3.5" />}
-                                    options={assetGridDensityOptions}
-                                    onChange={(value) => setGridDensity(parseAssetGridDensity(value))}
-                                />
-                                <Button
-                                    aria-pressed={selectionMode}
-                                    onClick={() => {
-                                        setSelecting(!selectionMode);
-                                        setSelectedIds([]);
-                                        selectionAnchor.current = undefined;
-                                    }}
-                                    disabled={batchWorking}
-                                >
-                                    {selectionMode ? t("library.assets.page.exitSelection") : t("library.assets.page.batchSelect")}
-                                </Button>
-                            </>
-                        }
-                    >
-                        <ListSearchInput
-                            aria-label={t("library.assets.page.searchPlaceholder")}
-                            value={keyword}
-                            placeholder={t("library.assets.page.searchPlaceholder")}
-                            onValueChange={(value) => {
-                                setPage(1);
-                                setKeyword(value);
-                            }}
-                        />
-                    </CollectionToolbar>
-                </div>
-
-                <div className="collection-content assets-collection-content">
-                    <div className="assets-collection-layout">
-                        <aside className="assets-collection-filters" aria-label={t("library.assets.page.filters")}>
-                            <div className="assets-collection-filter-scroll">
-                                <AssetFilterGroup
-                                    title={t("library.assets.page.kindFilter")}
-                                    options={kindOptions}
-                                    value={viewMode === "library" ? kindFilter : ""}
-                                    counts={kindCounts}
-                                    onChange={(value) => {
-                                        setViewMode("library");
-                                        setKindFilter(value as AssetKind | "all");
-                                        setPage(1);
-                                    }}
-                                />
-                                <AssetFilterGroup
-                                    title={t("library.assets.batch.category")}
-                                    options={categoryOptions}
-                                    icons={assetCategoryIcons}
-                                    value={viewMode === "library" ? categoryFilter : ""}
-                                    counts={categoryCounts}
-                                    onChange={(value) => {
-                                        setViewMode("library");
-                                        setCategoryFilter(value as AssetCategory | "all");
-                                        setPage(1);
-                                    }}
-                                />
-                                <section className="collection-filter-group assets-folder-filter">
-                                    <div className="collection-folder-heading">
-                                        <span className="collection-filter-label">{t("library.assets.page.myFolders")}</span>
-                                        <button
-                                            type="button"
-                                            className="assets-folder-add"
-                                            title={t("library.assets.folder.create")}
-                                            aria-label={t("library.assets.folder.create")}
-                                            onClick={() => {
-                                                setFolderName("");
-                                                setFolderEditor("new");
-                                            }}
-                                        >
-                                            <FolderPlus className="size-3.5" />
-                                        </button>
-                                    </div>
-                                    <div className="collection-folder-list">
-                                        <button
-                                            type="button"
-                                            aria-pressed={folderFilter === "all"}
-                                            className={`assets-filter-item ${folderFilter === "all" ? "is-active" : ""}`}
-                                            onClick={() => {
-                                                setFolderFilter("all");
-                                                setPage(1);
-                                            }}
-                                        >
-                                            <span className="assets-filter-item-label">{t("library.assets.kind.all")}</span>
-                                            <span className="assets-filter-count">{folderTotal}</span>
-                                        </button>
-                                        <button
-                                            type="button"
-                                            aria-pressed={folderFilter === "uncategorized"}
-                                            className={`assets-filter-item ${folderFilter === "uncategorized" ? "is-active" : ""}`}
-                                            onClick={() => {
-                                                setFolderFilter("uncategorized");
-                                                setPage(1);
-                                            }}
-                                        >
-                                            <span className="assets-filter-item-label">{t("library.assets.uncategorized")}</span>
-                                            <span className="assets-filter-count">{folderCounts ? folderCounts[""] || 0 : validAssets.filter((asset) => !asset.folderId).length}</span>
-                                        </button>
-                                        {folders.map((folder) => (
-                                            <div key={folder.id} className="assets-folder-row">
-                                                <button
-                                                    type="button"
-                                                    aria-pressed={folderFilter === folder.id}
-                                                    className={`assets-filter-item min-w-0 flex-1 ${folderFilter === folder.id ? "is-active" : ""}`}
-                                                    onClick={() => {
-                                                        setFolderFilter(folder.id);
-                                                        setPage(1);
-                                                    }}
-                                                >
-                                                    <span className="assets-filter-item-label min-w-0 truncate">{folder.name}</span>
-                                                    <span className="assets-filter-count">{folderCounts ? folderCounts[folder.id] || 0 : validAssets.filter((asset) => asset.folderId === folder.id).length}</span>
-                                                </button>
-                                                <button
-                                                    type="button"
-                                                    className="product-icon-button"
-                                                    aria-label={t("library.assets.folder.renameLabel", { name: folder.name })}
-                                                    onClick={() => {
-                                                        setFolderName(folder.name);
-                                                        setFolderEditor(folder);
-                                                    }}
-                                                >
-                                                    <PencilLine />
-                                                </button>
-                                                <DeleteButton label={t("library.assets.folder.deleteLabel", { name: folder.name })} description={t("library.assets.folder.deleteDescription")} onConfirm={() => removeFolder(folder)} />
-                                            </div>
-                                        ))}
-                                    </div>
-                                </section>
-                            </div>
-                            <div className="collection-trash-entry">
-                                <button
-                                    type="button"
-                                    aria-pressed={viewMode === "trash"}
-                                    className={cn(
-                                        "assets-filter-item w-full transition-colors",
-                                        viewMode === "trash" ? "is-active !bg-amber-500/15 !text-amber-600 dark:!text-amber-400 font-semibold shadow-sm" : "text-foreground/65 hover:text-foreground",
-                                    )}
-                                    onClick={() => {
-                                        if (viewMode === "trash") {
-                                            setViewMode("library");
-                                        } else {
-                                            setViewMode("trash");
-                                            setKindFilter("all");
-                                            setCategoryFilter("all");
-                                        }
-                                        setPage(1);
-                                        setSelectedIds([]);
-                                    }}
-                                >
-                                    <span className="assets-filter-item-label flex items-center gap-2">
-                                        <Trash2 className="size-3.5" />
-                                        <span>{t("library.picker.recycleBin")}</span>
-                                    </span>
-                                    <span className="assets-filter-count">{trashCount}</span>
-                                </button>
-                            </div>
-                        </aside>
-                        <section className="min-w-0">
-                            {viewMode === "trash" ? (
-                                <div className="mb-4 flex items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-600 dark:text-amber-300">
-                                    <div className="flex items-center gap-2">
-                                        <AlertTriangle className="size-4 shrink-0 text-amber-500" />
-                                        <span>{retentionDays > 0 ? t("library.assets.trash.retention", { days: retentionDays }) : t("library.assets.trash.retentionForever")}</span>
-                                    </div>
                                 </div>
-                            ) : null}
-                            {selectionMode ? (
-                                <AssetsBatchBar
-                                    count={selectedIds.length}
-                                    isTrash={viewMode === "trash"}
-                                    allSelected={allFilteredSelected}
-                                    busy={batchWorking}
-                                    pageLoading={assetPageQuery.isFetching}
-                                    onSelectAll={() => setSelectedIds((current) => Array.from(new Set([...current, ...visibleAssetIds])))}
+                                <div className="fg-art" aria-hidden="true">
+                                    {[1, 2, 3].map((n) => (
+                                        <img key={n} src={`/short-drama-styles/3d-toon-${n}.jpg`} alt="" />
+                                    ))}
+                                </div>
+                            </div>
+                        )
+                    ) : (
+                        <>
+                            {visibleAssets.length === 0 ? (
+                                <WorkspaceNoResultsState
+                                    icon="assets"
+                                    compact
+                                    query={keyword}
+                                    description={onlyStars ? "没有匹配的本机收藏。点击资产上的星标即可收藏。" : t("library.assets.page.noResults")}
                                     onClear={() => {
-                                        setSelectedIds([]);
-                                        selectionAnchor.current = undefined;
+                                        setOnlyStars(false);
+                                        setKeyword("");
+                                        setKindFilter("all");
+                                        setCategoryFilter("all");
+                                        setFolderFilter("all");
+                                        setPage(1);
                                     }}
-                                    onExport={() => void exportSelectedAssets()}
-                                    onShareTeam={userId && teamsEnabled ? () => setTeamShareIds([...selectedIds]) : undefined}
-                                    onRestore={() => void changeAssetStatus(selectedIds, "confirmed")}
-                                    onArchive={() => setBatchArchiveOpen(true)}
-                                    onDelete={() => setBatchDeleteOpen(true)}
                                 />
-                            ) : null}
-                            {!isFilteredTrash && validAssets.length === 0 && totalAssets === 0 ? (
-                                viewMode === "trash" ? (
-                                    <WorkspaceState icon="assets" compact title={t("library.picker.recycleBinEmpty")} description={t("library.assets.trash.emptyDescription")} />
-                                ) : (
-                                    <AssetsEmptyState onNew={openCreate} onImport={() => assetInputRef.current?.click()} onGoCanvas={() => navigate(workspacePath("/canvas"))} />
-                                )
                             ) : (
-                                <>
-                                    {visibleAssets.length === 0 ? (
-                                        <WorkspaceNoResultsState
-                                            icon="assets"
-                                            compact
-                                            query={keyword}
-                                            description={t("library.assets.page.noResults")}
-                                            onClear={() => {
-                                                setKeyword("");
-                                                setKindFilter("all");
-                                                setCategoryFilter("all");
-                                                setFolderFilter("all");
-                                                setPage(1);
-                                            }}
-                                        />
-                                    ) : (
-                                        <CollectionGrid className="library-grid assets-library-grid" style={{ "--collection-grid-min-width": `${assetGridCardMinWidth[gridDensity]}px` } as React.CSSProperties}>
-                                            {visibleAssets.map((asset) => (
-                                                <AssetCard
-                                                    key={asset.id}
-                                                    asset={asset}
-                                                    selected={selectedIds.includes(asset.id)}
-                                                    selectionMode={selectionMode}
-                                                    isTrash={viewMode === "trash"}
-                                                    retentionDays={retentionDays}
-                                                    onSelect={(selected, range) => selectAsset(asset.id, selected, range)}
-                                                    onOpen={() => setPreviewAsset(asset)}
-                                                    onEdit={() => void openEdit(asset)}
-                                                    onRename={() => setRenamingAsset(asset)}
-                                                    onCopy={copyAssetText}
-                                                    onDownload={downloadImage}
-                                                    onRestore={() => void changeAssetStatus([asset.id], "confirmed")}
-                                                    onArchive={() => setArchivingAsset(asset)}
-                                                    onDelete={() => setDeletingAsset(asset)}
-                                                    folderOptions={folderSelectOptions}
-                                                    onMoveToFolder={(folderId) => void moveAssetsToFolder([asset.id], folderId)}
-                                                    onRecommend={
-                                                        workspaceTeamId
-                                                            ? undefined
-                                                            : (candidate) => {
-                                                                  setRecommendation({ asset: candidate, ownerId: userId });
-                                                                  setRecommendNote("");
-                                                                  setRecommendConsent(false);
-                                                              }
-                                                    }
-                                                    arkProgress={arkEnabled ? arkProgress.get(asset.id) : undefined}
-                                                />
-                                            ))}
-                                        </CollectionGrid>
-                                    )}
-                                    <PaginationBar
-                                        current={page}
-                                        pageSize={pageSize}
-                                        total={totalAssets}
-                                        pageSizeOptions={[40, 80, 120]}
-                                        onChange={(nextPage, nextPageSize) => {
-                                            setPage(nextPageSize !== pageSize ? 1 : nextPage);
-                                            setPageSize(nextPageSize);
-                                        }}
-                                    />
-                                </>
+                                <CollectionGrid className={`library-grid assets-library-grid fg-grid-${gridDensity}`} style={{ "--collection-grid-min-width": `${assetGridCardMinWidth[gridDensity]}px` } as React.CSSProperties}>
+                                    {visibleAssets.map((asset) => (
+                                        <div className="fg-tile" key={asset.id}>
+                                            <AssetCard
+                                                asset={asset}
+                                                selected={selectedIds.includes(asset.id)}
+                                                selectionMode={selectionMode}
+                                                isTrash={viewMode === "trash"}
+                                                retentionDays={retentionDays}
+                                                onSelect={(selected, range) => selectAsset(asset.id, selected, range)}
+                                                onOpen={() => setPreviewAsset(asset)}
+                                                onEdit={() => void openEdit(asset)}
+                                                onRename={() => setRenamingAsset(asset)}
+                                                onCopy={copyAssetText}
+                                                onDownload={downloadImage}
+                                                onRestore={() => void changeAssetStatus([asset.id], "confirmed")}
+                                                onArchive={() => setArchivingAsset(asset)}
+                                                onDelete={() => setDeletingAsset(asset)}
+                                                folderOptions={folderSelectOptions}
+                                                onMoveToFolder={(folderId) => void moveAssetsToFolder([asset.id], folderId)}
+                                                onRecommend={
+                                                    workspaceTeamId
+                                                        ? undefined
+                                                        : (candidate) => {
+                                                              setRecommendation({ asset: candidate, ownerId: userId });
+                                                              setRecommendNote("");
+                                                              setRecommendConsent(false);
+                                                          }
+                                                }
+                                                arkProgress={arkEnabled ? arkProgress.get(asset.id) : undefined}
+                                            />
+                                            {viewMode === "library" && !selectionMode && (
+                                                <button className="fg-star" aria-label={`${stars.has(asset.id) ? "取消收藏" : "收藏"}：${asset.title}`} aria-pressed={stars.has(asset.id)} onClick={() => toggleStar(asset.id)}>
+                                                    <Star size={16} fill={stars.has(asset.id) ? "currentColor" : "none"} />
+                                                </button>
+                                            )}
+                                        </div>
+                                    ))}
+                                </CollectionGrid>
                             )}
-                        </section>
-                    </div>
-                </div>
+                            <PaginationBar
+                                current={page}
+                                pageSize={pageSize}
+                                total={totalAssets}
+                                pageSizeOptions={[40, 80, 120]}
+                                onChange={(nextPage, nextPageSize) => {
+                                    setPage(nextPageSize !== pageSize ? 1 : nextPage);
+                                    setPageSize(nextPageSize);
+                                }}
+                            />
+                        </>
+                    )}
+                </section>
             </WorkspacePage>
 
             <ArkCertifyModal asset={certifyingAsset} onClose={() => setCertifyingAsset(null)} />
@@ -1087,7 +1190,8 @@ export default function AssetsPage() {
                 />
             ) : null}
             <Modal
-                className="workspace-modal workspace-modal-wide library-modal"
+                className="workspace-modal fg-editor"
+                width={540}
                 title={editingAsset ? t("library.assets.form.editTitle") : t("library.assets.page.create")}
                 open={isAssetOpen}
                 onCancel={() => {
@@ -1101,26 +1205,60 @@ export default function AssetsPage() {
                 closable={!imageUploading}
                 destroyOnHidden
             >
-                <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_280px]">
-                    <Form form={form} layout="vertical" requiredMark={false} initialValues={{ kind: "text", category: "other", tags: [] }}>
-                        <Form.Item name="kind" label={t("library.assets.form.kind")}>
-                            <Select
-                                options={[
-                                    { label: t("library.assets.kind.text"), value: "text" },
-                                    { label: t("library.assets.kind.image"), value: "image" },
-                                ]}
-                                onChange={(value) => setFormKind(value)}
-                            />
+                <Form form={form} layout="vertical" requiredMark={false} initialValues={{ category: "other", tags: [] }}>
+                    <Form.Item hidden name="folderId">
+                        <Input />
+                    </Form.Item>
+                    <div className="fg-editor-types">
+                        <Form.Item name="title" label={t("library.assets.form.title")} rules={[{ required: true, message: t("library.assets.form.titleRequired") }]}>
+                            <Input placeholder={t("library.assets.form.titlePlaceholder")} />
                         </Form.Item>
                         <Form.Item name="category" label={t("library.assets.batch.category")} extra={editingAsset?.category === ARK_ASSET_CATEGORY ? t("library.assets.form.arkCategoryLocked") : undefined}>
                             <Select disabled={editingAsset?.category === ARK_ASSET_CATEGORY} options={editingAsset?.category === ARK_ASSET_CATEGORY ? arkLockedCategoryOptions : ASSET_ASSIGNABLE_CATEGORY_OPTIONS} />
                         </Form.Item>
-                        <Form.Item name="title" label={t("library.assets.form.title")} rules={[{ required: true, message: t("library.assets.form.titleRequired") }]}>
-                            <Input placeholder={t("library.assets.form.titlePlaceholder")} />
-                        </Form.Item>
-                        <Form.Item name="coverUrl" label={t("library.assets.form.coverUrl")}>
+                    </div>
+                    <Form.Item label={t("library.assets.form.image")} required>
+                        <div className="fg-editor-upload">
+                            <Button disabled={imageUploading} icon={<Upload className="size-4" />} onClick={() => imageInputRef.current?.click()}>
+                                {imageUploading ? t("library.assets.form.imageUploading") : t("library.assets.form.chooseImage")}
+                            </Button>
+                            {imageFile ? (
+                                <Tag color="gold" className="ml-3">
+                                    {t("library.assets.form.pendingUpload")}
+                                </Tag>
+                            ) : null}
+                            {imageDraft ? (
+                                <Typography.Text type="secondary" className="ml-3 text-xs" title={resourceStorageTitle(imageDraft.storageKey)}>
+                                    {imageDraft.width}x{imageDraft.height} · {formatBytes(imageDraft.bytes)} · {resourceStorageLabel(imageDraft.storageKey)}
+                                </Typography.Text>
+                            ) : (
+                                <Typography.Text type="secondary" className="ml-3 text-xs">
+                                    {t("library.assets.form.noImage")}
+                                </Typography.Text>
+                            )}
+                        </div>
+                    </Form.Item>
+                    {(coverUrl || imageDraft?.dataUrl) && (
+                        <div className={`asset-preview-uploading ${imageUploading ? "is-uploading" : ""}`}>
+                            <img src={(imageFile && imageDraft?.dataUrl) || coverUrl || imageDraft?.dataUrl} alt="" loading="lazy" decoding="async" className="fg-editor-preview" />
+                            {imageUploading && imageUploadProgress ? (
+                                <div className="asset-preview-uploading-panel">
+                                    <div className="asset-preview-uploading-copy">
+                                        <span>{imageUploadProgress.phase === "confirming" ? t("library.assets.form.confirming") : t("library.assets.form.uploadingCloud")}</span>
+                                        {typeof imageUploadProgress.percent === "number" ? <strong>{imageUploadProgress.percent}%</strong> : null}
+                                    </div>
+                                    <Progress percent={imageUploadProgress.percent} showInfo={false} size="small" status="active" />
+                                </div>
+                            ) : null}
+                        </div>
+                    )}
+                    <details className="fg-editor-options">
+                        <summary>封面与标签（选填）</summary>
+                        <Form.Item label={t("library.assets.form.coverUrl")}>
                             <Space.Compact className="w-full">
-                                <Input placeholder={t("library.assets.form.coverUrlPlaceholder")} />
+                                <Form.Item name="coverUrl" noStyle>
+                                    <Input allowClear placeholder={t("library.assets.form.coverUrlPlaceholder")} />
+                                </Form.Item>
                                 <Button icon={<Upload className="size-3.5" />} onClick={() => coverInputRef.current?.click()}>
                                     {t("library.assets.form.upload")}
                                 </Button>
@@ -1129,90 +1267,8 @@ export default function AssetsPage() {
                         <Form.Item name="tags" label={t("library.assets.form.tags")}>
                             <Select mode="tags" tokenSeparators={[",", "，"]} placeholder={t("library.assets.form.tagsPlaceholder")} />
                         </Form.Item>
-                        <Form.Item
-                            name="arkAssetId"
-                            label={t("library.assets.form.arkAssetId")}
-                            extra={editingAsset?.arkCertification ? t("library.ark.detail.hint") : undefined}
-                            rules={[{ pattern: /^asset-[A-Za-z0-9-]+$/, message: t("library.assets.form.arkAssetIdInvalid") }]}
-                        >
-                            <Input autoComplete="off" allowClear disabled={Boolean(editingAsset?.arkCertification)} placeholder={t("library.assets.form.arkAssetIdPlaceholder")} />
-                        </Form.Item>
-                        <div className="grid gap-4 sm:grid-cols-2">
-                            <Form.Item name="source" label={t("library.assets.form.source")}>
-                                <Input placeholder={t("library.assets.form.sourcePlaceholder")} />
-                            </Form.Item>
-                            <Form.Item name="note" label={t("library.assets.form.note")}>
-                                <Input placeholder={t("library.assets.form.optional")} />
-                            </Form.Item>
-                        </div>
-                        {formKind === "text" ? (
-                            <Form.Item name="content" label={t("library.assets.form.content")} rules={[{ required: true, message: t("library.assets.form.contentRequired") }]}>
-                                <Input.TextArea rows={8} placeholder={t("library.assets.form.contentPlaceholder")} />
-                            </Form.Item>
-                        ) : (
-                            <Form.Item label={t("library.assets.form.image")} required>
-                                <div className="rounded-lg border border-dashed border-stone-300 p-4 dark:border-stone-700">
-                                    <Button disabled={imageUploading} icon={<Upload className="size-4" />} onClick={() => imageInputRef.current?.click()}>
-                                        {imageUploading ? t("library.assets.form.imageUploading") : t("library.assets.form.chooseImage")}
-                                    </Button>
-                                    {imageFile ? (
-                                        <Tag color="gold" className="ml-3">
-                                            {t("library.assets.form.pendingUpload")}
-                                        </Tag>
-                                    ) : null}
-                                    {imageDraft ? (
-                                        <Typography.Text type="secondary" className="ml-3 text-xs" title={resourceStorageTitle(imageDraft.storageKey)}>
-                                            {imageDraft.width}x{imageDraft.height} · {formatBytes(imageDraft.bytes)} · {resourceStorageLabel(imageDraft.storageKey)}
-                                        </Typography.Text>
-                                    ) : (
-                                        <Typography.Text type="secondary" className="ml-3 text-xs">
-                                            {t("library.assets.form.noImage")}
-                                        </Typography.Text>
-                                    )}
-                                </div>
-                            </Form.Item>
-                        )}
-                    </Form>
-                    <div className="lg:pl-4">
-                        <Typography.Text strong className="text-xs">
-                            {t("library.assets.form.preview")}
-                        </Typography.Text>
-                        <div className="mt-2 overflow-hidden rounded-md bg-stone-100 dark:bg-stone-900">
-                            {coverUrl || imageDraft?.dataUrl ? (
-                                <div className={`asset-preview-uploading ${imageUploading ? "is-uploading" : ""}`}>
-                                    <img src={coverUrl || imageDraft?.dataUrl} alt="" loading="lazy" decoding="async" className="aspect-[4/3] w-full object-cover" />
-                                    {imageUploading && imageUploadProgress ? (
-                                        <div className="asset-preview-uploading-panel">
-                                            <div className="asset-preview-uploading-copy">
-                                                <span>{imageUploadProgress.phase === "confirming" ? t("library.assets.form.confirming") : t("library.assets.form.uploadingCloud")}</span>
-                                                {typeof imageUploadProgress.percent === "number" ? <strong>{imageUploadProgress.percent}%</strong> : null}
-                                            </div>
-                                            <Progress percent={imageUploadProgress.percent} showInfo={false} size="small" status="active" />
-                                        </div>
-                                    ) : null}
-                                </div>
-                            ) : (
-                                <div className="flex aspect-[4/3] items-center justify-center bg-stone-100 p-5 text-center text-sm text-stone-500 dark:bg-stone-900">{content || t("library.assets.form.noCover")}</div>
-                            )}
-                            <div className="bg-background p-3">
-                                <Typography.Text strong ellipsis className="block">
-                                    {title || t("library.picker.untitled")}
-                                </Typography.Text>
-                                <div className="mt-2 flex flex-wrap gap-2">
-                                    {tags.length ? (
-                                        tags.map((tag) => (
-                                            <Tag key={tag} className="m-0">
-                                                {tag}
-                                            </Tag>
-                                        ))
-                                    ) : (
-                                        <Tag className="m-0">{t("library.assets.form.noTags")}</Tag>
-                                    )}
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
+                    </details>
+                </Form>
                 <input
                     ref={coverInputRef}
                     type="file"

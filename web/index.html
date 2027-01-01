@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-CN" class="font-sans">
+<html lang="zh-CN" class="font-sans dark">
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -109,12 +109,7 @@
             }
         </style>
         <script>
-            try {
-                var s = JSON.parse(localStorage.getItem("yingce:theme_store") || "{}");
-                var t = s.state && s.state.theme === "dark" ? "dark" : "light";
-                document.documentElement.classList.toggle("dark", t === "dark");
-                document.documentElement.style.colorScheme = t;
-            } catch (e) {}
+            document.documentElement.style.colorScheme = "dark";
         </script>
     </head>
     <body class="bg-background text-foreground antialiased">

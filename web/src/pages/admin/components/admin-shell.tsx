@@ -30,7 +30,6 @@ import {
     Mail,
     Megaphone,
     MessageSquareText,
-    Moon,
     MousePointerClick,
     Paintbrush,
     Palette,
@@ -46,7 +45,6 @@ import {
     ShieldAlert,
     ShieldCheck,
     Sparkles,
-    Sun,
     TicketCheck,
     ToggleLeft,
     UsersRound,
@@ -361,7 +359,6 @@ export function AdminPageFrame({
                     <div className="admin-page-actions flex shrink-0 flex-wrap items-center">
                         {actions}
                         <AdminDensityButton />
-                        <AdminThemeButton />
                         {searchEntries.length ? <AdminGlobalSearch entries={searchEntries} /> : null}
                     </div>
                 </header>
@@ -378,20 +375,6 @@ function AdminDensityButton() {
             <button type="button" className="admin-density-toggle" onClick={toggleDensity} aria-label="紧凑表格行距" aria-pressed={density === "compact"}>
                 <Rows3 className="size-4" aria-hidden="true" />
                 <span className="admin-density-label">{density === "compact" ? "紧凑" : "舒适"}</span>
-            </button>
-        </AdminTooltip>
-    );
-}
-
-function AdminThemeButton() {
-    const theme = useThemeStore((state) => state.theme);
-    const setTheme = useThemeStore((state) => state.setTheme);
-    const dark = theme === "dark";
-
-    return (
-        <AdminTooltip title={dark ? "切换到浅色主题" : "切换到深色主题"} placement="bottom">
-            <button type="button" className="admin-page-theme-toggle shrink-0" onClick={() => setTheme(dark ? "light" : "dark")} aria-label={dark ? "切换到浅色主题" : "切换到深色主题"}>
-                {dark ? <Sun className="size-4" aria-hidden="true" /> : <Moon className="size-4" aria-hidden="true" />}
             </button>
         </AdminTooltip>
     );

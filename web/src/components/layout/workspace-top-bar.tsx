@@ -8,9 +8,6 @@ import { SystemAnnouncementCenter } from "@/components/layout/system-announcemen
 import { WorkspaceAccountMenu } from "@/components/layout/workspace-account-menu";
 import { useThemePack } from "@/themes/use-theme-pack";
 import { WorkspaceTopBarExtensionSlot } from "@/components/layout/workspace-top-bar-extension";
-import { AnimatedThemeToggler } from "@/components/ui/animated-theme-toggler";
-import { LanguageMenu } from "@/components/layout/language-menu";
-import { useThemeStore } from "@/stores/use-theme-store";
 import { useUserStore } from "@/stores/use-user-store";
 import { useAppearanceStore } from "@/stores/use-appearance-store";
 import { useMediaQuery } from "@/hooks/use-media-query";
@@ -24,8 +21,6 @@ import { WorkspaceBrandHomeLink } from "./workspace-brand-home-link";
 export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen: boolean; onToggleSidebar: () => void }) {
     const brandName = useAppearanceStore((state) => state.appearance.brandName);
     const { t } = useTranslation();
-    const theme = useThemeStore((state) => state.theme);
-    const setTheme = useThemeStore((state) => state.setTheme);
     const user = useUserStore((state) => state.user);
     const creditsEnabled = useUserStore((state) => state.features.creditsEnabled);
     const teamsEnabled = useUserStore((state) => state.features.teamsEnabled);
@@ -66,11 +61,9 @@ export function WorkspaceTopBar({ sidebarOpen, onToggleSidebar }: { sidebarOpen:
     }, [utilitiesOpen]);
     const utilities = (
         <div id="workspace-topbar-utilities" hidden={compact && !utilitiesOpen} className={compact ? "workspace-mobile-utilities" : "app-workspace-topbar-utilities"}>
-            <LanguageMenu />
             {user ? <TopbarFeedbackButton /> : null}
             {user && teamsEnabled ? <TeamInvitationTrigger userId={user.id} /> : null}
             {user ? <SystemAnnouncementCenter userId={user.id} className="app-workspace-topbar-icon-button" autoOpen /> : null}
-            <AnimatedThemeToggler className="app-workspace-topbar-icon-button" theme={theme} onThemeChange={setTheme} aria-label={t("shell.toggleTheme")} />
         </div>
     );
 

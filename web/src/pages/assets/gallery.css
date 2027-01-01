@@ -1,0 +1,633 @@
+main.flint-gallery.app-user-content {
+    background: #121212 !important;
+    color: #f4f4f4;
+    --foreground: #f4f4f4;
+    --muted-foreground: #aaa;
+    --card: #202020;
+    --border: #333;
+    --workspace-accent: #ddd;
+    container-type: inline-size;
+    color-scheme: dark;
+}
+main.flint-gallery > div {
+    padding: clamp(22px, 3.4cqw, 64px) !important;
+    max-width: 2048px;
+    margin: auto;
+}
+.flint-gallery .fg-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+.fg-title {
+    justify-content: space-between;
+    margin-bottom: clamp(22px, 3cqw, 48px);
+}
+.fg-title h1 {
+    font-size: clamp(21px, 2cqw, 28px);
+    letter-spacing: -0.04em;
+    font-weight: 650;
+    margin: 0;
+}
+.flint-gallery .fg-actions .ant-btn,
+.flint-gallery .fg-tools button,
+.flint-gallery .fg-empty button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    background: #181818 !important;
+    border: 1px solid #ffffff14 !important;
+    color: #ddd !important;
+    border-radius: 10px;
+    height: 35px;
+    min-width: 35px;
+    font-size: 13px;
+    box-shadow: none !important;
+    cursor: pointer;
+}
+.flint-gallery .fg-actions .ant-btn-primary {
+    background: #ededed !important;
+    color: #161616 !important;
+}
+.flint-gallery .fg-actions .ant-btn-dangerous {
+    color: #ff8989 !important;
+}
+.flint-gallery .fg-navigation {
+    display: block;
+    width: 100%;
+    min-width: 0;
+}
+.flint-gallery .fg-strip {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    gap: 7px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #414141 transparent;
+    overscroll-behavior-inline: contain;
+    padding-block: 4px;
+}
+.flint-gallery .fg-strip button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: auto;
+    white-space: nowrap;
+    height: 32px;
+    padding: 0 12px;
+    margin: 0;
+    border: 1px solid #ffffff10;
+    border-radius: 9px;
+    background: transparent;
+    color: #aaa;
+    font-size: 13px;
+    line-height: 1.2;
+    cursor: pointer;
+}
+.flint-gallery .fg-strip button:focus-visible {
+    outline-offset: -2px;
+}
+.flint-gallery .fg-navigation button:is(:hover, [aria-pressed="true"]),
+.flint-gallery .fg-empty button:hover {
+    color: #fff !important;
+    background: #2b2b2b !important;
+}
+.flint-gallery .fg-tabs {
+    gap: clamp(16px, 2cqw, 28px);
+}
+.flint-gallery .fg-tabs button {
+    border: 0;
+    padding: 0;
+    font-size: 15px;
+    font-weight: 550;
+}
+.flint-gallery .fg-tabs button:is(:hover, [aria-pressed="true"]) {
+    background: transparent !important;
+    color: white !important;
+}
+.flint-gallery .fg-secondary {
+    display: flex;
+    flex-flow: row nowrap;
+    align-items: center;
+    gap: 16px;
+    margin-top: 8px;
+    min-width: 0;
+}
+.flint-gallery .fg-categories {
+    flex: 1 1 auto;
+}
+.flint-gallery .fg-tools {
+    margin-left: auto;
+    flex: none;
+    flex-wrap: nowrap;
+    gap: 6px;
+}
+.fg-tools button:first-child {
+    padding: 0 12px;
+}
+.fg-search {
+    width: min(100%, 360px);
+    margin: 14px 0 0 auto;
+}
+.fg-identity,
+.fg-folders,
+.fg-folder-list,
+.fg-folder,
+.fg-folder-link,
+.fg-reset {
+    display: flex;
+    align-items: center;
+    min-width: 0;
+}
+.fg-identity {
+    flex-wrap: wrap;
+    gap: 8px 20px;
+}
+.fg-quota,
+.fg-quota-meter,
+.fg-quota button {
+    display: inline-flex;
+    align-items: center;
+    white-space: nowrap;
+}
+.fg-quota {
+    --quota-accent: #9cdaca;
+    gap: 10px;
+    padding: 3px 4px 3px 11px;
+    border-radius: 22px;
+    background: #ffffff06;
+    box-shadow: inset 0 0 0 1px #ffffff0c;
+    color: #a6a6ab;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    min-height: 34px;
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+.fg-quota[data-tone="warn"] {
+    --quota-accent: #edbf78;
+}
+.fg-quota[data-tone="critical"] {
+    --quota-accent: #ff9487;
+}
+.fg-quota-meter {
+    gap: 5px;
+    cursor: help;
+    border-radius: 12px;
+}
+.fg-quota-meter svg,
+.fg-quota-meter b {
+    color: var(--quota-accent);
+    margin-right: 3px;
+}
+.fg-quota-meter strong {
+    color: #eee;
+    font-weight: 550;
+}
+.fg-quota-meter > span {
+    color: #707075;
+}
+.flint-gallery .fg-quota button {
+    gap: 3px;
+    padding: 0 10px 0 8px;
+    min-height: 27px;
+    border: 0;
+    border-radius: 16px;
+    color: var(--quota-accent);
+    background: color-mix(in srgb, var(--quota-accent) 9%, transparent);
+    cursor: pointer;
+    font-size: 12px;
+    font-weight: 500;
+}
+.flint-gallery .fg-quota button:hover {
+    background: color-mix(in srgb, var(--quota-accent) 18%, transparent);
+}
+.fg-quota-meter:focus-visible {
+    outline: 1px solid var(--quota-accent);
+    outline-offset: 3px;
+}
+.flint-gallery .fg-tools button.fg-density {
+    flex: none;
+    padding: 0 11px 0 13px;
+    gap: 8px;
+    white-space: nowrap;
+    font-size: 13px;
+}
+.fg-density svg {
+    flex: none;
+    color: #b6b6bb;
+}
+.fg-density-label {
+    color: #aaa;
+}
+.fg-density-option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 26px;
+    min-width: 120px;
+    padding: 3px 2px;
+}
+.fg-density-option small {
+    font-size: 12px;
+    opacity: 0.68;
+}
+@container (max-width:400px) {
+    .flint-gallery .fg-tools button.fg-density {
+        padding-inline: 9px;
+        gap: 5px;
+    }
+    .flint-gallery .fg-tools {
+        gap: 4px;
+    }
+}
+.flint-gallery .fg-folders {
+    gap: 8px;
+    margin-top: 12px;
+    font-size: 13px;
+    color: #aaa;
+}
+.fg-folder-list {
+    gap: 14px;
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #444 transparent;
+    padding: 3px 0;
+}
+.fg-folder,
+.fg-folder-link,
+.fg-add-folder,
+.fg-reset {
+    flex: none;
+    gap: 6px;
+    white-space: nowrap;
+}
+.fg-folder-link,
+.fg-reset,
+.fg-add-folder {
+    cursor: pointer;
+    height: 30px;
+    border: 0;
+    background: none;
+    padding: 0 3px;
+}
+.flint-gallery .fg-folders button:is(:hover, [aria-pressed="true"]) {
+    background: transparent !important;
+    color: #fff !important;
+}
+.fg-folder-name {
+    max-width: 156px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.fg-count {
+    font-size: 11px;
+    color: #999;
+    font-variant-numeric: tabular-nums;
+}
+.fg-folder-link[aria-pressed="true"] .fg-count {
+    color: #ddd;
+}
+.flint-gallery .fg-folders .fg-add-folder {
+    display: grid;
+    place-items: center;
+    width: 30px;
+    border-radius: 7px;
+}
+.fg-folder .product-icon-button {
+    width: 24px;
+    height: 24px;
+}
+.fg-reset {
+    margin-left: auto;
+    font-size: 12px;
+}
+.flint-gallery .fg-content {
+    margin-top: 18px;
+}
+@container (max-width:920px) {
+    .flint-gallery .fg-secondary {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+    .flint-gallery .fg-categories {
+        flex: 1 0 100%;
+        width: 100%;
+    }
+    .flint-gallery .fg-tools {
+        max-width: 100%;
+        flex-wrap: wrap;
+        justify-content: flex-end;
+    }
+    .fg-identity {
+        column-gap: 12px;
+    }
+}
+
+.fg-empty {
+    display: grid;
+    grid-template-columns: minmax(0, 45fr) minmax(0, 55fr);
+    align-items: center;
+    gap: 4%;
+    min-height: 48vh;
+}
+.fg-empty h2,
+.fg-empty p {
+    font-size: clamp(21px, 2.2cqw, 36px);
+    line-height: 1.32;
+    letter-spacing: -0.035em;
+    font-weight: 600;
+    margin: 0;
+    text-wrap: balance;
+}
+.fg-empty p {
+    color: #999;
+    max-width: 18em;
+}
+.flint-gallery .fg-empty button {
+    height: 44px;
+    padding: 0 21px;
+    border-radius: 24px;
+    margin-top: 25px;
+    font-size: 15px;
+    font-weight: 550;
+    border-color: #ffffff24 !important;
+}
+.fg-art {
+    display: grid;
+    min-width: 0;
+    width: 100%;
+    grid-template-columns: minmax(0, 39fr) minmax(0, 61fr);
+    grid-template-rows: repeat(2, minmax(0, 1fr));
+    gap: clamp(8px, 1cqw, 16px);
+    aspect-ratio: 1.46;
+    mask-image: linear-gradient(#000 34%, #0009 81%, #0002);
+    filter: saturate(0.7) brightness(0.82);
+}
+.fg-art img {
+    display: block;
+    min-height: 0;
+    width: 100%;
+    height: 100%;
+    min-width: 0;
+    object-fit: cover;
+    border-radius: clamp(12px, 1.4cqw, 24px);
+}
+.fg-art img:first-child {
+    grid-row: span 2;
+    object-position: 45% center;
+}
+.flint-gallery .assets-library-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--collection-grid-min-width)), 1fr));
+    gap: 14px;
+    margin: 0;
+}
+.fg-tile {
+    position: relative;
+    min-width: 0;
+    isolation: isolate;
+}
+.flint-gallery .fg-tile .asset-library-card {
+    position: relative;
+    overflow: hidden;
+    padding: 0 !important;
+    border: 0 !important;
+    border-radius: 15px;
+    background: #212121 !important;
+    box-shadow: none !important;
+    transform: none !important;
+}
+.flint-gallery .fg-tile .asset-library-card.is-selected {
+    outline: 2px solid white;
+    outline-offset: 2px;
+}
+.flint-gallery .fg-tile .assets-cover {
+    position: relative;
+    width: 100%;
+    height: auto;
+    aspect-ratio: 4/5;
+    border-radius: inherit;
+    overflow: hidden;
+}
+.flint-gallery .fg-tile .assets-cover-link {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+}
+.flint-gallery .fg-tile .assets-cover-media {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    transition: transform 0.35s ease;
+}
+.fg-tile:hover .assets-cover-media {
+    transform: scale(1.035);
+}
+.flint-gallery .fg-tile .asset-library-card > div:last-child {
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 2;
+    padding: 34px 12px 5px;
+    background: linear-gradient(transparent, #000d);
+    color: white;
+}
+.flint-gallery .fg-tile .asset-collection-body :is(h2, span, div) {
+    color: #eee;
+}
+.flint-gallery .fg-tile .asset-collection-source {
+    display: none;
+}
+.flint-gallery .fg-tile .product-icon-button {
+    top: 39px;
+    color: white;
+}
+.flint-gallery .fg-tile .fg-star,
+.flint-gallery .fg-tile .assets-cover-more {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    bottom: auto;
+    z-index: 5;
+    width: 32px;
+    height: 32px;
+    display: grid;
+    place-items: center;
+    background: #10101099 !important;
+    color: white !important;
+    border-radius: 50%;
+    cursor: pointer;
+    backdrop-filter: blur(10px);
+}
+.flint-gallery .fg-tile .fg-star {
+    right: 48px;
+}
+.flint-gallery .fg-tile .fg-star[aria-pressed="true"] {
+    color: #ffd887 !important;
+}
+.flint-gallery .fg-tile .assets-cover-badges {
+    top: 50px;
+    pointer-events: none;
+}
+.flint-gallery .fg-tile .assets-select-check {
+    top: 12px;
+    left: 12px;
+    right: auto;
+    z-index: 4;
+}
+@media (hover: hover) {
+    .flint-gallery .fg-tile:not(:hover, :focus-within) :is(.asset-library-card > div:last-child, .assets-cover-more, .fg-star[aria-pressed="false"], .assets-cover-badges:not(:has(.is-ark))),
+    .flint-gallery .fg-content:not(.fg-selecting) .fg-tile:not(:hover, :focus-within) .assets-select-check {
+        opacity: 0;
+        pointer-events: none;
+    }
+}
+.flint-gallery button:focus-visible {
+    outline: 2px solid #fff;
+    outline-offset: 2px;
+}
+@container (max-width:760px) {
+    .flint-gallery .fg-secondary {
+        gap: 8px;
+    }
+    .fg-empty {
+        grid-template-columns: 1fr;
+        gap: 30px;
+        padding-top: 14px;
+    }
+    .fg-art {
+        width: 100%;
+    }
+    .flint-gallery .fg-tabs button {
+        font-size: 14px;
+    }
+    .flint-gallery .assets-library-grid {
+        gap: 9px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .flint-gallery .assets-library-grid.fg-grid-6 {
+        grid-template-columns: 1fr;
+    }
+    .flint-gallery .assets-library-grid.fg-grid-10 {
+        grid-template-columns: repeat(auto-fill, minmax(min(100%, 132px), 1fr));
+    }
+    .fg-tile .asset-collection-date,
+    .fg-tile .asset-collection-summary {
+        display: none;
+    }
+}
+@container (max-width:520px) {
+    .flint-gallery .fg-secondary {
+        flex-direction: column;
+        align-items: stretch;
+    }
+    .flint-gallery .fg-categories {
+        width: 100%;
+    }
+    .flint-gallery .fg-title {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 12px;
+    }
+    .flint-gallery .fg-tools {
+        align-self: flex-end;
+    }
+    .flint-gallery .fg-actions {
+        max-width: 100%;
+    }
+}
+@container (max-width:420px) {
+    main.flint-gallery > div {
+        padding: 15px !important;
+    }
+    .fg-title {
+        align-items: flex-start;
+    }
+    .flint-gallery .fg-actions {
+        gap: 4px;
+    }
+    .flint-gallery .fg-actions .ant-btn {
+        padding-inline: 8px;
+        font-size: 12px;
+    }
+    .fg-tile .assets-cover-badges {
+        display: none;
+    }
+}
+.ant-modal.fg-editor {
+    max-width: calc(100vw - 28px);
+    margin: auto;
+}
+.fg-editor .ant-modal-body {
+    max-height: calc(100dvh - 210px);
+    overflow: auto;
+    padding: 4px 2px;
+}
+.fg-editor .fg-editor-types {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+}
+.fg-editor .ant-form-item {
+    margin-bottom: 16px;
+    min-width: 0;
+}
+.fg-editor .ant-form-item-label {
+    padding-bottom: 6px;
+}
+.fg-editor .fg-editor-upload {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    min-height: 110px;
+    padding: 16px;
+    border: 1px dashed #8886;
+    border-radius: 12px;
+    background: #8881;
+}
+.fg-editor .fg-editor-upload .ant-typography {
+    margin: 0;
+    overflow-wrap: anywhere;
+}
+.fg-editor .fg-editor-preview {
+    display: block;
+    width: 100%;
+    height: 148px;
+    object-fit: contain;
+    background: #8881;
+    border-radius: 10px;
+    margin-bottom: 14px;
+}
+.fg-editor-options summary {
+    cursor: pointer;
+    font-size: 13px;
+    line-height: 32px;
+    opacity: 0.8;
+}
+.fg-editor-options[open] summary {
+    margin-bottom: 12px;
+}
+.fg-editor-options .ant-form-item:last-child {
+    margin-bottom: 0;
+}
+@media (max-width: 380px) {
+    .fg-editor .fg-editor-types {
+        grid-template-columns: 1fr;
+        gap: 0;
+    }
+}
+@media (prefers-reduced-motion: reduce) {
+    .flint-gallery .fg-tile .assets-cover-media {
+        transition: none;
+        transform: none;
+    }
+}

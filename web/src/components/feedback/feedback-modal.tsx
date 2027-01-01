@@ -78,6 +78,8 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
     const [loadingInbox, setLoadingInbox] = useState(false);
     const [myFeedbacks, setMyFeedbacks] = useState<FeedbackItem[]>([]);
 
+    const [inboxFailed, setInboxFailed] = useState(false);
+    const [guideOpen, setGuideOpen] = useState(false);
     // Form fields
     const [type, setType] = useState<FeedbackType>("bug");
     const [title, setTitle] = useState("");
@@ -108,11 +110,12 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
     const fetchInbox = useCallback(async () => {
         if (!user) return;
         setLoadingInbox(true);
+        setInboxFailed(false);
         try {
             const list = await getMyFeedbacks();
             setMyFeedbacks(list);
         } catch {
-            // Silently handle if unauthenticated or network issue
+            setInboxFailed(true);
         } finally {
             setLoadingInbox(false);
         }
@@ -140,6 +143,7 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
     };
 
     const handleUploadFiles = async (files: FileList | File[]) => {
+        if (uploading || submitting) return;
         const fileList = Array.from(files);
         if (!fileList.length) return;
 
@@ -207,15 +211,19 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
         const template = t(currentType.guide.templateKey);
         const current = content.trim();
         const untouched = !current || FEEDBACK_TYPES.some((item) => t(item.guide.templateKey).trim() === current);
-        setContent(untouched ? template : `${content.trimEnd()}\n\n${template}`);
+        if (!untouched && current.endsWith(template.trim())) return;
+        const next = untouched ? template : `${content.trimEnd()}\n\n${template}`;
+        if (next.length > 10000) {
+            message.warning("加入模板后会超过 10000 字，请先精简内容");
+            return;
+        }
+        setContent(next);
+        setGuideOpen(false);
         window.requestAnimationFrame(() => contentRef.current?.focus({ cursor: "end" }));
     };
 
     const handleSubmit = async () => {
-        if (!title.trim()) {
-            message.warning(t("account.feedback.titleRequired"));
-            return;
-        }
+        if (uploading || submitting) return;
         if (!content.trim()) {
             message.warning(t("account.feedback.contentRequired"));
             return;
@@ -225,7 +233,7 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
         try {
             await submitFeedback({
                 type,
-                title: title.trim(),
+                title: title.trim() || Array.from(content.trim().replace(/\s+/g, " ")).slice(0, 42).join(""),
                 content: content.trim(),
                 contact: contact.trim(),
                 attachments: JSON.stringify(attachments),
@@ -237,8 +245,9 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
             setContent("");
             setAttachments([]);
             // 提交后切到「我的反馈」，用户能马上看到刚提交的记录。
+            setInboxFilter("active");
+            setGuideOpen(false);
             setActiveTab("inbox");
-            void fetchInbox();
         } catch (error) {
             message.error(error instanceof Error ? error.message : t("account.feedback.submitFailed"));
         } finally {
@@ -256,7 +265,7 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
     const isBug = type === "bug";
 
     return (
-        <AppModal open={open} onCancel={onClose} footer={null} title={null} closable={false} centered destroyOnHidden={false} width="min(720px, calc(100vw - 24px))" rootClassName="feedback-modal-root" className="feedback-modal" flush>
+        <AppModal open={open} onCancel={onClose} footer={null} title={null} closable={false} centered destroyOnHidden={false} width="min(620px, calc(100vw - 24px))" rootClassName="feedback-modal-root" className="feedback-modal" flush>
             <div className="feedback-shell" onPaste={handlePaste}>
                 <header className="feedback-header">
                     <span className="feedback-header-icon" aria-hidden="true">
@@ -264,14 +273,15 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
                     </span>
                     <div className="feedback-header-copy">
                         <h2>{t("account.feedback.heading")}</h2>
-                        <p>{t("account.feedback.subtitle")}</p>
                     </div>
                     <SegmentedControl
                         size="sm"
                         className="feedback-tabs"
                         ariaLabel={t("account.feedback.heading")}
                         value={activeTab}
-                        onChange={setActiveTab}
+                        onChange={(tab) => {
+                            if (!submitting) setActiveTab(tab);
+                        }}
                         options={[
                             { value: "submit", label: t("account.feedback.tabSubmit") },
                             {
@@ -294,133 +304,149 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
                 <div className="feedback-body">
                     {activeTab === "submit" ? (
                         <div className="feedback-form">
-                            <section className="feedback-field">
-                                <span className="feedback-label" id="feedback-type-label">
-                                    {t("account.feedback.type")}
-                                </span>
-                                <div className="feedback-types" role="radiogroup" aria-labelledby="feedback-type-label">
-                                    {FEEDBACK_TYPES.map((item) => {
-                                        const Icon = item.icon;
-                                        const selected = type === item.value;
-                                        return (
-                                            <button key={item.value} type="button" role="radio" aria-checked={selected} className="feedback-type" onClick={() => setType(item.value)}>
-                                                <span className="feedback-type-icon" aria-hidden="true">
-                                                    <Icon />
-                                                </span>
-                                                <span className="feedback-type-copy">
-                                                    <strong>{t(item.labelKey)}</strong>
-                                                    <span>{t(item.hintKey)}</span>
-                                                </span>
-                                            </button>
-                                        );
-                                    })}
-                                </div>
-                            </section>
-
-                            {/* 按类型告诉用户要写哪些信息；模板一键填进详细说明。 */}
-                            <section className="feedback-guide" aria-live="polite">
-                                <div className="feedback-guide-head">
-                                    <ListChecks aria-hidden="true" />
-                                    <strong>{t(currentType.guide.titleKey)}</strong>
-                                    <button type="button" className="feedback-guide-action" onClick={applyTemplate}>
-                                        {t("account.feedback.guide.useTemplate")}
-                                    </button>
-                                </div>
-                                <ol className="feedback-guide-list">
-                                    {currentType.guide.itemKeys.map((key) => (
-                                        <li key={key}>{t(key)}</li>
-                                    ))}
-                                </ol>
-                            </section>
-
-                            <label className="feedback-field">
-                                <span className="feedback-label">
-                                    {t("account.feedback.titleLabel")}
-                                    <em aria-hidden="true">*</em>
-                                </span>
-                                <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(currentType.titlePlaceholderKey)} maxLength={200} aria-required="true" />
-                            </label>
-
-                            <label className="feedback-field">
-                                <span className="feedback-label">
-                                    {t("account.feedback.contentLabel")}
-                                    <em aria-hidden="true">*</em>
-                                </span>
-                                <Input.TextArea
-                                    ref={contentRef}
-                                    value={content}
-                                    onChange={(e) => setContent(e.target.value)}
-                                    autoSize={{ minRows: 5, maxRows: 12 }}
-                                    placeholder={isBug ? t("account.feedback.contentPlaceholderBug") : t("account.feedback.contentPlaceholder")}
-                                    maxLength={10000}
-                                    aria-required="true"
-                                />
-                            </label>
-
-                            <section className="feedback-field">
-                                <span className="feedback-label">
-                                    {t("account.feedback.attachments", { count: attachments.length, max: MAX_ATTACHMENTS })}
-                                    <span className="feedback-label-note">{isBug ? t("account.feedback.attachmentHintBug") : t("account.feedback.attachmentHint")}</span>
-                                </span>
-                                <input
-                                    ref={fileInputRef}
-                                    type="file"
-                                    multiple
-                                    accept="image/*,video/*"
-                                    hidden
-                                    onChange={(e) => {
-                                        if (e.target.files) void handleUploadFiles(e.target.files);
-                                    }}
-                                />
-                                <div className="feedback-attachments">
-                                    {attachments.map((att) => (
-                                        <div key={att.id} className="feedback-attachment" title={att.name}>
-                                            {att.type === "image" ? (
-                                                <AntImage src={att.url} alt={att.name} rootClassName="feedback-attachment-media" preview={{ mask: t("account.feedback.preview") }} />
-                                            ) : (
-                                                <button type="button" className="feedback-attachment-media is-video" onClick={() => setPreviewVideoUrl(att.url)} aria-label={t("account.feedback.previewVideo")}>
-                                                    <Play aria-hidden="true" />
+                            <fieldset disabled={submitting} className="feedback-fields">
+                                <section className="feedback-field">
+                                    <span className="feedback-label" id="feedback-type-label">
+                                        {t("account.feedback.type")}
+                                    </span>
+                                    <div className="feedback-types" role="radiogroup" aria-labelledby="feedback-type-label">
+                                        {FEEDBACK_TYPES.map((item) => {
+                                            const Icon = item.icon;
+                                            const selected = type === item.value;
+                                            return (
+                                                <button key={item.value} type="button" role="radio" aria-checked={selected} className="feedback-type" title={t(item.hintKey)} onClick={() => setType(item.value)}>
+                                                    <span className="feedback-type-icon" aria-hidden="true">
+                                                        <Icon />
+                                                    </span>
+                                                    <span className="feedback-type-copy">
+                                                        <strong>{t(item.labelKey)}</strong>
+                                                    </span>
                                                 </button>
-                                            )}
-                                            <span className="feedback-attachment-size">{(att.size / (1024 * 1024)).toFixed(1)} MB</span>
-                                            <button type="button" className="feedback-attachment-remove" onClick={() => removeAttachment(att.id)} aria-label={t("account.feedback.removeAttachment")} title={t("account.feedback.removeAttachment")}>
-                                                <X aria-hidden="true" />
-                                            </button>
-                                        </div>
-                                    ))}
-                                    {attachments.length < MAX_ATTACHMENTS ? (
-                                        <button
-                                            type="button"
-                                            className="feedback-dropzone"
-                                            data-dragging={dragging || undefined}
-                                            data-compact={attachments.length > 0 || undefined}
-                                            disabled={uploading}
-                                            aria-busy={uploading}
-                                            onClick={() => fileInputRef.current?.click()}
-                                            onDragOver={(event) => {
-                                                event.preventDefault();
-                                                setDragging(true);
-                                            }}
-                                            onDragLeave={() => setDragging(false)}
-                                            onDrop={handleDrop}
-                                        >
-                                            <UploadCloud aria-hidden="true" />
-                                            <span className="feedback-dropzone-copy">
-                                                <strong>{uploading ? t("account.feedback.uploading") : t("account.feedback.uploadHint")}</strong>
-                                                <span>{t("account.feedback.maxFileSize")}</span>
-                                            </span>
-                                        </button>
-                                    ) : null}
-                                </div>
-                            </section>
+                                            );
+                                        })}
+                                    </div>
+                                </section>
 
-                            <label className="feedback-field">
-                                <span className="feedback-label">
-                                    {t("account.feedback.contact")}
-                                    <span className="feedback-label-note">{t("account.feedback.contactHelp")}</span>
-                                </span>
-                                <Input value={contact} onChange={(e) => setContact(e.target.value)} placeholder={t("account.feedback.contactPlaceholder")} maxLength={200} />
-                            </label>
+                                <section className="feedback-field">
+                                    <div className="feedback-compose-head">
+                                        <label htmlFor="feedback-description" className="feedback-label">
+                                            {t("account.feedback.contentLabel")}
+                                        </label>
+                                        <button type="button" aria-expanded={guideOpen} className="feedback-guide-action" onClick={() => setGuideOpen(!guideOpen)}>
+                                            <ListChecks size={14} />
+                                            <span>{guideOpen ? "收起提示" : "填写提示"}</span>
+                                        </button>
+                                        <button type="button" className="feedback-guide-action" onClick={applyTemplate}>
+                                            {t("account.feedback.guide.useTemplate")}
+                                        </button>
+                                    </div>
+                                    {guideOpen && (
+                                        <div className="feedback-guide" aria-live="polite">
+                                            <strong>{t(currentType.guide.titleKey)}</strong>
+                                            <ol className="feedback-guide-list">
+                                                {currentType.guide.itemKeys.map((key) => (
+                                                    <li key={key}>{t(key)}</li>
+                                                ))}
+                                            </ol>
+                                        </div>
+                                    )}
+                                    <Input.TextArea
+                                        id="feedback-description"
+                                        onKeyDown={(event) => {
+                                            if ((event.metaKey || event.ctrlKey) && event.key === "Enter" && !event.nativeEvent.isComposing && !event.repeat) {
+                                                event.preventDefault();
+                                                void handleSubmit();
+                                            }
+                                        }}
+                                        ref={contentRef}
+                                        value={content}
+                                        onChange={(e) => setContent(e.target.value)}
+                                        autoSize={{ minRows: 5, maxRows: 9 }}
+                                        placeholder={isBug ? t("account.feedback.contentPlaceholderBug") : t("account.feedback.contentPlaceholder")}
+                                        maxLength={10000}
+                                        aria-required="true"
+                                    />
+                                    <div className="feedback-counter">
+                                        <span>⌘ / Ctrl + Enter 提交</span>
+                                        <span>{content.length} / 10000</span>
+                                    </div>
+                                </section>
+                                <section className="feedback-field">
+                                    <span className="feedback-label">
+                                        {t("account.feedback.attachments", { count: attachments.length, max: MAX_ATTACHMENTS })}
+                                        <span className="feedback-label-note">{isBug ? t("account.feedback.attachmentHintBug") : t("account.feedback.attachmentHint")}</span>
+                                    </span>
+                                    <input
+                                        ref={fileInputRef}
+                                        type="file"
+                                        multiple
+                                        accept="image/*,video/*"
+                                        hidden
+                                        onChange={(e) => {
+                                            if (e.target.files) void handleUploadFiles(e.target.files);
+                                        }}
+                                    />
+                                    <div className="feedback-attachments">
+                                        {attachments.map((att) => (
+                                            <div key={att.id} className="feedback-attachment" title={att.name}>
+                                                {att.type === "image" ? (
+                                                    <AntImage src={att.url} alt={att.name} rootClassName="feedback-attachment-media" preview={{ mask: t("account.feedback.preview") }} />
+                                                ) : (
+                                                    <button type="button" className="feedback-attachment-media is-video" onClick={() => setPreviewVideoUrl(att.url)} aria-label={t("account.feedback.previewVideo")}>
+                                                        <Play aria-hidden="true" />
+                                                    </button>
+                                                )}
+                                                <span className="feedback-attachment-size">{(att.size / (1024 * 1024)).toFixed(1)} MB</span>
+                                                <button type="button" className="feedback-attachment-remove" onClick={() => removeAttachment(att.id)} aria-label={t("account.feedback.removeAttachment")} title={t("account.feedback.removeAttachment")}>
+                                                    <X aria-hidden="true" />
+                                                </button>
+                                            </div>
+                                        ))}
+                                        {attachments.length < MAX_ATTACHMENTS ? (
+                                            <button
+                                                type="button"
+                                                className="feedback-dropzone"
+                                                data-dragging={dragging || undefined}
+                                                data-compact={attachments.length > 0 || undefined}
+                                                disabled={uploading}
+                                                aria-busy={uploading}
+                                                onClick={() => fileInputRef.current?.click()}
+                                                onDragOver={(event) => {
+                                                    event.preventDefault();
+                                                    setDragging(true);
+                                                }}
+                                                onDragLeave={() => setDragging(false)}
+                                                onDrop={handleDrop}
+                                            >
+                                                <UploadCloud aria-hidden="true" />
+                                                <span className="feedback-dropzone-copy">
+                                                    <strong>{uploading ? t("account.feedback.uploading") : t("account.feedback.uploadHint")}</strong>
+                                                    <span>{t("account.feedback.maxFileSize")}</span>
+                                                </span>
+                                            </button>
+                                        ) : null}
+                                    </div>
+                                </section>
+                                <details className="feedback-extra">
+                                    <summary>
+                                        标题与联系方式<span>{contact.trim() ? "已填写联系方式" : "选填"}</span>
+                                    </summary>
+                                    <label className="feedback-field">
+                                        <span className="feedback-label">
+                                            {t("account.feedback.titleLabel")}
+                                            <span className="feedback-label-note">留空时从描述自动生成</span>
+                                        </span>
+                                        <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t(currentType.titlePlaceholderKey)} maxLength={200} />
+                                    </label>
+                                    <label className="feedback-field">
+                                        <span className="feedback-label">
+                                            {t("account.feedback.contact")}
+                                            <span className="feedback-label-note">{t("account.feedback.contactHelp")}</span>
+                                        </span>
+                                        <Input value={contact} onChange={(e) => setContact(e.target.value)} placeholder={t("account.feedback.contactPlaceholder")} maxLength={200} />
+                                    </label>
+                                </details>
+                            </fieldset>
                         </div>
                     ) : (
                         /* Inbox View */
@@ -441,7 +467,11 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
                                 </Button>
                             </div>
 
-                            {loadingInbox && myFeedbacks.length === 0 ? (
+                            {inboxFailed ? (
+                                <div className="feedback-retry" role="alert">
+                                    反馈记录加载失败，请点击上方刷新重试。
+                                </div>
+                            ) : loadingInbox ? (
                                 <div className="flex flex-col items-center justify-center py-16 text-muted-foreground text-xs gap-2">
                                     <Clock className="size-6 animate-pulse text-primary/60" />
                                     <span>{t("account.feedback.loading")}</span>
@@ -498,7 +528,7 @@ export function FeedbackModal({ open, onClose, initialTab = "submit" }: Feedback
                         </div>
                         <div className="feedback-actions">
                             <Button onClick={onClose}>{t("common.cancel")}</Button>
-                            <Button type="primary" loading={submitting} disabled={uploading} onClick={() => void handleSubmit()} icon={<Send className="size-3.5" />}>
+                            <Button type="primary" loading={submitting} disabled={uploading || !content.trim()} onClick={() => void handleSubmit()} icon={<Send className="size-3.5" />}>
                                 {t("account.feedback.submit")}
                             </Button>
                         </div>
