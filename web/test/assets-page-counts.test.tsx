@@ -26,7 +26,7 @@ function assets(count: number, patch: Partial<Asset> = {}): Asset[] {
         (_, index) =>
             ({
                 id: `asset-${index}`,
-                kind: "text",
+                kind: "image",
                 category: "material",
                 title: `Asset ${index}`,
                 coverUrl: "",
@@ -34,14 +34,14 @@ function assets(count: number, patch: Partial<Asset> = {}): Asset[] {
                 createdAt: "",
                 updatedAt: "",
                 status: "confirmed",
-                data: { content: `Content ${index}` },
+                data: { dataUrl: `image-${index}`, width: 100, height: 100, bytes: 100, mimeType: "image/png" },
                 ...patch,
             }) as Asset,
     );
 }
 
 function pageData(items: Asset[], total = items.length, patch: Partial<PageData> = {}): PageData {
-    return { assets: items, total, kindCounts: { text: total }, categoryCounts: { material: total }, folderCounts: { "": total }, ...patch };
+    return { assets: items, total, kindCounts: { image: total }, categoryCounts: { material: total }, folderCounts: { "": total }, ...patch };
 }
 
 function descendants(value: any): Element[] {
@@ -136,7 +136,8 @@ function harness(initialAssets: Asset[], initialRemote: PageData | undefined, ar
             },
             loadAssetLibraryPage: (options: Record<string, unknown>) => {
                 requests.push(options);
-                return Promise.resolve(remote);
+                // Before a response arrives the network request is still pending, not resolved with undefined.
+                return remote ? Promise.resolve(remote) : new Promise<never>(() => {});
             },
         },
         "./asset-library-format": assetFormat,
@@ -159,8 +160,8 @@ function harness(initialAssets: Asset[], initialRemote: PageData | undefined, ar
         return result;
     }
     function folderButton(label: string) {
-        const section = find((element) => element.type === "section" && String(element.props.className).includes("assets-folder-filter"));
-        return find((element) => element.type === "button" && descendants(element.props.children).some((child) => String(child.props.className).includes("assets-filter-item-label") && text(child) === label), section);
+        const section = find((element) => element.type === "section" && String(element.props.className).includes("fg-folders"));
+        return find((element) => element.type === "button" && descendants(element.props.children).some((child) => String(child.props.className).includes("fg-folder-name") && text(child) === label), section);
     }
     return {
         requests,
@@ -169,7 +170,7 @@ function harness(initialAssets: Asset[], initialRemote: PageData | undefined, ar
         },
         trashCount() {
             const button = find((element) => element.type === "button" && descendants(element).some((child) => child.type === "span" && text(child) === "回收站"));
-            return Number(text(find((element) => element.props.className === "assets-filter-count", button)));
+            return Number(button.props.title.match(/\((\d+)\)$/)[1]);
         },
         canEmptyTrash() {
             return descendants(tree).some((element) => element.type === "Popconfirm" && element.props.title === "确定清空回收站吗？");
@@ -185,6 +186,8 @@ function harness(initialAssets: Asset[], initialRemote: PageData | undefined, ar
             render();
         },
         search(keyword: string) {
+            find((element) => element.props["aria-label"] === "搜索资产").props.onClick();
+            render();
             find((element) => element.props.placeholder === "搜索标题、内容、标签或来源").props.onValueChange(keyword);
             render();
         },
@@ -204,10 +207,12 @@ function harness(initialAssets: Asset[], initialRemote: PageData | undefined, ar
             render();
         },
         folderCount(label: string) {
-            return Number(text(find((element) => element.props.className === "assets-filter-count", folderButton(label))));
+            return Number(text(find((element) => element.props.className === "fg-count", folderButton(label))));
         },
         filterCounts(title: string): Map<string, number> {
-            return find((element) => element.type === "AssetFilterGroup" && element.props.title === title).props.counts;
+            const group = find((element) => element.props.role === "group" && element.props["aria-label"] === title);
+            const all = find((element) => element.type === "button", group);
+            return new Map([["all", Number(all.props.title.match(/\((\d+)\)$/)[1])]]);
         },
         nextPage() {
             find((element) => element.type === "PaginationBar").props.onChange(2, 40);
@@ -227,11 +232,11 @@ function harness(initialAssets: Asset[], initialRemote: PageData | undefined, ar
 test("folder total stays at the remote total across pages and local cache updates", () => {
     const remoteAssets = assets(80);
     const h = harness(remoteAssets.slice(0, 40), pageData(remoteAssets.slice(0, 40), 80));
-    const firstPageCount = h.folderCount("全部");
+    const firstPageCount = h.folderCount("全部文件夹");
     h.nextPage();
     h.setCache(remoteAssets);
     h.setRemote(pageData(remoteAssets.slice(40), 80));
-    expect([firstPageCount, h.folderCount("全部")]).toEqual([80, 80]);
+    expect([firstPageCount, h.folderCount("全部文件夹")]).toEqual([80, 80]);
     expect(h.requests.at(-1)?.page).toBe(2);
 });
 
@@ -299,7 +304,7 @@ test("trash folder totals use archived assets when remote data is unavailable", 
     const h = harness([...assets(40), ...archived], undefined);
     h.openTrash();
     expect(h.requests.at(-1)?.status).toBe("archived");
-    expect(h.folderCount("全部")).toBe(2);
+    expect(h.folderCount("全部文件夹")).toBe(2);
     expect(h.folderCount("场景")).toBe(2);
     expect(h.folderCount("未分类")).toBe(0);
 });
@@ -307,7 +312,7 @@ test("trash folder totals use archived assets when remote data is unavailable", 
 test("local active counts remain available before a remote response", () => {
     const categorized = assets(2, { folderId: "folder-a" }).map((asset) => ({ ...asset, id: `folder-${asset.id}` }));
     const h = harness([...assets(3), ...categorized], undefined);
-    expect(h.folderCount("全部")).toBe(5);
+    expect(h.folderCount("全部文件夹")).toBe(5);
     expect(h.folderCount("场景")).toBe(2);
     expect(h.folderCount("未分类")).toBe(3);
     expect(h.filterCounts("素材类型").get("all")).toBe(5);
